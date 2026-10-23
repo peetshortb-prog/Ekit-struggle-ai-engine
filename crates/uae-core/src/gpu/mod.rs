@@ -1,0 +1,12 @@
+//! GPU side: headless `wgpu` context, fixed ring buffer, WGSL kernels and the
+//! graph executor.
+
+mod context;
+mod engine;
+mod kernels;
+mod ring;
+
+pub use context::{ContextOptions, GpuContext};
+pub use engine::{FrameTicket, GpuEngine, GpuPlan};
+pub use kernels::KERNELS_WGSL;
+pub use ring::{RingConfig, RingStats};
