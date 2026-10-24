@@ -52,3 +52,93 @@ fn matmul_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     arena[p.out_off + row * p.n + col] = acc;
 }
+
+// Tiled row-major matmul: out[m x n] = a[m x k] * b[k x n].
+//
+// Each 16x16 workgroup computes a 64x64 output tile; each invocation keeps a
+// 4x4 register block of accumulators for rows `ty + 16*i`, columns
+// `tx + 16*j` (strided so neighbouring invocations touch neighbouring
+// columns). K is walked in 16-wide steps through two shared-memory tiles:
+//   tile_a: 64 x 16 f32 = 4096 bytes, tile_b: 16 x 64 f32 = 4096 bytes,
+// 8192 bytes total, within the 16384-byte WebGPU default (16352 downlevel).
+// 256 invocations = the default max_compute_invocations_per_workgroup.
+// Loads outside m/k/n are replaced by 0.0, so edge tiles need no special case.
+// The tile loop bound depends only on the uniform `p.k`, so both barriers are
+// in uniform control flow; there is no early return.
+const MM_TILE: u32 = 64u;
+const MM_TK: u32 = 16u;
+const MM_THREADS: u32 = 16u;
+const MM_RB: u32 = 4u;
+
+var<workgroup> tile_a: array<f32, 1024>; // [MM_TILE][MM_TK]
+var<workgroup> tile_b: array<f32, 1024>; // [MM_TK][MM_TILE]
+
+@compute @workgroup_size(16, 16)
+fn matmul_tiled_main(
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
+) {
+    let tx = lid.x;
+    let ty = lid.y;
+    let lin = ty * MM_THREADS + tx;
+    let row0 = wid.y * MM_TILE;
+    let col0 = wid.x * MM_TILE;
+
+    var acc: array<f32, 16>;
+    for (var z: u32 = 0u; z < 16u; z = z + 1u) {
+        acc[z] = 0.0;
+    }
+
+    let tiles = (p.k + MM_TK - 1u) / MM_TK;
+    for (var t: u32 = 0u; t < tiles; t = t + 1u) {
+        let k0 = t * MM_TK;
+        // 1024 elements per tile / 256 invocations = 4 loads each.
+        for (var l: u32 = 0u; l < 4u; l = l + 1u) {
+            let e = lin + l * 256u;
+
+            let ar = row0 + e / MM_TK;
+            let ak = k0 + e % MM_TK;
+            var av: f32 = 0.0;
+            if (ar < p.m && ak < p.k) {
+                av = arena[p.a_off + ar * p.k + ak];
+            }
+            tile_a[e] = av;
+
+            let bk = k0 + e / MM_TILE;
+            let bc = col0 + e % MM_TILE;
+            var bv: f32 = 0.0;
+            if (bk < p.k && bc < p.n) {
+                bv = arena[p.b_off + bk * p.n + bc];
+            }
+            tile_b[e] = bv;
+        }
+        workgroupBarrier();
+
+        for (var kk: u32 = 0u; kk < MM_TK; kk = kk + 1u) {
+            var a_reg: array<f32, 4>;
+            var b_reg: array<f32, 4>;
+            for (var i: u32 = 0u; i < MM_RB; i = i + 1u) {
+                a_reg[i] = tile_a[(ty + i * MM_THREADS) * MM_TK + kk];
+                b_reg[i] = tile_b[kk * MM_TILE + tx + i * MM_THREADS];
+            }
+            for (var i: u32 = 0u; i < MM_RB; i = i + 1u) {
+                for (var j: u32 = 0u; j < MM_RB; j = j + 1u) {
+                    acc[i * MM_RB + j] = acc[i * MM_RB + j] + a_reg[i] * b_reg[j];
+                }
+            }
+        }
+        workgroupBarrier();
+    }
+
+    for (var i: u32 = 0u; i < MM_RB; i = i + 1u) {
+        let r = row0 + ty + i * MM_THREADS;
+        if (r < p.m) {
+            for (var j: u32 = 0u; j < MM_RB; j = j + 1u) {
+                let c = col0 + tx + j * MM_THREADS;
+                if (c < p.n) {
+                    arena[p.out_off + r * p.n + c] = acc[i * MM_RB + j];
+                }
+            }
+        }
+    }
+}

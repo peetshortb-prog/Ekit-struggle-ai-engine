@@ -29,7 +29,12 @@ impl Default for ContextOptions {
 /// Holds the device and queue. Device errors that wgpu would otherwise raise
 /// as panics through its default uncaptured-error handler are captured into
 /// an error slot and surfaced as [`CoreError::Device`].
-#[derive(Debug)]
+///
+/// Cloning is cheap: clones share the same device, queue and error slot, so
+/// several engines can run on one device (wgpu's `Device` and `Queue` are
+/// `Clone + Send + Sync`). A device error is then reported by whichever
+/// engine checks the slot first.
+#[derive(Clone, Debug)]
 pub struct GpuContext {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
