@@ -1,13 +1,16 @@
 /* C consumer of the budgeted API: a "game loop" that calls uae_engine_tick
  * once per frame so a big plan, y0 = (a @ b) * c + c, runs a little per
- * frame instead of all at once.
- *   uae_plan_create_sliced -> uae_plan_submit_budgeted ->
+ * frame instead of all at once, with no single dispatch estimated longer
+ * than a 500 us cap.
+ *   uae_plan_create_capped -> uae_plan_submit_budgeted ->
  *   every frame: uae_engine_tick(budget) [+ the game's own work] ->
  *   uae_ticket_poll -> uae_ticket_read
  * While the job is in progress, ordinary uae_plan_run frames keep working
  * on the ring's other slot. Checks the result bit-for-bit against a
- * synchronous run and against a CPU reference, that no GPU buffers are
- * created, and prints one "ok:" line.
+ * synchronous run of the same plan, against the unsliced plan and a CPU
+ * reference (to rounding: the capped matmul may be split along K), that no
+ * GPU buffers are created, and prints one "ok:" line with the per-dispatch
+ * times measured against the cap and the watchdog's overrun count.
  * Build (Linux):
  *   cargo build -p uae-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
@@ -24,6 +27,7 @@
 #define K 64u
 #define N 192u
 #define MAX_FRAMES 100000u
+#define CAP_NS (UAE_DEFAULT_DISPATCH_CAP_NS / 4u) /* 500 us */
 
 static int report(const char *what, UaeStatus s) {
     char msg[256];
@@ -79,9 +83,12 @@ int main(void) {
     uint32_t a, b, c, ab, abc, y;
     const uint32_t da[2] = {M, K}, db[2] = {K, N}, dc[2] = {M, N};
     uint64_t before = 0, after = 0, max_slice_ns = 0, est_ns = 0;
+    uint64_t max_dispatch_ns = 0, overruns = 0, worst_ns = 0;
     unsigned i, frames = 0, slices = 0, dispatches = 0, timed = 0, game_runs = 0;
+    uint32_t within = 0;
     int ready = 0;
-    float worst = 0.0f;
+    float worst = 0.0f, worst_whole = 0.0f;
+    static float same[M * N];
 
     for (i = 0; i < M * K; ++i) av[i] = val(i, 13, 0.125f);
     for (i = 0; i < K * N; ++i) bv[i] = val(i, 7, 0.25f);
@@ -109,7 +116,18 @@ int main(void) {
     CHECK(uae_slice_options_default(&so));
     so.max_elementwise_elems = 2048; /* small slices for CPU rasterizers */
     so.max_matmul_macs = 32768;
-    CHECK(uae_plan_create_sliced(eng, g, &so, &plan));
+    /* A cap of 0 or above UAE_MAX_DISPATCH_CAP_NS is an argument error; one
+     * nanosecond cannot fit any dispatch. */
+    EXPECT(uae_plan_create_capped(eng, g, &so, 0, &plan), UAE_STATUS_INVALID_ARGUMENT);
+    EXPECT(uae_plan_create_capped(eng, g, &so, UAE_MAX_DISPATCH_CAP_NS + 1u, &plan),
+           UAE_STATUS_INVALID_ARGUMENT);
+    EXPECT(uae_plan_create_capped(eng, g, &so, 1, &plan), UAE_STATUS_CAPACITY_EXCEEDED);
+    CHECK(uae_plan_create_capped(eng, g, &so, CAP_NS, &plan));
+    CHECK(uae_plan_within_cap(eng, plan, &within));
+    if (!within) {
+        fprintf(stderr, "fresh capped plan not within its cap\n");
+        return 1;
+    }
     CHECK(uae_plan_create(eng, g, &whole));
     uae_graph_destroy(g);
 
@@ -118,6 +136,8 @@ int main(void) {
     ins[2].data = cv; ins[2].len = M * N;
     out.data = want; out.len = M * N;
     CHECK(uae_plan_run(eng, whole, ins, 3, &out, 1));
+    out.data = same; /* the capped plan, synchronously */
+    CHECK(uae_plan_run(eng, plan, ins, 3, &out, 1));
 
     CHECK(uae_plan_submit_budgeted(eng, plan, ins, 3, &t));
     out.data = got;
@@ -136,6 +156,8 @@ int main(void) {
         if (r.previous_slice_gpu_ns != UAE_NO_GPU_TIME) {
             ++timed;
             if (r.previous_slice_gpu_ns > max_slice_ns) max_slice_ns = r.previous_slice_gpu_ns;
+            if (r.previous_slice_max_dispatch_ns > max_dispatch_ns)
+                max_dispatch_ns = r.previous_slice_max_dispatch_ns;
         }
         /* The game's own per-frame work; every 16th frame it also uses the
          * engine synchronously, on the slot the job does not hold. */
@@ -154,16 +176,25 @@ int main(void) {
     out.data = got;
     CHECK(uae_ticket_read(eng, plan, t, &out, 1));
     EXPECT(uae_ticket_read(eng, plan, t, &out, 1), UAE_STATUS_INVALID_TICKET);
-    if (memcmp(got, want, sizeof want) != 0) {
+    if (memcmp(got, same, sizeof same) != 0) {
         fprintf(stderr, "budgeted result differs from the synchronous run\n");
         return 1;
     }
     for (i = 0; i < M * N; ++i) {
         float d = fabsf(got[i] - cpu[i]) / (1.0f + fabsf(cpu[i]));
+        float w = fabsf(got[i] - want[i]) / (1.0f + fabsf(want[i]));
         if (d > worst) worst = d;
+        if (w > worst_whole) worst_whole = w;
     }
-    if (worst > 1e-4f) {
-        fprintf(stderr, "budgeted result vs CPU: relative error %g\n", (double)worst);
+    if (worst > 1e-4f || worst_whole > 1e-4f) {
+        fprintf(stderr, "budgeted result: relative error %g vs CPU, %g vs unsliced\n",
+                (double)worst, (double)worst_whole);
+        return 1;
+    }
+    CHECK(uae_engine_cap_stats(eng, &overruns, &worst_ns));
+    if (overruns != r.cap_overruns) {
+        fprintf(stderr, "cap overruns: stats %llu, last tick report %llu\n",
+                (unsigned long long)overruns, (unsigned long long)r.cap_overruns);
         return 1;
     }
     if (slices < 2) {
@@ -181,13 +212,17 @@ int main(void) {
     uae_engine_destroy(eng);
     if (timed > 0) {
         printf("ok: tick_loop %u frames, %u slices, %u dispatches, %u game runs, "
-               "max est %.3f ms, max measured slice %.3f ms (%u timed)\n",
+               "max est %.3f ms, max measured slice %.3f ms (%u timed), "
+               "dispatch cap %.3f ms: max dispatch %.3f ms, overruns %llu\n",
                frames, slices, dispatches, game_runs, (double)est_ns / 1e6,
-               (double)max_slice_ns / 1e6, timed);
+               (double)max_slice_ns / 1e6, timed, (double)CAP_NS / 1e6,
+               (double)max_dispatch_ns / 1e6, (unsigned long long)overruns);
     } else {
         printf("ok: tick_loop %u frames, %u slices, %u dispatches, %u game runs, "
-               "max est %.3f ms, no GPU timestamps\n",
-               frames, slices, dispatches, game_runs, (double)est_ns / 1e6);
+               "max est %.3f ms, no GPU timestamps, dispatch cap %.3f ms "
+               "(estimate only)\n",
+               frames, slices, dispatches, game_runs, (double)est_ns / 1e6,
+               (double)CAP_NS / 1e6);
     }
     return 0;
 }

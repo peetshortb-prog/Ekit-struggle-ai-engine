@@ -686,3 +686,153 @@ fn budgeted_tick_loop_through_c_abi() {
         uae_engine_destroy(eng);
     }
 }
+
+#[test]
+fn capped_plan_through_c_abi() {
+    let _serial = gpu_serial();
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        let mut plan = ptr::null_mut();
+        assert_eq!(
+            uae_plan_create_capped(
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+                UAE_DEFAULT_DISPATCH_CAP_NS,
+                &mut plan
+            ),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_engine_cap_stats(ptr::null(), ptr::null_mut(), ptr::null_mut()),
+            UaeStatus::NullPointer
+        );
+        let mut eng = ptr::null_mut();
+        let opts = UaeEngineOptions {
+            gpu_timing: 1,
+            ..UaeEngineOptions::default()
+        };
+        match uae_engine_create_with_options(ptr::null(), &opts, &mut eng) {
+            UaeStatus::Ok => {}
+            UaeStatus::NoAdapter => {
+                if std::env::var("UAE_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("UAE_REQUIRE_GPU=1 but no adapter: {}", last_error());
+                }
+                eprintln!("SKIP: no GPU adapter ({})", last_error());
+                return;
+            }
+            s => panic!("engine create failed: {s:?} {}", last_error()),
+        }
+        let (m, k, n) = (96u32, 300u32, 72u32);
+        let mut g = ptr::null_mut();
+        assert_eq!(uae_graph_create(&mut g), UaeStatus::Ok);
+        let (mut a, mut b, mut c, mut ab, mut y) = (0, 0, 0, 0, 0);
+        assert_eq!(
+            uae_graph_input(g, [m, k].as_ptr(), 2, &mut a),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_input(g, [k, n].as_ptr(), 2, &mut b),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_input(g, [m, n].as_ptr(), 2, &mut c),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_op(g, UaeOp::Matmul as u32, a, b, &mut ab),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_op(g, UaeOp::Add as u32, ab, c, &mut y),
+            UaeStatus::Ok
+        );
+        assert_eq!(uae_graph_mark_output(g, y), UaeStatus::Ok);
+        for bad in [0, UAE_MAX_DISPATCH_CAP_NS + 1] {
+            assert_eq!(
+                uae_plan_create_capped(eng, g, ptr::null(), bad, &mut plan),
+                UaeStatus::InvalidArgument
+            );
+            assert!(plan.is_null());
+        }
+        assert_eq!(
+            uae_plan_create_capped(eng, g, ptr::null(), 1, &mut plan),
+            UaeStatus::CapacityExceeded
+        );
+        assert!(last_error().contains("dispatch cap"), "{}", last_error());
+        // 300 us: the 96x300x72 matmul needs several dispatches.
+        assert_eq!(
+            uae_plan_create_capped(eng, g, ptr::null(), 300_000, &mut plan),
+            UaeStatus::Ok
+        );
+        uae_graph_destroy(g);
+        let mut within = 7u32;
+        assert_eq!(uae_plan_within_cap(eng, plan, &mut within), UaeStatus::Ok);
+        assert_eq!(within, 1);
+
+        let av: Vec<f32> = (0..m * k).map(|i| ((i % 13) as f32 - 6.0) / 8.0).collect();
+        let bv: Vec<f32> = (0..k * n).map(|i| ((i % 7) as f32 - 3.0) / 4.0).collect();
+        let cv: Vec<f32> = (0..m * n).map(|i| (i % 5) as f32).collect();
+        let ins = [view(&av), view(&bv), view(&cv)];
+        let mut want = vec![0.0f32; (m * n) as usize];
+        assert_eq!(
+            uae_plan_run(eng, plan, ins.as_ptr(), 3, &view_mut(&mut want), 1),
+            UaeStatus::Ok
+        );
+        // CPU reference (values are small integers / 32: exact in f32).
+        for i in 0..m as usize {
+            for j in 0..n as usize {
+                let mut acc = 0.0f64;
+                for t in 0..k as usize {
+                    acc += f64::from(av[i * k as usize + t]) * f64::from(bv[t * n as usize + j]);
+                }
+                let r = acc + f64::from(cv[i * n as usize + j]);
+                let got = f64::from(want[i * n as usize + j]);
+                assert!((got - r).abs() <= 1e-4 * (1.0 + r.abs()), "{got} vs {r}");
+            }
+        }
+        let mut t = UaeTicket::default();
+        assert_eq!(
+            uae_plan_submit_budgeted(eng, plan, ins.as_ptr(), 3, &mut t),
+            UaeStatus::Ok
+        );
+        let mut ready = 0;
+        let mut slices = 0u32;
+        let mut last = UaeTickReport::default();
+        while ready == 0 {
+            let mut r = UaeTickReport::default();
+            assert_eq!(uae_engine_tick(eng, 0, &mut r), UaeStatus::Ok);
+            if r.previous_slice_gpu_ns != UAE_NO_GPU_TIME {
+                // One dispatch per slice: attribution is the measurement.
+                assert_eq!(r.previous_slice_max_dispatch_ns, r.previous_slice_gpu_ns);
+                slices += 1;
+            } else {
+                assert_eq!(r.previous_slice_max_dispatch_ns, UAE_NO_GPU_TIME);
+            }
+            last = r;
+            assert_eq!(uae_ticket_poll(eng, t, &mut ready), UaeStatus::Ok);
+        }
+        let mut got = vec![f32::NAN; (m * n) as usize];
+        assert_eq!(
+            uae_ticket_read(eng, plan, t, &view_mut(&mut got), 1),
+            UaeStatus::Ok
+        );
+        assert_eq!(got, want, "budgeted == sync for the same capped plan");
+        let (mut overruns, mut worst) = (u64::MAX, 0u64);
+        assert_eq!(
+            uae_engine_cap_stats(eng, &mut overruns, &mut worst),
+            UaeStatus::Ok
+        );
+        assert_eq!(last.cap_overruns, overruns);
+        assert_eq!(
+            uae_engine_cap_stats(eng, ptr::null_mut(), ptr::null_mut()),
+            UaeStatus::Ok
+        );
+        eprintln!(
+            "ffi capped plan: {slices} timed slices, cap 300 us, overruns {overruns}, worst dispatch {} ns",
+            if worst == UAE_NO_GPU_TIME { "n/a".to_string() } else { worst.to_string() }
+        );
+        uae_plan_destroy(plan);
+        uae_engine_destroy(eng);
+    }
+}
