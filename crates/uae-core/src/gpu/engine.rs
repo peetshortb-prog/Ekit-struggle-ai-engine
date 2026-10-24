@@ -145,6 +145,12 @@ const COST_ALPHA: f64 = 0.5;
 const CONSERVATIVE_FACTOR: f64 = 1.5;
 /// Per-slice decay of the observed-rate peak of a kernel in the slice.
 const PEAK_DECAY: f64 = 0.9;
+/// One calibration slice lifts the peak to at most this multiple of the net
+/// mean: a single scheduler hiccup (seen on WARP: one slice 14x the mean)
+/// must not shrink every later capped plan for dozens of slices. Sustained
+/// slowdowns still move the mean, and the watchdog raises the peak with the
+/// measured time, uncapped.
+const PEAK_SAMPLE_MAX: f64 = 4.0;
 /// After an overrun the kernel's peak is raised to the overrunning
 /// dispatch's attributed rate times this margin.
 const WATCHDOG_MARGIN: f64 = 1.5;
@@ -237,7 +243,8 @@ impl CostModel {
         for i in 0..KERNEL_COUNT {
             if pred[i] > 0.0 {
                 // Net rate implied if this kernel alone explained the error.
-                self.peak[i] = (self.net[i] * net_ratio).max(self.peak[i] * PEAK_DECAY);
+                self.peak[i] =
+                    (self.net[i] * net_ratio.min(PEAK_SAMPLE_MAX)).max(self.peak[i] * PEAK_DECAY);
                 self.net[i] *= net_ratio.powf(COST_ALPHA * net_pred[i] / net_total);
                 self.ns_per_unit[i] *= ratio.powf(COST_ALPHA * pred[i] / total);
             }
@@ -2169,7 +2176,7 @@ mod timing_tests {
 mod cost_model_tests {
     use super::{
         watch, CapStats, CostModel, TickDispatch, CONSERVATIVE_FACTOR, KERNEL_COUNT, PEAK_DECAY,
-        PRIOR_NS_PER_UNIT, WATCHDOG_MARGIN,
+        PEAK_SAMPLE_MAX, PRIOR_NS_PER_UNIT, WATCHDOG_MARGIN,
     };
     use crate::gpu::kernels::Kernel;
 
@@ -2265,6 +2272,17 @@ mod cost_model_tests {
         let before = m.peak[naive.index()];
         run(&mut m, &[d(naive, 4096)], &truth, 1);
         assert!((m.peak[naive.index()] - before * PEAK_DECAY).abs() < 1e-9);
+        // One 50x outlier lifts the peak to at most PEAK_SAMPLE_MAX x mean.
+        let mut m2 = CostModel::prior();
+        run(&mut m2, &[d(naive, 4096)], &truth, 200);
+        let pred = {
+            let mut p = [0.0; KERNEL_COUNT];
+            p[naive.index()] = m2.estimate(&d(naive, 4096));
+            p
+        };
+        let net_before = m2.net[naive.index()];
+        m2.update(&pred, 1, 50.0 * 4096.0);
+        assert!((m2.peak[naive.index()] - PEAK_SAMPLE_MAX * net_before).abs() < 1e-6);
     }
 
     #[test]

@@ -240,16 +240,17 @@ C: `uae_plan_create_capped(engine, graph, slice_or_NULL, cap_ns, &plan)`,
 `uae_plan_within_cap`, `uae_engine_cap_stats`; `UaeTickReport` gained
 `previous_slice_max_dispatch_ns`, `cap_overruns` and `worst_dispatch_ns` (hence ABI 4).
 
-- *Estimate.* A dispatch's cost is a fixed per-dispatch overhead plus its padded work (elements rounded up to 64-wide workgroups;
-  matmul MACs with rows and columns rounded up to whole tiles, 64 tiled or 8 naive, and K to whole
-  K-steps, 16 tiled or 1 naive) times the kernel's *conservative* rate: the larger of a decaying
-  peak of observed rates (starting at the prior, decay 0.9 per slice) and 1.5x their moving
-  average, both computed from measured time minus dispatches x overhead (floored at 1/16 of
-  it), so the overhead is not counted twice. Tick budgets keep using gross average rates.
-  The overhead (`TickCostModel::dispatch_overhead_ns`) is measured once at engine creation when
-  GPU timing is on: the median of 7 timed one-dispatch frames of a 64-element add, after a
-  warm-up (0 without timing). It matters for small caps on software or high-overhead adapters
-  (WARP: launch overhead comparable to a 250 us cap); a cap at or below it rejects every op.
+- *Estimate.* A dispatch's cost is a fixed per-dispatch overhead plus its padded work (elements
+  rounded up to 64-wide workgroups; matmul MACs with rows and columns rounded up to whole tiles,
+  64 tiled or 8 naive, and K to whole K-steps, 16 tiled or 1 naive) times the kernel's
+  *conservative* rate: the larger of a decaying peak of observed rates (starting at the prior,
+  decay 0.9 per slice, one slice lifting it to at most 4x the average) and 1.5x their moving
+  average, both computed from measured time minus dispatches x overhead (floored at 1/16 of it),
+  so the overhead is not counted twice. Tick budgets keep using gross average rates. The overhead
+  (`TickCostModel::dispatch_overhead_ns`) is measured once at engine creation when GPU timing is
+  on: the median of 7 timed one-dispatch frames of a 64-element add, after a warm-up (0 without
+  timing; measured in CI: lavapipe 48-79 us, WARP 11-19 us). It matters for small caps; a cap at
+  or below it rejects every op.
 - *Splitting.* Element-wise ops are chunked. Matmuls are split by rows, then one-tile-high column
   blocks, then **K**: slices of one output tile whose partial sums accumulate into C (`Params`
   gained `ka`, the row stride of A, and `accumulate`; the first slice stores, so stale output is

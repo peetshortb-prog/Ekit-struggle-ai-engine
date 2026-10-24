@@ -101,6 +101,7 @@ int main(void) {
         return 1;
     }
     memset(&eo, 0, sizeof eo);
+    memset(&r, 0, sizeof r); /* MSVC C4701: read after the loop */
     eo.gpu_timing = 1; /* calibrate the cost model when timestamps exist */
     CHECK(uae_engine_create_with_options(NULL, &eo, &eng));
     CHECK(uae_engine_buffer_creations(eng, &before));
