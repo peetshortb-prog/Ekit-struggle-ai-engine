@@ -761,10 +761,8 @@ fn capped_plan_through_c_abi() {
         );
         assert!(last_error().contains("dispatch cap"), "{}", last_error());
         // 300 us: the 96x300x72 matmul needs several dispatches.
-        assert_eq!(
-            uae_plan_create_capped(eng, g, ptr::null(), 300_000, &mut plan),
-            UaeStatus::Ok
-        );
+        let st = uae_plan_create_capped(eng, g, ptr::null(), 300_000, &mut plan);
+        assert_eq!(st, UaeStatus::Ok, "{}", last_error());
         uae_graph_destroy(g);
         let mut within = 7u32;
         assert_eq!(uae_plan_within_cap(eng, plan, &mut within), UaeStatus::Ok);
