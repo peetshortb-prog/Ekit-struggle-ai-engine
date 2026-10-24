@@ -7,7 +7,11 @@
 //! | `arena`           | STORAGE, COPY_DST, COPY_SRC   | `frames * arena_segment`      |
 //! | `uniforms`        | UNIFORM, COPY_DST             | `frames * uniform_segment`    |
 //! | `upload[f]`       | MAP_WRITE, COPY_SRC           | `uniform_segment + upload`    |
-//! | `readback[f]`     | MAP_READ, COPY_DST            | `readback`                    |
+//! | `readback[f]`     | MAP_READ, COPY_DST            | `readback` (+ timing tail)    |
+//!
+//! With GPU timing enabled each readback buffer gets a fixed tail (after the
+//! `readback` bytes) that receives the frame's resolved timestamps, so they
+//! come back through the same `map_async` as the outputs.
 //!
 //! The ring has `frames_in_flight` slots. Acquiring a slot waits for that
 //! slot's previous submission (its fence), re-maps its upload buffer and resets
@@ -102,12 +106,17 @@ pub(crate) struct GpuRing {
     pub uniform_stride: u64,
     /// Bytes per slot reserved for uniform records (in uniforms and upload).
     pub uniform_segment: u64,
+    /// Byte offset of the fixed tail in every readback buffer (equal to the
+    /// buffer size when there is no tail).
+    pub readback_tail_offset: u64,
     current: usize,
     stats: RingStats,
 }
 
 impl GpuRing {
-    pub fn new(ctx: &GpuContext, cfg: RingConfig) -> Result<Self> {
+    /// `readback_tail` extra bytes are reserved at the end of every readback
+    /// buffer, outside the range [`Self::alloc_readback`] hands out.
+    pub fn new(ctx: &GpuContext, cfg: RingConfig, readback_tail: u64) -> Result<Self> {
         let limits = ctx.limits();
         if cfg.frames_in_flight == 0 || cfg.max_dispatches == 0 {
             return Err(CoreError::CapacityExceeded(
@@ -134,7 +143,13 @@ impl GpuRing {
         let uniform_stride = align_up(PARAMS_SIZE, uniform_align);
         let uniform_segment = uniform_stride * u64::from(cfg.max_dispatches);
         let upload_size = align_up(uniform_segment + cfg.upload_bytes, wgpu::MAP_ALIGNMENT);
-        let readback_size = align_up(cfg.readback_bytes, wgpu::MAP_ALIGNMENT);
+        let readback_tail_offset = align_up(cfg.readback_bytes, wgpu::MAP_ALIGNMENT);
+        let readback_size = align_up(
+            readback_tail_offset
+                .checked_add(readback_tail)
+                .ok_or(CoreError::CapacityExceeded("readback size overflow"))?,
+            wgpu::MAP_ALIGNMENT,
+        );
         let arena_total = arena_segment
             .checked_mul(frames)
             .ok_or(CoreError::CapacityExceeded("arena size overflow"))?;
@@ -221,6 +236,7 @@ impl GpuRing {
             arena_segment,
             uniform_stride,
             uniform_segment,
+            readback_tail_offset,
             // First `acquire` advances to slot 0.
             current: cfg.frames_in_flight as usize - 1,
             stats: RingStats {

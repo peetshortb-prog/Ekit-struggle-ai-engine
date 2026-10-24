@@ -14,6 +14,11 @@ pub struct ContextOptions {
     /// Restrict backends. `None` = wgpu defaults, overridable with the
     /// `WGPU_BACKEND` environment variable.
     pub backends: Option<wgpu::Backends>,
+    /// Request [`wgpu::Features::TIMESTAMP_QUERY`] when the adapter supports
+    /// it (default `false`: no optional features are requested). An adapter
+    /// without the feature is not an error; check
+    /// [`GpuContext::timestamp_queries`] afterwards.
+    pub timestamp_queries: bool,
 }
 
 impl Default for ContextOptions {
@@ -22,6 +27,7 @@ impl Default for ContextOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             backends: None,
+            timestamp_queries: false,
         }
     }
 }
@@ -39,6 +45,7 @@ pub struct GpuContext {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
+    adapter_features: wgpu::Features,
     error_slot: Arc<Mutex<Option<String>>>,
 }
 
@@ -64,9 +71,14 @@ impl GpuContext {
         }))
         .map_err(|e| CoreError::NoAdapter(e.to_string()))?;
         let adapter_info = adapter.get_info();
+        let adapter_features = adapter.features();
+        let mut required_features = wgpu::Features::empty();
+        if opts.timestamp_queries && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY) {
+            required_features |= wgpu::Features::TIMESTAMP_QUERY;
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("uae-core device"),
-            required_features: wgpu::Features::empty(),
+            required_features,
             // Request what the adapter supports so ring segments can be large.
             required_limits: adapter.limits(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -89,6 +101,7 @@ impl GpuContext {
             device,
             queue,
             adapter_info,
+            adapter_features,
             error_slot,
         })
     }
@@ -96,6 +109,30 @@ impl GpuContext {
     /// Information about the selected adapter.
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
         &self.adapter_info
+    }
+
+    /// Features the adapter offers (not all of them are enabled).
+    pub fn adapter_features(&self) -> wgpu::Features {
+        self.adapter_features
+    }
+
+    /// Features enabled on the device.
+    pub fn features(&self) -> wgpu::Features {
+        self.device.features()
+    }
+
+    /// Whether `TIMESTAMP_QUERY` is enabled on this device (requested via
+    /// [`ContextOptions::timestamp_queries`] and supported by the adapter).
+    pub fn timestamp_queries(&self) -> bool {
+        self.device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
+    }
+
+    /// Nanoseconds per timestamp tick ([`wgpu::Queue::get_timestamp_period`];
+    /// 0 when unsupported).
+    pub fn timestamp_period(&self) -> f32 {
+        self.queue.get_timestamp_period()
     }
 
     /// Device limits in effect.

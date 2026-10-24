@@ -24,6 +24,52 @@ pub struct PlanOptions {
     pub matmul: MatmulKernel,
 }
 
+/// Options for [`GpuEngine::new_with`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EngineOptions {
+    /// Measure GPU-only time of each frame's compute pass with timestamp
+    /// queries (default `false`). Takes effect only if the context has
+    /// `TIMESTAMP_QUERY` enabled (see
+    /// [`ContextOptions::timestamp_queries`](crate::gpu::ContextOptions));
+    /// otherwise it is silently off and [`GpuEngine::gpu_timing`] is `false`.
+    pub gpu_timing: bool,
+}
+
+/// Bytes of resolved timestamps per frame: begin + end of the compute pass.
+const TS_BYTES: u64 = 2 * wgpu::QUERY_SIZE as u64;
+
+/// Timestamp-query objects, all created once in [`GpuEngine::new_with`].
+#[derive(Debug)]
+struct GpuTimer {
+    /// Two queries (pass begin, pass end) per ring slot.
+    query_set: wgpu::QuerySet,
+    /// `QUERY_RESOLVE | COPY_SRC`, one `QUERY_RESOLVE_BUFFER_ALIGNMENT`-aligned
+    /// record per ring slot. Copied into the slot's readback tail.
+    resolve: wgpu::Buffer,
+    /// Nanoseconds per tick.
+    period_ns: f64,
+}
+
+/// Convert a (begin, end) tick pair to nanoseconds. `None` when the pair is
+/// unusable: both zero (never written), or `end < begin` (counter wrapped,
+/// e.g. Vulkan only guarantees 36 valid bits, or the driver reordered them).
+/// The number of valid bits is not exposed by wgpu, so a wrapped pair cannot
+/// be unwrapped reliably and is dropped instead of reported as a huge value.
+fn ticks_to_ns(begin: u64, end: u64, period_ns: f64) -> Option<f64> {
+    if (begin == 0 && end == 0) || end < begin {
+        return None;
+    }
+    Some((end - begin) as f64 * period_ns)
+}
+
+/// The (begin, end) ticks stored in a mapped readback buffer's tail.
+fn tail_ticks(view: &[u8], tail: Option<u64>) -> Option<(u64, u64)> {
+    let start = usize::try_from(tail?).ok()?;
+    let bytes = view.get(start..start + TS_BYTES as usize)?;
+    let (pair, _) = bytes.as_chunks::<8>();
+    Some((u64::from_ne_bytes(pair[0]), u64::from_ne_bytes(pair[1])))
+}
+
 static NEXT_PLAN_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_ENGINE_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -111,6 +157,11 @@ pub struct GpuEngine {
     async_slots: Vec<AsyncSlot>,
     id: u64,
     resource_creations: u64,
+    timer: Option<GpuTimer>,
+    /// GPU time of the most recently read frame, if it was measured.
+    last_gpu_ns: Option<f64>,
+    /// Frames whose timestamp pair was unusable (see `ticks_to_ns`).
+    invalid_timestamps: u64,
 }
 
 impl GpuEngine {
@@ -122,6 +173,23 @@ impl GpuEngine {
     /// Allocate the ring and build all pipelines. This is the only place GPU
     /// resources are created.
     pub fn new(ctx: GpuContext, cfg: RingConfig) -> Result<Self> {
+        Self::new_with(ctx, cfg, EngineOptions::default())
+    }
+
+    /// Create a headless context and engine with [`EngineOptions`]. GPU
+    /// timing also needs `opts.timestamp_queries`.
+    pub fn new_headless_with(
+        opts: &crate::gpu::ContextOptions,
+        cfg: RingConfig,
+        engine: EngineOptions,
+    ) -> Result<Self> {
+        Self::new_with(GpuContext::new_headless(opts)?, cfg, engine)
+    }
+
+    /// [`Self::new`] with [`EngineOptions`]. With GPU timing active this also
+    /// creates one query set and one resolve buffer, and every readback
+    /// buffer gets a 16-byte tail; nothing is created later.
+    pub fn new_with(ctx: GpuContext, cfg: RingConfig, opts: EngineOptions) -> Result<Self> {
         // The tiled matmul needs these; they are the WebGPU defaults, but a
         // downlevel device may report less. Fail here, not at dispatch.
         let limits = ctx.limits();
@@ -135,7 +203,8 @@ impl GpuEngine {
                 "device compute limits below what matmul_tiled_main needs",
             ));
         }
-        let ring = GpuRing::new(&ctx, cfg)?;
+        let timing = opts.gpu_timing && ctx.timestamp_queries();
+        let ring = GpuRing::new(&ctx, cfg, if timing { TS_BYTES } else { 0 })?;
         let kernels = Kernels::new(&ctx.device, ring.arena_segment);
         let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("uae ring bind group"),
@@ -159,6 +228,33 @@ impl GpuEngine {
                 },
             ],
         });
+        let timer = if timing {
+            let frames = cfg.frames_in_flight;
+            let count = frames
+                .checked_mul(2)
+                .filter(|&c| c <= wgpu::QUERY_SET_MAX_QUERIES)
+                .ok_or(CoreError::CapacityExceeded(
+                    "frames_in_flight too large for a timestamp query set",
+                ))?;
+            let query_set = ctx.device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("uae pass timestamps"),
+                ty: wgpu::QueryType::Timestamp,
+                count,
+            });
+            let resolve = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("uae timestamp resolve"),
+                size: u64::from(frames) * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            });
+            Some(GpuTimer {
+                query_set,
+                resolve,
+                period_ns: f64::from(ctx.timestamp_period()),
+            })
+        } else {
+            None
+        };
         ctx.wait(None)?;
         let readback_states = (0..cfg.frames_in_flight)
             .map(|_| Arc::new(AtomicU8::new(MAP_OK)))
@@ -173,7 +269,11 @@ impl GpuEngine {
             async_slots,
             id: NEXT_ENGINE_ID.fetch_add(1, Ordering::Relaxed),
             // shader module + bind group layout + pipeline layout + pipelines + bind group
-            resource_creations: 4 + PIPELINE_COUNT,
+            // (+ query set when timing)
+            resource_creations: 4 + PIPELINE_COUNT + u64::from(timer.is_some()),
+            timer,
+            last_gpu_ns: None,
+            invalid_timestamps: 0,
         })
     }
 
@@ -195,7 +295,29 @@ impl GpuEngine {
     /// Number of `wgpu::Buffer`s ever created by this engine. Constant after
     /// [`GpuEngine::new`] returns.
     pub fn buffer_creations(&self) -> u64 {
-        self.ring.stats().buffer_creations
+        self.ring.stats().buffer_creations + u64::from(self.timer.is_some())
+    }
+
+    /// Whether frames are GPU-timed (requested and supported).
+    pub fn gpu_timing(&self) -> bool {
+        self.timer.is_some()
+    }
+
+    /// GPU-only time, in nanoseconds, of the compute pass of the frame most
+    /// recently read with [`Self::readback`], [`Self::run`] or
+    /// [`Self::read_async`]. `None` when timing is off, no frame has been
+    /// read, the plan has no outputs, or that frame's timestamps were
+    /// unusable (counted by [`Self::invalid_timestamp_frames`]).
+    ///
+    /// It spans every dispatch of the frame (one compute pass), not the
+    /// upload or readback copies.
+    pub fn last_gpu_time_ns(&self) -> Option<f64> {
+        self.last_gpu_ns
+    }
+
+    /// Frames read so far whose timestamp pair was zero or out of order.
+    pub fn invalid_timestamp_frames(&self) -> u64 {
+        self.invalid_timestamps
     }
 
     /// Number of non-buffer GPU objects (pipelines, layouts, bind groups,
@@ -402,9 +524,17 @@ impl GpuEngine {
             );
         }
         {
+            let q = slot as u32 * 2; // < QUERY_SET_MAX_QUERIES: checked in new_with
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("uae graph"),
-                timestamp_writes: None,
+                timestamp_writes: self
+                    .timer
+                    .as_ref()
+                    .map(|t| wgpu::ComputePassTimestampWrites {
+                        query_set: &t.query_set,
+                        beginning_of_pass_write_index: Some(q),
+                        end_of_pass_write_index: Some(q + 1),
+                    }),
             });
             for i in 0..plan.node_params.len() {
                 let uniform_off = uniform_base + u64::from(first_record + i as u32) * stride;
@@ -417,6 +547,18 @@ impl GpuEngine {
             }
         }
         let rb_buf = self.ring.readback_buffer(slot);
+        if let Some(t) = &self.timer {
+            let q = slot as u32 * 2;
+            let rec = slot as u64 * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
+            enc.resolve_query_set(&t.query_set, q..q + 2, &t.resolve, rec);
+            enc.copy_buffer_to_buffer(
+                &t.resolve,
+                rec,
+                rb_buf,
+                self.ring.readback_tail_offset,
+                TS_BYTES,
+            );
+        }
         for (k, &v) in plan.graph.outputs().iter().enumerate() {
             let size = plan.graph.value_shape(v)?.numel() as u64 * 4;
             enc.copy_buffer_to_buffer(
@@ -458,9 +600,11 @@ impl GpuEngine {
         }
         plan.graph.check_outputs(outputs)?;
         if plan.output_bytes == 0 {
+            self.last_gpu_ns = None;
             return self.ctx.wait(self.ring.fence(ticket.slot));
         }
         let buf = self.ring.readback_buffer(ticket.slot).clone();
+        let tail = self.timer.as_ref().map(|_| self.ring.readback_tail_offset);
         let state = Arc::clone(&self.readback_states[ticket.slot]);
         state.store(MAP_PENDING, Ordering::Release);
         let cb_state = Arc::clone(&state);
@@ -495,13 +639,31 @@ impl GpuEngine {
                     *d = f32::from_ne_bytes(*c);
                 }
             }
-            Ok(())
+            Ok(tail_ticks(&view, tail))
         })();
         // The view (if any) was dropped inside the closure. Unmapping is valid
         // whether the map completed or is still pending (it is then cancelled),
         // so the readback buffer is always returned to the unmapped state.
         buf.unmap();
-        result
+        self.record_ticks(result)
+    }
+
+    /// Store the GPU time of a frame that was just read.
+    fn record_ticks(&mut self, result: Result<Option<(u64, u64)>>) -> Result<()> {
+        // A failed read must not leave the previous frame's time behind.
+        self.last_gpu_ns = None;
+        let ticks = result?;
+        self.last_gpu_ns = match (ticks, &self.timer) {
+            (Some((b, e)), Some(t)) => {
+                let ns = ticks_to_ns(b, e, t.period_ns);
+                if ns.is_none() {
+                    self.invalid_timestamps += 1;
+                }
+                ns
+            }
+            _ => None,
+        };
+        Ok(())
     }
 
     /// `submit` + `readback`.
@@ -673,9 +835,11 @@ impl GpuEngine {
             _ => {
                 self.ring.readback_buffer(t.slot).unmap();
                 self.async_slots[t.slot] = AsyncSlot::Free;
+                self.last_gpu_ns = None;
                 return Err(CoreError::Map("readback map_async failed".into()));
             }
         }
+        let tail = self.timer.as_ref().map(|_| self.ring.readback_tail_offset);
         let buf = self.ring.readback_buffer(t.slot);
         let result = (|| {
             let view = buf
@@ -693,11 +857,11 @@ impl GpuEngine {
                     *d = f32::from_ne_bytes(*c);
                 }
             }
-            Ok(())
+            Ok(tail_ticks(&view, tail))
         })();
         buf.unmap();
         self.async_slots[t.slot] = AsyncSlot::Free;
-        result
+        self.record_ticks(result)
     }
 
     /// Give up on an async frame without reading it. Its slot becomes
@@ -721,5 +885,38 @@ impl GpuEngine {
             .iter()
             .filter(|s| **s != AsyncSlot::Free)
             .count()
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::{tail_ticks, ticks_to_ns, TS_BYTES};
+
+    #[test]
+    fn ticks_convert_with_period() {
+        assert_eq!(ticks_to_ns(100, 350, 1.0), Some(250.0));
+        let ns = ticks_to_ns(10, 20, 83.333).unwrap();
+        assert!((ns - 833.33).abs() < 1e-9, "{ns}");
+        assert_eq!(ticks_to_ns(5, 5, 1.0), Some(0.0));
+    }
+
+    #[test]
+    fn unusable_tick_pairs_are_dropped() {
+        // Never written.
+        assert_eq!(ticks_to_ns(0, 0, 1.0), None);
+        // Wrapped or reordered: no huge bogus value.
+        assert_eq!(ticks_to_ns(u64::MAX - 1, 3, 1.0), None);
+        assert_eq!(ticks_to_ns(1_000, 999, 1.0), None);
+    }
+
+    #[test]
+    fn tail_ticks_reads_two_u64_at_offset() {
+        let mut buf = vec![0u8; 24 + TS_BYTES as usize];
+        buf[24..32].copy_from_slice(&7u64.to_ne_bytes());
+        buf[32..40].copy_from_slice(&19u64.to_ne_bytes());
+        assert_eq!(tail_ticks(&buf, Some(24)), Some((7, 19)));
+        assert_eq!(tail_ticks(&buf, None), None);
+        // Out of range: no panic.
+        assert_eq!(tail_ticks(&buf, Some(30)), None);
     }
 }
