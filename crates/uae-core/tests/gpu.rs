@@ -478,3 +478,55 @@ fn ring_zero_allocations_with_both_matmul_kernels() {
     assert_eq!(hal1.bind_groups.read(), hal0.bind_groups.read());
     assert_eq!(hal1.compute_pipelines.read(), hal0.compute_pipelines.read());
 }
+
+/// Add and mul across the 2D element-wise grid: sizes around one workgroup,
+/// exactly the old 1D limit (65535 * 64), one past it (grid y = 2), and the
+/// largest odd size whose three tensors fit one 128 MiB storage binding (the
+/// WebGPU default `max_storage_buffer_binding_size`), which needs y = 3.
+#[test]
+fn elementwise_any_size_matches_cpu() {
+    const BIG: u32 = 11_184_809; // 3 * BIG * 4 bytes <= 128 MiB
+    let cfg = RingConfig {
+        frames_in_flight: 1,
+        arena_bytes: 3 * u64::from(BIG) * 4,
+        upload_bytes: 2 * u64::from(BIG) * 4,
+        readback_bytes: u64::from(BIG) * 4,
+        ..RingConfig::default()
+    };
+    let Some(mut eng) = engine(cfg) else { return };
+    let max = eng.context().limits().max_compute_workgroups_per_dimension;
+    assert_eq!(
+        max, 65535,
+        "grid expectations below assume the default limit"
+    );
+    let cases: [(u32, [u32; 3]); 7] = [
+        (1, [1, 1, 1]),
+        (63, [1, 1, 1]),
+        (64, [1, 1, 1]),
+        (65, [2, 1, 1]),
+        (65535 * 64, [65535, 1, 1]),
+        (65535 * 64 + 1, [65535, 2, 1]),
+        (BIG, [65535, 3, 1]),
+    ];
+    for (idx, &(len, grid)) in cases.iter().enumerate() {
+        let a = data(len as usize, 300 + idx as u32);
+        let b = data(len as usize, 400 + idx as u32);
+        for mul in [false, true] {
+            let mut g = Graph::new();
+            let x = g.input(Shape::new(&[len]).unwrap()).unwrap();
+            let y = g.input(Shape::new(&[len]).unwrap()).unwrap();
+            let o = if mul { g.mul(x, y) } else { g.add(x, y) }.unwrap();
+            g.mark_output(o).unwrap();
+            let plan = eng.prepare(&g).unwrap();
+            assert_eq!(plan.dispatch_grid()[0], grid, "len {len}");
+            let mut out = vec![f32::NAN; len as usize];
+            eng.run(&plan, &[&a, &b], &mut [&mut out]).unwrap();
+            let want: Vec<f32> = if mul {
+                a.iter().zip(&b).map(|(p, q)| p * q).collect()
+            } else {
+                a.iter().zip(&b).map(|(p, q)| p + q).collect()
+            };
+            assert_close(&out, &want, 1e-6);
+        }
+    }
+}

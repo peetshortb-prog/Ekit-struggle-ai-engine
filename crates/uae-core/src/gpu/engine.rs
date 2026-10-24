@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::error::{CoreError, Result};
 use crate::gpu::context::{ContextOptions, GpuContext};
 use crate::gpu::kernels::{
-    Kernel, Kernels, MatmulKernel, Params, EW_WORKGROUP, MM_TILE, MM_TILED_SHARED_BYTES,
+    ew_grid, Kernel, Kernels, MatmulKernel, Params, MM_TILE, MM_TILED_SHARED_BYTES,
     MM_TILED_WORKGROUP, MM_WORKGROUP, PARAMS_SIZE, PIPELINE_COUNT,
 };
 use crate::gpu::ring::{GpuRing, RingConfig, RingStats};
@@ -247,7 +247,9 @@ impl GpuEngine {
                 Kernel::Add | Kernel::Mul => {
                     // numel fits u32 by Shape invariant.
                     p.len = out_shape.numel() as u32;
-                    [p.len.div_ceil(EW_WORKGROUP), 1, 1]
+                    let grid = ew_grid(p.len, max_groups)?;
+                    p.groups_x = grid[0];
+                    grid
                 }
                 Kernel::MatmulNaive | Kernel::MatmulTiled => {
                     p.m = a_shape.dims()[0];
