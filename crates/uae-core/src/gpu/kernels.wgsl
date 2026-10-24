@@ -6,11 +6,16 @@
 // also bound with a dynamic offset. `a_off`, `b_off` and `out_off` are
 // element offsets inside the respective window. Ops whose tensors do not fit
 // one window are split by the host into several dispatches (chunks).
+//
+// Matmul dispatches may cover a block of rows and columns of the output:
+// `m` x `n` is the block, `len` the row stride (the full column count) of B
+// and the output. An unsplit matmul has `len == n`.
 
 struct Params {
     a_off: u32,
     b_off: u32,
     out_off: u32,
+    // Element-wise: element count. Matmul: row stride of B and out.
     len: u32,
     m: u32,
     k: u32,
@@ -77,9 +82,9 @@ fn matmul_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var acc: f32 = 0.0;
     for (var t: u32 = 0u; t < p.k; t = t + 1u) {
-        acc = acc + ta[p.a_off + row * p.k + t] * tb[p.b_off + t * p.n + col];
+        acc = acc + ta[p.a_off + row * p.k + t] * tb[p.b_off + t * p.len + col];
     }
-    tout[p.out_off + row * p.n + col] = acc;
+    tout[p.out_off + row * p.len + col] = acc;
 }
 
 // Tiled row-major matmul: out[m x n] = a[m x k] * b[k x n].
@@ -137,7 +142,7 @@ fn matmul_tiled_main(
             let bc = col0 + e % MM_TILE;
             var bv: f32 = 0.0;
             if (bk < p.k && bc < p.n) {
-                bv = tb[p.b_off + bk * p.n + bc];
+                bv = tb[p.b_off + bk * p.len + bc];
             }
             tile_b[e] = bv;
         }
@@ -165,7 +170,7 @@ fn matmul_tiled_main(
             for (var j: u32 = 0u; j < MM_RB; j = j + 1u) {
                 let c = col0 + tx + j * MM_THREADS;
                 if (c < p.n) {
-                    tout[p.out_off + r * p.n + c] = acc[i * MM_RB + j];
+                    tout[p.out_off + r * p.len + c] = acc[i * MM_RB + j];
                 }
             }
         }

@@ -257,6 +257,12 @@ impl GpuRing {
         self.stats
     }
 
+    /// Pass over the next slot without acquiring it (it is reserved by a
+    /// budgeted job); the following [`Self::acquire`] uses the one after.
+    pub fn skip(&mut self) {
+        self.current = (self.current + 1) % self.slots.len();
+    }
+
     /// Advance to the next slot, wait for its previous GPU work, re-map its
     /// upload buffer and reset its cursors. Returns `(slot, generation)`.
     pub fn acquire(&mut self, ctx: &GpuContext) -> Result<(usize, u64)> {
