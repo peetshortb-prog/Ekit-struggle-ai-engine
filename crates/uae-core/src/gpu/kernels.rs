@@ -42,7 +42,20 @@ pub(crate) enum Kernel {
     MatmulTiled,
 }
 
+/// Number of [`Kernel`] variants (size of per-kernel tables).
+pub(crate) const KERNEL_COUNT: usize = 4;
+
 impl Kernel {
+    /// Dense index in `0..KERNEL_COUNT`.
+    pub fn index(self) -> usize {
+        match self {
+            Self::Add => 0,
+            Self::Mul => 1,
+            Self::MatmulNaive => 2,
+            Self::MatmulTiled => 3,
+        }
+    }
+
     pub fn for_op(op: Op, matmul: MatmulKernel) -> Self {
         match (op, matmul) {
             (Op::Add, _) => Self::Add,
@@ -64,6 +77,7 @@ pub(crate) struct Params {
     pub a_off: u32,
     pub b_off: u32,
     pub out_off: u32,
+    /// Element-wise: element count. Matmul: row stride of B and the output.
     pub len: u32,
     pub m: u32,
     pub k: u32,
