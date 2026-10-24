@@ -10,8 +10,49 @@ pub const KERNELS_WGSL: &str = include_str!("kernels.wgsl");
 
 /// Workgroup size of the element-wise kernels (must match the WGSL).
 pub(crate) const EW_WORKGROUP: u32 = 64;
-/// Workgroup edge of the matmul kernel (must match the WGSL).
+/// Workgroup edge of the naive matmul kernel (must match the WGSL).
 pub(crate) const MM_WORKGROUP: u32 = 8;
+/// Output tile edge of `matmul_tiled_main` (`MM_TILE` in the WGSL).
+pub(crate) const MM_TILE: u32 = 64;
+/// Workgroup edge of `matmul_tiled_main` (`@workgroup_size(16, 16)`).
+pub(crate) const MM_TILED_WORKGROUP: u32 = 16;
+/// Shared memory used by `matmul_tiled_main`: two 1024-element f32 tiles.
+pub(crate) const MM_TILED_SHARED_BYTES: u32 = 2 * 1024 * 4;
+
+/// Which compute kernel a plan uses for [`Op::MatMul`] nodes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MatmulKernel {
+    /// One invocation per output element, operands read straight from the
+    /// storage buffer (8x8 workgroups).
+    Naive,
+    /// 64x64 output tiles per 16x16 workgroup, 4x4 register block per
+    /// invocation, A/B staged through 8 KiB of workgroup memory.
+    #[default]
+    Tiled,
+}
+
+/// The pipeline a dispatch uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kernel {
+    Add,
+    Mul,
+    MatmulNaive,
+    MatmulTiled,
+}
+
+impl Kernel {
+    pub fn for_op(op: Op, matmul: MatmulKernel) -> Self {
+        match (op, matmul) {
+            (Op::Add, _) => Self::Add,
+            (Op::Mul, _) => Self::Mul,
+            (Op::MatMul, MatmulKernel::Naive) => Self::MatmulNaive,
+            (Op::MatMul, MatmulKernel::Tiled) => Self::MatmulTiled,
+        }
+    }
+}
+
+/// Number of pipelines [`Kernels::new`] creates.
+pub(crate) const PIPELINE_COUNT: u64 = 4;
 
 /// Uniform parameter record; layout matches `Params` in the WGSL
 /// (8 x u32 = 32 bytes, valid for the uniform address space).
@@ -36,6 +77,7 @@ pub(crate) struct Kernels {
     add: wgpu::ComputePipeline,
     mul: wgpu::ComputePipeline,
     matmul: wgpu::ComputePipeline,
+    matmul_tiled: wgpu::ComputePipeline,
 }
 
 impl Kernels {
@@ -89,15 +131,17 @@ impl Kernels {
             add: make("add_main"),
             mul: make("mul_main"),
             matmul: make("matmul_main"),
+            matmul_tiled: make("matmul_tiled_main"),
             layout,
         }
     }
 
-    pub fn pipeline(&self, op: Op) -> &wgpu::ComputePipeline {
-        match op {
-            Op::Add => &self.add,
-            Op::Mul => &self.mul,
-            Op::MatMul => &self.matmul,
+    pub fn pipeline(&self, kernel: Kernel) -> &wgpu::ComputePipeline {
+        match kernel {
+            Kernel::Add => &self.add,
+            Kernel::Mul => &self.mul,
+            Kernel::MatmulNaive => &self.matmul,
+            Kernel::MatmulTiled => &self.matmul_tiled,
         }
     }
 }
