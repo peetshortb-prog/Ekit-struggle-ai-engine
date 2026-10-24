@@ -8,7 +8,8 @@
 //!
 //! The host exits when the client asks (`SHUTDOWN` or the `shutdown` flag)
 //! or when its stdin reaches EOF, i.e. when the client process is gone (a
-//! watcher thread blocks on stdin), so it is never orphaned.
+//! watcher thread blocks on stdin), so it is never orphaned; it then also
+//! deletes the shared file the dead client could not.
 //!
 //! Test-only fault injection: `UAE_HOST_FAULT=panic|abort|hang` makes the
 //! host panic, abort or stop (without heartbeat) when it receives `SUBMIT`.
@@ -84,12 +85,17 @@ pub fn host_main() -> i32 {
         }
     };
     // Exit as soon as the client goes away (its end of our stdin closes).
-    std::thread::spawn(|| {
+    // The client normally deletes the shared file; if it died, do it here.
+    let orphan_path = std::path::PathBuf::from(&path);
+    std::thread::spawn(move || {
         let mut buf = [0u8; 64];
         let mut stdin = std::io::stdin();
         loop {
             match stdin.read(&mut buf) {
-                Ok(0) | Err(_) => std::process::exit(3),
+                Ok(0) | Err(_) => {
+                    let _ = std::fs::remove_file(&orphan_path);
+                    std::process::exit(3)
+                }
                 Ok(_) => {}
             }
         }

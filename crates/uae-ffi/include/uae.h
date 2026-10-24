@@ -11,7 +11,7 @@
 #define UAE_MAX_BINDINGS 16
 
 // ABI version; bumped on any breaking change.
-#define UAE_ABI_VERSION 4
+#define UAE_ABI_VERSION 5
 
 // `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 #define UAE_WAIT_INFINITE 18446744073709551615ull
@@ -57,6 +57,13 @@ typedef enum UaeStatus {
   // The ticket is stale, already read, released, from another engine, or
   // was never issued.
   UAE_STATUS_INVALID_TICKET = 10,
+  // The `uae-host` helper process crashed, was killed or stopped
+  // answering (heartbeat timeout). Call `uae_remote_respawn`. (ABI 5)
+  UAE_STATUS_HOST_LOST = 11,
+  // The `uae-host` executable could not be found or started. (ABI 5)
+  UAE_STATUS_HOST_SPAWN_FAILED = 12,
+  // The helper process sent a malformed or unexpected message. (ABI 5)
+  UAE_STATUS_PROTOCOL_ERROR = 13,
 } UaeStatus;
 
 // Graph operation codes.
@@ -77,6 +84,9 @@ typedef struct UaeGraph UaeGraph;
 
 // Opaque compiled-plan handle.
 typedef struct UaePlan UaePlan;
+
+// Opaque handle to a helper-process engine.
+typedef struct UaeRemote UaeRemote;
 
 // Fixed ring sizes (bytes are per ring slot).
 typedef struct UaeRingConfig {
@@ -178,6 +188,30 @@ typedef struct UaeTickReport {
   // `UAE_NO_GPU_TIME`. (ABI 4)
   uint64_t worst_dispatch_ns;
 } UaeTickReport;
+
+// Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
+typedef struct UaeRemoteOptions {
+  // Ring of the host's engine.
+  struct UaeRingConfig ring;
+  // Engine options of the host's engine.
+  struct UaeEngineOptions engine;
+  // Shared tensor region in bytes: inputs plus outputs of the largest
+  // plan (rounded up to 4 KiB). Fixed for the handle's lifetime.
+  uint64_t data_bytes;
+  // GPU budget of each host tick, ns.
+  uint64_t tick_budget_ns;
+  // Max wait for the host to start and create its engine, ns.
+  uint64_t startup_timeout_ns;
+  // Max wait for plan creation/destruction, ns.
+  uint64_t request_timeout_ns;
+  // A host whose heartbeat stops for this long is declared lost and
+  // killed, ns.
+  uint64_t heartbeat_timeout_ns;
+  // NUL-terminated path of the `uae-host` executable, or NULL for
+  // `$UAE_HOST_PATH`, else `uae-host` next to the executable or in its
+  // parent directory.
+  const char *host_path;
+} UaeRemoteOptions;
 
 #ifdef __cplusplus
 extern "C" {
@@ -492,6 +526,102 @@ enum UaeStatus uae_plan_submit_budgeted(struct UaeEngine *engine,
 enum UaeStatus uae_engine_tick(struct UaeEngine *engine,
                                uint64_t budget_ns,
                                struct UaeTickReport *out_report);
+
+// Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
+// startup/request timeouts, 3 s heartbeat timeout, default ring).
+//
+// # Safety
+// `out` must be valid for a write.
+enum UaeStatus uae_remote_options_default(struct UaeRemoteOptions *out);
+
+// Start a `uae-host` helper process and create its engine. Blocks until the
+// host is ready or `startup_timeout_ns` passes. `options` may be NULL for
+// the defaults. Errors: `UAE_STATUS_HOST_SPAWN_FAILED` (executable not
+// found or not startable), `UAE_STATUS_NO_ADAPTER`, `UAE_STATUS_HOST_LOST`
+// (the host died or timed out during start-up).
+//
+// # Safety
+// `options` must be NULL or valid (with `host_path` NULL or a valid C
+// string); `out` valid for a pointer write.
+enum UaeStatus uae_remote_create(const struct UaeRemoteOptions *options, struct UaeRemote **out);
+
+// Stop the host (asks it to exit, then kills it), reap it and delete the
+// shared file. NULL is a no-op.
+//
+// # Safety
+// `remote` must be NULL or a live handle not used afterwards.
+void uae_remote_destroy(struct UaeRemote *remote);
+
+// Compile `graph` in the host (tiled matmul). `slice` NULL and `cap_ns` 0:
+// one dispatch per op; `slice` set and `cap_ns` 0: sliced under the default
+// 2 ms dispatch cap; `cap_ns` > 0: capped (see `uae_plan_create_capped`).
+// Init-time call: blocks up to `request_timeout_ns`. The graph may be
+// destroyed afterwards; the plan id stays valid across respawns.
+//
+// # Safety
+// `remote` and `graph` live handles; `slice` NULL or valid; `out_plan`
+// valid for a write.
+enum UaeStatus uae_remote_plan_create(struct UaeRemote *remote,
+                                      const struct UaeGraph *graph,
+                                      const struct UaeSliceOptions *slice,
+                                      uint64_t cap_ns,
+                                      uint32_t *out_plan);
+
+// Free a plan in the host (init-time call). `UAE_STATUS_BUSY` while a job of
+// it is in flight.
+//
+// # Safety
+// `remote` must be a live handle.
+enum UaeStatus uae_remote_plan_destroy(struct UaeRemote *remote, uint32_t plan);
+
+// Copy the inputs to shared memory and start a job. Never waits.
+// `UAE_STATUS_BUSY` if a job is still unread. `*out_ticket` is never 0.
+//
+// # Safety
+// `remote` live; `inputs` as for `uae_plan_run`; `out_ticket` valid.
+enum UaeStatus uae_remote_submit(struct UaeRemote *remote,
+                                 uint32_t plan,
+                                 const struct UaeTensorView *inputs,
+                                 size_t n_inputs,
+                                 uint64_t *out_ticket);
+
+// Non-blocking: `*out_ready` = 1 when the job can be read. Returns
+// `UAE_STATUS_HOST_LOST` if the host died or hung, or the job's error.
+//
+// # Safety
+// `remote` live; `out_ready` valid for a write.
+enum UaeStatus uae_remote_poll(struct UaeRemote *remote, uint64_t ticket, int32_t *out_ready);
+
+// Copy a finished job's outputs and retire the ticket. Never waits:
+// `UAE_STATUS_NOT_READY` if unfinished.
+//
+// # Safety
+// `remote` live; `outputs` as for `uae_plan_run`.
+enum UaeStatus uae_remote_read(struct UaeRemote *remote,
+                               uint32_t plan,
+                               uint64_t ticket,
+                               const struct UaeTensorViewMut *outputs,
+                               size_t n_outputs);
+
+// Non-blocking health check: `UAE_STATUS_OK` or `UAE_STATUS_HOST_LOST`.
+//
+// # Safety
+// `remote` must be a live handle.
+enum UaeStatus uae_remote_check(struct UaeRemote *remote);
+
+// Stop the old host if needed, start a new one and re-create every plan.
+// Init-time call (blocks up to the start-up and request timeouts).
+//
+// # Safety
+// `remote` must be a live handle.
+enum UaeStatus uae_remote_respawn(struct UaeRemote *remote);
+
+// Hard-kill the host process (as a crash would), for tests and demos. The
+// loss is then detected by the next calls like any other crash.
+//
+// # Safety
+// `remote` must be a live handle.
+enum UaeStatus uae_remote_kill_host(struct UaeRemote *remote);
 
 #ifdef __cplusplus
 }  // extern "C"
