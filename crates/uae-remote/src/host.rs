@@ -122,7 +122,9 @@ pub fn host_main() -> i32 {
 
 impl Host {
     fn run(&mut self) {
-        let mut handled = self.shm.header().req_seq.load(Ordering::Acquire);
+        // The last answered request; a request posted before we started
+        // (INIT) has a higher `req_seq` and is handled on the first pass.
+        let mut handled = self.shm.header().resp_seq.load(Ordering::Acquire);
         loop {
             let h = self.shm.header();
             h.heartbeat.fetch_add(1, Ordering::Relaxed);

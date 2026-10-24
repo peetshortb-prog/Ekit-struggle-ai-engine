@@ -421,6 +421,17 @@ impl RemoteEngine {
 
     /// Write a request and wait (bounded) for its answer. Init-time only.
     fn request(&mut self, kind: u32, payload: &[u8], timeout: Duration) -> Result<String> {
+        self.request_raw(kind, payload, payload.len() as u32, timeout)
+    }
+
+    /// `request` with an explicit (possibly lying) `req_len`.
+    fn request_raw(
+        &mut self,
+        kind: u32,
+        payload: &[u8],
+        claimed_len: u32,
+        timeout: Duration,
+    ) -> Result<String> {
         if let Some(why) = self.lost {
             return Err(RemoteError::HostLost(why));
         }
@@ -449,7 +460,7 @@ impl RemoteEngine {
         shm.write(Region::Request, 0, payload);
         let h = shm.header();
         h.req_kind.store(kind, Ordering::Relaxed);
-        h.req_len.store(payload.len() as u32, Ordering::Relaxed);
+        h.req_len.store(claimed_len, Ordering::Relaxed);
         h.req_seq.store(seq, Ordering::Release);
         let start = Instant::now();
         loop {
@@ -720,6 +731,26 @@ impl RemoteEngine {
     /// Host wall time of the last job read (SUBMIT received to outputs written), ns.
     pub fn last_host_ns(&self) -> u64 {
         self.last_host_ns
+    }
+
+    /// Test only: send an arbitrary (malformed) request and wait for the
+    /// answer. `claimed_len` is written as the request length.
+    #[doc(hidden)]
+    pub fn debug_raw_request(
+        &mut self,
+        kind: u32,
+        payload: &[u8],
+        claimed_len: u32,
+    ) -> Result<String> {
+        self.check_alive()?;
+        let timeout = self.opts.request_timeout;
+        self.request_raw(kind, payload, claimed_len, timeout)
+    }
+
+    /// Test only: fault injected into hosts started from now on.
+    #[doc(hidden)]
+    pub fn set_test_fault(&mut self, fault: Option<String>) {
+        self.opts.test_fault = fault;
     }
 
     /// Number of successful respawns.

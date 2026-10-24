@@ -17,4 +17,6 @@ pub mod host;
 pub mod proto;
 pub mod shm;
 
-pub use client::{RemoteEngine, RemoteError, RemoteOptions, RemotePlan, RemoteTicket};
+pub use client::{
+    LostReason, PrepareOpts, RemoteEngine, RemoteError, RemoteOptions, RemotePlan, RemoteTicket,
+};
