@@ -65,6 +65,14 @@ are command recording objects, not memory buffers.
 `matmul_main` (8x8, naive) and `matmul_tiled_main` (default). All tensors are addressed
 as element offsets into the bound arena segment.
 
+Element-wise ops use a 2D grid: one 64-wide workgroup per 64 elements, `x` up to
+`max_compute_workgroups_per_dimension` and as many rows `y` as needed. The shader
+rebuilds the linear index from `groups_x`, which is passed in the params record. Any
+element count a `Shape` allows (up to `u32::MAX`) gets a grid with `y <= 1025` at the
+default 65535 limit. In practice, size is limited by the ring's arena segment, which can't
+exceed `max_storage_buffer_binding_size` (128 MiB by default, about 11.18M elements for
+`c = a + b`).
+
 `matmul_tiled_main` runs a 16x16 workgroup (256 invocations) per 64x64 output tile. Each
 invocation accumulates a 4x4 register block. K is consumed 16 at a time through two
 `var<workgroup>` tiles (64x16 and 16x64 f32, 8 KiB total). Out-of-range loads read as

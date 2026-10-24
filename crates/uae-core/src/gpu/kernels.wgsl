@@ -13,25 +13,48 @@ struct Params {
     m: u32,
     k: u32,
     n: u32,
-    _pad: u32,
+    // Element-wise kernels: workgroups along x in the dispatch grid.
+    groups_x: u32,
 }
 
 @group(0) @binding(0) var<storage, read_write> arena: array<f32>;
 @group(0) @binding(1) var<uniform> p: Params;
 
-@compute @workgroup_size(64)
-fn add_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+// Element-wise kernels use a 2D grid so more than 65535 x 64 elements fit:
+// group g = wid.y * groups_x + wid.x covers elements [64g, 64g + 64).
+// Groups past the last one needed return before the index is formed, so
+// 64g + 63 never exceeds u32::MAX (p.len >= 1 is guaranteed by Shape).
+fn ew_index(wid: vec3<u32>, lid: vec3<u32>) -> u32 {
+    let g = wid.y * p.groups_x + wid.x;
+    if (g > (p.len - 1u) / 64u) {
+        return 0xffffffffu;
+    }
+    let i = g * 64u + lid.x;
     if (i >= p.len) {
+        return 0xffffffffu;
+    }
+    return i;
+}
+
+@compute @workgroup_size(64)
+fn add_main(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let i = ew_index(wid, lid);
+    if (i == 0xffffffffu) {
         return;
     }
     arena[p.out_off + i] = arena[p.a_off + i] + arena[p.b_off + i];
 }
 
 @compute @workgroup_size(64)
-fn mul_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i >= p.len) {
+fn mul_main(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let i = ew_index(wid, lid);
+    if (i == 0xffffffffu) {
         return;
     }
     arena[p.out_off + i] = arena[p.a_off + i] * arena[p.b_off + i];
