@@ -2058,7 +2058,9 @@ fn run_one_dispatch_per_tick(
 /// under the cap, and its measured GPU time (one dispatch per tick, so the
 /// slice time is the dispatch time) is reported against the cap. Covers
 /// matmul splitting (including the tiled -> naive fallback where one tiled
-/// block cannot fit) and element-wise chunking; results stay correct.
+/// block cannot fit) and element-wise chunking; results stay correct. If the
+/// watchdog flags a plan, it is re-prepared (at most twice) and the
+/// assertions apply to the final plan; every round is reported.
 #[test]
 fn dispatch_cap_bounds_measured_dispatch_time() {
     let (m, k, n) = (192u32, 160u32, 128u32);
@@ -2101,53 +2103,74 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
     let cap_ns = cap.as_nanos() as f64;
     let overruns0 = eng.cap_overruns();
     for opts in [NAIVE, TILED] {
-        let plan = eng.prepare_capped(&g, opts, None, cap).unwrap();
-        assert_eq!(plan.dispatch_cap(), Some(cap));
-        let est_max = eng.estimated_max_dispatch_ns(&plan);
-        assert!(
-            est_max <= cap_ns * (1.0 + 1e-9),
-            "estimate {est_max} ns over the cap"
-        );
-        let mut got0 = vec![f32::NAN; mn];
-        let mut got1 = vec![f32::NAN; mn];
-        let (times, last) =
-            run_one_dispatch_per_tick(&mut eng, &plan, &inputs, &mut [&mut got0, &mut got1]);
-        assert_close(&got0, &cpu0, 1e-4);
-        assert_close(&got1, &cpu1, 1e-4);
-        assert_eq!(last.cap_overruns, eng.cap_overruns());
-        if !timed {
+        // The documented loop: run the capped plan; if the watchdog counted
+        // an overrun or the plan is no longer estimated within the cap
+        // (watchdog raise or calibration drift), re-prepare outside the hot
+        // loop and run again. Every round is reported; the
+        // assertions apply to the final plan.
+        for round in 0..3 {
+            let round_overruns0 = eng.cap_overruns();
+            let plan = eng.prepare_capped(&g, opts, None, cap).unwrap();
+            assert_eq!(plan.dispatch_cap(), Some(cap));
+            let est_max = eng.estimated_max_dispatch_ns(&plan);
+            assert!(
+                est_max <= cap_ns * (1.0 + 1e-9),
+                "estimate {est_max} ns over the cap"
+            );
+            let mut got0 = vec![f32::NAN; mn];
+            let mut got1 = vec![f32::NAN; mn];
+            let (times, last) =
+                run_one_dispatch_per_tick(&mut eng, &plan, &inputs, &mut [&mut got0, &mut got1]);
+            assert_close(&got0, &cpu0, 1e-4);
+            assert_close(&got1, &cpu1, 1e-4);
+            assert_eq!(last.cap_overruns, eng.cap_overruns());
+            if !timed {
+                eprintln!(
+                    "dispatch cap {:?}: cap {cap:?}, {} dispatches, tiled fallbacks {}, K-split ops {}, est max {:.1} us; adapter has no timestamp queries, per-dispatch GPU time not measurable",
+                    opts.matmul,
+                    plan.dispatch_count(),
+                    plan.tiled_fallbacks(),
+                    plan.k_split_ops(),
+                    est_max / 1e3
+                );
+                break;
+            }
+            assert_eq!(times.len(), plan.dispatch_count());
+            let us: Vec<f64> = times.iter().map(|t| t / 1e3).collect();
+            let over = times.iter().filter(|&&t| t > cap_ns).count();
+            let (p50, p95, max) = (pct(&times, 0.5), pct(&times, 0.95), pct(&times, 1.0));
+            let round_overruns = eng.cap_overruns() - round_overruns0;
+            let within = eng.plan_within_cap(&plan);
+            let refit = round < 2 && (round_overruns > 0 || !within);
             eprintln!(
-                "dispatch cap {:?}: cap {cap:?}, {} dispatches, tiled fallbacks {}, K-split ops {}, est max {:.1} us; adapter has no timestamp queries, per-dispatch GPU time not measurable",
+                "dispatch cap {:?} round {round}: cap {cap:?}, overhead {:.1} us, {} dispatches, tiled fallbacks {}, K-split ops {}, est max {:.1} us; measured per-dispatch GPU us: {}; over cap: {over}/{}; max / cap = {:.2}; watchdog overruns {} (this round {round_overruns}); plan within cap now: {within}; {}",
                 opts.matmul,
+                eng.tick_cost_model().dispatch_overhead_ns / 1e3,
                 plan.dispatch_count(),
                 plan.tiled_fallbacks(),
                 plan.k_split_ops(),
-                est_max / 1e3
+                est_max / 1e3,
+                stats(&us),
+                times.len(),
+                max / cap_ns,
+                eng.cap_overruns() - overruns0,
+                if refit {
+                    "re-preparing"
+                } else {
+                    "final"
+                }
             );
-            continue;
+            if refit {
+                continue;
+            }
+            // Estimate-based bound: the median must be under the cap; the
+            // tail gets a margin for timing noise on shared CI machines
+            // (reported above as max / cap).
+            assert!(p50 <= cap_ns, "p50 {p50} ns over cap");
+            assert!(p95 <= 1.5 * cap_ns, "p95 {p95} ns over 1.5x cap");
+            assert!(max <= 4.0 * cap_ns, "max {max} ns over 4x cap");
+            break;
         }
-        assert_eq!(times.len(), plan.dispatch_count());
-        let us: Vec<f64> = times.iter().map(|t| t / 1e3).collect();
-        let over = times.iter().filter(|&&t| t > cap_ns).count();
-        let (p50, p95, max) = (pct(&times, 0.5), pct(&times, 0.95), pct(&times, 1.0));
-        eprintln!(
-            "dispatch cap {:?}: cap {cap:?}, {} dispatches, tiled fallbacks {}, K-split ops {}, est max {:.1} us; measured per-dispatch GPU us: {}; over cap: {over}/{}; max / cap = {:.2}; watchdog overruns {}",
-            opts.matmul,
-            plan.dispatch_count(),
-            plan.tiled_fallbacks(),
-            plan.k_split_ops(),
-            est_max / 1e3,
-            stats(&us),
-            times.len(),
-            max / cap_ns,
-            eng.cap_overruns() - overruns0
-        );
-        // Estimate-based bound: the median must be under the cap; the tail
-        // gets a margin for timing noise on shared CI machines (reported
-        // above as max / cap).
-        assert!(p50 <= cap_ns, "p50 {p50} ns over cap");
-        assert!(p95 <= 1.5 * cap_ns, "p95 {p95} ns over 1.5x cap");
-        assert!(max <= 4.0 * cap_ns, "max {max} ns over 4x cap");
     }
 }
 
