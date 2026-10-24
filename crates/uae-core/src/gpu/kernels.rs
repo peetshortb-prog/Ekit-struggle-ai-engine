@@ -12,6 +12,9 @@ pub const KERNELS_WGSL: &str = include_str!("kernels.wgsl");
 
 /// Workgroup size of the element-wise kernels (must match the WGSL).
 pub(crate) const EW_WORKGROUP: u32 = 64;
+/// Workgroup size of `reduce_main` (one workgroup per row; must match
+/// `RED_WG` in the WGSL). Row ops are costed in units of this many columns.
+pub(crate) const RED_WORKGROUP: u32 = 64;
 /// Workgroup edge of the naive matmul kernel (must match the WGSL).
 pub(crate) const MM_WORKGROUP: u32 = 8;
 /// Output tile edge of `matmul_tiled_main` (`MM_TILE` in the WGSL).
@@ -42,10 +45,19 @@ pub(crate) enum Kernel {
     Mul,
     MatmulNaive,
     MatmulTiled,
+    Relu,
+    /// `reduce_main`, mode 0 (row sums; also the stages of `SumAll`).
+    ReduceSum,
+    /// `reduce_main`, mode 1 (row maxima; also softmax pass 1, `MaxAll`).
+    ReduceMax,
+    /// `reduce_main`, mode 2 (softmax pass 2: row sums of `exp(x - max)`).
+    SoftmaxExpSum,
+    /// `softmax_norm_main` (softmax pass 3).
+    SoftmaxNorm,
 }
 
 /// Number of [`Kernel`] variants (size of per-kernel tables).
-pub(crate) const KERNEL_COUNT: usize = 4;
+pub(crate) const KERNEL_COUNT: usize = 9;
 
 impl Kernel {
     /// Dense index in `0..KERNEL_COUNT`.
@@ -55,21 +67,53 @@ impl Kernel {
             Self::Mul => 1,
             Self::MatmulNaive => 2,
             Self::MatmulTiled => 3,
+            Self::Relu => 4,
+            Self::ReduceSum => 5,
+            Self::ReduceMax => 6,
+            Self::SoftmaxExpSum => 7,
+            Self::SoftmaxNorm => 8,
         }
     }
 
-    pub fn for_op(op: Op, matmul: MatmulKernel) -> Self {
-        match (op, matmul) {
+    /// Every kernel, in index order.
+    pub const ALL: [Kernel; KERNEL_COUNT] = [
+        Self::Add,
+        Self::Mul,
+        Self::MatmulNaive,
+        Self::MatmulTiled,
+        Self::Relu,
+        Self::ReduceSum,
+        Self::ReduceMax,
+        Self::SoftmaxExpSum,
+        Self::SoftmaxNorm,
+    ];
+
+    /// `reduce_main` mode of a reduction kernel (`Params::mode`).
+    pub fn reduce_mode(self) -> u32 {
+        match self {
+            Self::ReduceMax => 1,
+            Self::SoftmaxExpSum => 2,
+            _ => 0,
+        }
+    }
+
+    /// The kernel of a single-dispatch-kind op (element-wise ops and
+    /// matmul). Row ops (softmax, reductions) run several kernels and are
+    /// expanded by the engine.
+    pub fn for_simple_op(op: Op, matmul: MatmulKernel) -> Option<Self> {
+        Some(match (op, matmul) {
             (Op::Add, _) => Self::Add,
             (Op::Mul, _) => Self::Mul,
+            (Op::Relu, _) => Self::Relu,
             (Op::MatMul, MatmulKernel::Naive) => Self::MatmulNaive,
             (Op::MatMul, MatmulKernel::Tiled) => Self::MatmulTiled,
-        }
+            _ => return None,
+        })
     }
 }
 
 /// Number of pipelines [`Kernels::new`] creates.
-pub(crate) const PIPELINE_COUNT: u64 = 4;
+pub(crate) const PIPELINE_COUNT: u64 = 7;
 
 /// Uniform parameter record; layout matches `Params` in the WGSL
 /// (12 x u32 = 48 bytes, valid for the uniform address space).
@@ -80,6 +124,8 @@ pub(crate) struct Params {
     pub b_off: u32,
     pub out_off: u32,
     /// Element-wise: element count. Matmul: row stride of B and the output.
+    /// Reduce: input elements readable from `a_off` (the last row of a
+    /// full reduction may be short). Softmax norm: `m * n`.
     pub len: u32,
     pub m: u32,
     pub k: u32,
@@ -88,10 +134,29 @@ pub(crate) struct Params {
     pub groups_x: u32,
     /// Matmul: row stride of A (the full K; `k` may be a K-split slice).
     pub ka: u32,
-    /// Matmul: 0 = store the block, 1 = add it to the stored value.
+    /// Matmul / reduce: 0 = store the block, 1 = combine it with the stored
+    /// value (add, or max for mode 1).
     pub accumulate: u32,
-    pub pad0: u32,
-    pub pad1: u32,
+    /// Reduce: 0 = sum, 1 = max, 2 = sum of `exp(x - out[row])`.
+    pub mode: u32,
+    /// Reduce: element stride between the outputs of consecutive rows.
+    pub ostride: u32,
+}
+
+/// Dispatch grid of `groups` workgroups laid out as `x` up to `max_dim`
+/// columns and `y` rows (the WGSL recovers `wid.y * groups_x + wid.x`).
+pub(crate) fn grid_2d(groups: u32, max_dim: u32) -> Result<[u32; 3], CoreError> {
+    if groups == 0 || max_dim == 0 {
+        return Err(CoreError::CapacityExceeded("dispatch needs >= 1 workgroup"));
+    }
+    let x = groups.min(max_dim);
+    let y = groups.div_ceil(x);
+    if y > max_dim {
+        return Err(CoreError::CapacityExceeded(
+            "dispatch exceeds max_compute_workgroups_per_dimension",
+        ));
+    }
+    Ok([x, y, 1])
 }
 
 /// Dispatch grid for an element-wise op over `len` elements.
@@ -127,6 +192,9 @@ pub(crate) struct Kernels {
     mul: wgpu::ComputePipeline,
     matmul: wgpu::ComputePipeline,
     matmul_tiled: wgpu::ComputePipeline,
+    relu: wgpu::ComputePipeline,
+    reduce: wgpu::ComputePipeline,
+    softmax_norm: wgpu::ComputePipeline,
 }
 
 impl Kernels {
@@ -194,6 +262,9 @@ impl Kernels {
             mul: make("mul_main"),
             matmul: make("matmul_main"),
             matmul_tiled: make("matmul_tiled_main"),
+            relu: make("relu_main"),
+            reduce: make("reduce_main"),
+            softmax_norm: make("softmax_norm_main"),
             layout,
         }
     }
@@ -204,6 +275,9 @@ impl Kernels {
             Kernel::Mul => &self.mul,
             Kernel::MatmulNaive => &self.matmul,
             Kernel::MatmulTiled => &self.matmul_tiled,
+            Kernel::Relu => &self.relu,
+            Kernel::ReduceSum | Kernel::ReduceMax | Kernel::SoftmaxExpSum => &self.reduce,
+            Kernel::SoftmaxNorm => &self.softmax_norm,
         }
     }
 }
@@ -250,6 +324,17 @@ mod tests {
             // The last needed group's last element index fits u32.
             assert!(u64::from(needed - 1) * 64 + 63 <= u64::from(u32::MAX));
         }
+    }
+
+    #[test]
+    fn kernel_tables_are_dense() {
+        for (i, k) in Kernel::ALL.iter().enumerate() {
+            assert_eq!(k.index(), i);
+        }
+        assert_eq!(grid_2d(1, MAX), Ok([1, 1, 1]));
+        assert_eq!(grid_2d(MAX + 1, MAX), Ok([MAX, 2, 1]));
+        assert!(grid_2d(0, MAX).is_err());
+        assert!(grid_2d(5, 2).is_err());
     }
 
     #[test]

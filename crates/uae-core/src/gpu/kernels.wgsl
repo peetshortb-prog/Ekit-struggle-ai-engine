@@ -31,10 +31,13 @@ struct Params {
     groups_x: u32,
     // Matmul: row stride of A (full K; `k` may be a slice of it).
     ka: u32,
-    // Matmul: 0 = store the result, 1 = add it to the stored value.
+    // Matmul / reduce: 0 = store the result, 1 = combine it with the
+    // stored value (add; max for reduce mode 1).
     accumulate: u32,
-    pad0: u32,
-    pad1: u32,
+    // Reduce: 0 = sum, 1 = max, 2 = sum of exp(x - out[row]).
+    mode: u32,
+    // Reduce: element stride between consecutive rows' outputs.
+    ostride: u32,
 }
 
 // All read_write: the same buffer may not be bound read-only and read-write
@@ -198,4 +201,132 @@ fn matmul_tiled_main(
             }
         }
     }
+}
+
+// ReLU: x < 0 ? 0 : x. NaN and -0.0 pass through (as in the CPU reference),
+// as far as the backend preserves them (WGSL lets implementations assume
+// finite values).
+@compute @workgroup_size(64)
+fn relu_main(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let i = ew_index(wid, lid);
+    if (i == 0xffffffffu) {
+        return;
+    }
+    let x = ta[p.a_off + i];
+    tout[p.out_off + i] = select(x, 0.0, x < 0.0);
+}
+
+// Row reduction: one 64-invocation workgroup per row of the block. The block
+// has `m` rows; this dispatch reduces columns [0, n) of each row (a column
+// slice of a longer row when the host split it), rows are `ka` elements
+// apart, and only `len` elements from `a_off` exist (the last row of a full
+// reduction's first stage may be short; rows are never empty).
+//
+// Each invocation folds a strided subset of the row's slice, then the 64
+// partials are combined by a tree in workgroup memory. Invocation 0 writes
+// the row's result to tout[out_off + row * ostride] (+1 in mode 2) — storing
+// it, or for later column slices (`accumulate == 1`) combining it with the
+// stored partial.
+//
+// mode 0: sum. mode 1: max; every invocation starts from the row's first
+// element (max is idempotent), so no -inf literal is needed. mode 2: sum of
+// exp(x - m) with m = tout[out_off + row * ostride] (softmax pass 2; pass 1
+// stored the row max there). Max uses WGSL max(), whose result for a NaN
+// operand is backend-defined.
+//
+// The loop bound and every barrier depend only on the workgroup id and the
+// uniform params, so all barriers are in uniform control flow.
+const RED_WG: u32 = 64u;
+var<workgroup> red_buf: array<f32, 64>;
+
+@compute @workgroup_size(64)
+fn reduce_main(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let row = wid.y * p.groups_x + wid.x;
+    if (row >= p.m) {
+        return;
+    }
+    let base = row * p.ka;
+    var cols = 0u;
+    if (base < p.len) {
+        cols = min(p.n, p.len - base);
+    }
+    let a0 = p.a_off + base;
+    let o = p.out_off + row * p.ostride;
+    var stat = 0.0;
+    if (p.mode == 2u) {
+        stat = tout[o];
+    }
+    var acc = 0.0;
+    if (p.mode == 1u) {
+        acc = ta[a0];
+    }
+    let iters = (cols + RED_WG - 1u) / RED_WG;
+    for (var t = 0u; t < iters; t = t + 1u) {
+        let j = t * RED_WG + lid.x;
+        if (j < cols) {
+            let x = ta[a0 + j];
+            if (p.mode == 0u) {
+                acc = acc + x;
+            } else if (p.mode == 1u) {
+                acc = max(acc, x);
+            } else {
+                acc = acc + exp(x - stat);
+            }
+        }
+    }
+    red_buf[lid.x] = acc;
+    workgroupBarrier();
+    for (var s = RED_WG / 2u; s > 0u; s = s >> 1u) {
+        if (lid.x < s) {
+            let other = red_buf[lid.x + s];
+            if (p.mode == 1u) {
+                red_buf[lid.x] = max(red_buf[lid.x], other);
+            } else {
+                red_buf[lid.x] = red_buf[lid.x] + other;
+            }
+        }
+        workgroupBarrier();
+    }
+    if (lid.x == 0u) {
+        var r = red_buf[0];
+        var dst = o;
+        if (p.mode == 2u) {
+            dst = o + 1u;
+        }
+        if (p.accumulate != 0u) {
+            if (p.mode == 1u) {
+                r = max(tout[dst], r);
+            } else {
+                r = tout[dst] + r;
+            }
+        }
+        tout[dst] = r;
+    }
+}
+
+// Softmax pass 3, element-wise over a block of `m` rows x `n` columns
+// (`len` = m * n; rows `ka` apart in the input and the output): out =
+// exp(x - max) / sum with (max, sum) = tb[b_off + 2 * row + {0, 1}] from
+// passes 1 and 2.
+@compute @workgroup_size(64)
+fn softmax_norm_main(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+) {
+    let i = ew_index(wid, lid);
+    if (i == 0xffffffffu) {
+        return;
+    }
+    let r = i / p.n;
+    let c = i - r * p.n;
+    let x = ta[p.a_off + r * p.ka + c];
+    let m = tb[p.b_off + 2u * r];
+    let s = tb[p.b_off + 2u * r + 1u];
+    tout[p.out_off + r * p.ka + c] = exp(x - m) / s;
 }
