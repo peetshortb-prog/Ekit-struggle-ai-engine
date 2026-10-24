@@ -25,6 +25,14 @@
 //!   about `budget_ns` of estimated GPU work per tick. They return the same
 //!   tickets, readable once every dispatch has run. A job's ring slot stays
 //!   reserved until its ticket is read or released.
+//! * Dispatch cap (`uae_plan_create_capped`; `uae_plan_create_sliced` uses
+//!   `UAE_DEFAULT_DISPATCH_CAP_NS`): every dispatch of the plan is *estimated*
+//!   (conservative cost model) to run at most `cap_ns` on the GPU. This is an
+//!   estimate-based bound, not preemption: a dispatch that runs slower than
+//!   estimated still runs to completion. With GPU timing, overruns are
+//!   counted (`UaeTickReport::cap_overruns`, `uae_engine_cap_stats`) and make
+//!   the cost model more conservative for plans created afterwards
+//!   (`uae_plan_within_cap` tells when to re-create a plan).
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -36,7 +44,7 @@ use std::time::Duration;
 
 use uae_core::gpu::{
     AsyncTicket, ContextOptions, EngineOptions, GpuContext, GpuEngine, GpuPlan, PlanOptions,
-    RingConfig, SliceOptions, DEFAULT_TICK_BUDGET,
+    RingConfig, SliceOptions, DEFAULT_DISPATCH_CAP, DEFAULT_TICK_BUDGET, MAX_DISPATCH_CAP,
 };
 use uae_core::{CoreError, Graph, Shape, ValueId, MAX_RANK};
 
@@ -45,7 +53,7 @@ use uae_core::{CoreError, Graph, Shape, ValueId, MAX_RANK};
 pub const UAE_MAX_BINDINGS: usize = 16;
 
 /// ABI version; bumped on any breaking change.
-pub const UAE_ABI_VERSION: u32 = 3;
+pub const UAE_ABI_VERSION: u32 = 4;
 
 /// `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 pub const UAE_WAIT_INFINITE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -55,6 +63,13 @@ pub const UAE_DEFAULT_TICK_BUDGET_NS: u64 = 1_000_000;
 
 /// `UaeTickReport::previous_slice_gpu_ns` value meaning "not measured".
 pub const UAE_NO_GPU_TIME: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
+/// Per-dispatch GPU time cap of `uae_plan_create_sliced`: 2 ms.
+pub const UAE_DEFAULT_DISPATCH_CAP_NS: u64 = 2_000_000;
+
+/// Largest `cap_ns` `uae_plan_create_capped` accepts: 100 ms, far below the
+/// 2 s default GPU timeout (TDR) of Windows.
+pub const UAE_MAX_DISPATCH_CAP_NS: u64 = 100_000_000;
 
 /// Result code of every C entry point.
 #[repr(C)]
@@ -138,8 +153,11 @@ pub struct UaeSliceOptions {
     pub max_elementwise_elems: u32,
     /// Must be 0.
     pub reserved: u32,
-    /// Max multiply-adds (rows x cols x k) per matmul dispatch (>= 1). A
-    /// dispatch is never smaller than one kernel tile.
+    /// Max padded multiply-adds per matmul dispatch: rows x cols x k with rows
+    /// and cols rounded up to whole kernel tiles and k to whole K-steps.
+    /// Matmuls are split by rows, then columns, then K (partial sums are
+    /// accumulated in the output). A dispatch is never smaller than one tile
+    /// and one K-step.
     pub max_matmul_macs: u64,
 }
 
@@ -164,6 +182,16 @@ pub struct UaeTickReport {
     pub estimated_gpu_ns: u64,
     /// Measured GPU time of the previous slice, or `UAE_NO_GPU_TIME`.
     pub previous_slice_gpu_ns: u64,
+    /// Longest single dispatch of the previous slice, attributed from its
+    /// measured time in proportion to the estimates (exact for a one-dispatch
+    /// slice, e.g. `budget_ns == 0`), or `UAE_NO_GPU_TIME`. (ABI 4)
+    pub previous_slice_max_dispatch_ns: u64,
+    /// Engine total of dispatches of capped plans whose GPU time exceeded
+    /// their plan's cap (needs GPU timing). (ABI 4)
+    pub cap_overruns: u64,
+    /// Engine-wide longest attributed dispatch of a capped plan so far, or
+    /// `UAE_NO_GPU_TIME`. (ABI 4)
+    pub worst_dispatch_ns: u64,
 }
 
 /// Read-only view of caller memory holding `len` floats.
@@ -673,9 +701,12 @@ pub unsafe extern "C" fn uae_slice_options_default(out: *mut UaeSliceOptions) ->
 
 /// Compile `graph` like `uae_plan_create`, but cut every op into small
 /// dispatches (see `UaeSliceOptions`; NULL = defaults) so
-/// `uae_engine_tick` can spread it over frames in budget-sized slices. The
-/// plan also works with `uae_plan_run` / `uae_plan_submit`. Results are
-/// bit-identical to the unsliced plan.
+/// `uae_engine_tick` can spread it over frames in budget-sized slices, under
+/// the default per-dispatch cap `UAE_DEFAULT_DISPATCH_CAP_NS` (same as
+/// `uae_plan_create_capped(engine, graph, slice, UAE_DEFAULT_DISPATCH_CAP_NS,
+/// out)` with non-NULL `slice`). The plan also works with `uae_plan_run` /
+/// `uae_plan_submit`. Results are bit-identical to the unsliced plan unless
+/// a matmul is split along K (then equal to rounding).
 ///
 /// # Safety
 /// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
@@ -699,19 +730,8 @@ pub unsafe extern "C" fn uae_plan_create_sliced(
         // SAFETY: as above.
         let g = unsafe { graph.as_ref() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "graph is NULL"))?;
-        let so = if slice.is_null() {
-            SliceOptions::default()
-        } else {
-            // SAFETY: non-null and valid by contract.
-            let c = unsafe { *slice };
-            if c.reserved != 0 {
-                return Err(fail(UaeStatus::InvalidArgument, "reserved must be 0"));
-            }
-            SliceOptions {
-                max_elementwise_elems: c.max_elementwise_elems,
-                max_matmul_macs: c.max_matmul_macs,
-            }
-        };
+        // SAFETY: forwarded caller contract.
+        let so = unsafe { slice_options(slice) }?.unwrap_or_default();
         let plan = e
             .inner
             .prepare_sliced(&g.inner, PlanOptions::default(), so)
@@ -721,6 +741,141 @@ pub unsafe extern "C" fn uae_plan_create_sliced(
         unsafe { out.write(h) };
         Ok(())
     })
+}
+
+/// `UaeSliceOptions` -> `SliceOptions` (`None` for NULL).
+///
+/// # Safety
+/// `slice` must be NULL or valid for a read.
+unsafe fn slice_options(slice: *const UaeSliceOptions) -> Result<Option<SliceOptions>, UaeStatus> {
+    if slice.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: non-null and valid by contract.
+    let c = unsafe { *slice };
+    if c.reserved != 0 {
+        return Err(fail(UaeStatus::InvalidArgument, "reserved must be 0"));
+    }
+    Ok(Some(SliceOptions {
+        max_elementwise_elems: c.max_elementwise_elems,
+        max_matmul_macs: c.max_matmul_macs,
+    }))
+}
+
+/// Compile `graph` (tiled matmul) so that no single dispatch is *estimated*
+/// to run longer than `cap_ns` of GPU time, optionally also applying the
+/// work caps of `slice` (NULL = only the time cap). Element-wise ops are
+/// chunked; matmuls are split by rows, then columns, then K (partial sums
+/// accumulated in the output); a tiled matmul whose smallest block cannot
+/// fit uses the naive kernel. The plan works with every execution path
+/// (`uae_plan_run`, `uae_plan_submit`, `uae_plan_submit_budgeted`).
+///
+/// Estimates use the engine's conservative cost model at creation time.
+/// This bounds estimates, it does not preempt the GPU (see the crate notes
+/// on the dispatch cap). Errors: `UAE_STATUS_INVALID_ARGUMENT` if `cap_ns`
+/// is 0 or above `UAE_MAX_DISPATCH_CAP_NS`; `UAE_STATUS_CAPACITY_EXCEEDED`
+/// if an op cannot be split under the cap (or would need more than
+/// `max_dispatches` dispatches). (ABI 4)
+///
+/// # Safety
+/// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
+/// valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_plan_create_capped(
+    engine: *const UaeEngine,
+    graph: *const UaeGraph,
+    slice: *const UaeSliceOptions,
+    cap_ns: u64,
+    out: *mut *mut UaePlan,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null, writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let e = unsafe { engine.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        // SAFETY: as above.
+        let g = unsafe { graph.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "graph is NULL"))?;
+        // SAFETY: forwarded caller contract.
+        let so = unsafe { slice_options(slice) }?;
+        let plan = e
+            .inner
+            .prepare_capped(
+                &g.inner,
+                PlanOptions::default(),
+                so,
+                Duration::from_nanos(cap_ns),
+            )
+            .map_err(map_err)?;
+        let h = Box::into_raw(Box::new(UaePlan { inner: plan }));
+        // SAFETY: as above.
+        unsafe { out.write(h) };
+        Ok(())
+    })
+}
+
+/// Set `*out_within` to 1 if every dispatch of `plan` is still estimated to
+/// fit the cap it was created under (always 1 for uncapped plans), else 0:
+/// after the watchdog saw an overrun, re-create the plan outside the frame
+/// loop to get finer dispatches. Does not allocate. (ABI 4)
+///
+/// # Safety
+/// `engine` and `plan` must be live handles; `out_within` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_plan_within_cap(
+    engine: *const UaeEngine,
+    plan: *const UaePlan,
+    out_within: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let e = unsafe { engine.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        // SAFETY: as above.
+        let p =
+            unsafe { plan.as_ref() }.ok_or_else(|| fail(UaeStatus::NullPointer, "plan is NULL"))?;
+        let v = u32::from(e.inner.plan_within_cap(&p.inner));
+        // SAFETY: forwarded caller contract.
+        unsafe { write_out(out_within, v) }
+    })
+}
+
+/// Dispatch-cap watchdog counters: dispatches of capped plans whose measured
+/// (attributed) GPU time exceeded their plan's cap, and the longest such
+/// dispatch time seen (`UAE_NO_GPU_TIME` if none was measured). Covers tick
+/// slices and timed frames of capped plans; needs GPU timing. Either output
+/// may be NULL. Does not allocate. (ABI 4)
+///
+/// # Safety
+/// `engine` must be a live handle; outputs NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_engine_cap_stats(
+    engine: *const UaeEngine,
+    out_overruns: *mut u64,
+    out_worst_dispatch_ns: *mut u64,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let e = unsafe { engine.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        if !out_overruns.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_overruns.write(e.inner.cap_overruns()) };
+        }
+        if !out_worst_dispatch_ns.is_null() {
+            // SAFETY: as above.
+            unsafe { out_worst_dispatch_ns.write(ns_or_none(e.inner.worst_dispatch_ns())) };
+        }
+        Ok(())
+    })
+}
+
+fn ns_or_none(ns: Option<f64>) -> u64 {
+    ns.map_or(UAE_NO_GPU_TIME, |ns| ns.max(0.0).round() as u64)
 }
 
 /// Destroy a plan. NULL is a no-op.
@@ -1216,9 +1371,10 @@ pub unsafe extern "C" fn uae_engine_tick(
                 previous_slice_dispatches: r.previous_slice_dispatches,
                 reserved: 0,
                 estimated_gpu_ns: r.estimated_gpu_ns.max(0.0).round() as u64,
-                previous_slice_gpu_ns: r
-                    .previous_slice_gpu_ns
-                    .map_or(UAE_NO_GPU_TIME, |ns| ns.max(0.0).round() as u64),
+                previous_slice_gpu_ns: ns_or_none(r.previous_slice_gpu_ns),
+                previous_slice_max_dispatch_ns: ns_or_none(r.previous_slice_max_dispatch_ns),
+                cap_overruns: r.cap_overruns,
+                worst_dispatch_ns: ns_or_none(r.worst_dispatch_ns),
             };
             // SAFETY: as above.
             unsafe { out_report.write(rep) };
@@ -1228,6 +1384,8 @@ pub unsafe extern "C" fn uae_engine_tick(
 }
 
 const _: () = assert!(DEFAULT_TICK_BUDGET.as_nanos() == UAE_DEFAULT_TICK_BUDGET_NS as u128);
+const _: () = assert!(DEFAULT_DISPATCH_CAP.as_nanos() == UAE_DEFAULT_DISPATCH_CAP_NS as u128);
+const _: () = assert!(MAX_DISPATCH_CAP.as_nanos() == UAE_MAX_DISPATCH_CAP_NS as u128);
 
 #[cfg(test)]
 mod tests {

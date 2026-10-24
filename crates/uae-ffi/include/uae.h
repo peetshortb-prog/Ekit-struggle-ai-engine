@@ -11,7 +11,7 @@
 #define UAE_MAX_BINDINGS 16
 
 // ABI version; bumped on any breaking change.
-#define UAE_ABI_VERSION 3
+#define UAE_ABI_VERSION 4
 
 // `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 #define UAE_WAIT_INFINITE 18446744073709551615ull
@@ -21,6 +21,13 @@
 
 // `UaeTickReport::previous_slice_gpu_ns` value meaning "not measured".
 #define UAE_NO_GPU_TIME 18446744073709551615ull
+
+// Per-dispatch GPU time cap of `uae_plan_create_sliced`: 2 ms.
+#define UAE_DEFAULT_DISPATCH_CAP_NS 2000000
+
+// Largest `cap_ns` `uae_plan_create_capped` accepts: 100 ms, far below the
+// 2 s default GPU timeout (TDR) of Windows.
+#define UAE_MAX_DISPATCH_CAP_NS 100000000
 
 // Result code of every C entry point.
 typedef enum UaeStatus {
@@ -103,8 +110,11 @@ typedef struct UaeSliceOptions {
   uint32_t max_elementwise_elems;
   // Must be 0.
   uint32_t reserved;
-  // Max multiply-adds (rows x cols x k) per matmul dispatch (>= 1). A
-  // dispatch is never smaller than one kernel tile.
+  // Max padded multiply-adds per matmul dispatch: rows x cols x k with rows
+  // and cols rounded up to whole kernel tiles and k to whole K-steps.
+  // Matmuls are split by rows, then columns, then K (partial sums are
+  // accumulated in the output). A dispatch is never smaller than one tile
+  // and one K-step.
   uint64_t max_matmul_macs;
 } UaeSliceOptions;
 
@@ -157,6 +167,16 @@ typedef struct UaeTickReport {
   uint64_t estimated_gpu_ns;
   // Measured GPU time of the previous slice, or `UAE_NO_GPU_TIME`.
   uint64_t previous_slice_gpu_ns;
+  // Longest single dispatch of the previous slice, attributed from its
+  // measured time in proportion to the estimates (exact for a one-dispatch
+  // slice, e.g. `budget_ns == 0`), or `UAE_NO_GPU_TIME`. (ABI 4)
+  uint64_t previous_slice_max_dispatch_ns;
+  // Engine total of dispatches of capped plans whose GPU time exceeded
+  // their plan's cap (needs GPU timing). (ABI 4)
+  uint64_t cap_overruns;
+  // Engine-wide longest attributed dispatch of a capped plan so far, or
+  // `UAE_NO_GPU_TIME`. (ABI 4)
+  uint64_t worst_dispatch_ns;
 } UaeTickReport;
 
 #ifdef __cplusplus
@@ -279,9 +299,12 @@ enum UaeStatus uae_slice_options_default(struct UaeSliceOptions *out);
 
 // Compile `graph` like `uae_plan_create`, but cut every op into small
 // dispatches (see `UaeSliceOptions`; NULL = defaults) so
-// `uae_engine_tick` can spread it over frames in budget-sized slices. The
-// plan also works with `uae_plan_run` / `uae_plan_submit`. Results are
-// bit-identical to the unsliced plan.
+// `uae_engine_tick` can spread it over frames in budget-sized slices, under
+// the default per-dispatch cap `UAE_DEFAULT_DISPATCH_CAP_NS` (same as
+// `uae_plan_create_capped(engine, graph, slice, UAE_DEFAULT_DISPATCH_CAP_NS,
+// out)` with non-NULL `slice`). The plan also works with `uae_plan_run` /
+// `uae_plan_submit`. Results are bit-identical to the unsliced plan unless
+// a matmul is split along K (then equal to rounding).
 //
 // # Safety
 // `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
@@ -290,6 +313,53 @@ enum UaeStatus uae_plan_create_sliced(const struct UaeEngine *engine,
                                       const struct UaeGraph *graph,
                                       const struct UaeSliceOptions *slice,
                                       struct UaePlan **out);
+
+// Compile `graph` (tiled matmul) so that no single dispatch is *estimated*
+// to run longer than `cap_ns` of GPU time, optionally also applying the
+// work caps of `slice` (NULL = only the time cap). Element-wise ops are
+// chunked; matmuls are split by rows, then columns, then K (partial sums
+// accumulated in the output); a tiled matmul whose smallest block cannot
+// fit uses the naive kernel. The plan works with every execution path
+// (`uae_plan_run`, `uae_plan_submit`, `uae_plan_submit_budgeted`).
+//
+// Estimates use the engine's conservative cost model at creation time.
+// This bounds estimates, it does not preempt the GPU (see the crate notes
+// on the dispatch cap). Errors: `UAE_STATUS_INVALID_ARGUMENT` if `cap_ns`
+// is 0 or above `UAE_MAX_DISPATCH_CAP_NS`; `UAE_STATUS_CAPACITY_EXCEEDED`
+// if an op cannot be split under the cap (or would need more than
+// `max_dispatches` dispatches). (ABI 4)
+//
+// # Safety
+// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
+// valid for a pointer write.
+enum UaeStatus uae_plan_create_capped(const struct UaeEngine *engine,
+                                      const struct UaeGraph *graph,
+                                      const struct UaeSliceOptions *slice,
+                                      uint64_t cap_ns,
+                                      struct UaePlan **out);
+
+// Set `*out_within` to 1 if every dispatch of `plan` is still estimated to
+// fit the cap it was created under (always 1 for uncapped plans), else 0:
+// after the watchdog saw an overrun, re-create the plan outside the frame
+// loop to get finer dispatches. Does not allocate. (ABI 4)
+//
+// # Safety
+// `engine` and `plan` must be live handles; `out_within` valid for a write.
+enum UaeStatus uae_plan_within_cap(const struct UaeEngine *engine,
+                                   const struct UaePlan *plan,
+                                   uint32_t *out_within);
+
+// Dispatch-cap watchdog counters: dispatches of capped plans whose measured
+// (attributed) GPU time exceeded their plan's cap, and the longest such
+// dispatch time seen (`UAE_NO_GPU_TIME` if none was measured). Covers tick
+// slices and timed frames of capped plans; needs GPU timing. Either output
+// may be NULL. Does not allocate. (ABI 4)
+//
+// # Safety
+// `engine` must be a live handle; outputs NULL or valid for a write.
+enum UaeStatus uae_engine_cap_stats(const struct UaeEngine *engine,
+                                    uint64_t *out_overruns,
+                                    uint64_t *out_worst_dispatch_ns);
 
 // Destroy a plan. NULL is a no-op.
 //
