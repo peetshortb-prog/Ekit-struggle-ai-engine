@@ -157,39 +157,17 @@ jobs:
     env:
       UAE_REQUIRE_GPU: "1"
       WGPU_BACKEND: dx12
-      # Compile HLSL with DXC (installed below). With FXC, wgpu's fallback
-      # when no dxcompiler.dll is found, every GpuEngine::new costs ~40 s on
-      # WARP (see the shader_probe step), which dominated this job. An explicit
-      # `dxc` fails loudly (no adapter -> UAE_REQUIRE_GPU fails the tests) if
-      # the DLL can't be loaded, instead of silently falling back to FXC.
-      # FXC keeps its own CPU-checked step below.
-      WGPU_DX12_COMPILER: dxc
+      # wgpu's `Auto` uses FXC unless a dxcompiler.dll is found (the runner
+      # has none). Pin it so the tested compiler can't change with the image.
+      WGPU_DX12_COMPILER: fxc
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Install DXC v1.9.2609 (pinned, sha256-checked)
-        shell: pwsh
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'dxc.zip'
-          $dir = Join-Path $env:RUNNER_TEMP 'dxc'
-          Invoke-WebRequest -Uri 'https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip' -OutFile $zip
-          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
-          if ($hash -ne 'ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1') {
-            throw "dxc zip sha256 mismatch: $hash"
-          }
-          Expand-Archive -Path $zip -DestinationPath $dir
-          $bin = Join-Path $dir 'bin\x64'
-          Get-ChildItem $bin
-          Add-Content -Path $env:GITHUB_PATH -Value $bin
       - name: Probe GPU adapters
         run: cargo run -p uae-core --example adapter_probe
-      - name: Shader compile probe (FXC vs DXC)
-        run: |
-          WGPU_DX12_COMPILER=fxc cargo run -p uae-core --example shader_probe
-          WGPU_DX12_COMPILER=dxc cargo run -p uae-core --example shader_probe
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo clippy
@@ -202,19 +180,6 @@ jobs:
             exit 1
           fi
           grep 'GPU adapter:' test.log | sort -u || echo "GPU adapter: none (GPU tests skipped)"
-      - name: GPU kernels compiled with FXC (wgpu's fallback compiler), vs CPU
-        # Users without dxcompiler.dll get FXC. These two tests compile and
-        # CPU-check all four kernels (add, mul, naive and tiled matmul).
-        env:
-          WGPU_DX12_COMPILER: fxc
-        run: |
-          cargo test -p uae-core --test gpu -- --exact --nocapture \
-            gpu_matches_cpu_reference matmul_kernels_match_cpu_on_odd_shapes 2>&1 | tee fxc.log
-          if grep -q 'SKIP' fxc.log; then
-            echo "::error::a GPU test skipped although UAE_REQUIRE_GPU=1"
-            exit 1
-          fi
-          grep -q 'test result: ok. 2 passed' fxc.log
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.

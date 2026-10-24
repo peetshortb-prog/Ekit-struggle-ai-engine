@@ -62,7 +62,17 @@ are unchanged after init.
 Command encoders and command buffers are still created per frame, as wgpu requires. They
 are command recording objects, not memory buffers.
 
-**Kernels (`gpu/kernels.wgsl`).** `add_main`, `mul_main` (64-wide workgroups),
+**Kernels (`gpu/kernels.wgsl`).** The shader module, layouts and the four pipelines are
+created once per device: by the first `GpuEngine` built on a `GpuContext`, and shared
+with every engine on clones of that context. The binding windows' `min_binding_size`
+is one `f32`, not the engine's window size, so engines with different windows share
+one layout. Some drivers compile a pipeline lazily at its first dispatch, per pipeline
+object. On WARP (DX12's software adapter in Windows CI), the tiled matmul's first
+dispatch took ~33 s, which every engine used to pay again.
+`GpuEngine::resource_creations()` counts the shared objects only for the engine that
+created them.
+
+`add_main`, `mul_main` (64-wide workgroups),
 `matmul_main` (8x8, naive) and `matmul_tiled_main` (default). All tensors are addressed
 as element offsets into the bound arena segment.
 
