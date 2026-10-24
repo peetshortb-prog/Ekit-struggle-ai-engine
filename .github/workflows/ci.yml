@@ -126,7 +126,7 @@ jobs:
         run: |
           # Force rustc to run so it prints the link line for the staticlib.
           touch crates/uae-ffi/src/lib.rs
-          cargo rustc -p uae-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          cargo rustc --color never -p uae-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1)
           if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
           echo "native-static-libs: $libs"
@@ -172,7 +172,7 @@ jobs:
       - name: Build uae-ffi (cdylib + staticlib) and query native libs
         run: |
           touch crates/uae-ffi/src/lib.rs
-          cargo rustc -p uae-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          cargo rustc --color never -p uae-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1 | tr -d '\r')
           if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
           echo "native-static-libs: $libs"
