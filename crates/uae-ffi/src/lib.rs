@@ -37,6 +37,11 @@
 //!   separate `uae-host` process so a GPU driver crash or hang cannot take
 //!   the game down; see the `remote` module. The in-process API above is
 //!   unchanged and remains the default.
+//! * Row ops (ABI 6): `uae_graph_unary` appends ReLU, softmax (last axis) and
+//!   sum / max reductions (last axis or all elements). They run as bounded
+//!   GPU passes, so they work with every plan kind (sliced, capped,
+//!   budgeted) and in the helper process. `uae_graph_op` takes only the
+//!   two-operand ops.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -60,7 +65,7 @@ use uae_core::{CoreError, Graph, Shape, ValueId, MAX_RANK};
 pub const UAE_MAX_BINDINGS: usize = 16;
 
 /// ABI version; bumped on any breaking change.
-pub const UAE_ABI_VERSION: u32 = 5;
+pub const UAE_ABI_VERSION: u32 = 6;
 
 /// `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 pub const UAE_WAIT_INFINITE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -127,6 +132,27 @@ pub enum UaeOp {
     Mul = 1,
     /// Row-major matmul `[m,k] x [k,n]`.
     Matmul = 2,
+    /// `x < 0 ? 0 : x` element-wise (unary; ABI 6).
+    Relu = 3,
+    /// Softmax along the last axis, max-subtracted (unary; ABI 6). `-inf`
+    /// entries give 0; an all `-inf` row gives NaN.
+    Softmax = 4,
+    /// Sum along the last axis, `[.., n] -> [.., 1]` (unary; ABI 6).
+    SumLast = 5,
+    /// Maximum along the last axis, `[.., n] -> [.., 1]` (unary; ABI 6).
+    /// NaN handling is backend-defined.
+    MaxLast = 6,
+    /// Sum of all elements, `-> [1]` (unary; ABI 6).
+    SumAll = 7,
+    /// Maximum of all elements, `-> [1]` (unary; ABI 6).
+    MaxAll = 8,
+}
+
+/// Map a C op code to a core op.
+fn core_op(op: u32) -> Option<uae_core::Op> {
+    let core = uae_core::Op::from_code(op)?;
+    // UaeOp and uae_core::Op share their codes (checked in tests).
+    Some(core)
 }
 
 /// Fixed ring sizes (bytes are per ring slot).
@@ -163,7 +189,9 @@ pub struct UaeEngineOptions {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct UaeSliceOptions {
-    /// Max elements per element-wise dispatch (>= 1).
+    /// Max elements per element-wise dispatch (>= 1). Row ops (ReLU, softmax,
+    /// reductions) use it as their cap in units of rows x (columns rounded up
+    /// to 64); a row-op dispatch is never smaller than 64 units.
     pub max_elementwise_elems: u32,
     /// Must be 0.
     pub reserved: u32,
@@ -644,9 +672,46 @@ pub unsafe extern "C" fn uae_graph_op(
             x if x == UaeOp::Add as u32 => g.inner.add(a, b),
             x if x == UaeOp::Mul as u32 => g.inner.mul(a, b),
             x if x == UaeOp::Matmul as u32 => g.inner.matmul(a, b),
+            x if core_op(x).is_some() => {
+                return Err(fail(
+                    UaeStatus::InvalidArgument,
+                    "op takes one operand: use uae_graph_unary",
+                ))
+            }
             _ => return Err(fail(UaeStatus::InvalidArgument, "unknown op code")),
         }
         .map_err(map_err)?;
+        // SAFETY: forwarded caller contract.
+        unsafe { write_out(out_value, v.0) }
+    })
+}
+
+/// Append the one-operand op `op(a)` (`UAE_OP_RELU`, `UAE_OP_SOFTMAX`,
+/// `UAE_OP_SUM_LAST`, `UAE_OP_MAX_LAST`, `UAE_OP_SUM_ALL`, `UAE_OP_MAX_ALL`)
+/// and write the result value id to `*out_value`. Two-operand codes and
+/// unknown codes return `UAE_STATUS_INVALID_ARGUMENT`. (ABI 6)
+///
+/// # Safety
+/// `graph` must be a live handle and `out_value` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_graph_unary(
+    graph: *mut UaeGraph,
+    op: u32,
+    a: u32,
+    out_value: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let g = unsafe { graph.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "graph is NULL"))?;
+        let op = core_op(op).ok_or_else(|| fail(UaeStatus::InvalidArgument, "unknown op code"))?;
+        if !op.is_unary() {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "op takes two operands: use uae_graph_op",
+            ));
+        }
+        let v = g.inner.unary(op, ValueId(a)).map_err(map_err)?;
         // SAFETY: forwarded caller contract.
         unsafe { write_out(out_value, v.0) }
     })
