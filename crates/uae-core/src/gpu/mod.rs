@@ -10,7 +10,7 @@ mod ring;
 pub use context::{ContextOptions, GpuContext};
 pub use engine::{
     AsyncTicket, EngineOptions, FrameTicket, GpuEngine, GpuPlan, PlanOptions, SliceOptions,
-    TickCostModel, TickReport, DEFAULT_TICK_BUDGET,
+    TickCostModel, TickReport, DEFAULT_DISPATCH_CAP, DEFAULT_TICK_BUDGET, MAX_DISPATCH_CAP,
 };
 pub use kernels::{MatmulKernel, KERNELS_WGSL};
 pub use ring::{RingConfig, RingStats};
