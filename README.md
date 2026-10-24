@@ -21,7 +21,8 @@ contiguous `f32` arena; offsets, lengths, shapes and strides live in separate pa
 arrays (structure of arrays). Capacity is fixed at construction: inserting past it returns
 `CapacityExceeded`, it never reallocates.
 
-**Graph (`uae_core::graph`).** A static dataflow graph (add, mul, matmul) built once and
+**Graph (`uae_core::graph`).** A static dataflow graph (add, mul, matmul, and the row ops
+relu, softmax, sum/max along the last axis or over all elements) built once and
 shape-checked at build time. Values and nodes are SOA arrays in topological order.
 `CpuExecutor` runs it with the reference kernels in `uae_core::cpu`; these are the ground
 truth for GPU tests.
@@ -63,7 +64,7 @@ are unchanged after init.
 Command encoders and command buffers are still created per frame, as wgpu requires. They
 are command recording objects, not memory buffers.
 
-**Kernels (`gpu/kernels.wgsl`).** The shader module, layouts and the four pipelines are
+**Kernels (`gpu/kernels.wgsl`).** The shader module, layouts and the seven pipelines are
 created once per device: by the first `GpuEngine` built on a `GpuContext`, and shared
 with every engine on clones of that context. The binding windows' `min_binding_size`
 is one `f32`, not the engine's window size, so engines with different windows share
@@ -73,7 +74,8 @@ dispatch took ~33 s, which every engine used to pay again.
 `GpuEngine::resource_creations()` counts the shared objects only for the engine that
 created them.
 
-`add_main`, `mul_main` (64-wide workgroups),
+`add_main`, `mul_main`, `relu_main` (64-wide workgroups), `reduce_main` (64-wide
+row/full sum, max and softmax exp-sum), `softmax_norm_main`,
 `matmul_main` (8x8, naive) and `matmul_tiled_main` (default). All tensors are addressed
 as element offsets into the bound arena segment.
 
@@ -203,8 +205,10 @@ C: `uae_plan_create_sliced`, `uae_plan_submit_budgeted`, `uae_engine_tick(engine
   it records the oldest job's next dispatches into one compute pass, as many as the cost model
   predicts fit in the budget, but always at least one, because a dispatch can't be split.
   The last slice also records the output copies; the ticket becomes readable when it finishes.
-- *Cost model.* Per kernel (add, mul, naive matmul, tiled matmul): ns per element or per
-  multiply-add. It starts from a conservative prior (25, 25, 15, 10 ns). That is the WARP
+- *Cost model.* Per kernel (add, mul, naive matmul, tiled matmul, relu, reduce-sum,
+  reduce-max, softmax exp-sum, softmax normalize; `TICK_KERNELS` = 9): ns per element, per
+  multiply-add or per row-op unit. It starts from a conservative prior (25, 25, 15, 10 ns, and
+  25, 50, 50, 60, 60 ns for the row ops). That is the WARP
   CPU rasterizer's order of magnitude, so on faster adapters a slice under-fills the budget until
   calibrated. With `EngineOptions::gpu_timing` and `TIMESTAMP_QUERY`, every slice's pass is timed
   (same per-slot query pair and readback tail as frame timing), and each kernel's rate is
@@ -278,6 +282,45 @@ C: `uae_plan_create_capped(engine, graph, slice_or_NULL, cap_ns, &plan)`,
   The overhead is the fastest of a few samples, not a worst case. `set_tick_cost_model` can seed a
   saved calibration, including the overhead.
 
+## Row ops: ReLU, softmax, reductions (C ABI 6)
+
+`Graph::relu`, `softmax` (last axis), `sum_last` / `max_last` (`[.., n] -> [.., 1]`) and
+`sum_all` / `max_all` (`-> [1]`), or `Graph::unary(op, x)`. In C: `uae_graph_unary(g,
+UAE_OP_RELU | UAE_OP_SOFTMAX | UAE_OP_SUM_LAST | UAE_OP_MAX_LAST | UAE_OP_SUM_ALL |
+UAE_OP_MAX_ALL, x, &out)`; `uae_graph_op` keeps the two-operand ops and rejects these with
+`UAE_STATUS_INVALID_ARGUMENT`. The helper process accepts them unchanged (unary nodes travel
+with `b == a`).
+
+- *Kernels.* `relu_main` is element-wise. `reduce_main` runs one 64-lane workgroup per row
+  (strided loads, then a shared-memory tree in `var<workgroup>`); loop bounds and barriers depend
+  only on uniforms. Softmax is three passes over the same rows: row max, then
+  `sum(exp(x - max))`, then `exp(x - max) / sum` element-wise (`softmax_norm_main`), so large
+  inputs don't overflow. Max/sum per row live in plan scratch (2 floats per row, one region after
+  all values, reused by every node), so nothing new is allocated.
+- *Splitting.* Row ops are cut by rows and, for long rows, by columns: the first column slice
+  stores its partial, later slices combine (add or max) into it. Full reductions over more than
+  4096 elements run in two stages: g-wide partial rows (g = max(1024, sqrt(n) rounded up to 64);
+  the last row may be short), then one reduction of the partials. All cutting happens in
+  `prepare*`. Every dispatch respects the binding window, `max_elementwise_elems` (in units of
+  rows x columns rounded up to 64) and the per-dispatch cap; a dispatch is never smaller than 64
+  units, so a cap below that is `CapacityExceeded`.
+- *NaN and -inf.* ReLU is `x < 0 ? 0 : x`: NaN and -0.0 pass through. Sums propagate NaN and
+  infinities as IEEE does. GPU `max` with a NaN operand is backend-defined in WGSL (lavapipe
+  ignores the NaN: `max([1, NaN, 3, 2]) = 3`); the CPU reference uses `f32::max` (same result
+  there), folded from the row's first element, so an all-NaN row gives NaN. Softmax: `-inf`
+  entries give exactly 0; a row containing NaN, or all `-inf`, gives all NaN. Measured on
+  lavapipe in `softmax_neg_inf_and_nan_behaviour` (GPU and CPU agree there); other backends may
+  differ for NaN inputs to `max`.
+- *Accuracy.* GPU sums are tree-ordered in f32; the CPU reference sums in f64. Results are not
+  bit-identical to the CPU, nor between differently sliced plans; tests use a relative tolerance.
+- *Tests.* `crates/uae-core/tests/row_ops.rs`: 42 shapes (from `[1]` to `[1, 1000000]`,
+  `[4096, 3]`, rank 3) against the CPU, sliced/capped/budgeted plans, NaN/-inf, no GPU objects
+  created after init, and cost-model calibration. On lavapipe the row-op rates calibrate to about
+  3 ns/unit; a 256x1024 softmax + sum_all frame measured 1.3-2.0 ms.
+- *Limits.* Rows shorter than 64 waste lanes (one workgroup per row). Softmax always takes three
+  passes. The new cost seeds have not been validated on WARP; they are cautious guesses until
+  calibrated.
+
 ## Optional helper process (`uae-remote`, C ABI 5)
 
 In-process mode is unchanged and remains the default. Optionally the engine runs in a separate
@@ -339,6 +382,7 @@ cargo install cbindgen --version 0.29.4 --locked
 (cd crates/uae-ffi && cbindgen --config cbindgen.toml --crate uae-ffi --output include/uae.h)
 ```
 
-C smoke tests: `crates/uae-ffi/examples/c/smoke.c` (sync),
-`crates/uae-ffi/examples/c/async_smoke.c` (async tickets) and
-`crates/uae-ffi/examples/c/tick_loop.c` (budgeted job driven by `uae_engine_tick`).
+C smoke tests: `crates/uae-ffi/examples/c/smoke.c` (sync, plus the ABI 6 row ops),
+`crates/uae-ffi/examples/c/async_smoke.c` (async tickets),
+`crates/uae-ffi/examples/c/tick_loop.c` (budgeted job driven by `uae_engine_tick`) and
+`crates/uae-ffi/examples/c/remote_loop.c` (out-of-process helper with kill + respawn).

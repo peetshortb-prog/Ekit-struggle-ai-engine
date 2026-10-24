@@ -176,16 +176,17 @@ fn tick_heap_allocations() {
         live_after.push(LIVE.load(Ordering::Relaxed));
     }
     // Watchdog firing: a plan prepared under a cost seed 1000x too fast has
-    // one matmul dispatch far over its 1 ms cap, so every job overruns.
+    // one matmul dispatch far over its 5 us cap, so every job overruns.
     let mut wrong = eng.tick_cost_model();
     wrong.add_ns_per_elem = 1e-6;
     wrong.mul_ns_per_elem = 1e-6;
     wrong.matmul_naive_ns_per_mac = 1e-6;
     wrong.matmul_tiled_ns_per_mac = 1e-6;
-    wrong.conservative_ns_per_unit = [1e-6; 4];
+    wrong.conservative_ns_per_unit = [1e-6; uae_core::gpu::TICK_KERNELS];
+    wrong.dispatch_overhead_ns = 0.0;
     eng.set_tick_cost_model(wrong).unwrap();
     let bad = eng
-        .prepare_capped(&g, PlanOptions::default(), None, Duration::from_millis(1))
+        .prepare_capped(&g, PlanOptions::default(), None, Duration::from_micros(5))
         .unwrap();
     let overruns0 = eng.cap_overruns();
     let mut watch_harvest_allocs = [0u64; HIST];

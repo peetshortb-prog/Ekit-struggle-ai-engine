@@ -52,6 +52,71 @@ pub fn matmul(a: &[f32], b: &[f32], out: &mut [f32], m: usize, k: usize, n: usiz
     Ok(())
 }
 
+fn rows_of(len: usize, out_len: usize, cols: usize) -> Result<()> {
+    if cols == 0 || !len.is_multiple_of(cols) || len / cols != out_len {
+        return Err(CoreError::ShapeMismatch(
+            "row op operand lengths do not match the row length",
+        ));
+    }
+    Ok(())
+}
+
+/// `out[i] = if a[i] < 0 { 0 } else { a[i] }`: NaN and -0.0 pass through.
+pub fn relu(a: &[f32], out: &mut [f32]) -> Result<()> {
+    if a.len() != out.len() {
+        return Err(CoreError::ShapeMismatch("relu operands differ in length"));
+    }
+    for (o, &x) in out.iter_mut().zip(a) {
+        *o = if x < 0.0 { 0.0 } else { x };
+    }
+    Ok(())
+}
+
+/// Sum of each row of `cols` elements (accumulated in `f64`, rounded once).
+pub fn sum_rows(a: &[f32], out: &mut [f32], cols: usize) -> Result<()> {
+    rows_of(a.len(), out.len(), cols)?;
+    for (o, row) in out.iter_mut().zip(a.chunks_exact(cols)) {
+        *o = row.iter().map(|&x| f64::from(x)).sum::<f64>() as f32;
+    }
+    Ok(())
+}
+
+/// Maximum of each row of `cols` elements, folded with [`f32::max`] from
+/// the row's first element. `f32::max` ignores a NaN operand, so a row is
+/// NaN only if all of it is NaN.
+pub fn max_rows(a: &[f32], out: &mut [f32], cols: usize) -> Result<()> {
+    rows_of(a.len(), out.len(), cols)?;
+    for (o, row) in out.iter_mut().zip(a.chunks_exact(cols)) {
+        *o = row_max(row);
+    }
+    Ok(())
+}
+
+fn row_max(row: &[f32]) -> f32 {
+    row.iter().copied().fold(row[0], f32::max)
+}
+
+/// Softmax of each row of `cols` elements: `exp(x - m) / sum(exp(x - m))`
+/// with `m` the row maximum ([`max_rows`] semantics), the sum accumulated
+/// in `f64`. `-inf` entries give 0; a row that is all `-inf` gives NaN
+/// (`-inf - -inf`), as does a row containing `+inf` or NaN where it hits
+/// the arithmetic.
+pub fn softmax_rows(a: &[f32], out: &mut [f32], cols: usize) -> Result<()> {
+    if cols == 0 || a.len() != out.len() || !a.len().is_multiple_of(cols) {
+        return Err(CoreError::ShapeMismatch(
+            "softmax operand lengths do not match the row length",
+        ));
+    }
+    for (orow, row) in out.chunks_exact_mut(cols).zip(a.chunks_exact(cols)) {
+        let m = row_max(row);
+        let s: f64 = row.iter().map(|&x| f64::from((x - m).exp())).sum();
+        for (o, &x) in orow.iter_mut().zip(row) {
+            *o = ((x - m).exp() as f64 / s) as f32;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,5 +139,35 @@ mod tests {
         matmul(&a, &b, &mut o, 2, 3, 2).unwrap();
         assert_eq!(o, [58.0, 64.0, 139.0, 154.0]);
         assert!(matmul(&a, &b, &mut o, 3, 3, 2).is_err());
+    }
+
+    #[test]
+    fn row_ops() {
+        let a = [1.0, -2.0, 3.0, -0.0, f32::NAN, 0.5];
+        let mut o = [0.0; 6];
+        relu(&a, &mut o).unwrap();
+        assert_eq!(&o[..3], &[1.0, 0.0, 3.0]);
+        assert!(o[3] == 0.0 && o[3].is_sign_negative());
+        assert!(o[4].is_nan());
+        let mut r = [0.0; 2];
+        sum_rows(&a[..4], &mut r, 2).unwrap();
+        assert_eq!(r, [-1.0, 3.0]);
+        max_rows(&a[..4], &mut r, 2).unwrap();
+        assert_eq!(r, [1.0, 3.0]);
+        let mut one = [0.0];
+        max_rows(&[f32::NAN, 2.0, f32::NAN], &mut one, 3).unwrap();
+        assert_eq!(one, [2.0]);
+        max_rows(&[f32::NAN; 3], &mut one, 3).unwrap();
+        assert!(one[0].is_nan());
+        assert!(sum_rows(&a, &mut r, 4).is_err());
+        assert!(max_rows(&a, &mut r, 0).is_err());
+        // Large inputs do not overflow; -inf entries get 0.
+        let x = [1000.0, 1000.0, f32::NEG_INFINITY, 0.0];
+        let mut s = [0.0; 4];
+        softmax_rows(&x, &mut s, 4).unwrap();
+        assert_eq!(&s[..3], &[0.5, 0.5, 0.0]);
+        assert!(s[3] < 1e-30);
+        softmax_rows(&[f32::NEG_INFINITY; 2], &mut s[..2], 2).unwrap();
+        assert!(s[0].is_nan());
     }
 }

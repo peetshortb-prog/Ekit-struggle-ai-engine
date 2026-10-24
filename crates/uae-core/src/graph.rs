@@ -20,6 +20,52 @@ pub enum Op {
     Mul = 1,
     /// Row-major matrix multiply `[m,k] x [k,n] -> [m,n]`.
     MatMul = 2,
+    /// Element-wise `max(x, 0)` (`x < 0 ? 0 : x`, so NaN and -0.0 pass
+    /// through unchanged).
+    Relu = 3,
+    /// Numerically stable softmax along the last axis:
+    /// `exp(x - max(row)) / sum(exp(x - max(row)))`. Same shape as the input.
+    Softmax = 4,
+    /// Sum along the last axis; the output keeps the rank with the last
+    /// dimension 1 (`[.., n] -> [.., 1]`).
+    SumLast = 5,
+    /// Maximum along the last axis (`[.., n] -> [.., 1]`).
+    MaxLast = 6,
+    /// Sum of every element (`-> [1]`).
+    SumAll = 7,
+    /// Maximum of every element (`-> [1]`).
+    MaxAll = 8,
+}
+
+impl Op {
+    /// Every op, in code order.
+    pub const ALL: [Op; 9] = [
+        Op::Add,
+        Op::Mul,
+        Op::MatMul,
+        Op::Relu,
+        Op::Softmax,
+        Op::SumLast,
+        Op::MaxLast,
+        Op::SumAll,
+        Op::MaxAll,
+    ];
+
+    /// The op with numeric code `code` (`op as u32`), if any.
+    pub fn from_code(code: u32) -> Option<Op> {
+        Self::ALL.get(code as usize).copied()
+    }
+
+    /// Whether the op takes one operand. Unary nodes store their operand as
+    /// both `lhs` and `rhs` (see [`Graph::node`]).
+    pub fn is_unary(self) -> bool {
+        !matches!(self, Op::Add | Op::Mul | Op::MatMul)
+    }
+
+    /// Whether the op reduces along the last axis or over every element.
+    pub fn is_reduction(self) -> bool {
+        matches!(self, Op::SumLast | Op::MaxLast | Op::SumAll | Op::MaxAll)
+    }
 }
 
 /// Handle to a value (graph input or node output).
@@ -88,6 +134,14 @@ impl Graph {
                 }
                 sa
             }
+            Op::Relu | Op::Softmax => sa,
+            Op::SumLast | Op::MaxLast => {
+                let mut dims = [1u32; crate::tensor::MAX_RANK];
+                dims[..sa.rank()].copy_from_slice(sa.dims());
+                dims[sa.rank() - 1] = 1;
+                Shape::new(&dims[..sa.rank()])?
+            }
+            Op::SumAll | Op::MaxAll => Shape::new(&[1])?,
             Op::MatMul => {
                 if sa.rank() != 2 || sb.rank() != 2 {
                     return Err(CoreError::ShapeMismatch("matmul needs rank-2 operands"));
@@ -123,6 +177,46 @@ impl Graph {
         self.push_node(Op::MatMul, a, b)
     }
 
+    /// Append a one-operand op (see [`Op::is_unary`]). Errors with
+    /// [`CoreError::InvalidId`] for a two-operand op.
+    pub fn unary(&mut self, op: Op, a: ValueId) -> Result<ValueId> {
+        if !op.is_unary() {
+            return Err(CoreError::InvalidId("op takes two operands"));
+        }
+        self.push_node(op, a, a)
+    }
+
+    /// `max(a, 0)` element-wise.
+    pub fn relu(&mut self, a: ValueId) -> Result<ValueId> {
+        self.unary(Op::Relu, a)
+    }
+
+    /// Softmax along the last axis (max-subtracted, so large inputs do not
+    /// overflow).
+    pub fn softmax(&mut self, a: ValueId) -> Result<ValueId> {
+        self.unary(Op::Softmax, a)
+    }
+
+    /// Sum along the last axis, `[.., n] -> [.., 1]`.
+    pub fn sum_last(&mut self, a: ValueId) -> Result<ValueId> {
+        self.unary(Op::SumLast, a)
+    }
+
+    /// Maximum along the last axis, `[.., n] -> [.., 1]`.
+    pub fn max_last(&mut self, a: ValueId) -> Result<ValueId> {
+        self.unary(Op::MaxLast, a)
+    }
+
+    /// Sum of all elements, `-> [1]`.
+    pub fn sum_all(&mut self, a: ValueId) -> Result<ValueId> {
+        self.unary(Op::SumAll, a)
+    }
+
+    /// Maximum of all elements, `-> [1]`.
+    pub fn max_all(&mut self, a: ValueId) -> Result<ValueId> {
+        self.unary(Op::MaxAll, a)
+    }
+
     /// Mark a value as a graph output. Outputs are returned in marking order.
     pub fn mark_output(&mut self, v: ValueId) -> Result<()> {
         self.shape_of(v)?;
@@ -155,7 +249,7 @@ impl Graph {
         self.shape_of(v)
     }
 
-    /// Node `i` as `(op, lhs, rhs, out)`.
+    /// Node `i` as `(op, lhs, rhs, out)`. For unary ops `rhs == lhs`.
     pub fn node(&self, i: usize) -> Option<(Op, ValueId, ValueId, ValueId)> {
         Some((
             *self.node_op.get(i)?,
@@ -275,9 +369,16 @@ impl CpuExecutor {
                     let (prefix, dst) = self.store.split_last_mut(id)?;
                     let src_a = &prefix[a_off..a_off + a_len];
                     let src_b = &prefix[b_off..b_off + b_len];
+                    let last = a_shape.dims()[a_shape.rank() - 1] as usize;
                     match op {
                         Op::Add => cpu::add(src_a, src_b, dst)?,
                         Op::Mul => cpu::mul(src_a, src_b, dst)?,
+                        Op::Relu => cpu::relu(src_a, dst)?,
+                        Op::Softmax => cpu::softmax_rows(src_a, dst, last)?,
+                        Op::SumLast => cpu::sum_rows(src_a, dst, last)?,
+                        Op::MaxLast => cpu::max_rows(src_a, dst, last)?,
+                        Op::SumAll => cpu::sum_rows(src_a, dst, a_len)?,
+                        Op::MaxAll => cpu::max_rows(src_a, dst, a_len)?,
                         Op::MatMul => {
                             let m = a_shape.dims()[0] as usize;
                             let k = a_shape.dims()[1] as usize;
@@ -308,6 +409,28 @@ mod tests {
         assert!(g.matmul(a, b).is_err());
         assert!(g.matmul(b, a).is_ok());
         assert!(g.add(a, ValueId(99)).is_err());
+    }
+
+    #[test]
+    fn unary_shapes_and_codes() {
+        let mut g = Graph::new();
+        let a = g.input(Shape::new(&[2, 3, 5]).unwrap()).unwrap();
+        let v = g.input(Shape::new(&[7]).unwrap()).unwrap();
+        let s = g.sum_last(a).unwrap();
+        assert_eq!(g.value_shape(s).unwrap().dims(), &[2, 3, 1]);
+        let m = g.max_last(v).unwrap();
+        assert_eq!(g.value_shape(m).unwrap().dims(), &[1]);
+        let t = g.sum_all(a).unwrap();
+        assert_eq!(g.value_shape(t).unwrap().dims(), &[1]);
+        let sm = g.softmax(a).unwrap();
+        assert_eq!(g.value_shape(sm).unwrap(), g.value_shape(a).unwrap());
+        assert_eq!(g.node(0).unwrap().1, g.node(0).unwrap().2);
+        assert!(g.unary(Op::Add, a).is_err());
+        assert!(g.relu(ValueId(999)).is_err());
+        for op in Op::ALL {
+            assert_eq!(Op::from_code(op as u32), Some(op));
+        }
+        assert_eq!(Op::from_code(9), None);
     }
 
     #[test]

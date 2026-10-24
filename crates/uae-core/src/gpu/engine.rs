@@ -5,15 +5,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{CoreError, Result};
-use crate::gpu::chunk::{split_elementwise, split_matmul, MatmulTiling, Piece, WindowGeom};
+use crate::gpu::chunk::{
+    split_elementwise, split_matmul, split_rows, MatmulTiling, Piece, RowTensor, WindowGeom,
+};
 use crate::gpu::context::{ContextOptions, GpuContext};
 use crate::gpu::kernels::{
-    ew_grid, Kernel, Kernels, MatmulKernel, Params, EW_WORKGROUP, KERNEL_COUNT, MM_TILE,
+    ew_grid, grid_2d, Kernel, Kernels, MatmulKernel, Params, EW_WORKGROUP, KERNEL_COUNT, MM_TILE,
     MM_TILED_K_STEP, MM_TILED_SHARED_BYTES, MM_TILED_WORKGROUP, MM_WORKGROUP, PARAMS_SIZE,
-    PIPELINE_COUNT,
+    PIPELINE_COUNT, RED_WORKGROUP,
 };
 use crate::gpu::ring::{GpuRing, RingConfig, RingStats};
-use crate::graph::Graph;
+use crate::graph::{Graph, Op};
 
 const MAP_PENDING: u8 = 0;
 const MAP_OK: u8 = 1;
@@ -114,22 +116,39 @@ pub struct TickCostModel {
     pub matmul_naive_ns_per_mac: f64,
     /// Tiled matmul, ns per multiply-add.
     pub matmul_tiled_ns_per_mac: f64,
+    /// ReLU, ns per element.
+    pub relu_ns_per_elem: f64,
+    /// Row / full sums, ns per padded unit (a row's columns rounded up to
+    /// whole 64-wide workgroups).
+    pub reduce_sum_ns_per_unit: f64,
+    /// Row / full maxima (also softmax pass 1), ns per padded unit.
+    pub reduce_max_ns_per_unit: f64,
+    /// Softmax pass 2 (row sums of `exp(x - max)`), ns per padded unit.
+    pub softmax_exp_sum_ns_per_unit: f64,
+    /// Softmax pass 3 (normalisation), ns per padded unit.
+    pub softmax_norm_ns_per_unit: f64,
     /// Number of measured slices folded into the estimates (0: still the
     /// conservative prior, e.g. without timestamp queries).
     pub calibrations: u64,
     /// Conservative (worst-case) ns per unit for add, mul, naive and tiled
-    /// matmul (padded units, see [`SliceOptions::max_matmul_macs`]): what
+    /// matmul, relu, reduce sum, reduce max, softmax exp-sum and softmax
+    /// norm, in that order ([`TICK_KERNELS`] entries; padded units, see
+    /// [`SliceOptions::max_matmul_macs`]): what
     /// [`GpuEngine::prepare_capped`] sizes dispatches with, on top of
     /// `dispatch_overhead_ns`. The larger of a decaying peak of observed
     /// rates and 1.5x their moving average, both net of the fixed
     /// per-dispatch overhead (so they can be below the mean rates above,
     /// which include it).
-    pub conservative_ns_per_unit: [f64; 4],
+    pub conservative_ns_per_unit: [f64; TICK_KERNELS],
     /// Fixed GPU ns per dispatch added to every conservative estimate:
     /// measured at engine creation when GPU timing is on (fastest of a few
     /// one-dispatch frames), else 0.
     pub dispatch_overhead_ns: f64,
 }
+
+/// Number of kernels the tick cost model tracks (entries of
+/// [`TickCostModel::conservative_ns_per_unit`]).
+pub const TICK_KERNELS: usize = KERNEL_COUNT;
 
 /// Prior GPU cost per unit (element or multiply-add) for add, mul, naive and
 /// tiled matmul, in ns. Rounded up from the slowest adapter in CI, WARP (the
@@ -138,7 +157,14 @@ pub struct TickCostModel {
 /// engine tends to under-fill its budget rather than overshoot it. The model
 /// has no fixed per-dispatch term: the overhead of small sliced dispatches
 /// is not in the prior and is folded into the per-unit rates by calibration.
-const PRIOR_NS_PER_UNIT: [f64; KERNEL_COUNT] = [25.0, 25.0, 15.0, 10.0];
+///
+/// The row-op kernels (ReLU, reduce sum/max, softmax exp-sum and norm) are
+/// new and have no CI history yet, so their seeds are cautious: ReLU as add,
+/// the reductions and softmax passes 2-2.4x the add rate per padded unit
+/// (one 64-wide workgroup per row with a shared-memory tree; `exp` and a
+/// division per element in the softmax passes). Calibration replaces them.
+const PRIOR_NS_PER_UNIT: [f64; KERNEL_COUNT] =
+    [25.0, 25.0, 15.0, 10.0, 25.0, 50.0, 50.0, 60.0, 60.0];
 /// Weight of one measurement in the log-space moving average.
 const COST_ALPHA: f64 = 0.5;
 /// The conservative rate is at least this multiple of the moving average.
@@ -388,6 +414,147 @@ fn tail_ticks(view: &[u8], tail: Option<u64>) -> Option<(u64, u64)> {
     let bytes = view.get(start..start + TS_BYTES as usize)?;
     let (pair, _) = bytes.as_chunks::<8>();
     Some((u64::from_ne_bytes(pair[0]), u64::from_ne_bytes(pair[1])))
+}
+
+/// Full reductions of more than this many elements run in two stages.
+const FULL_REDUCE_SINGLE: u64 = 4096;
+
+/// Two-stage plan of a full reduction over `numel` elements: `Some((g, r))`
+/// = stage 1 reduces `r` rows of `g` elements (the last may be shorter,
+/// never empty) into `r` partials, stage 2 reduces those. `g` is about
+/// `sqrt(numel)` (a multiple of the reduce workgroup, at least 1024), so
+/// both stages spread over many workgroups and stage 2 stays short. `None`:
+/// small enough for one stage.
+fn full_reduce_split(numel: u64) -> Option<(u64, u64)> {
+    if numel <= FULL_REDUCE_SINGLE {
+        return None;
+    }
+    let unit = u64::from(RED_WORKGROUP);
+    let g = (numel.isqrt().div_ceil(unit) * unit).max(1024);
+    Some((g, numel.div_ceil(g)))
+}
+
+/// One pass of a row op: kernel, its three tensors, rows x columns, and the
+/// element stride between rows' outputs.
+#[derive(Clone, Copy, Debug)]
+struct RowStage {
+    kernel: Kernel,
+    tensors: [RowTensor; 3],
+    rows: u64,
+    cols: u64,
+    ostride: u32,
+}
+
+impl RowStage {
+    fn new(kernel: Kernel, tensors: [RowTensor; 3], rows: u64, cols: u64, ostride: u32) -> Self {
+        Self {
+            kernel,
+            tensors,
+            rows,
+            cols,
+            ostride,
+        }
+    }
+}
+
+/// Turns the pieces of one op into dispatches (params, grid, cost units),
+/// checking each against the device grid limit and the dispatch cap.
+struct Emit<'a> {
+    dispatches: &'a mut Vec<Dispatch>,
+    groups: &'a mut Vec<[u32; 3]>,
+    units: &'a mut Vec<u64>,
+    max_groups: u32,
+    cap_ns: Option<f64>,
+    cost: &'a CostModel,
+}
+
+impl Emit<'_> {
+    /// `k`, `n`: matmul K and N (row strides of A and B/C). Row ops: `k` is
+    /// the input row stride, `ostride` the output stride.
+    fn pieces(
+        &mut self,
+        kernel: Kernel,
+        pieces: &[Piece],
+        k: u32,
+        n: u32,
+        ostride: u32,
+        tiling: impl Fn(Kernel) -> MatmulTiling,
+    ) -> Result<()> {
+        let w = u64::from(EW_WORKGROUP);
+        let rw = u64::from(RED_WORKGROUP);
+        for pc in pieces {
+            let mut p = Params {
+                a_off: pc.offsets[0],
+                b_off: pc.offsets[1],
+                out_off: pc.offsets[2],
+                ..Params::default()
+            };
+            let (grid, units) = match kernel {
+                Kernel::Add | Kernel::Mul | Kernel::Relu => {
+                    p.len = pc.count;
+                    let grid = ew_grid(p.len, self.max_groups)?;
+                    p.groups_x = grid[0];
+                    (grid, u64::from(p.len).div_ceil(w) * w)
+                }
+                Kernel::MatmulNaive | Kernel::MatmulTiled => {
+                    // A block of `count` rows x `cols` columns x `depth`
+                    // of K; `len` is the row stride of B and the output,
+                    // `ka` the row stride of A.
+                    p.m = pc.count;
+                    p.k = pc.depth;
+                    p.n = pc.cols;
+                    p.len = n;
+                    p.ka = k;
+                    p.accumulate = u32::from(pc.accumulate);
+                    let t = tiling(kernel);
+                    let units = t.work(u64::from(p.m), u64::from(p.n), u64::from(p.k));
+                    ([p.n.div_ceil(t.edge), p.m.div_ceil(t.edge), 1], units)
+                }
+                Kernel::ReduceSum | Kernel::ReduceMax | Kernel::SoftmaxExpSum => {
+                    p.m = pc.count;
+                    p.n = pc.cols;
+                    p.ka = k;
+                    p.len = pc.valid;
+                    p.mode = kernel.reduce_mode();
+                    p.ostride = ostride;
+                    p.accumulate = u32::from(pc.accumulate);
+                    let grid = grid_2d(p.m, self.max_groups)?;
+                    p.groups_x = grid[0];
+                    (grid, u64::from(p.m) * u64::from(p.n).div_ceil(rw) * rw)
+                }
+                Kernel::SoftmaxNorm => {
+                    p.m = pc.count;
+                    p.n = pc.cols;
+                    p.ka = k;
+                    // A block is whole rows or a slice of one row, inside
+                    // the tensor, so m * n <= numel fits u32.
+                    p.len = pc.count * pc.cols;
+                    let grid = ew_grid(p.len, self.max_groups)?;
+                    p.groups_x = grid[0];
+                    (grid, u64::from(p.m) * u64::from(p.n).div_ceil(rw) * rw)
+                }
+            };
+            if grid.iter().any(|&g| g > self.max_groups) {
+                return Err(CoreError::CapacityExceeded(
+                    "dispatch exceeds max_compute_workgroups_per_dimension",
+                ));
+            }
+            let est = self.cost.overhead + self.cost.bound(kernel) * units as f64;
+            if self.cap_ns.is_some_and(|c| est > c * (1.0 + CAP_SLACK)) {
+                return Err(CoreError::CapacityExceeded(
+                    "op cannot be split under the dispatch cap",
+                ));
+            }
+            self.dispatches.push(Dispatch {
+                params: p,
+                kernel,
+                windows: pc.windows,
+            });
+            self.groups.push(grid);
+            self.units.push(units);
+        }
+        Ok(())
+    }
 }
 
 static NEXT_PLAN_ID: AtomicU64 = AtomicU64::new(1);
@@ -919,7 +1086,27 @@ impl GpuEngine {
             value_offsets.push(cursor);
             cursor += shape.numel() as u64 * 4;
         }
-        let arena_bytes = cursor;
+        // Hidden scratch of multi-pass row ops (softmax row statistics,
+        // full-reduction partials) after every value: one region reused by
+        // each such node, since dispatches run in order.
+        let mut scratch_elems = 0u64;
+        for i in 0..graph.num_nodes() {
+            let (op, a, _, _) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
+            let s = graph.value_shape(a)?;
+            let numel = s.numel() as u64;
+            let need = match op {
+                Op::Softmax => 2 * (numel / u64::from(s.dims()[s.rank() - 1])),
+                Op::SumAll | Op::MaxAll => full_reduce_split(numel).map_or(0, |(_, r)| r),
+                _ => 0,
+            };
+            scratch_elems = scratch_elems.max(need);
+        }
+        let scratch = cursor.div_ceil(256) * 256;
+        let arena_bytes = if scratch_elems > 0 {
+            scratch + scratch_elems * 4
+        } else {
+            cursor
+        };
         if arena_bytes > self.ring.arena_segment {
             return Err(CoreError::CapacityExceeded(
                 "graph does not fit in one arena segment",
@@ -982,99 +1169,175 @@ impl GpuEngine {
             },
         };
         let ew_unit = u64::from(EW_WORKGROUP).max(self.geom.align / 4);
+        let mut out = Emit {
+            dispatches: &mut dispatches,
+            groups: &mut groups_all,
+            units: &mut units_all,
+            max_groups,
+            cap_ns,
+            cost: &self.cost,
+        };
         for i in 0..graph.num_nodes() {
-            let (op, a, b, out) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
+            let (op, a, b, out_v) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
             let a_shape = graph.value_shape(a)?;
-            let out_shape = graph.value_shape(out)?;
-            let starts = [a, b, out].map(|v| value_offsets[v.0 as usize]);
-            let mut kernel = Kernel::for_op(op, opts.matmul);
-            let left = max - dispatches.len();
+            let out_shape = graph.value_shape(out_v)?;
+            let starts = [a, b, out_v].map(|v| value_offsets[v.0 as usize]);
+            let left = max - out.dispatches.len();
             pieces.clear();
-            let (k, n) = match kernel {
-                Kernel::Add | Kernel::Mul => {
-                    // numel fits u32 by Shape invariant.
-                    let len = out_shape.numel() as u32;
-                    let by_cap = cap_units(kernel).map(|u| u / ew_unit * ew_unit);
-                    if by_cap.is_some_and(|c| c < u64::from(len).min(ew_unit)) {
-                        return Err(CoreError::CapacityExceeded(
-                            "element-wise op cannot be split under the dispatch cap",
-                        ));
-                    }
-                    let cap = min_opt(slice.map(|s| u64::from(s.max_elementwise_elems)), by_cap);
-                    split_elementwise(&self.geom, starts, len, cap, left, &mut pieces)?;
-                    (0, 0)
-                }
-                Kernel::MatmulNaive | Kernel::MatmulTiled => {
-                    let (m, k, n) = (a_shape.dims()[0], a_shape.dims()[1], out_shape.dims()[1]);
-                    if kernel == Kernel::MatmulTiled
-                        && cap_units(kernel).is_some_and(|c| c < tiling(kernel).min_work())
-                    {
-                        kernel = Kernel::MatmulNaive;
-                        tiled_fallbacks += 1;
-                    }
-                    let by_cap = cap_units(kernel);
-                    let t = tiling(kernel);
-                    if by_cap.is_some_and(|c| c < t.min_work()) {
-                        return Err(CoreError::CapacityExceeded(
-                            "matmul cannot be split under the dispatch cap",
-                        ));
-                    }
-                    let cap = min_opt(slice.map(|s| s.max_matmul_macs), by_cap);
-                    split_matmul(&self.geom, starts, m, k, n, t, cap, left, &mut pieces)?;
-                    if pieces.iter().any(|p| p.depth < k) {
-                        k_split_ops += 1;
-                    }
-                    (k, n)
-                }
-            };
-            for pc in &pieces {
-                let mut p = Params {
-                    a_off: pc.offsets[0],
-                    b_off: pc.offsets[1],
-                    out_off: pc.offsets[2],
-                    ..Params::default()
-                };
-                let (grid, units) = match kernel {
-                    Kernel::Add | Kernel::Mul => {
-                        p.len = pc.count;
-                        let grid = ew_grid(p.len, max_groups)?;
-                        p.groups_x = grid[0];
-                        let w = u64::from(EW_WORKGROUP);
-                        (grid, u64::from(p.len).div_ceil(w) * w)
-                    }
+            if let Some(mut kernel) = Kernel::for_simple_op(op, opts.matmul) {
+                let (k, n) = match kernel {
                     Kernel::MatmulNaive | Kernel::MatmulTiled => {
-                        // A block of `count` rows x `cols` columns x `depth`
-                        // of K; `len` is the row stride of B and the output,
-                        // `ka` the row stride of A.
-                        p.m = pc.count;
-                        p.k = pc.depth;
-                        p.n = pc.cols;
-                        p.len = n;
-                        p.ka = k;
-                        p.accumulate = u32::from(pc.accumulate);
+                        let (m, k, n) = (a_shape.dims()[0], a_shape.dims()[1], out_shape.dims()[1]);
+                        if kernel == Kernel::MatmulTiled
+                            && cap_units(kernel).is_some_and(|c| c < tiling(kernel).min_work())
+                        {
+                            kernel = Kernel::MatmulNaive;
+                            tiled_fallbacks += 1;
+                        }
+                        let by_cap = cap_units(kernel);
                         let t = tiling(kernel);
-                        let units = t.work(u64::from(p.m), u64::from(p.n), u64::from(p.k));
-                        ([p.n.div_ceil(t.edge), p.m.div_ceil(t.edge), 1], units)
+                        if by_cap.is_some_and(|c| c < t.min_work()) {
+                            return Err(CoreError::CapacityExceeded(
+                                "matmul cannot be split under the dispatch cap",
+                            ));
+                        }
+                        let cap = min_opt(slice.map(|s| s.max_matmul_macs), by_cap);
+                        split_matmul(&self.geom, starts, m, k, n, t, cap, left, &mut pieces)?;
+                        if pieces.iter().any(|p| p.depth < k) {
+                            k_split_ops += 1;
+                        }
+                        (k, n)
+                    }
+                    _ => {
+                        // Element-wise (add, mul, relu). numel fits u32 by
+                        // the Shape invariant.
+                        let len = out_shape.numel() as u32;
+                        let by_cap = cap_units(kernel).map(|u| u / ew_unit * ew_unit);
+                        if by_cap.is_some_and(|c| c < u64::from(len).min(ew_unit)) {
+                            return Err(CoreError::CapacityExceeded(
+                                "element-wise op cannot be split under the dispatch cap",
+                            ));
+                        }
+                        let cap =
+                            min_opt(slice.map(|s| u64::from(s.max_elementwise_elems)), by_cap);
+                        split_elementwise(&self.geom, starts, len, cap, left, &mut pieces)?;
+                        (0, 0)
                     }
                 };
-                if grid.iter().any(|&g| g > max_groups) {
+                out.pieces(kernel, &pieces, k, n, 0, tiling)?;
+                continue;
+            }
+            // Row ops: one or more row-reduction / normalisation passes.
+            let numel = a_shape.numel() as u64;
+            let last = u64::from(a_shape.dims()[a_shape.rank() - 1]);
+            let rows = numel / last;
+            let whole = |start: u64, stride: u64, len: u64| RowTensor {
+                start,
+                stride,
+                width: None,
+                len,
+            };
+            let per_row = |start: u64, stride: u64, w: u64, len: u64| RowTensor {
+                start,
+                stride,
+                width: Some(w),
+                len,
+            };
+            let input = whole(starts[0], last, numel);
+            let mut stages: [Option<RowStage>; 3] = [None; 3];
+            match op {
+                Op::SumLast | Op::MaxLast => {
+                    let kernel = if op == Op::SumLast {
+                        Kernel::ReduceSum
+                    } else {
+                        Kernel::ReduceMax
+                    };
+                    let o = per_row(starts[2], 1, 1, rows);
+                    stages[0] = Some(RowStage::new(kernel, [input, o, o], rows, last, 1));
+                }
+                Op::SumAll | Op::MaxAll => {
+                    let kernel = if op == Op::SumAll {
+                        Kernel::ReduceSum
+                    } else {
+                        Kernel::ReduceMax
+                    };
+                    let o = per_row(starts[2], 1, 1, 1);
+                    match full_reduce_split(numel) {
+                        None => {
+                            let x = whole(starts[0], numel, numel);
+                            stages[0] = Some(RowStage::new(kernel, [x, o, o], 1, numel, 1));
+                        }
+                        Some((g, r)) => {
+                            let x = whole(starts[0], g, numel);
+                            let part = per_row(scratch, 1, 1, r);
+                            stages[0] = Some(RowStage::new(kernel, [x, part, part], r, g, 1));
+                            let p2 = whole(scratch, r, r);
+                            stages[1] = Some(RowStage::new(kernel, [p2, o, o], 1, r, 1));
+                        }
+                    }
+                }
+                Op::Softmax => {
+                    let stat_max = per_row(scratch, 2, 1, 2 * rows);
+                    let stats = per_row(scratch, 2, 2, 2 * rows);
+                    let o = whole(starts[2], last, numel);
+                    stages = [
+                        Some(RowStage::new(
+                            Kernel::ReduceMax,
+                            [input, stat_max, stat_max],
+                            rows,
+                            last,
+                            2,
+                        )),
+                        Some(RowStage::new(
+                            Kernel::SoftmaxExpSum,
+                            [input, stats, stats],
+                            rows,
+                            last,
+                            2,
+                        )),
+                        Some(RowStage::new(
+                            Kernel::SoftmaxNorm,
+                            [input, stats, o],
+                            rows,
+                            last,
+                            0,
+                        )),
+                    ];
+                }
+                Op::Add | Op::Mul | Op::MatMul | Op::Relu => {
+                    return Err(CoreError::InvalidId("op without a GPU lowering"));
+                }
+            }
+            for st in stages.iter().flatten() {
+                let unit = u64::from(RED_WORKGROUP);
+                let by_cap = cap_units(st.kernel);
+                if by_cap.is_some_and(|c| c < unit) {
                     return Err(CoreError::CapacityExceeded(
-                        "dispatch exceeds max_compute_workgroups_per_dimension",
+                        "row op cannot be split under the dispatch cap",
                     ));
                 }
-                let est = self.cost.overhead + self.cost.bound(kernel) * units as f64;
-                if cap_ns.is_some_and(|c| est > c * (1.0 + CAP_SLACK)) {
-                    return Err(CoreError::CapacityExceeded(
-                        "op cannot be split under the dispatch cap",
-                    ));
-                }
-                dispatches.push(Dispatch {
-                    params: p,
-                    kernel,
-                    windows: pc.windows,
-                });
-                groups_all.push(grid);
-                units_all.push(units);
+                let cap = min_opt(slice.map(|s| u64::from(s.max_elementwise_elems)), by_cap);
+                pieces.clear();
+                let left = max - out.dispatches.len();
+                split_rows(
+                    &self.geom,
+                    st.tensors,
+                    st.rows,
+                    st.cols,
+                    unit,
+                    cap,
+                    left,
+                    &mut pieces,
+                )?;
+                // Row strides fit u32: they are at most numel.
+                out.pieces(
+                    st.kernel,
+                    &pieces,
+                    st.tensors[0].stride as u32,
+                    0,
+                    st.ostride,
+                    tiling,
+                )?;
             }
         }
 
@@ -1885,19 +2148,18 @@ impl GpuEngine {
     /// The tick cost model's current per-kernel estimates.
     pub fn tick_cost_model(&self) -> TickCostModel {
         let r = self.cost.ns_per_unit;
-        let kernels = [
-            Kernel::Add,
-            Kernel::Mul,
-            Kernel::MatmulNaive,
-            Kernel::MatmulTiled,
-        ];
         TickCostModel {
             add_ns_per_elem: r[Kernel::Add.index()],
             mul_ns_per_elem: r[Kernel::Mul.index()],
             matmul_naive_ns_per_mac: r[Kernel::MatmulNaive.index()],
             matmul_tiled_ns_per_mac: r[Kernel::MatmulTiled.index()],
+            relu_ns_per_elem: r[Kernel::Relu.index()],
+            reduce_sum_ns_per_unit: r[Kernel::ReduceSum.index()],
+            reduce_max_ns_per_unit: r[Kernel::ReduceMax.index()],
+            softmax_exp_sum_ns_per_unit: r[Kernel::SoftmaxExpSum.index()],
+            softmax_norm_ns_per_unit: r[Kernel::SoftmaxNorm.index()],
             calibrations: self.cost.calibrations,
-            conservative_ns_per_unit: kernels.map(|k| self.cost.bound(k)),
+            conservative_ns_per_unit: Kernel::ALL.map(|k| self.cost.bound(k)),
             dispatch_overhead_ns: self.cost.overhead,
         }
     }
@@ -1915,8 +2177,13 @@ impl GpuEngine {
         mean[Kernel::Mul.index()] = m.mul_ns_per_elem;
         mean[Kernel::MatmulNaive.index()] = m.matmul_naive_ns_per_mac;
         mean[Kernel::MatmulTiled.index()] = m.matmul_tiled_ns_per_mac;
+        mean[Kernel::Relu.index()] = m.relu_ns_per_elem;
+        mean[Kernel::ReduceSum.index()] = m.reduce_sum_ns_per_unit;
+        mean[Kernel::ReduceMax.index()] = m.reduce_max_ns_per_unit;
+        mean[Kernel::SoftmaxExpSum.index()] = m.softmax_exp_sum_ns_per_unit;
+        mean[Kernel::SoftmaxNorm.index()] = m.softmax_norm_ns_per_unit;
         let ok = |x: f64| x.is_finite() && x > 0.0;
-        if !mean.iter().all(|&x| ok(x)) {
+        if !mean.iter().all(|&x| ok(x)) || !m.conservative_ns_per_unit.iter().all(|&x| ok(x)) {
             return Err(CoreError::InvalidId(
                 "cost model rates must be finite and > 0",
             ));
@@ -1928,7 +2195,7 @@ impl GpuEngine {
         }
         let mut peak = mean;
         for (p, &c) in peak.iter_mut().zip(&m.conservative_ns_per_unit) {
-            if ok(c) && c > *p {
+            if c > *p {
                 *p = c;
             }
         }
@@ -2238,11 +2505,13 @@ mod cost_model_tests {
         }
         let before = m;
         m.update(&[0.0; KERNEL_COUNT], 1, 5.0);
-        m.update(&[1.0, 0.0, 0.0, 0.0], 1, f64::NAN);
-        m.update(&[1.0, 0.0, 0.0, 0.0], 1, 0.0);
+        let mut one_add = [0.0; KERNEL_COUNT];
+        one_add[0] = 1.0;
+        m.update(&one_add, 1, f64::NAN);
+        m.update(&one_add, 1, 0.0);
         assert_eq!(m.ns_per_unit, before.ns_per_unit);
         // One wild sample moves a rate by at most 1e4^0.5 = 100x.
-        m.update(&[1.0, 0.0, 0.0, 0.0], 1, 1e30);
+        m.update(&one_add, 1, 1e30);
         assert!(m.ns_per_unit[0] <= before.ns_per_unit[0] * 100.0 * 1.000_001);
     }
 
