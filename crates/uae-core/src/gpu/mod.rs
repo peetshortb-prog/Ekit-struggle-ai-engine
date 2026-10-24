@@ -7,6 +7,6 @@ mod kernels;
 mod ring;
 
 pub use context::{ContextOptions, GpuContext};
-pub use engine::{FrameTicket, GpuEngine, GpuPlan};
-pub use kernels::KERNELS_WGSL;
+pub use engine::{FrameTicket, GpuEngine, GpuPlan, PlanOptions};
+pub use kernels::{MatmulKernel, KERNELS_WGSL};
 pub use ring::{RingConfig, RingStats};
