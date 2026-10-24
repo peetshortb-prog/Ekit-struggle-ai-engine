@@ -1,0 +1,153 @@
+//! The client's per-frame calls (`submit`, `poll`, `read`, `check`) perform
+//! no heap allocation, measured with a counting global allocator that counts
+//! only on the test thread (own test binary).
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use uae_core::gpu::MatmulKernel;
+use uae_core::graph::CpuExecutor;
+use uae_core::{Graph, Shape};
+use uae_remote::proto::code;
+use uae_remote::{PrepareOpts, RemoteEngine, RemoteError, RemoteOptions};
+
+struct Counting;
+
+thread_local! {
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+    static ALLOCS: Cell<u64> = const { Cell::new(0) };
+}
+
+fn note() {
+    // `try_with`: never touch a thread-local that is being torn down.
+    let on = COUNTING.try_with(Cell::get).unwrap_or(false);
+    if on {
+        let _ = ALLOCS.try_with(|a| a.set(a.get() + 1));
+    }
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        note();
+        unsafe { System.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+        note();
+        unsafe { System.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        unsafe { System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
+        note();
+        unsafe { System.realloc(p, l, new) }
+    }
+}
+
+#[global_allocator]
+static A: Counting = Counting;
+
+/// Allocations made by `f` on this thread.
+fn count<R>(f: impl FnOnce() -> R) -> (R, u64) {
+    ALLOCS.with(|a| a.set(0));
+    COUNTING.with(|c| c.set(true));
+    let r = f();
+    COUNTING.with(|c| c.set(false));
+    (r, ALLOCS.with(Cell::get))
+}
+
+#[test]
+fn client_frame_calls_allocate_nothing() {
+    // The counter works: a Vec allocation on this thread is seen.
+    let (v, n) = count(|| vec![1u8; 32]);
+    assert!(n >= 1 && v.len() == 32, "counting allocator inactive");
+    let o = RemoteOptions {
+        host_path: Some(PathBuf::from(env!("CARGO_BIN_EXE_uae-host"))),
+        ..RemoteOptions::default()
+    };
+    let mut r = match RemoteEngine::spawn(o) {
+        Ok(r) => r,
+        Err(RemoteError::Host {
+            code: code::NO_ADAPTER,
+            message,
+        }) if std::env::var("UAE_REQUIRE_GPU").as_deref() != Ok("1") => {
+            println!("SKIP: no GPU adapter in the host ({message})");
+            return;
+        }
+        Err(e) => panic!("cannot start uae-host: {e}"),
+    };
+    let mut g = Graph::new();
+    let a = g.input(Shape::matrix(64, 32).unwrap()).unwrap();
+    let b = g.input(Shape::matrix(32, 48).unwrap()).unwrap();
+    let p = g.matmul(a, b).unwrap();
+    let y = g.add(p, p).unwrap();
+    g.mark_output(y).unwrap();
+    let plan = r
+        .prepare(
+            &g,
+            PrepareOpts {
+                matmul: MatmulKernel::Tiled,
+                slice: None,
+                cap_ns: 0,
+            },
+        )
+        .unwrap();
+    let av: Vec<f32> = (0..64 * 32).map(|i| (i % 7) as f32).collect();
+    let bv: Vec<f32> = (0..32 * 48).map(|i| (i % 5) as f32).collect();
+    let mut out = vec![0.0f32; 64 * 48];
+    let ins: [&[f32]; 2] = [&av, &bv];
+
+    // Frame loop: submit, poll every "frame", read when ready. Bounded by
+    // wall time, not a frame count (frame length differs per OS).
+    let jobs = 50u32;
+    let mut total = 0u64;
+    let mut done_jobs = 0;
+    let mut polls = 0u64;
+    let mut frames = 0u64;
+    let mut ticket = None;
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(60) {
+        frames += 1;
+        let ((), n) = count(|| {
+            r.check().unwrap();
+            match ticket {
+                None if done_jobs < jobs => ticket = Some(r.submit(plan, &ins).unwrap()),
+                None => {}
+                Some(t) => {
+                    polls += 1;
+                    if r.poll(t).unwrap() {
+                        r.read(plan, t, &mut [&mut out]).unwrap();
+                        ticket = None;
+                        done_jobs += 1;
+                    }
+                }
+            }
+        });
+        total += n;
+        if done_jobs >= jobs && ticket.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_micros(50));
+    }
+    println!(
+        "client frame calls: {done_jobs} jobs, {polls} polls, {frames} frames in {:.0} ms, {total} heap allocations (last host job {:.2} ms)",
+        t0.elapsed().as_secs_f64() * 1e3,
+        r.last_host_ns() as f64 / 1e6
+    );
+    assert_eq!(
+        done_jobs,
+        jobs,
+        "jobs did not finish in 60 s (in flight: {:?}, lost: {:?})",
+        ticket,
+        r.lost_reason()
+    );
+    assert_eq!(total, 0, "client hot path allocated");
+    let mut want = vec![0.0f32; 64 * 48];
+    CpuExecutor::new(&g)
+        .unwrap()
+        .run(&g, &ins, &mut [&mut want])
+        .unwrap();
+    assert_eq!(out, want, "small integers: exact on any adapter");
+}
