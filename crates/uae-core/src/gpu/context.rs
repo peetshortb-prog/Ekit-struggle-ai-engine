@@ -1,8 +1,14 @@
 //! Headless `wgpu` instance / adapter / device setup.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::error::{CoreError, Result};
+
+/// Upper bound on how long [`GpuContext::wait_for_map`] polls for a map
+/// callback still held by another thread after all GPU work has finished.
+pub(crate) const MAP_CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Options for [`GpuContext::new_headless`].
 #[derive(Clone, Debug)]
@@ -14,6 +20,11 @@ pub struct ContextOptions {
     /// Restrict backends. `None` = wgpu defaults, overridable with the
     /// `WGPU_BACKEND` environment variable.
     pub backends: Option<wgpu::Backends>,
+    /// Request [`wgpu::Features::TIMESTAMP_QUERY`] when the adapter supports
+    /// it (default `false`: no optional features are requested). An adapter
+    /// without the feature is not an error; check
+    /// [`GpuContext::timestamp_queries`] afterwards.
+    pub timestamp_queries: bool,
 }
 
 impl Default for ContextOptions {
@@ -22,6 +33,7 @@ impl Default for ContextOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             backends: None,
+            timestamp_queries: false,
         }
     }
 }
@@ -39,6 +51,7 @@ pub struct GpuContext {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     adapter_info: wgpu::AdapterInfo,
+    adapter_features: wgpu::Features,
     error_slot: Arc<Mutex<Option<String>>>,
 }
 
@@ -64,9 +77,14 @@ impl GpuContext {
         }))
         .map_err(|e| CoreError::NoAdapter(e.to_string()))?;
         let adapter_info = adapter.get_info();
+        let adapter_features = adapter.features();
+        let mut required_features = wgpu::Features::empty();
+        if opts.timestamp_queries && adapter_features.contains(wgpu::Features::TIMESTAMP_QUERY) {
+            required_features |= wgpu::Features::TIMESTAMP_QUERY;
+        }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("uae-core device"),
-            required_features: wgpu::Features::empty(),
+            required_features,
             // Request what the adapter supports so ring segments can be large.
             required_limits: adapter.limits(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -89,6 +107,7 @@ impl GpuContext {
             device,
             queue,
             adapter_info,
+            adapter_features,
             error_slot,
         })
     }
@@ -96,6 +115,30 @@ impl GpuContext {
     /// Information about the selected adapter.
     pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
         &self.adapter_info
+    }
+
+    /// Features the adapter offers (not all of them are enabled).
+    pub fn adapter_features(&self) -> wgpu::Features {
+        self.adapter_features
+    }
+
+    /// Features enabled on the device.
+    pub fn features(&self) -> wgpu::Features {
+        self.device.features()
+    }
+
+    /// Whether `TIMESTAMP_QUERY` is enabled on this device (requested via
+    /// [`ContextOptions::timestamp_queries`] and supported by the adapter).
+    pub fn timestamp_queries(&self) -> bool {
+        self.device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
+    }
+
+    /// Nanoseconds per timestamp tick ([`wgpu::Queue::get_timestamp_period`];
+    /// 0 when unsupported).
+    pub fn timestamp_period(&self) -> f32 {
+        self.queue.get_timestamp_period()
     }
 
     /// Device limits in effect.
@@ -123,6 +166,44 @@ impl GpuContext {
             .poll(wgpu::PollType::Poll)
             .map_err(|e| CoreError::Map(e.to_string()))?;
         self.take_error()
+    }
+
+    /// Block until a buffer-map callback has stored something other than
+    /// `pending` in `state`.
+    ///
+    /// Waiting for the GPU is not enough on a shared device: wgpu-core's
+    /// `Device::poll` collects every ready callback, returns from the device
+    /// lock, and only then fires them on the polling thread. Another thread's
+    /// poll can therefore hold this buffer's callback when our own
+    /// `poll(Wait)` returns. Once all work is done, keep polling and yielding
+    /// until the callback has run, bounded by [`MAP_CALLBACK_TIMEOUT`].
+    /// Allocates nothing.
+    pub(crate) fn wait_for_map(
+        &self,
+        state: &AtomicU8,
+        pending: u8,
+        fence: Option<wgpu::SubmissionIndex>,
+    ) -> Result<()> {
+        let is_pending = || state.load(Ordering::Acquire) == pending;
+        if !is_pending() {
+            return Ok(());
+        }
+        self.wait(fence)?;
+        if !is_pending() {
+            return Ok(());
+        }
+        self.wait(None)?;
+        let deadline = Instant::now() + MAP_CALLBACK_TIMEOUT;
+        while is_pending() {
+            if Instant::now() >= deadline {
+                return Err(CoreError::Map(
+                    "map callback did not run after the GPU went idle".into(),
+                ));
+            }
+            self.poll()?;
+            std::thread::yield_now();
+        }
+        Ok(())
     }
 
     /// Block until `index` (or all work, if `None`) has completed.

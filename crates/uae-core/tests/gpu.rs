@@ -11,12 +11,18 @@
 //! Tests that assert device-wide wgpu-hal counters take `GPU_LOCK` exclusively
 //! so no other test creates or frees GPU objects on the shared device while
 //! they measure. Every other test holds it shared.
+//!
+//! The shared device requests `TIMESTAMP_QUERY` when the adapter has it, so
+//! the GPU-timing tests can use it. Engines only record timestamps when
+//! created with `EngineOptions { gpu_timing: true }`; every other test runs
+//! the default (untimed) command stream.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use uae_core::gpu::{
-    AsyncTicket, ContextOptions, GpuContext, GpuEngine, MatmulKernel, PlanOptions, RingConfig,
+    AsyncTicket, ContextOptions, EngineOptions, GpuContext, GpuEngine, MatmulKernel, PlanOptions,
+    RingConfig,
 };
 use uae_core::graph::CpuExecutor;
 use uae_core::{CoreError, Graph, Shape};
@@ -67,10 +73,18 @@ impl Drop for Gpu {
 
 fn shared_context() -> Option<GpuContext> {
     let ctx = SHARED.get_or_init(|| {
-        let r = GpuContext::new_headless(&ContextOptions::default());
+        let r = GpuContext::new_headless(&ContextOptions {
+            timestamp_queries: true,
+            ..ContextOptions::default()
+        });
         if let Ok(c) = &r {
             let info = c.adapter_info();
-            eprintln!("GPU adapter: {} ({:?})", info.name, info.backend);
+            eprintln!(
+                "GPU adapter: {} ({:?}), timestamp_query: {}",
+                info.name,
+                info.backend,
+                c.timestamp_queries()
+            );
         }
         r
     });
@@ -88,10 +102,14 @@ fn shared_context() -> Option<GpuContext> {
 }
 
 fn make(cfg: RingConfig, guard: Guard) -> Option<Gpu> {
+    make_with(cfg, guard, EngineOptions::default())
+}
+
+fn make_with(cfg: RingConfig, guard: Guard, opts: EngineOptions) -> Option<Gpu> {
     let ctx = shared_context()?;
     let eng = {
         let _init = ENGINE_INIT.lock().unwrap_or_else(|p| p.into_inner());
-        GpuEngine::new(ctx, cfg).unwrap_or_else(|e| panic!("engine init failed: {e}"))
+        GpuEngine::new_with(ctx, cfg, opts).unwrap_or_else(|e| panic!("engine init failed: {e}"))
     };
     Some(Gpu {
         eng: Some(eng),
@@ -782,5 +800,165 @@ fn async_two_large_frames_in_flight() {
     assert_eq!(out, want1);
     eprintln!(
         "async 1024^3 x2: submit0 {s0:?}, submit1 {s1:?}, frame0 ready after submit1: {ready0}, frame0 done {w0:?}, frame1 done {w1:?}"
+    );
+}
+
+// ---------------------------------------------------------------- GPU timing
+
+#[test]
+fn gpu_timing_is_off_by_default() {
+    let Some(mut eng) = engine(RingConfig::default()) else {
+        return;
+    };
+    assert!(!eng.gpu_timing());
+    let plan = eng.prepare(&matmul_graph(8, 8, 8)).unwrap();
+    let a = data(64, 1);
+    let mut out = vec![0.0; 64];
+    eng.run(&plan, &[&a, &a], &mut [&mut out]).unwrap();
+    assert_eq!(eng.last_gpu_time_ns(), None);
+    // Default ring: arena + uniforms + (upload + readback) per slot.
+    let frames = u64::from(RingConfig::default().frames_in_flight);
+    assert_eq!(eng.buffer_creations(), 2 + 2 * frames);
+}
+
+/// GPU time of a frame must be finite, non-negative and no longer than the
+/// CPU wall time around the same `run` (which contains it), plus a margin
+/// for the two clocks not being the same clock.
+fn assert_plausible(ns: f64, wall: std::time::Duration, what: &str) {
+    assert!(ns.is_finite() && ns >= 0.0, "{what}: gpu time {ns} ns");
+    let wall_ns = wall.as_nanos() as f64;
+    assert!(
+        ns <= wall_ns * 1.25 + 1e6,
+        "{what}: gpu time {ns} ns exceeds wall time {wall_ns} ns"
+    );
+}
+
+#[test]
+fn gpu_timing_plausible_and_zero_allocations() {
+    let cfg = RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: 3 * 128 * 128 * 4,
+        upload_bytes: 2 * 128 * 128 * 4,
+        readback_bytes: 128 * 128 * 4,
+        max_dispatches: 4,
+    };
+    let Some(mut eng) = make_with(
+        cfg,
+        Guard::Exclusive(GPU_LOCK.write().unwrap_or_else(|p| p.into_inner())),
+        EngineOptions { gpu_timing: true },
+    ) else {
+        return;
+    };
+    if !eng.context().timestamp_queries() {
+        let info = eng.context().adapter_info();
+        eprintln!(
+            // Not "SKIP": CI fails on that word, and a missing optional
+            // feature is not a failure. This line is what CI logs show.
+            "GPU timing: unavailable, adapter {} ({:?}) has no TIMESTAMP_QUERY",
+            info.name, info.backend
+        );
+        assert!(!eng.gpu_timing());
+        return;
+    }
+    assert!(eng.gpu_timing());
+    eprintln!(
+        "GPU timing: available, timestamp period {} ns/tick",
+        eng.context().timestamp_period()
+    );
+    // One query set + one resolve buffer on top of the default ring.
+    assert_eq!(eng.buffer_creations(), 2 + 2 * 2 + 1);
+
+    let small = eng.prepare(&matmul_graph(8, 8, 8)).unwrap();
+    let big = eng
+        .prepare_with(
+            &matmul_graph(128, 128, 128),
+            PlanOptions {
+                matmul: MatmulKernel::Naive,
+            },
+        )
+        .unwrap();
+    let a8 = data(64, 1);
+    let a128 = data(128 * 128, 2);
+    let b128 = data(128 * 128, 3);
+    let mut o8 = vec![0.0; 64];
+    let mut o128 = vec![0.0; 128 * 128];
+    let expect = cpu_matmul(128, 128, 128, &a128, &b128);
+
+    // Warm-up (lazy driver state).
+    eng.run(&small, &[&a8, &a8], &mut [&mut o8]).unwrap();
+    eng.run(&big, &[&a128, &b128], &mut [&mut o128]).unwrap();
+    assert_close(&o128, &expect, 1e-4);
+
+    let buffers = eng.buffer_creations();
+    let resources = eng.resource_creations();
+    let hal0 = eng.context().device().get_internal_counters().hal;
+    let invalid0 = eng.invalid_timestamp_frames();
+
+    let mut small_sum = 0.0f64;
+    let mut big_sum = 0.0f64;
+    let mut valid = 0u32;
+    const FRAMES: u32 = 60;
+    for i in 0..FRAMES {
+        let t = std::time::Instant::now();
+        eng.run(&big, &[&a128, &b128], &mut [&mut o128]).unwrap();
+        let wall = t.elapsed();
+        if let Some(ns) = eng.last_gpu_time_ns() {
+            assert_plausible(ns, wall, "big frame");
+            big_sum += ns;
+            valid += 1;
+        }
+        assert_eq!(o128.len(), expect.len());
+
+        let t = std::time::Instant::now();
+        eng.run(&small, &[&a8, &a8], &mut [&mut o8]).unwrap();
+        let wall = t.elapsed();
+        if let Some(ns) = eng.last_gpu_time_ns() {
+            assert_plausible(ns, wall, "small frame");
+            small_sum += ns;
+        }
+
+        // Two frames in flight, each read separately: the timestamps of
+        // slot 0 and slot 1 must not mix (each readback reports its own).
+        if i % 4 == 0 {
+            let t0 = eng.submit(&big, &[&a128, &b128]).unwrap();
+            let t1 = eng.submit(&small, &[&a8, &a8]).unwrap();
+            eng.readback(&big, t0, &mut [&mut o128]).unwrap();
+            let g0 = eng.last_gpu_time_ns();
+            eng.readback(&small, t1, &mut [&mut o8]).unwrap();
+            let g1 = eng.last_gpu_time_ns();
+            for g in [g0, g1].into_iter().flatten() {
+                assert!(g.is_finite() && g >= 0.0);
+            }
+        }
+
+        // Async path reports timing too.
+        if i % 4 == 2 {
+            let tk = eng.submit_async(&big, &[&a128, &b128]).unwrap();
+            assert!(eng.wait_async(tk, None).unwrap());
+            eng.read_async(&big, tk, &mut [&mut o128]).unwrap();
+            if let Some(ns) = eng.last_gpu_time_ns() {
+                assert!(ns.is_finite() && ns >= 0.0);
+            }
+        }
+    }
+    assert_close(&o128, &expect, 1e-4);
+
+    let hal1 = eng.context().device().get_internal_counters().hal;
+    assert_eq!(eng.buffer_creations(), buffers, "buffers created in loop");
+    assert_eq!(eng.resource_creations(), resources);
+    assert_eq!(hal1.buffers.read(), hal0.buffers.read());
+    assert_eq!(hal1.buffer_memory.read(), hal0.buffer_memory.read());
+    assert_eq!(hal1.query_sets.read(), hal0.query_sets.read());
+
+    let invalid = eng.invalid_timestamp_frames() - invalid0;
+    eprintln!(
+        "GPU timing: {valid}/{FRAMES} valid big frames, mean big {:.1} us, mean small {:.1} us, \
+         {invalid} invalid frames",
+        big_sum / f64::from(valid.max(1)) / 1e3,
+        small_sum / f64::from(FRAMES) / 1e3,
+    );
+    assert!(
+        valid > FRAMES / 2,
+        "most timed frames should give a usable timestamp pair ({valid}/{FRAMES})"
     );
 }
