@@ -21,7 +21,7 @@ jobs:
     name: fmt / check / clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -43,7 +43,7 @@ jobs:
       # fall back to the GL backend.
       WGPU_BACKEND: vulkan
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install Mesa lavapipe (software Vulkan)
@@ -102,7 +102,7 @@ jobs:
     name: C header in sync (cbindgen 0.29.4)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install cbindgen 0.29.4
@@ -124,7 +124,7 @@ jobs:
       UAE_REQUIRE_GPU: "1"
       WGPU_BACKEND: metal
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -182,7 +182,7 @@ jobs:
       # has none). Pin it so the tested compiler can't change with the image.
       WGPU_DX12_COMPILER: fxc
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

@@ -2183,7 +2183,7 @@ impl GpuEngine {
         mean[Kernel::SoftmaxExpSum.index()] = m.softmax_exp_sum_ns_per_unit;
         mean[Kernel::SoftmaxNorm.index()] = m.softmax_norm_ns_per_unit;
         let ok = |x: f64| x.is_finite() && x > 0.0;
-        if !mean.iter().all(|&x| ok(x)) {
+        if !mean.iter().all(|&x| ok(x)) || !m.conservative_ns_per_unit.iter().all(|&x| ok(x)) {
             return Err(CoreError::InvalidId(
                 "cost model rates must be finite and > 0",
             ));
@@ -2195,7 +2195,7 @@ impl GpuEngine {
         }
         let mut peak = mean;
         for (p, &c) in peak.iter_mut().zip(&m.conservative_ns_per_unit) {
-            if ok(c) && c > *p {
+            if c > *p {
                 *p = c;
             }
         }

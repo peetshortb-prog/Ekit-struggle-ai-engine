@@ -2211,14 +2211,21 @@ fn watchdog_reacts_to_underestimated_cost() {
         .unwrap()
         .run(&g, &inputs, &mut [&mut cpu])
         .unwrap();
-    let cap = Duration::from_millis(1);
+    let uncapped = eng.prepare_with(&g, NAIVE).unwrap();
+    let mut probe_out = vec![0.0; mn];
+    eng.run(&uncapped, &inputs, &mut [&mut probe_out]).unwrap();
+    let cap = match eng.last_gpu_time_ns() {
+        Some(ns) if ns > 0.0 => Duration::from_nanos(((ns * 0.4) as u64).max(1_000)),
+        _ => Duration::from_millis(1),
+    };
     let cap_ns = cap.as_nanos() as f64;
     let mut wrong = eng.tick_cost_model();
-    wrong.add_ns_per_elem = 1e-3;
-    wrong.mul_ns_per_elem = 1e-3;
-    wrong.matmul_naive_ns_per_mac = 1e-3;
-    wrong.matmul_tiled_ns_per_mac = 1e-3;
-    wrong.conservative_ns_per_unit = [1e-3; uae_core::gpu::TICK_KERNELS];
+    wrong.add_ns_per_elem = 1e-6;
+    wrong.mul_ns_per_elem = 1e-6;
+    wrong.matmul_naive_ns_per_mac = 1e-6;
+    wrong.matmul_tiled_ns_per_mac = 1e-6;
+    wrong.conservative_ns_per_unit = [1e-6; uae_core::gpu::TICK_KERNELS];
+    wrong.dispatch_overhead_ns = 0.0;
     eng.set_tick_cost_model(wrong).unwrap();
     let bad = eng.prepare_capped(&g, NAIVE, None, cap).unwrap();
     assert_eq!(bad.dispatch_count(), 1, "wrong seed: one big dispatch");
@@ -2348,4 +2355,9 @@ fn dispatch_cap_rejects_invalid_and_unsplittable() {
     assert!(eng.set_tick_cost_model(bad).is_err());
     bad.matmul_tiled_ns_per_mac = 0.0;
     assert!(eng.set_tick_cost_model(bad).is_err());
+    let mut bad_cons = eng.tick_cost_model();
+    bad_cons.conservative_ns_per_unit[0] = f64::NAN;
+    assert!(eng.set_tick_cost_model(bad_cons).is_err());
+    bad_cons.conservative_ns_per_unit[0] = 0.0;
+    assert!(eng.set_tick_cost_model(bad_cons).is_err());
 }

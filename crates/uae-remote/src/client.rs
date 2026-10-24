@@ -368,6 +368,7 @@ impl RemoteEngine {
 
     /// Ask the host to exit, then kill it if needed and reap it.
     fn stop_host(&mut self) {
+        self.stdin = None;
         if let Some(mut c) = self.child.take() {
             self.shm().header().shutdown.store(1, Ordering::Release);
             let deadline = Instant::now() + Duration::from_millis(200);
@@ -380,7 +381,6 @@ impl RemoteEngine {
             let _ = c.kill();
             let _ = c.wait();
         }
-        self.stdin = None;
         self.pending_submit = None;
         self.job = None;
     }
