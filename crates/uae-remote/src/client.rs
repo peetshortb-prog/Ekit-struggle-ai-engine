@@ -52,7 +52,9 @@ impl std::fmt::Display for LostReason {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             LostReason::Exited(Some(c)) => write!(f, "host exited with code {c}"),
-            LostReason::Exited(None) => write!(f, "host was killed"),
+            LostReason::Exited(None) => {
+                write!(f, "host terminated by a signal (killed or crashed)")
+            }
             LostReason::Heartbeat => write!(f, "host heartbeat timed out"),
             LostReason::Timeout => write!(f, "host did not answer in time"),
         }
@@ -439,6 +441,8 @@ impl RemoteEngine {
         if self.pending_submit.is_some() {
             let start = Instant::now();
             while self.pending_submit.is_some() {
+                // A dead or hung host must not make us wait for the timeout.
+                self.check_alive()?;
                 self.take_submit_response()?;
                 if start.elapsed() > timeout {
                     if let Some(c) = self.child.as_mut() {
