@@ -9,6 +9,7 @@ crates/
   uae-core/   tensors (SOA), CPU reference kernels, compute graph, wgpu context,
               fixed GPU ring buffer, WGSL kernels, GPU executor
   uae-ffi/    C ABI over uae-core (cdylib + staticlib), header in include/uae.h
+  uae-remote/ optional helper process: uae-host binary + client over shared memory
 ```
 
 Pinned: `wgpu = 30.0.1`. MSRV: Rust 1.88.
@@ -276,6 +277,47 @@ C: `uae_plan_create_capped(engine, graph, slice_or_NULL, cap_ns, &plan)`,
   Metal) there is no measurement and no watchdog; the uncalibrated prior x 1.5 is the only bound.
   The overhead is the fastest of a few samples, not a worst case. `set_tick_cost_model` can seed a
   saved calibration, including the overhead.
+
+## Optional helper process (`uae-remote`, C ABI 5)
+
+In-process mode is unchanged and remains the default. Optionally the engine runs in a separate
+`uae-host` process so a GPU driver crash, a panic or a hang in the engine cannot take the game
+down. Rust: `uae_remote::RemoteEngine`; C: `uae_remote_*` (example
+`crates/uae-ffi/examples/c/remote_loop.c`).
+
+- *IPC.* One file-backed shared mapping (`memmap2::MmapRaw`, same code on Linux, macOS and
+  Windows), sized once at start-up: a 4 KiB header of atomics, a request and a response region
+  (`ctrl_bytes`, default 1 MiB each) and a tensor region (`data_bytes`, default 16 MiB) holding
+  the inputs and outputs of the one job in flight. Control messages go through the same mapping:
+  the client writes a payload and bumps `req_seq` (Release); the host answers and sets
+  `resp_seq` (Release). No socket or pipe is needed for data; the host's stdin pipe is only a
+  lifeline (EOF = the game is gone, the host exits and deletes the file).
+- *Security.* The file is created with `create_new` (never opens a pre-planted file) in the
+  per-user temp directory, mode `0600` on Unix; on Windows `%TEMP%` is per-user (ACL: the user,
+  SYSTEM, administrators). Each side treats the other as untrusted: lengths and offsets are copied
+  out of the header once and bounds-checked against the local layout, payloads are copied out
+  before parsing, every graph is rebuilt through the normal shape-checking `Graph` builder with
+  bounded counts, and no Rust reference points into the payload/data regions (raw copies only).
+  Malformed input yields a protocol error, never UB (`tests/remote.rs`, fuzz tests in `proto`).
+- *Lifecycle.* `RemoteEngine::spawn` / `uae_remote_create` creates the mapping, starts
+  `uae-host` with `std::process::Command` (path: option, `$UAE_HOST_PATH`, or next to the
+  executable) and waits (bounded) for its engine. `prepare`, `destroy_plan` and `respawn` are
+  init-time calls bounded by timeouts. `submit` / `poll` / `read` / `check` never wait for the
+  host, allocate nothing on success (`tests/remote_alloc.rs`) and handle one job at a time. The
+  host runs the job with `submit_budgeted` + `tick(tick_budget)`, so the dispatch cap applies as
+  in-process. Dropping the client asks the host to exit, kills and reaps it, and deletes the file.
+- *Crash detection.* Every client call checks `Child::try_wait` (exit, crash, panic, abort,
+  kill) and the host's heartbeat counter (bumped every host loop iteration); no movement for
+  `heartbeat_timeout` (default 3 s) means a hang, and the host is killed. The result is
+  `HostLost` / `UAE_STATUS_HOST_LOST` from then on.
+- *Respawn.* `respawn` / `uae_remote_respawn` starts a new host on the same mapping and re-sends
+  every plan's stored graph, so plan ids stay valid; tickets from before return
+  `InvalidTicket`.
+- *Limits.* GPU contention with the game is unchanged (it is the same GPU); a GPU device loss or
+  driver reset can still affect the whole system, not just the host. A remote job costs two
+  shared-memory copies plus the host's polling latency (idle sleep 200 us). A peer that truncates
+  the shared file can make the other side fault on access (SIGBUS); only a same-user process can
+  do that. Hosts are not sandboxed beyond running as the same user.
 
 ## Build and test
 

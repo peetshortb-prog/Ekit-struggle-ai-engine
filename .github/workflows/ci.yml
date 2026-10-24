@@ -62,8 +62,8 @@ jobs:
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
         run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
-      - name: Build uae-ffi
-        run: cargo build -p uae-ffi
+      - name: Build uae-ffi and the uae-host helper
+        run: cargo build -p uae-ffi -p uae-remote
       - name: Build and run C smoke test
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
@@ -88,6 +88,15 @@ jobs:
           ./target/uae_tick_loop 2>&1 | tee tick_loop.log
           # Exits 0 without an adapter too, so require its success line.
           grep -q '^ok: ' tick_loop.log
+      - name: Build and run C remote-loop example (helper process, host kill)
+        env:
+          UAE_HOST_PATH: target/debug/uae-host
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
+            crates/uae-ffi/examples/c/remote_loop.c target/debug/libuae_ffi.a \
+            -lpthread -ldl -lm -o target/uae_remote_loop
+          ./target/uae_remote_loop 2>&1 | tee remote_loop.log
+          grep -q '^ok: ' remote_loop.log
 
   header:
     name: C header in sync (cbindgen 0.29.4)
@@ -148,10 +157,14 @@ jobs:
           echo "native-static-libs: $libs"
           echo "UAE_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
           ls -l target/debug/libuae_ffi.a target/debug/libuae_ffi.dylib
+      - name: Build the uae-host helper
+        run: cargo build -p uae-remote --bin uae-host
       - name: Build and run C smoke tests (clang)
+        env:
+          UAE_HOST_PATH: target/debug/uae-host
         run: |
           read -r -a libs <<< "$UAE_NATIVE_LIBS"
-          for ex in smoke async_smoke tick_loop; do
+          for ex in smoke async_smoke tick_loop remote_loop; do
             clang -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
               "crates/uae-ffi/examples/c/$ex.c" target/debug/libuae_ffi.a "${libs[@]}" \
               -o "target/uae_$ex"
@@ -201,12 +214,16 @@ jobs:
           echo "native-static-libs: $libs"
           echo "UAE_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
           ls -l target/debug/uae_ffi.lib target/debug/uae_ffi.dll
+      - name: Build the uae-host helper
+        run: cargo build -p uae-remote --bin uae-host
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Build and run C smoke tests (MSVC cl /W4 /WX)
         shell: pwsh
+        env:
+          UAE_HOST_PATH: target\debug\uae-host.exe
         run: |
           $libs = $env:UAE_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
-          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop') {
+          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop') {
             # /MD matches the dynamic CRT the Rust staticlib is built against.
             cl /nologo /std:c11 /W4 /WX /MD /I crates\uae-ffi\include `
               "crates\uae-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\uae_$ex.exe" `
