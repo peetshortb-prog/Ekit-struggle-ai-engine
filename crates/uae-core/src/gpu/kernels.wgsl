@@ -1,9 +1,11 @@
 // uae-core compute kernels.
 //
-// Binding 0 is one ring segment of the arena, bound with a dynamic offset.
-// Binding 1 is one 32-byte parameter record inside the uniform ring, also
-// bound with a dynamic offset. All tensor offsets in `Params` are element
-// offsets relative to the start of the bound segment.
+// Bindings 0, 1 and 2 are fixed-size windows of the same arena buffer, one
+// per tensor (operand a, operand b, output), each placed with its own dynamic
+// offset. Binding 3 is one 32-byte parameter record inside the uniform ring,
+// also bound with a dynamic offset. `a_off`, `b_off` and `out_off` are
+// element offsets inside the respective window. Ops whose tensors do not fit
+// one window are split by the host into several dispatches (chunks).
 
 struct Params {
     a_off: u32,
@@ -17,8 +19,12 @@ struct Params {
     groups_x: u32,
 }
 
-@group(0) @binding(0) var<storage, read_write> arena: array<f32>;
-@group(0) @binding(1) var<uniform> p: Params;
+// All read_write: the same buffer may not be bound read-only and read-write
+// in one dispatch.
+@group(0) @binding(0) var<storage, read_write> ta: array<f32>;
+@group(0) @binding(1) var<storage, read_write> tb: array<f32>;
+@group(0) @binding(2) var<storage, read_write> tout: array<f32>;
+@group(0) @binding(3) var<uniform> p: Params;
 
 // Element-wise kernels use a 2D grid so more than 65535 x 64 elements fit:
 // group g = wid.y * groups_x + wid.x covers elements [64g, 64g + 64).
@@ -45,7 +51,7 @@ fn add_main(
     if (i == 0xffffffffu) {
         return;
     }
-    arena[p.out_off + i] = arena[p.a_off + i] + arena[p.b_off + i];
+    tout[p.out_off + i] = ta[p.a_off + i] + tb[p.b_off + i];
 }
 
 @compute @workgroup_size(64)
@@ -57,7 +63,7 @@ fn mul_main(
     if (i == 0xffffffffu) {
         return;
     }
-    arena[p.out_off + i] = arena[p.a_off + i] * arena[p.b_off + i];
+    tout[p.out_off + i] = ta[p.a_off + i] * tb[p.b_off + i];
 }
 
 // Naive row-major matmul: out[m x n] = a[m x k] * b[k x n].
@@ -71,9 +77,9 @@ fn matmul_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var acc: f32 = 0.0;
     for (var t: u32 = 0u; t < p.k; t = t + 1u) {
-        acc = acc + arena[p.a_off + row * p.k + t] * arena[p.b_off + t * p.n + col];
+        acc = acc + ta[p.a_off + row * p.k + t] * tb[p.b_off + t * p.n + col];
     }
-    arena[p.out_off + row * p.n + col] = acc;
+    tout[p.out_off + row * p.n + col] = acc;
 }
 
 // Tiled row-major matmul: out[m x n] = a[m x k] * b[k x n].
@@ -123,7 +129,7 @@ fn matmul_tiled_main(
             let ak = k0 + e % MM_TK;
             var av: f32 = 0.0;
             if (ar < p.m && ak < p.k) {
-                av = arena[p.a_off + ar * p.k + ak];
+                av = ta[p.a_off + ar * p.k + ak];
             }
             tile_a[e] = av;
 
@@ -131,7 +137,7 @@ fn matmul_tiled_main(
             let bc = col0 + e % MM_TILE;
             var bv: f32 = 0.0;
             if (bk < p.k && bc < p.n) {
-                bv = arena[p.b_off + bk * p.n + bc];
+                bv = tb[p.b_off + bk * p.n + bc];
             }
             tile_b[e] = bv;
         }
@@ -159,7 +165,7 @@ fn matmul_tiled_main(
             for (var j: u32 = 0u; j < MM_RB; j = j + 1u) {
                 let c = col0 + tx + j * MM_THREADS;
                 if (c < p.n) {
-                    arena[p.out_off + r * p.n + c] = acc[i * MM_RB + j];
+                    tout[p.out_off + r * p.n + c] = acc[i * MM_RB + j];
                 }
             }
         }

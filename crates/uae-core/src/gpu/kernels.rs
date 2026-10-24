@@ -107,27 +107,34 @@ pub(crate) struct Kernels {
 }
 
 impl Kernels {
-    /// `segment_bytes` is the fixed size of the dynamic storage binding.
-    pub fn new(device: &wgpu::Device, segment_bytes: u64) -> Self {
+    /// `window_bytes` is the fixed size of each of the three dynamic storage
+    /// bindings (operand a, operand b, output), all windows into the same
+    /// arena buffer. They are all `read_write`: wgpu-core rejects a buffer
+    /// used as both read-only and read-write storage in one dispatch
+    /// (`invalid_resource_state`), while repeated read-write use merges.
+    pub fn new(device: &wgpu::Device, window_bytes: u64) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("uae kernels"),
             source: wgpu::ShaderSource::Wgsl(KERNELS_WGSL.into()),
         });
+        let window = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: false },
+                has_dynamic_offset: true,
+                min_binding_size: wgpu::BufferSize::new(window_bytes),
+            },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("uae arena+params"),
+            label: Some("uae windows+params"),
             entries: &[
+                window(0),
+                window(1),
+                window(2),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new(segment_bytes),
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
+                    binding: 3,
                     visibility: wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,

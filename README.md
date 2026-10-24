@@ -34,7 +34,7 @@ device errors are captured and surfaced as `CoreError::Device`.
 
 | buffer          | usage                       | size                         |
 |-----------------|-----------------------------|------------------------------|
-| arena           | STORAGE, COPY_SRC, COPY_DST | frames x arena segment       |
+| arena[frame]    | STORAGE, COPY_SRC, COPY_DST | arena segment                |
 | uniforms        | UNIFORM, COPY_DST           | frames x dispatches x stride |
 | upload[frame]   | MAP_WRITE, COPY_SRC         | uniform records + input data |
 | readback[frame] | MAP_READ, COPY_DST          | output data                  |
@@ -43,9 +43,10 @@ Each frame acquires the next ring slot, waits for that slot's previous submissio
 fence), re-maps its upload buffer and resets bump cursors. Inputs and per-dispatch
 parameters are written into the mapped upload buffer and copied to the GPU with
 `copy_buffer_to_buffer`. `Queue::write_buffer` is deliberately not used because wgpu
-creates a staging buffer on every call. One bind group, created at init, binds a single
-arena segment and a single parameter record using **dynamic offsets**, so selecting a
-slot or a dispatch never creates a bind group.
+creates a staging buffer on every call. One bind group per slot, created at init, binds
+three **windows** of that slot's arena (a, b and out, each `binding_window_bytes()`
+long) and one parameter record, all with **dynamic offsets**, so selecting a slot, a
+tensor window or a dispatch never creates a bind group.
 
 > **Ring-buffer rule:** no GPU buffer, bind group, pipeline or shader module is created or
 > destroyed after `GpuEngine::new`. Frame work only sub-allocates ranges inside the fixed
@@ -69,9 +70,43 @@ Element-wise ops use a 2D grid: one 64-wide workgroup per 64 elements, `x` up to
 `max_compute_workgroups_per_dimension` and as many rows `y` as needed. The shader
 rebuilds the linear index from `groups_x`, which is passed in the params record. Any
 element count a `Shape` allows (up to `u32::MAX`) gets a grid with `y <= 1025` at the
-default 65535 limit. In practice, size is limited by the ring's arena segment, which can't
-exceed `max_storage_buffer_binding_size` (128 MiB by default, about 11.18M elements for
-`c = a + b`).
+default 65535 limit. In practice, size is limited by the ring's arena segment (see below).
+
+**Ops larger than one binding (`gpu/chunk.rs`).** Each tensor is reached through its own
+storage-binding window: `min(max_storage_buffer_binding_size, arena segment,
+EngineOptions::max_binding_bytes)` rounded down to `min_storage_buffer_offset_alignment`
+(256 B by default, 32 B on lavapipe). The dynamic offset of each window is aligned down
+from the tensor's start, and the shader adds the remaining element offset. At `prepare`,
+an element-wise op whose a, b or out doesn't fit one window is split into sub-dispatches
+of `(window - align) / 4` elements (a multiple of `align / 4`). Because chunk starts stay
+congruent modulo the alignment, every chunk fits its window. Matmul keeps B in one window
+and splits A and C by rows (a multiple of the 64-row tile, or the 8-row workgroup for the
+naive kernel). Matmuls whose B, or a single row of A or C, exceed one window are rejected
+at `prepare` with `CapacityExceeded`. All sub-dispatch params and window offsets are
+computed in `prepare` and written per frame through the ring's upload path, like any other
+dispatch, so chunking adds no buffers, bind groups or `write_buffer` calls. Each
+sub-dispatch uses one params record, so `RingConfig::max_dispatches` bounds the total.
+
+All three windows are bound `read_write`, even for inputs. wgpu-core rejects a buffer
+used as both read-only and read-write storage in one dispatch, and a, b and out live in
+the same arena buffer.
+
+Each slot's arena is its own buffer, so the arena segment is bounded by `max_buffer_size`
+(256 MiB in wgpu's defaults), not by the binding size. Graphs larger than that are
+rejected with `CapacityExceeded`. A tensor spanning several buffers isn't supported. The
+engine requests the adapter's own limits (`adapter.limits()`), so it gets the largest
+values the device supports and never more.
+
+Measured practical maxima, inputs and outputs all in the arena (`c = a + b` uses 12 B per
+element):
+
+| limits                                  | `c = a + b` elements | square matmul n | note |
+|-----------------------------------------|----------------------|-----------------|------|
+| wgpu defaults (128 MiB binding, 256 MiB buffer) | 22,369,621 (before: ~11.18M) | 4729 (before: 3344) | arena-bound, each tensor fits one window |
+| lavapipe (128 MiB binding, 2 GiB - 1 buffer, 32 B align) | 178,956,968 (6 sub-dispatches each) | 5792 | B must fit one binding |
+
+Tall matmuls go further: for example 200000x256x256 on lavapipe runs as 2 row chunks. Upload
+and readback segments and `max_dispatches` must also be sized for the graph.
 
 `matmul_tiled_main` runs a 16x16 workgroup (256 invocations) per 64x64 output tile. Each
 invocation accumulates a 4x4 register block. K is consumed 16 at a time through two
