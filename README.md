@@ -61,9 +61,22 @@ are unchanged after init.
 Command encoders and command buffers are still created per frame, as wgpu requires. They
 are command recording objects, not memory buffers.
 
-**Kernels (`gpu/kernels.wgsl`).** `add_main`, `mul_main` (64-wide workgroups) and
-`matmul_main` (8x8, naive). All tensors are addressed as element offsets into the bound
-arena segment.
+**Kernels (`gpu/kernels.wgsl`).** `add_main`, `mul_main` (64-wide workgroups),
+`matmul_main` (8x8, naive) and `matmul_tiled_main` (default). All tensors are addressed
+as element offsets into the bound arena segment.
+
+`matmul_tiled_main` runs a 16x16 workgroup (256 invocations) per 64x64 output tile. Each
+invocation accumulates a 4x4 register block. K is consumed 16 at a time through two
+`var<workgroup>` tiles (64x16 and 16x64 f32, 8 KiB total). Out-of-range loads read as
+0, so any M/N/K works. It fits the WebGPU default limits in wgpu 30.0.1
+(`max_compute_workgroup_storage_size` 16384, 16352 downlevel;
+`max_compute_invocations_per_workgroup` 256), and `GpuEngine::new` checks the device's
+limits. `prepare` rejects any grid over `max_compute_workgroups_per_dimension` (65535 by
+default) with `CapacityExceeded`. With the tiled kernel that means N or M above
+65535 x 64. Choose the kernel per plan with
+`prepare_with(&graph, PlanOptions { matmul: MatmulKernel::Naive })`.
+
+Benchmark: `cargo run --release -p uae-core --example matmul_bench [sizes...]`.
 
 **FFI (`uae-ffi`).** `extern "C"` functions with opaque handles (`UaeEngine`, `UaeGraph`,
 `UaePlan`), create/destroy pairs, `UaeStatus` error codes, and a per-thread last-error
