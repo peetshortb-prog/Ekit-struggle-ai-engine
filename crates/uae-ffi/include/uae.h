@@ -11,10 +11,16 @@
 #define UAE_MAX_BINDINGS 16
 
 // ABI version; bumped on any breaking change.
-#define UAE_ABI_VERSION 2
+#define UAE_ABI_VERSION 3
 
 // `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 #define UAE_WAIT_INFINITE 18446744073709551615ull
+
+// Suggested `budget_ns` for `uae_engine_tick`: 1 ms of GPU time per frame.
+#define UAE_DEFAULT_TICK_BUDGET_NS 1000000
+
+// `UaeTickReport::previous_slice_gpu_ns` value meaning "not measured".
+#define UAE_NO_GPU_TIME 18446744073709551615ull
 
 // Result code of every C entry point.
 typedef enum UaeStatus {
@@ -79,6 +85,29 @@ typedef struct UaeRingConfig {
   uint64_t readback_bytes;
 } UaeRingConfig;
 
+// Engine options for `uae_engine_create_with_options`.
+typedef struct UaeEngineOptions {
+  // Non-zero: time every frame and tick slice with GPU timestamp queries
+  // when the adapter supports them (needed for the tick cost model to
+  // calibrate itself; without it the conservative prior is used).
+  uint32_t gpu_timing;
+  // Must be 0.
+  uint32_t reserved;
+  // Max bytes one kernel binding window may cover; 0 = the device limit.
+  uint64_t max_binding_bytes;
+} UaeEngineOptions;
+
+// How finely `uae_plan_create_sliced` cuts work into dispatches.
+typedef struct UaeSliceOptions {
+  // Max elements per element-wise dispatch (>= 1).
+  uint32_t max_elementwise_elems;
+  // Must be 0.
+  uint32_t reserved;
+  // Max multiply-adds (rows x cols x k) per matmul dispatch (>= 1). A
+  // dispatch is never smaller than one kernel tile.
+  uint64_t max_matmul_macs;
+} UaeSliceOptions;
+
 // Read-only view of caller memory holding `len` floats.
 typedef struct UaeTensorView {
   // Pointer to `len` contiguous floats (may be NULL only if `len == 0`).
@@ -108,6 +137,27 @@ typedef struct UaeTicket {
   // Always 0; keeps the struct free of implicit padding.
   uint32_t reserved;
 } UaeTicket;
+
+// What one `uae_engine_tick` call did.
+typedef struct UaeTickReport {
+  // Dispatches submitted by this tick (0 if it only polled).
+  uint32_t dispatches;
+  // 1 if nothing was submitted because the previous slice is still
+  // running on the GPU.
+  uint32_t waiting_for_gpu;
+  // 1 if this tick submitted the last dispatches of a job.
+  uint32_t finished_submitting;
+  // Budgeted jobs that still have dispatches to submit.
+  uint32_t jobs_pending;
+  // Dispatches in the previous slice (collected by this tick), else 0.
+  uint32_t previous_slice_dispatches;
+  // Always 0.
+  uint32_t reserved;
+  // Estimated GPU time of what this tick submitted, in ns.
+  uint64_t estimated_gpu_ns;
+  // Measured GPU time of the previous slice, or `UAE_NO_GPU_TIME`.
+  uint64_t previous_slice_gpu_ns;
+} UaeTickReport;
 
 #ifdef __cplusplus
 extern "C" {
@@ -143,6 +193,17 @@ enum UaeStatus uae_ring_config_default(struct UaeRingConfig *out);
 // `config` must be NULL or point to a valid `UaeRingConfig`; `out` must be
 // valid for a pointer write.
 enum UaeStatus uae_engine_create(const struct UaeRingConfig *config, struct UaeEngine **out);
+
+// `uae_engine_create` with options. `options` may be NULL for defaults
+// (no GPU timing). With `gpu_timing` set, the device is created with
+// timestamp queries when the adapter has them; otherwise timing is off.
+//
+// # Safety
+// `config` and `options` must be NULL or point to valid structs; `out` must
+// be valid for a pointer write.
+enum UaeStatus uae_engine_create_with_options(const struct UaeRingConfig *config,
+                                              const struct UaeEngineOptions *options,
+                                              struct UaeEngine **out);
 
 // Destroy an engine. NULL is a no-op.
 //
@@ -208,6 +269,27 @@ enum UaeStatus uae_graph_mark_output(struct UaeGraph *graph, uint32_t value);
 enum UaeStatus uae_plan_create(const struct UaeEngine *engine,
                                const struct UaeGraph *graph,
                                struct UaePlan **out);
+
+// Fill `out` with the default slice options (65536 elements per
+// element-wise dispatch, 2^20 multiply-adds per matmul dispatch).
+//
+// # Safety
+// `out` must be NULL or valid for a write of `UaeSliceOptions`.
+enum UaeStatus uae_slice_options_default(struct UaeSliceOptions *out);
+
+// Compile `graph` like `uae_plan_create`, but cut every op into small
+// dispatches (see `UaeSliceOptions`; NULL = defaults) so
+// `uae_engine_tick` can spread it over frames in budget-sized slices. The
+// plan also works with `uae_plan_run` / `uae_plan_submit`. Results are
+// bit-identical to the unsliced plan.
+//
+// # Safety
+// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
+// valid for a pointer write.
+enum UaeStatus uae_plan_create_sliced(const struct UaeEngine *engine,
+                                      const struct UaeGraph *graph,
+                                      const struct UaeSliceOptions *slice,
+                                      struct UaePlan **out);
 
 // Destroy a plan. NULL is a no-op.
 //
@@ -308,6 +390,38 @@ enum UaeStatus uae_ticket_read(struct UaeEngine *engine,
 // # Safety
 // `engine` must be a live handle.
 enum UaeStatus uae_ticket_release(struct UaeEngine *engine, struct UaeTicket ticket);
+
+// Start a budgeted job: inputs are copied into a ring slot now (the caller
+// may reuse them immediately), but no compute is submitted until
+// `uae_engine_tick`. `*out_ticket` is a normal async ticket: poll/wait
+// report 0 and read returns `UAE_STATUS_NOT_READY` until the GPU has run
+// every dispatch; then read it with `uae_ticket_read` (or release it).
+// The job's ring slot stays reserved until then: other frames use the
+// remaining slots and get `UAE_STATUS_BUSY` only if none is usable.
+// Returns `UAE_STATUS_BUSY` (nothing submitted, ticket zeroed) if no slot
+// is free. Not thread-safe: serialise all calls on one engine.
+//
+// # Safety
+// Same as `uae_plan_submit`.
+enum UaeStatus uae_plan_submit_budgeted(struct UaeEngine *engine,
+                                        const struct UaePlan *plan,
+                                        const struct UaeTensorView *inputs,
+                                        size_t n_inputs,
+                                        struct UaeTicket *out_ticket);
+
+// Call once per game frame. Never blocks on the GPU. If the previous slice
+// is still running, only polls (`waiting_for_gpu = 1`). Otherwise submits
+// the oldest budgeted job's next dispatches, as many as the cost model
+// estimates fit in `budget_ns` of GPU time (at least one, since a dispatch
+// cannot be split), as one compute pass. With no job pending it does
+// nothing. `out_report` may be NULL. Creates no GPU resources. Not
+// thread-safe: serialise all calls on one engine.
+//
+// # Safety
+// `engine` must be a live handle; `out_report` NULL or valid for a write.
+enum UaeStatus uae_engine_tick(struct UaeEngine *engine,
+                               uint64_t budget_ns,
+                               struct UaeTickReport *out_report);
 
 #ifdef __cplusplus
 }  // extern "C"

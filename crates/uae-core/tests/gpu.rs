@@ -23,10 +23,11 @@
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 use uae_core::gpu::{
     AsyncTicket, ContextOptions, EngineOptions, GpuContext, GpuEngine, MatmulKernel, PlanOptions,
-    RingConfig,
+    RingConfig, SliceOptions, TickReport,
 };
 use uae_core::graph::CpuExecutor;
 use uae_core::{CoreError, Graph, Shape};
@@ -1313,4 +1314,540 @@ fn engines_on_one_device_share_pipelines() {
     }
     drop(second);
     drop(first);
+}
+
+// ------------------------------------------------------------ budgeted ticks
+
+/// Per-tick observations of one budgeted job.
+#[derive(Default)]
+struct TickLog {
+    ticks: u32,
+    submit_ticks: u32,
+    dispatches: u32,
+    /// (measured GPU ns, dispatches, estimated ns) of each finished slice.
+    slices: Vec<(f64, u32, f64)>,
+    /// Wall time of ticks that submitted a slice / that only polled.
+    submit_wall_us: Vec<f64>,
+    wait_wall_us: Vec<f64>,
+}
+
+/// Tick `ticket` until it is readable, like a game loop would (one tick,
+/// then "the rest of the frame"). Panics after `max_ticks`.
+fn tick_job(eng: &mut GpuEngine, ticket: AsyncTicket, budget: Duration, max_ticks: u32) -> TickLog {
+    let mut log = TickLog {
+        slices: Vec::with_capacity(4096),
+        submit_wall_us: Vec::with_capacity(max_ticks as usize),
+        wait_wall_us: Vec::with_capacity(max_ticks as usize),
+        ..TickLog::default()
+    };
+    let mut est = 0.0;
+    loop {
+        assert!(
+            log.ticks < max_ticks,
+            "job not done after {max_ticks} ticks"
+        );
+        let t0 = Instant::now();
+        let r: TickReport = eng.tick(budget).unwrap();
+        let us = t0.elapsed().as_secs_f64() * 1e6;
+        log.ticks += 1;
+        if let Some(ns) = r.previous_slice_gpu_ns {
+            log.slices.push((ns, r.previous_slice_dispatches, est));
+        }
+        if r.dispatches > 0 {
+            log.submit_ticks += 1;
+            log.dispatches += r.dispatches;
+            log.submit_wall_us.push(us);
+            est = r.estimated_gpu_ns;
+        } else {
+            log.wait_wall_us.push(us);
+        }
+        if eng.poll_async(ticket).unwrap() {
+            // Collect the last slice's time too (as the next frame's tick would).
+            let r = eng.tick(budget).unwrap();
+            if let Some(ns) = r.previous_slice_gpu_ns {
+                log.slices.push((ns, r.previous_slice_dispatches, est));
+            }
+            return log;
+        }
+        // The rest of the game frame.
+        std::thread::sleep(Duration::from_micros(200));
+    }
+}
+
+fn pct(v: &[f64], p: f64) -> f64 {
+    if v.is_empty() {
+        return f64::NAN;
+    }
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    s[(((s.len() - 1) as f64) * p).round() as usize]
+}
+
+fn stats(v: &[f64]) -> String {
+    format!(
+        "n={} p50={:.1} p95={:.1} max={:.1}",
+        v.len(),
+        pct(v, 0.5),
+        pct(v, 0.95),
+        pct(v, 1.0)
+    )
+}
+
+const SLICES: SliceOptions = SliceOptions {
+    max_elementwise_elems: 16384,
+    max_matmul_macs: 65536,
+};
+
+/// A big plan run with a small per-tick budget is spread over many ticks and
+/// gives bit-identical results to a synchronous run of the unsliced plan
+/// (same kernels, same per-element summation order), and matches the CPU.
+/// Reports the per-slice GPU time distribution after calibration and the
+/// wall time of `tick()` itself, and checks that ticking creates no GPU
+/// resources.
+#[test]
+fn budgeted_ticks_spread_work_and_match_sync() {
+    let (m, k, n) = (512u32, 256u32, 384u32);
+    let mn = (m * n) as usize;
+    let cfg = RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: ((m * k + k * n + 4 * m * n) * 4) as u64 + (1 << 16),
+        upload_bytes: ((m * k + k * n + m * n) * 4) as u64,
+        readback_bytes: (2 * m * n * 4) as u64,
+        max_dispatches: 1024,
+    };
+    let Some(mut eng) = make_with(
+        cfg,
+        Guard::Exclusive(GPU_LOCK.write().unwrap_or_else(|p| p.into_inner())),
+        EngineOptions {
+            gpu_timing: true,
+            ..EngineOptions::default()
+        },
+    ) else {
+        return;
+    };
+    let timed = eng.gpu_timing();
+    let g = chain_graph(m, k, n);
+    let a = data((m * k) as usize, 21);
+    let b = data((k * n) as usize, 22);
+    let c = data(mn, 23);
+    let inputs: [&[f32]; 3] = [&a, &b, &c];
+    let mut cpu0 = vec![0.0; mn];
+    let mut cpu1 = vec![0.0; mn];
+    CpuExecutor::new(&g)
+        .unwrap()
+        .run(&g, &inputs, &mut [&mut cpu0, &mut cpu1])
+        .unwrap();
+
+    let whole = eng.prepare_with(&g, NAIVE).unwrap();
+    let sliced = eng.prepare_sliced(&g, NAIVE, SLICES).unwrap();
+    assert!(
+        sliced.dispatch_count() >= 700,
+        "{} dispatches",
+        sliced.dispatch_count()
+    );
+    // Sync reference; also compiles (on WARP: JITs) every pipeline used.
+    let mut want0 = vec![f32::NAN; mn];
+    let mut want1 = vec![f32::NAN; mn];
+    eng.run(&whole, &inputs, &mut [&mut want0, &mut want1])
+        .unwrap();
+    assert_close(&want0, &cpu0, 1e-4);
+    assert_close(&want1, &cpu1, 1e-4);
+
+    let budget = Duration::from_millis(1);
+    let hal0 = eng.context().device().get_internal_counters().hal;
+    let creations0 = eng.resource_creations();
+    let mut logs = Vec::new();
+    for job in 0..3 {
+        let t = eng.submit_budgeted(&sliced, &inputs).unwrap();
+        assert!(!eng.poll_async(t).unwrap());
+        let log = tick_job(&mut eng, t, budget, 20_000);
+        let mut got0 = vec![f32::NAN; mn];
+        let mut got1 = vec![f32::NAN; mn];
+        eng.read_async(&sliced, t, &mut [&mut got0, &mut got1])
+            .unwrap();
+        assert_eq!(got0, want0, "job {job}: out0 differs from the sync run");
+        assert_eq!(got1, want1, "job {job}: out1 differs from the sync run");
+        assert_eq!(log.dispatches as usize, sliced.dispatch_count());
+        assert!(log.submit_ticks >= 2, "job {job}: one tick did everything");
+        if timed {
+            assert_eq!(log.slices.len() as u32, log.submit_ticks);
+            let sum: f64 = log.slices.iter().map(|s| s.0).sum();
+            let job_ns = eng.last_gpu_time_ns().expect("all slices measured");
+            assert!((job_ns - sum).abs() <= 1e-6 * sum.max(1.0));
+        } else {
+            assert_eq!(eng.last_gpu_time_ns(), None);
+        }
+        logs.push(log);
+    }
+    let hal1 = eng.context().device().get_internal_counters().hal;
+    assert_eq!(eng.resource_creations(), creations0);
+    assert_eq!(hal1.buffers.read(), hal0.buffers.read());
+    assert_eq!(hal1.buffer_memory.read(), hal0.buffer_memory.read());
+    assert_eq!(hal1.bind_groups.read(), hal0.bind_groups.read());
+    assert_eq!(hal1.query_sets.read(), hal0.query_sets.read());
+    assert_eq!(hal1.compute_pipelines.read(), hal0.compute_pipelines.read());
+
+    let model = eng.tick_cost_model();
+    eprintln!(
+        "tick budget: {} dispatches, budget {:.2} ms, gpu_timing {timed}, model {model:?}",
+        sliced.dispatch_count(),
+        budget.as_secs_f64() * 1e3
+    );
+    for (i, log) in logs.iter().enumerate() {
+        let gpu_ms: Vec<f64> = log.slices.iter().map(|s| s.0 / 1e6).collect();
+        let multi_ms: Vec<f64> = log
+            .slices
+            .iter()
+            .filter(|s| s.1 > 1)
+            .map(|s| s.0 / 1e6)
+            .collect();
+        let per_dispatch_us: Vec<f64> = log
+            .slices
+            .iter()
+            .map(|s| s.0 / 1e3 / f64::from(s.1))
+            .collect();
+        let est_err: Vec<f64> = log
+            .slices
+            .iter()
+            .filter(|s| s.2 > 0.0)
+            .map(|s| s.0 / s.2)
+            .collect();
+        eprintln!(
+            "tick budget job {i}: ticks {} (submitting {}, waiting {}), dispatches/slice avg {:.1}",
+            log.ticks,
+            log.submit_ticks,
+            log.ticks - log.submit_ticks,
+            f64::from(log.dispatches) / f64::from(log.submit_ticks)
+        );
+        eprintln!("tick budget job {i}: slice GPU ms: {}", stats(&gpu_ms));
+        eprintln!(
+            "tick budget job {i}: multi-dispatch slice GPU ms: {}",
+            stats(&multi_ms)
+        );
+        eprintln!(
+            "tick budget job {i}: GPU us per dispatch: {}",
+            stats(&per_dispatch_us)
+        );
+        eprintln!(
+            "tick budget job {i}: measured/estimated: {}",
+            stats(&est_err)
+        );
+        eprintln!(
+            "tick budget job {i}: tick wall us submitting: {}",
+            stats(&log.submit_wall_us)
+        );
+        eprintln!(
+            "tick budget job {i}: tick wall us waiting: {}",
+            stats(&log.wait_wall_us)
+        );
+    }
+    // Loose sanity bounds only; CI logs carry the real distribution.
+    // tick() never waits for the GPU: even a submitting tick only encodes a
+    // pass and submits it.
+    let last = logs.last().unwrap();
+    let all_wall: Vec<f64> = last
+        .submit_wall_us
+        .iter()
+        .chain(&last.wait_wall_us)
+        .copied()
+        .collect();
+    assert!(
+        pct(&all_wall, 0.5) < 5_000.0,
+        "median tick wall time {} us",
+        pct(&all_wall, 0.5)
+    );
+    if timed {
+        // After calibration, multi-dispatch slices are sized to the budget.
+        let multi: Vec<f64> = last
+            .slices
+            .iter()
+            .filter(|s| s.1 > 1)
+            .map(|s| s.0)
+            .collect();
+        if !multi.is_empty() {
+            let med = pct(&multi, 0.5);
+            assert!(
+                med <= 2.0 * budget.as_nanos() as f64,
+                "median multi-dispatch slice {med} ns vs budget {budget:?}"
+            );
+        }
+        assert!(model.calibrations > 0);
+    }
+}
+
+/// Column-blocked tiled matmul (B and out with a row stride wider than the
+/// block) and both kernels: budgeted results equal the unsliced sync run
+/// bit for bit, including with a zero budget (one dispatch per tick).
+#[test]
+fn budgeted_sliced_plans_match_unsliced_exactly() {
+    let Some(mut eng) = engine(RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: 1 << 21,
+        upload_bytes: 1 << 20,
+        readback_bytes: 1 << 20,
+        max_dispatches: 4096,
+    }) else {
+        return;
+    };
+    let (m, k, n) = (200u32, 96u32, 150u32);
+    let mn = (m * n) as usize;
+    let g = chain_graph(m, k, n);
+    let a = data((m * k) as usize, 31);
+    let b = data((k * n) as usize, 32);
+    let c = data(mn, 33);
+    let inputs: [&[f32]; 3] = [&a, &b, &c];
+    let mut cpu0 = vec![0.0; mn];
+    let mut cpu1 = vec![0.0; mn];
+    CpuExecutor::new(&g)
+        .unwrap()
+        .run(&g, &inputs, &mut [&mut cpu0, &mut cpu1])
+        .unwrap();
+    for opts in [NAIVE, TILED] {
+        let whole = eng.prepare_with(&g, opts).unwrap();
+        let mut want0 = vec![f32::NAN; mn];
+        let mut want1 = vec![f32::NAN; mn];
+        eng.run(&whole, &inputs, &mut [&mut want0, &mut want1])
+            .unwrap();
+        assert_close(&want0, &cpu0, 1e-4);
+        // Caps below one row of tiles force column blocks for the tiled
+        // kernel (64x64 tiles: one tile row = 64*150*96 MACs).
+        for slices in [
+            SliceOptions {
+                max_elementwise_elems: 1000,
+                max_matmul_macs: 64 * 64 * 96,
+            },
+            SliceOptions {
+                max_elementwise_elems: 64,
+                max_matmul_macs: 1,
+            },
+        ] {
+            let plan = eng.prepare_sliced(&g, opts, slices).unwrap();
+            assert!(plan.dispatch_count() > whole.dispatch_count());
+            // A sliced plan also runs synchronously.
+            let mut s0 = vec![f32::NAN; mn];
+            let mut s1 = vec![f32::NAN; mn];
+            eng.run(&plan, &inputs, &mut [&mut s0, &mut s1]).unwrap();
+            assert_eq!(s0, want0, "{opts:?} {slices:?} sync");
+            assert_eq!(s1, want1, "{opts:?} {slices:?} sync");
+            for budget in [Duration::ZERO, Duration::from_micros(300)] {
+                let t = eng.submit_budgeted(&plan, &inputs).unwrap();
+                let log = tick_job(&mut eng, t, budget, 50_000);
+                if budget.is_zero() {
+                    assert_eq!(log.submit_ticks as usize, plan.dispatch_count());
+                }
+                let mut got0 = vec![f32::NAN; mn];
+                let mut got1 = vec![f32::NAN; mn];
+                eng.read_async(&plan, t, &mut [&mut got0, &mut got1])
+                    .unwrap();
+                assert_eq!(got0, want0, "{opts:?} {slices:?} {budget:?}");
+                assert_eq!(got1, want1, "{opts:?} {slices:?} {budget:?}");
+            }
+        }
+    }
+}
+
+/// Ring-slot rules while budgeted jobs are in progress.
+#[test]
+fn budgeted_jobs_reserve_their_slot() {
+    let cfg = RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: 1 << 20,
+        upload_bytes: 1 << 20,
+        readback_bytes: 1 << 20,
+        max_dispatches: 256,
+    };
+    let Some(mut eng) = engine(cfg) else {
+        return;
+    };
+    let (m, k, n) = (64u32, 48u32, 40u32);
+    let mn = (m * n) as usize;
+    let g = chain_graph(m, k, n);
+    let a = data((m * k) as usize, 41);
+    let b = data((k * n) as usize, 42);
+    let c = data(mn, 43);
+    let inputs: [&[f32]; 3] = [&a, &b, &c];
+    let plan = eng
+        .prepare_sliced(
+            &g,
+            NAIVE,
+            SliceOptions {
+                max_elementwise_elems: 256,
+                max_matmul_macs: 4096,
+            },
+        )
+        .unwrap();
+    assert!(plan.dispatch_count() >= 20);
+    let mut want0 = vec![f32::NAN; mn];
+    let mut want1 = vec![f32::NAN; mn];
+    eng.run(&plan, &inputs, &mut [&mut want0, &mut want1])
+        .unwrap();
+    // A small, different frame to run beside the job.
+    let small = ew_chain(1000, false);
+    let sp = eng.prepare(&small).unwrap();
+    let x = data(1000, 44);
+    let y = data(1000, 45);
+    let small_want: Vec<f32> = x.iter().zip(&y).map(|(x, y)| (x + y) * x).collect();
+    let mut o0 = vec![0.0; mn];
+    let mut o1 = vec![0.0; mn];
+    let mut so = vec![0.0f32; 1000];
+
+    let t = eng.submit_budgeted(&plan, &inputs).unwrap();
+    assert_eq!(eng.budgeted_jobs_pending(), 1);
+    assert!(!eng.poll_async(t).unwrap());
+    assert!(!eng.wait_async(t, Some(Duration::from_millis(1))).unwrap());
+    assert!(matches!(
+        eng.read_async(&plan, t, &mut [&mut o0, &mut o1]),
+        Err(CoreError::NotReady)
+    ));
+    let r = eng.tick(Duration::ZERO).unwrap();
+    assert_eq!(r.dispatches, 1);
+    assert!(!r.finished_submitting);
+    assert_eq!(r.jobs_pending, 1);
+
+    // Sync frames keep running on the other slot, interleaved with ticks.
+    for i in 0..10 {
+        eng.run(&sp, &[&x, &y], &mut [&mut so]).unwrap();
+        assert_close(&so, &small_want, 1e-6);
+        if i % 2 == 0 {
+            eng.tick(Duration::ZERO).unwrap();
+        }
+    }
+    // Async: the free slot takes one ticket, then everything is Busy.
+    let at = eng.submit_async(&sp, &[&x, &y]).unwrap();
+    assert!(matches!(
+        eng.submit_async(&sp, &[&x, &y]),
+        Err(CoreError::Busy)
+    ));
+    assert!(matches!(
+        eng.run(&sp, &[&x, &y], &mut [&mut so]),
+        Err(CoreError::Busy)
+    ));
+    assert!(matches!(
+        eng.submit_budgeted(&plan, &inputs),
+        Err(CoreError::Busy)
+    ));
+    assert!(eng.wait_async(at, None).unwrap());
+    eng.read_async(&sp, at, &mut [&mut so]).unwrap();
+    assert_close(&so, &small_want, 1e-6);
+
+    // Finish the job; the ticket then works like any async ticket.
+    let log = tick_job(&mut eng, t, Duration::ZERO, 10_000);
+    assert!(log.submit_ticks >= 1);
+    assert_eq!(eng.budgeted_jobs_pending(), 0);
+    // Finished but unread: the slot is still reserved, other frames use
+    // the other slot.
+    for _ in 0..3 {
+        eng.run(&sp, &[&x, &y], &mut [&mut so]).unwrap();
+        assert_close(&so, &small_want, 1e-6);
+    }
+    let at = eng.submit_async(&sp, &[&x, &y]).unwrap();
+    assert!(matches!(
+        eng.submit_async(&sp, &[&x, &y]),
+        Err(CoreError::Busy)
+    ));
+    // Read it (releasing could leave its slot draining, and the next
+    // budgeted submit would then correctly report Busy).
+    assert!(eng.wait_async(at, None).unwrap());
+    eng.read_async(&sp, at, &mut [&mut so]).unwrap();
+    assert_close(&so, &small_want, 1e-6);
+    eng.read_async(&plan, t, &mut [&mut o0, &mut o1]).unwrap();
+    assert_eq!(o0, want0);
+    assert_eq!(o1, want1);
+    assert!(matches!(eng.poll_async(t), Err(CoreError::StaleTicket)));
+    assert!(matches!(
+        eng.read_async(&plan, t, &mut [&mut o0, &mut o1]),
+        Err(CoreError::StaleTicket)
+    ));
+    // Nothing left: tick is a no-op.
+    let r = eng.tick(Duration::ZERO).unwrap();
+    assert_eq!(
+        (r.dispatches, r.jobs_pending, r.waiting_for_gpu),
+        (0, 0, false)
+    );
+
+    // Release mid-job (with a slice in flight, and with none submitted yet).
+    for ticks in [3u32, 0] {
+        let t = eng.submit_budgeted(&plan, &inputs).unwrap();
+        for _ in 0..ticks {
+            eng.tick(Duration::ZERO).unwrap();
+        }
+        eng.release_async(t).unwrap();
+        assert_eq!(eng.budgeted_jobs_pending(), 0);
+        assert!(matches!(eng.poll_async(t), Err(CoreError::StaleTicket)));
+        assert!(matches!(eng.release_async(t), Err(CoreError::StaleTicket)));
+        let r = eng.tick(Duration::ZERO).unwrap();
+        assert_eq!(r.dispatches, 0);
+        // Both slots are usable again (the released one once it drains).
+        for _ in 0..4 {
+            eng.run(&sp, &[&x, &y], &mut [&mut so]).unwrap();
+            assert_close(&so, &small_want, 1e-6);
+        }
+        assert_eq!(eng.async_in_flight(), 0);
+    }
+
+    // Two jobs at once: served oldest first, both correct.
+    let t1 = eng.submit_budgeted(&plan, &inputs).unwrap();
+    let t2 = eng.submit_budgeted(&plan, &inputs).unwrap();
+    assert!(matches!(
+        eng.submit_budgeted(&plan, &inputs),
+        Err(CoreError::Busy)
+    ));
+    assert_eq!(eng.budgeted_jobs_pending(), 2);
+    tick_job(&mut eng, t1, Duration::from_micros(100), 10_000);
+    assert!(!eng.poll_async(t2).unwrap(), "second job started too early");
+    tick_job(&mut eng, t2, Duration::from_micros(100), 10_000);
+    for t in [t2, t1] {
+        eng.read_async(&plan, t, &mut [&mut o0, &mut o1]).unwrap();
+        assert_eq!(o0, want0);
+        assert_eq!(o1, want1);
+    }
+}
+
+/// With a single ring slot, a budgeted job blocks every other frame (Busy,
+/// never a wait or a hang) until it is read.
+#[test]
+fn budgeted_job_on_single_slot_ring() {
+    let Some(mut eng) = engine(RingConfig {
+        frames_in_flight: 1,
+        arena_bytes: 1 << 20,
+        upload_bytes: 1 << 20,
+        readback_bytes: 1 << 20,
+        max_dispatches: 256,
+    }) else {
+        return;
+    };
+    let g = ew_chain(5000, true);
+    let plan = eng
+        .prepare_sliced(
+            &g,
+            NAIVE,
+            SliceOptions {
+                max_elementwise_elems: 512,
+                ..SliceOptions::default()
+            },
+        )
+        .unwrap();
+    let p = data(3, 50);
+    let x = data(5000, 51);
+    let y = data(5000, 52);
+    let want: Vec<f32> = x.iter().zip(&y).map(|(x, y)| (x + y) * x).collect();
+    let mut out = vec![0.0f32; 5000];
+    let t = eng.submit_budgeted(&plan, &[&p, &x, &y]).unwrap();
+    assert!(matches!(
+        eng.run(&plan, &[&p, &x, &y], &mut [&mut out]),
+        Err(CoreError::Busy)
+    ));
+    assert!(matches!(
+        eng.submit_async(&plan, &[&p, &x, &y]),
+        Err(CoreError::Busy)
+    ));
+    assert!(matches!(
+        eng.submit(&plan, &[&p, &x, &y]),
+        Err(CoreError::Busy)
+    ));
+    tick_job(&mut eng, t, Duration::from_micros(50), 10_000);
+    eng.read_async(&plan, t, &mut [&mut out]).unwrap();
+    assert_close(&out, &want, 1e-6);
+    eng.run(&plan, &[&p, &x, &y], &mut [&mut out]).unwrap();
+    assert_close(&out, &want, 1e-6);
 }
