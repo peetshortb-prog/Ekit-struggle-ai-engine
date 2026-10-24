@@ -138,7 +138,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         timestamp_queries: true,
         ..ContextOptions::default()
     };
-    let mut eng = GpuEngine::new_headless_with(&ctx_opts, cfg, EngineOptions { gpu_timing: true })?;
+    let mut eng = GpuEngine::new_headless_with(
+        &ctx_opts,
+        cfg,
+        EngineOptions {
+            gpu_timing: true,
+            ..EngineOptions::default()
+        },
+    )?;
     let ctx = eng.context();
     let info = ctx.adapter_info();
     println!(
