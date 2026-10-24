@@ -84,7 +84,24 @@ default) with `CapacityExceeded`. With the tiled kernel that means N or M above
 65535 x 64. Choose the kernel per plan with
 `prepare_with(&graph, PlanOptions { matmul: MatmulKernel::Naive })`.
 
-Benchmark: `cargo run --release -p uae-core --example matmul_bench [sizes...]`.
+Benchmark: `cargo run --release -p uae-core --example matmul_bench [--min-ms N] [sizes...]`
+(naive and tiled matmul plus elementwise add/mul). Each row shows the end-to-end time of one
+`run` (upload, dispatch, readback) and, if the adapter supports it, the GPU-only time of the
+frame's compute pass.
+
+**GPU timing (opt-in).** Set `ContextOptions { timestamp_queries: true, .. }` to request
+`Features::TIMESTAMP_QUERY` (only if the adapter has it), then create the engine with
+`GpuEngine::new_with(ctx, cfg, EngineOptions { gpu_timing: true })`. Each frame's compute
+pass gets `ComputePassTimestampWrites` (begin/end) into a query set with two queries per
+ring slot. `resolve_query_set` writes them into a resolve buffer, and they are copied into a
+16-byte tail of the slot's readback buffer, so they come back through the same `map_async`
+as the outputs. The query set and resolve buffer are created once in `new_with`; per frame
+there is no allocation and no `write_buffer`. `last_gpu_time_ns()` returns ticks times
+`Queue::get_timestamp_period()`. A pair that is zero or has end before begin is dropped and
+counted in `invalid_timestamp_frames()`, because wgpu does not expose the counter's valid
+bits and so a wrapped value can't be unwrapped. Both options default to off, and the
+defaults and the C ABI are unchanged. When `TIMESTAMP_QUERY` is unavailable, `gpu_timing()`
+is false and the bench prints `gpu timing: UNAVAILABLE` and reports end-to-end only.
 
 **FFI (`uae-ffi`).** `extern "C"` functions with opaque handles (`UaeEngine`, `UaeGraph`,
 `UaePlan`), create/destroy pairs, `UaeStatus` error codes, and a per-thread last-error

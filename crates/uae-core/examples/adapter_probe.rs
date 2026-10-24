@@ -1,6 +1,7 @@
 //! Print every adapter wgpu can see on this machine and the one
-//! `GpuContext::new_headless` picks with default options (honouring
-//! `WGPU_BACKEND`). Always exits 0: it reports, it does not judge.
+//! `GpuContext::new_headless` picks (default options plus timestamp queries,
+//! honouring `WGPU_BACKEND`), including timestamp-query support. Always exits
+//! 0: it reports, it does not judge.
 //!
 //! `cargo run -p uae-core --example adapter_probe`
 
@@ -21,17 +22,33 @@ fn main() {
     for a in &adapters {
         let i = a.get_info();
         println!(
-            "probe: adapter {:?} backend={:?} type={:?} driver={:?} driver_info={:?}",
-            i.name, i.backend, i.device_type, i.driver, i.driver_info
+            "probe: adapter {:?} backend={:?} type={:?} driver={:?} driver_info={:?} timestamp_query={}",
+            i.name,
+            i.backend,
+            i.device_type,
+            i.driver,
+            i.driver_info,
+            a.features().contains(wgpu::Features::TIMESTAMP_QUERY)
         );
     }
-    match GpuContext::new_headless(&ContextOptions::default()) {
+    let opts = ContextOptions {
+        timestamp_queries: true,
+        ..ContextOptions::default()
+    };
+    match GpuContext::new_headless(&opts) {
         Ok(ctx) => {
             let i = ctx.adapter_info();
             let l = ctx.limits();
             println!(
                 "probe: selected {:?} backend={:?} type={:?} max_storage_buffer_binding_size={} max_buffer_size={}",
                 i.name, i.backend, i.device_type, l.max_storage_buffer_binding_size, l.max_buffer_size
+            );
+            println!(
+                "probe: timestamp_query adapter={} enabled={} period_ns={}",
+                ctx.adapter_features()
+                    .contains(wgpu::Features::TIMESTAMP_QUERY),
+                ctx.timestamp_queries(),
+                ctx.timestamp_period()
             );
         }
         Err(e) => println!("probe: selected NONE ({e})"),
