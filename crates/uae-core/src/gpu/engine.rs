@@ -5,11 +5,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{CoreError, Result};
-use crate::gpu::chunk::{split_elementwise, split_matmul, Piece, WindowGeom};
+use crate::gpu::chunk::{split_elementwise, split_matmul, MatmulTiling, Piece, WindowGeom};
 use crate::gpu::context::{ContextOptions, GpuContext};
 use crate::gpu::kernels::{
-    ew_grid, Kernel, Kernels, MatmulKernel, Params, KERNEL_COUNT, MM_TILE, MM_TILED_SHARED_BYTES,
-    MM_TILED_WORKGROUP, MM_WORKGROUP, PARAMS_SIZE, PIPELINE_COUNT,
+    ew_grid, Kernel, Kernels, MatmulKernel, Params, EW_WORKGROUP, KERNEL_COUNT, MM_TILE,
+    MM_TILED_K_STEP, MM_TILED_SHARED_BYTES, MM_TILED_WORKGROUP, MM_WORKGROUP, PARAMS_SIZE,
+    PIPELINE_COUNT,
 };
 use crate::gpu::ring::{GpuRing, RingConfig, RingStats};
 use crate::graph::Graph;
@@ -38,10 +39,12 @@ pub struct SliceOptions {
     /// number of `min_storage_buffer_offset_alignment / 4` elements (at
     /// least one such unit, so 0 means that minimum).
     pub max_elementwise_elems: u32,
-    /// Maximum multiply-adds (`rows * cols * k`) per matmul dispatch. Blocks
-    /// are whole output tiles (64x64 for the tiled kernel, 8x8 for the
-    /// naive one), so a block can exceed this when one tile row/column
-    /// already does (0 means one tile per block).
+    /// Maximum padded multiply-adds per matmul dispatch: `rows * cols * k`
+    /// of the block with rows and columns rounded up to whole output tiles
+    /// (64x64 for the tiled kernel, 8x8 for the naive one) and the depth to
+    /// whole K-steps (16 tiled, 1 naive). Blocks split rows first, then
+    /// columns, then K (see [`GpuEngine::prepare_capped`]); a block is never
+    /// smaller than one tile and one K-step (0 means that minimum).
     pub max_matmul_macs: u64,
 }
 
@@ -60,6 +63,13 @@ impl Default for SliceOptions {
 
 /// Default GPU time budget for one [`GpuEngine::tick`] call.
 pub const DEFAULT_TICK_BUDGET: Duration = Duration::from_millis(1);
+
+/// Default per-dispatch time cap of [`GpuEngine::prepare_sliced`] (2 ms).
+pub const DEFAULT_DISPATCH_CAP: Duration = Duration::from_millis(2);
+
+/// Largest cap [`GpuEngine::prepare_capped`] accepts (100 ms): a hard
+/// ceiling far below the 2 s default GPU timeout (TDR) of Windows.
+pub const MAX_DISPATCH_CAP: Duration = Duration::from_millis(100);
 
 /// What one [`GpuEngine::tick`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -81,6 +91,16 @@ pub struct TickReport {
     pub finished_submitting: bool,
     /// Budgeted jobs that still have dispatches left after this tick.
     pub jobs_pending: u32,
+    /// Longest single dispatch of the previous slice, attributed from its
+    /// measured GPU time (see [`GpuEngine::cap_overruns`]). Exact when the
+    /// slice had one dispatch; `None` when the slice was not timed.
+    pub previous_slice_max_dispatch_ns: Option<f64>,
+    /// Engine total of dispatches whose attributed GPU time exceeded the
+    /// dispatch cap of their plan ([`GpuEngine::cap_overruns`]).
+    pub cap_overruns: u64,
+    /// Engine-wide longest attributed dispatch time of capped plans so far
+    /// ([`GpuEngine::worst_dispatch_ns`]).
+    pub worst_dispatch_ns: Option<f64>,
 }
 
 /// The tick cost model's current estimates (see [`GpuEngine::tick`]).
@@ -97,6 +117,11 @@ pub struct TickCostModel {
     /// Number of measured slices folded into the estimates (0: still the
     /// conservative prior, e.g. without timestamp queries).
     pub calibrations: u64,
+    /// Conservative (worst-case) ns per unit for add, mul, naive and tiled
+    /// matmul (padded units, see [`SliceOptions::max_matmul_macs`]): what
+    /// [`GpuEngine::prepare_capped`] sizes dispatches with. The larger of a
+    /// decaying peak of observed rates and 1.5x the moving average.
+    pub conservative_ns_per_unit: [f64; 4],
 }
 
 /// Prior GPU cost per unit (element or multiply-add) for add, mul, naive and
@@ -109,11 +134,22 @@ pub struct TickCostModel {
 const PRIOR_NS_PER_UNIT: [f64; KERNEL_COUNT] = [25.0, 25.0, 15.0, 10.0];
 /// Weight of one measurement in the log-space moving average.
 const COST_ALPHA: f64 = 0.5;
+/// The conservative rate is at least this multiple of the moving average.
+const CONSERVATIVE_FACTOR: f64 = 1.5;
+/// Per-slice decay of the observed-rate peak of a kernel in the slice.
+const PEAK_DECAY: f64 = 0.9;
+/// After an overrun the kernel's peak is raised to the overrunning
+/// dispatch's attributed rate times this margin.
+const WATCHDOG_MARGIN: f64 = 1.5;
 
 /// Per-kernel GPU cost estimates, calibrated online from timestamp queries.
 #[derive(Clone, Copy, Debug)]
 struct CostModel {
+    /// Moving average (log space): fills tick budgets.
     ns_per_unit: [f64; KERNEL_COUNT],
+    /// Decaying peak of observed rates (starts at the prior): with
+    /// `CONSERVATIVE_FACTOR` it bounds dispatch sizes under a cap.
+    peak: [f64; KERNEL_COUNT],
     calibrations: u64,
 }
 
@@ -121,12 +157,31 @@ impl CostModel {
     const fn prior() -> Self {
         Self {
             ns_per_unit: PRIOR_NS_PER_UNIT,
+            peak: PRIOR_NS_PER_UNIT,
             calibrations: 0,
         }
     }
 
     fn estimate(&self, d: &TickDispatch) -> f64 {
         self.ns_per_unit[d.kernel.index()] * d.units as f64
+    }
+
+    /// Conservative ns per unit of `kernel`.
+    fn bound(&self, kernel: Kernel) -> f64 {
+        let i = kernel.index();
+        self.peak[i].max(self.ns_per_unit[i] * CONSERVATIVE_FACTOR)
+    }
+
+    fn bound_estimate(&self, d: &TickDispatch) -> f64 {
+        self.bound(d.kernel) * d.units as f64
+    }
+
+    /// Raise `kernel`'s peak to at least `ns_per_unit` (watchdog).
+    fn raise(&mut self, kernel: Kernel, ns_per_unit: f64) {
+        let p = &mut self.peak[kernel.index()];
+        if ns_per_unit.is_finite() && ns_per_unit > *p {
+            *p = ns_per_unit;
+        }
     }
 
     /// Fold one measured slice into the estimates. `pred` is the predicted
@@ -141,8 +196,10 @@ impl CostModel {
             return;
         }
         let ratio = (measured_ns / total).clamp(1e-4, 1e4);
-        for (rate, &p) in self.ns_per_unit.iter_mut().zip(pred) {
+        for ((rate, peak), &p) in self.ns_per_unit.iter_mut().zip(&mut self.peak).zip(pred) {
             if p > 0.0 {
+                // Rate implied if this kernel alone explained the error.
+                *peak = (*rate * ratio).max(*peak * PEAK_DECAY);
                 *rate *= ratio.powf(COST_ALPHA * p / total);
             }
         }
@@ -157,8 +214,51 @@ struct TickDispatch {
     kernel: Kernel,
     windows: [u32; 3],
     groups: [u32; 3],
-    /// Elements (element-wise) or multiply-adds (matmul).
+    /// Padded cost units: elements rounded up to whole 64-wide workgroups
+    /// (element-wise) or multiply-adds rounded up to whole tiles and K-steps
+    /// (matmul, see [`MatmulTiling::work`]).
     units: u64,
+}
+
+/// Watchdog counters (see [`GpuEngine::cap_overruns`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct CapStats {
+    overruns: u64,
+    /// Longest attributed dispatch of a capped plan (0: none yet).
+    worst_ns: f64,
+}
+
+/// Attribute `measured_ns` (one timed pass over `list`) to its dispatches in
+/// proportion to their mean-model estimates; count and react to dispatches
+/// over `cap_ns`. Returns the longest attributed dispatch. Allocation-free.
+fn watch(
+    cost: &mut CostModel,
+    stats: &mut CapStats,
+    list: &[TickDispatch],
+    measured_ns: f64,
+    cap_ns: Option<f64>,
+) -> Option<f64> {
+    let total: f64 = list.iter().map(|d| cost.estimate(d)).sum();
+    if !(total > 0.0 && measured_ns.is_finite() && measured_ns > 0.0) {
+        return None;
+    }
+    let mut worst = 0.0f64;
+    for d in list {
+        // `est / total` is exactly 1 for a one-dispatch pass, so then the
+        // attributed time is exactly the measured time.
+        let t = measured_ns * (cost.estimate(d) / total);
+        worst = worst.max(t);
+        if let Some(cap) = cap_ns {
+            if t > cap {
+                stats.overruns += 1;
+                cost.raise(d.kernel, t / d.units.max(1) as f64 * WATCHDOG_MARGIN);
+            }
+        }
+    }
+    if cap_ns.is_some() {
+        stats.worst_ns = stats.worst_ns.max(worst);
+    }
+    Some(worst)
 }
 
 /// A plan submitted with [`GpuEngine::submit_budgeted`]: its ring slot stays
@@ -175,8 +275,12 @@ struct BudgetJob {
     cursor: u32,
     list: Arc<[TickDispatch]>,
     out_copies: Arc<[[u64; 3]]>,
+    /// The plan's dispatch cap (ns), if it was prepared with one.
+    cap_ns: Option<f64>,
     /// Predicted ns per kernel of the slice in flight.
     slice_pred: [f64; KERNEL_COUNT],
+    /// First dispatch of the slice in flight.
+    slice_start: u32,
     slice_dispatches: u32,
     /// Sum of measured slice GPU times.
     gpu_ns: f64,
@@ -266,6 +370,13 @@ pub struct GpuPlan {
     tick_list: Arc<[TickDispatch]>,
     /// Output copies `(arena offset, offset in the readback range, bytes)`.
     out_copies: Arc<[[u64; 3]]>,
+    /// Per-dispatch time cap (ns) this plan was prepared under.
+    cap_ns: Option<f64>,
+    /// Matmul ops split along K.
+    k_split_ops: u32,
+    /// Tiled matmul ops prepared with the naive kernel instead because one
+    /// tiled block could not fit the cap.
+    tiled_fallbacks: u32,
 }
 
 /// One precomputed dispatch: params (element offsets inside the windows),
@@ -293,6 +404,24 @@ impl GpuPlan {
     /// Number of dispatches per frame (>= number of nodes).
     pub fn dispatch_count(&self) -> usize {
         self.dispatches.len()
+    }
+
+    /// The per-dispatch time cap this plan was prepared under
+    /// ([`GpuEngine::prepare_capped`]), if any.
+    pub fn dispatch_cap(&self) -> Option<Duration> {
+        self.cap_ns.map(|ns| Duration::from_nanos(ns as u64))
+    }
+
+    /// Matmul ops split along K (their results are summed in a different
+    /// order than an unsplit dispatch, so they are not bit-identical).
+    pub fn k_split_ops(&self) -> usize {
+        self.k_split_ops as usize
+    }
+
+    /// Tiled matmul ops that use the naive kernel because the smallest tiled
+    /// block (64x64 outputs x 16 K) could not fit the dispatch cap.
+    pub fn tiled_fallbacks(&self) -> usize {
+        self.tiled_fallbacks as usize
     }
 }
 
@@ -375,6 +504,7 @@ pub struct GpuEngine {
     inflight: Option<usize>,
     next_seq: u64,
     cost: CostModel,
+    cap: CapStats,
 }
 
 impl GpuEngine {
@@ -533,6 +663,7 @@ impl GpuEngine {
             inflight: None,
             next_seq: 0,
             cost: CostModel::prior(),
+            cap: CapStats::default(),
         })
     }
 
@@ -612,13 +743,16 @@ impl GpuEngine {
     /// [`CoreError::CapacityExceeded`]) any node whose dispatch grid would
     /// exceed `max_compute_workgroups_per_dimension`.
     pub fn prepare_with(&self, graph: &Graph, opts: PlanOptions) -> Result<GpuPlan> {
-        self.prepare_impl(graph, opts, None)
+        self.prepare_impl(graph, opts, None, None)
     }
 
     /// [`Self::prepare_with`], additionally cutting every op into dispatches
     /// no bigger than `slice` (see [`SliceOptions`]), for budgeted execution
-    /// with [`Self::submit_budgeted`] and [`Self::tick`]. Results are
-    /// bit-identical to an unsliced plan. All splitting happens here; ticks
+    /// with [`Self::submit_budgeted`] and [`Self::tick`], under the default
+    /// per-dispatch cap [`DEFAULT_DISPATCH_CAP`]: this is
+    /// `prepare_capped(graph, opts, Some(slice), DEFAULT_DISPATCH_CAP)`.
+    /// Results are bit-identical to an unsliced plan unless the cap forces a
+    /// K-split ([`GpuPlan::k_split_ops`]). All splitting happens here; ticks
     /// only walk the precomputed list.
     pub fn prepare_sliced(
         &self,
@@ -626,7 +760,47 @@ impl GpuEngine {
         opts: PlanOptions,
         slice: SliceOptions,
     ) -> Result<GpuPlan> {
-        self.prepare_impl(graph, opts, Some(slice))
+        self.prepare_capped(graph, opts, Some(slice), DEFAULT_DISPATCH_CAP)
+    }
+
+    /// Compile `graph` so that no single dispatch is *estimated* to run
+    /// longer than `cap` on the GPU, optionally also applying the work caps
+    /// of `slice`. The plan works with every execution path
+    /// ([`Self::run`], [`Self::submit`], [`Self::submit_async`],
+    /// [`Self::submit_budgeted`]).
+    ///
+    /// Each dispatch's duration is estimated with the cost model's
+    /// conservative rate ([`TickCostModel::conservative_ns_per_unit`]) times
+    /// its padded work. Element-wise ops are cut into chunks; matmuls into
+    /// row blocks, then one-tile-high column blocks, then K slices of one
+    /// output tile (the first slice stores, the rest accumulate into the
+    /// output; numerically equivalent but not bit-identical to an unsplit
+    /// matmul). A tiled matmul whose smallest block (64x64 outputs x 16 K)
+    /// cannot fit uses the naive kernel ([`GpuPlan::tiled_fallbacks`]); an op
+    /// that cannot fit even with the smallest dispatch is rejected with
+    /// [`CoreError::CapacityExceeded`]. `cap` must be in
+    /// `(0, MAX_DISPATCH_CAP]`, otherwise [`CoreError::InvalidId`].
+    ///
+    /// This is an estimate-based bound, not preemption: a dispatch that runs
+    /// slower than estimated (contention, clocks, a cold cache, a bad
+    /// calibration) still runs to completion. With GPU timing on, the
+    /// watchdog ([`Self::cap_overruns`]) detects such dispatches and raises
+    /// the kernel's conservative rate, so plans prepared afterwards are cut
+    /// finer; [`Self::plan_within_cap`] tells whether an existing plan should
+    /// be re-prepared (outside the hot loop).
+    pub fn prepare_capped(
+        &self,
+        graph: &Graph,
+        opts: PlanOptions,
+        slice: Option<SliceOptions>,
+        cap: Duration,
+    ) -> Result<GpuPlan> {
+        if cap.is_zero() || cap > MAX_DISPATCH_CAP {
+            return Err(CoreError::InvalidId(
+                "dispatch cap must be greater than 0 and at most MAX_DISPATCH_CAP",
+            ));
+        }
+        self.prepare_impl(graph, opts, slice, Some(cap.as_secs_f64() * 1e9))
     }
 
     fn prepare_impl(
@@ -634,6 +808,7 @@ impl GpuEngine {
         graph: &Graph,
         opts: PlanOptions,
         slice: Option<SliceOptions>,
+        cap_ns: Option<f64>,
     ) -> Result<GpuPlan> {
         let cfg = self.ring.config();
         let limits = self.ctx.limits();
@@ -685,32 +860,70 @@ impl GpuEngine {
 
         let mut dispatches = Vec::with_capacity(graph.num_nodes());
         let mut groups_all = Vec::with_capacity(graph.num_nodes());
+        let mut units_all: Vec<u64> = Vec::with_capacity(graph.num_nodes());
         let mut pieces: Vec<Piece> = Vec::new();
+        let mut k_split_ops = 0u32;
+        let mut tiled_fallbacks = 0u32;
+        // Largest work per dispatch that the cap allows for `kernel`.
+        let cap_units = |kernel: Kernel| cap_ns.map(|c| (c / self.cost.bound(kernel)) as u64);
+        let min_opt = |a: Option<u64>, b: Option<u64>| match (a, b) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, None) => x,
+            (None, y) => y,
+        };
+        let tiling = |kernel: Kernel| match kernel {
+            Kernel::MatmulTiled => MatmulTiling {
+                edge: MM_TILE,
+                k_step: MM_TILED_K_STEP,
+            },
+            _ => MatmulTiling {
+                edge: MM_WORKGROUP,
+                k_step: 1,
+            },
+        };
+        let ew_unit = u64::from(EW_WORKGROUP).max(self.geom.align / 4);
         for i in 0..graph.num_nodes() {
             let (op, a, b, out) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
             let a_shape = graph.value_shape(a)?;
             let out_shape = graph.value_shape(out)?;
             let starts = [a, b, out].map(|v| value_offsets[v.0 as usize]);
-            let kernel = Kernel::for_op(op, opts.matmul);
+            let mut kernel = Kernel::for_op(op, opts.matmul);
             let left = max - dispatches.len();
             pieces.clear();
             let (k, n) = match kernel {
                 Kernel::Add | Kernel::Mul => {
                     // numel fits u32 by Shape invariant.
                     let len = out_shape.numel() as u32;
-                    let cap = slice.map(|s| u64::from(s.max_elementwise_elems));
+                    let by_cap = cap_units(kernel).map(|u| u / ew_unit * ew_unit);
+                    if by_cap.is_some_and(|c| c < u64::from(len).min(ew_unit)) {
+                        return Err(CoreError::CapacityExceeded(
+                            "element-wise op cannot be split under the dispatch cap",
+                        ));
+                    }
+                    let cap = min_opt(slice.map(|s| u64::from(s.max_elementwise_elems)), by_cap);
                     split_elementwise(&self.geom, starts, len, cap, left, &mut pieces)?;
                     (0, 0)
                 }
                 Kernel::MatmulNaive | Kernel::MatmulTiled => {
                     let (m, k, n) = (a_shape.dims()[0], a_shape.dims()[1], out_shape.dims()[1]);
-                    let rows = if kernel == Kernel::MatmulTiled {
-                        MM_TILE
-                    } else {
-                        MM_WORKGROUP
-                    };
-                    let cap = slice.map(|s| s.max_matmul_macs);
-                    split_matmul(&self.geom, starts, m, k, n, rows, cap, left, &mut pieces)?;
+                    if kernel == Kernel::MatmulTiled
+                        && cap_units(kernel).is_some_and(|c| c < tiling(kernel).min_work())
+                    {
+                        kernel = Kernel::MatmulNaive;
+                        tiled_fallbacks += 1;
+                    }
+                    let by_cap = cap_units(kernel);
+                    let t = tiling(kernel);
+                    if by_cap.is_some_and(|c| c < t.min_work()) {
+                        return Err(CoreError::CapacityExceeded(
+                            "matmul cannot be split under the dispatch cap",
+                        ));
+                    }
+                    let cap = min_opt(slice.map(|s| s.max_matmul_macs), by_cap);
+                    split_matmul(&self.geom, starts, m, k, n, t, cap, left, &mut pieces)?;
+                    if pieces.iter().any(|p| p.depth < k) {
+                        k_split_ops += 1;
+                    }
                     (k, n)
                 }
             };
@@ -721,31 +934,37 @@ impl GpuEngine {
                     out_off: pc.offsets[2],
                     ..Params::default()
                 };
-                let grid = match kernel {
+                let (grid, units) = match kernel {
                     Kernel::Add | Kernel::Mul => {
                         p.len = pc.count;
                         let grid = ew_grid(p.len, max_groups)?;
                         p.groups_x = grid[0];
-                        grid
+                        let w = u64::from(EW_WORKGROUP);
+                        (grid, u64::from(p.len).div_ceil(w) * w)
                     }
                     Kernel::MatmulNaive | Kernel::MatmulTiled => {
-                        // A block of `count` rows x `cols` columns; `len` is
-                        // the row stride of B and the output.
+                        // A block of `count` rows x `cols` columns x `depth`
+                        // of K; `len` is the row stride of B and the output,
+                        // `ka` the row stride of A.
                         p.m = pc.count;
-                        p.k = k;
+                        p.k = pc.depth;
                         p.n = pc.cols;
                         p.len = n;
-                        let edge = if kernel == Kernel::MatmulTiled {
-                            MM_TILE
-                        } else {
-                            MM_WORKGROUP
-                        };
-                        [p.n.div_ceil(edge), p.m.div_ceil(edge), 1]
+                        p.ka = k;
+                        p.accumulate = u32::from(pc.accumulate);
+                        let t = tiling(kernel);
+                        let units = t.work(u64::from(p.m), u64::from(p.n), u64::from(p.k));
+                        ([p.n.div_ceil(t.edge), p.m.div_ceil(t.edge), 1], units)
                     }
                 };
                 if grid.iter().any(|&g| g > max_groups) {
                     return Err(CoreError::CapacityExceeded(
                         "dispatch exceeds max_compute_workgroups_per_dimension",
+                    ));
+                }
+                if cap_ns.is_some_and(|c| self.cost.bound(kernel) * units as f64 > c) {
+                    return Err(CoreError::CapacityExceeded(
+                        "op cannot be split under the dispatch cap",
                     ));
                 }
                 dispatches.push(Dispatch {
@@ -754,22 +973,19 @@ impl GpuEngine {
                     windows: pc.windows,
                 });
                 groups_all.push(grid);
+                units_all.push(units);
             }
         }
 
         let tick_list = dispatches
             .iter()
             .zip(&groups_all)
-            .map(|(d, &groups)| TickDispatch {
+            .zip(&units_all)
+            .map(|((d, &groups), &units)| TickDispatch {
                 kernel: d.kernel,
                 windows: d.windows,
                 groups,
-                units: match d.kernel {
-                    Kernel::Add | Kernel::Mul => u64::from(d.params.len),
-                    Kernel::MatmulNaive | Kernel::MatmulTiled => {
-                        u64::from(d.params.m) * u64::from(d.params.k) * u64::from(d.params.n)
-                    }
-                },
+                units,
             })
             .collect();
         let mut out_copies = Vec::with_capacity(graph.outputs().len());
@@ -791,6 +1007,9 @@ impl GpuEngine {
             groups: groups_all,
             tick_list,
             out_copies: out_copies.into(),
+            cap_ns,
+            k_split_ops,
+            tiled_fallbacks,
         })
     }
 
@@ -1036,7 +1255,9 @@ impl GpuEngine {
         // whether the map completed or is still pending (it is then cancelled),
         // so the readback buffer is always returned to the unmapped state.
         buf.unmap();
-        self.record_ticks(result)
+        self.record_ticks(result)?;
+        self.watch_frame(plan);
+        Ok(())
     }
 
     /// Store the GPU time of a frame that was just read.
@@ -1293,7 +1514,9 @@ impl GpuEngine {
                 (job.slices > 0 && job.measured_slices == job.slices).then_some(job.gpu_ns);
             return Ok(());
         }
-        self.record_ticks(result)
+        self.record_ticks(result)?;
+        self.watch_frame(plan);
+        Ok(())
     }
 
     /// Give up on an async frame without reading it. Its slot becomes
@@ -1372,7 +1595,9 @@ impl GpuEngine {
             cursor: 0,
             list: Arc::clone(&plan.tick_list),
             out_copies: Arc::clone(&plan.out_copies),
+            cap_ns: plan.cap_ns,
             slice_pred: [0.0; KERNEL_COUNT],
+            slice_start: 0,
             slice_dispatches: 0,
             gpu_ns: 0.0,
             slices: 0,
@@ -1420,12 +1645,14 @@ impl GpuEngine {
                 MAP_PENDING => {
                     rep.waiting_for_gpu = true;
                     rep.jobs_pending = self.jobs_pending();
+                    self.fill_cap_report(&mut rep);
                     return Ok(rep);
                 }
                 MAP_OK => {
-                    let (ns, n) = self.harvest(s)?;
+                    let (ns, n, worst) = self.harvest(s)?;
                     rep.previous_slice_gpu_ns = ns;
                     rep.previous_slice_dispatches = n;
+                    rep.previous_slice_max_dispatch_ns = worst;
                 }
                 _ => {
                     // Surface the failure through the ticket: poll/read
@@ -1442,6 +1669,7 @@ impl GpuEngine {
                 }
             }
         }
+        self.fill_cap_report(&mut rep);
         let Some(slot) = self.oldest_budgeted() else {
             return Ok(rep);
         };
@@ -1538,6 +1766,7 @@ impl GpuEngine {
         if let Some(job) = self.jobs[slot].as_mut() {
             job.cursor = end as u32;
             job.slice_pred = per_kernel;
+            job.slice_start = start as u32;
             job.slice_dispatches = (end - start) as u32;
         }
         if last {
@@ -1555,12 +1784,112 @@ impl GpuEngine {
     /// The tick cost model's current per-kernel estimates.
     pub fn tick_cost_model(&self) -> TickCostModel {
         let r = self.cost.ns_per_unit;
+        let kernels = [
+            Kernel::Add,
+            Kernel::Mul,
+            Kernel::MatmulNaive,
+            Kernel::MatmulTiled,
+        ];
         TickCostModel {
             add_ns_per_elem: r[Kernel::Add.index()],
             mul_ns_per_elem: r[Kernel::Mul.index()],
             matmul_naive_ns_per_mac: r[Kernel::MatmulNaive.index()],
             matmul_tiled_ns_per_mac: r[Kernel::MatmulTiled.index()],
             calibrations: self.cost.calibrations,
+            conservative_ns_per_unit: kernels.map(|k| self.cost.bound(k)),
+        }
+    }
+
+    /// Replace the cost model, e.g. with one saved from an earlier run
+    /// ([`Self::tick_cost_model`]) so a new engine starts calibrated. The
+    /// moving averages are taken from the named fields, the peaks from
+    /// `conservative_ns_per_unit` (or the averages where that is not larger;
+    /// the 1.5x floor still applies). Rejects non-finite or non-positive
+    /// rates with [`CoreError::InvalidId`]. Affects plans prepared afterwards
+    /// and the budgeting of every tick.
+    pub fn set_tick_cost_model(&mut self, m: TickCostModel) -> Result<()> {
+        let mut mean = [0.0; KERNEL_COUNT];
+        mean[Kernel::Add.index()] = m.add_ns_per_elem;
+        mean[Kernel::Mul.index()] = m.mul_ns_per_elem;
+        mean[Kernel::MatmulNaive.index()] = m.matmul_naive_ns_per_mac;
+        mean[Kernel::MatmulTiled.index()] = m.matmul_tiled_ns_per_mac;
+        let ok = |x: f64| x.is_finite() && x > 0.0;
+        if !mean.iter().all(|&x| ok(x)) {
+            return Err(CoreError::InvalidId(
+                "cost model rates must be finite and > 0",
+            ));
+        }
+        let mut peak = mean;
+        for (p, &c) in peak.iter_mut().zip(&m.conservative_ns_per_unit) {
+            if ok(c) && c > *p {
+                *p = c;
+            }
+        }
+        self.cost = CostModel {
+            ns_per_unit: mean,
+            peak,
+            calibrations: m.calibrations,
+        };
+        Ok(())
+    }
+
+    /// Whether every dispatch of `plan` is still estimated (with the current
+    /// conservative rates) to fit the cap it was prepared under. `true` for
+    /// uncapped plans. Becomes `false` after the watchdog raised a kernel's
+    /// rate (or calibration found it slower); then re-prepare the plan
+    /// outside the hot loop to get finer dispatches. Allocation-free.
+    pub fn plan_within_cap(&self, plan: &GpuPlan) -> bool {
+        plan.cap_ns.is_none_or(|cap| {
+            plan.tick_list
+                .iter()
+                .all(|d| self.cost.bound_estimate(d) <= cap)
+        })
+    }
+
+    /// Longest conservative per-dispatch estimate of `plan`, in ns (what
+    /// [`Self::prepare_capped`] keeps under the cap).
+    pub fn estimated_max_dispatch_ns(&self, plan: &GpuPlan) -> f64 {
+        plan.tick_list
+            .iter()
+            .map(|d| self.cost.bound_estimate(d))
+            .fold(0.0, f64::max)
+    }
+
+    /// Dispatch-cap watchdog: number of dispatches of capped plans whose GPU
+    /// time exceeded their plan's cap. Needs GPU timing; counts tick slices
+    /// and timed frames of capped plans (sync, `submit`/`read_async`).
+    ///
+    /// Timestamps are taken per compute pass, not per dispatch, so a pass's
+    /// measured time is attributed to its dispatches in proportion to their
+    /// estimates: exact for a one-dispatch slice (e.g. [`Self::tick`] with a
+    /// zero budget), an approximation otherwise. On an overrun the kernel's
+    /// conservative rate is raised to the attributed rate x 1.5, so plans
+    /// prepared afterwards are cut finer (see [`Self::plan_within_cap`]).
+    /// Existing plans are not re-sliced (that would allocate).
+    pub fn cap_overruns(&self) -> u64 {
+        self.cap.overruns
+    }
+
+    /// Longest attributed dispatch time (ns) of a capped plan seen so far.
+    pub fn worst_dispatch_ns(&self) -> Option<f64> {
+        (self.cap.worst_ns > 0.0).then_some(self.cap.worst_ns)
+    }
+
+    fn fill_cap_report(&self, rep: &mut TickReport) {
+        rep.cap_overruns = self.cap.overruns;
+        rep.worst_dispatch_ns = self.worst_dispatch_ns();
+    }
+
+    /// Run the watchdog over a timed frame of `plan` (no-op if uncapped).
+    fn watch_frame(&mut self, plan: &GpuPlan) {
+        if let (Some(ns), Some(_)) = (self.last_gpu_ns, plan.cap_ns) {
+            watch(
+                &mut self.cost,
+                &mut self.cap,
+                &plan.tick_list,
+                ns,
+                plan.cap_ns,
+            );
         }
     }
 
@@ -1604,8 +1933,9 @@ impl GpuEngine {
     /// Collect the finished slice in flight on `slot` (its map completed):
     /// read its timestamps, update the cost model, and unmap the readback
     /// buffer unless the slice was the job's last (then the outputs in it
-    /// wait for `read_async`). Returns the slice's GPU time and dispatches.
-    fn harvest(&mut self, slot: usize) -> Result<(Option<f64>, u32)> {
+    /// wait for `read_async`). Returns the slice's GPU time, dispatches and
+    /// longest attributed dispatch.
+    fn harvest(&mut self, slot: usize) -> Result<(Option<f64>, u32, Option<f64>)> {
         self.inflight = None;
         let rb = self.ring.readback_buffer(slot);
         let ns = match &self.timer {
@@ -1629,15 +1959,23 @@ impl GpuEngine {
             rb.unmap();
         }
         let Some(job) = self.jobs[slot].as_mut() else {
-            return Ok((ns, 0));
+            return Ok((ns, 0, None));
         };
         job.slices += 1;
+        let mut worst = None;
         if let Some(ns) = ns {
             self.cost.update(&job.slice_pred, ns);
+            let start = job.slice_start as usize;
+            let end = start + job.slice_dispatches as usize;
+            if let Some(list) = job.list.get(start..end) {
+                // After the update, so a watchdog raise is not decayed by
+                // the same measurement.
+                worst = watch(&mut self.cost, &mut self.cap, list, ns, job.cap_ns);
+            }
             job.gpu_ns += ns;
             job.measured_slices += 1;
         }
-        Ok((ns, job.slice_dispatches))
+        Ok((ns, job.slice_dispatches, worst))
     }
 
     /// Forget the budgeted job record of `slot`, if any.
@@ -1728,7 +2066,10 @@ mod timing_tests {
 
 #[cfg(test)]
 mod cost_model_tests {
-    use super::{CostModel, TickDispatch, KERNEL_COUNT, PRIOR_NS_PER_UNIT};
+    use super::{
+        watch, CapStats, CostModel, TickDispatch, CONSERVATIVE_FACTOR, KERNEL_COUNT, PEAK_DECAY,
+        PRIOR_NS_PER_UNIT, WATCHDOG_MARGIN,
+    };
     use crate::gpu::kernels::Kernel;
 
     fn d(kernel: Kernel, units: u64) -> TickDispatch {
@@ -1793,5 +2134,61 @@ mod cost_model_tests {
         // One wild sample moves a rate by at most 1e4^0.5 = 100x.
         m.update(&[1.0, 0.0, 0.0, 0.0], 1e30);
         assert!(m.ns_per_unit[0] <= before.ns_per_unit[0] * 100.0 * 1.000_001);
+    }
+
+    #[test]
+    fn conservative_bound_tracks_peaks_and_decays() {
+        let mut m = CostModel::prior();
+        let naive = Kernel::MatmulNaive;
+        // Uncalibrated: 1.5x the prior.
+        assert_eq!(
+            m.bound(naive),
+            PRIOR_NS_PER_UNIT[naive.index()] * CONSERVATIVE_FACTOR
+        );
+        // True cost 1 ns/unit: the mean converges, the peak decays towards
+        // it, and the bound ends at 1.5x the mean.
+        let truth = [1.0; 4];
+        run(&mut m, &[d(naive, 4096)], &truth, 200);
+        let mean = m.ns_per_unit[naive.index()];
+        assert!((mean - 1.0).abs() < 1e-6);
+        assert!((m.bound(naive) - CONSERVATIVE_FACTOR).abs() < 1e-6);
+        // One slow sample (3x) lifts the peak to the implied rate at once.
+        let pred = {
+            let mut p = [0.0; KERNEL_COUNT];
+            p[naive.index()] = m.estimate(&d(naive, 4096));
+            p
+        };
+        m.update(&pred, 3.0 * 4096.0);
+        assert!((m.bound(naive) - 3.0).abs() < 1e-6, "{}", m.bound(naive));
+        // ...and decays by PEAK_DECAY per later slice of that kernel.
+        let before = m.peak[naive.index()];
+        run(&mut m, &[d(naive, 4096)], &truth, 1);
+        assert!((m.peak[naive.index()] - before * PEAK_DECAY).abs() < 1e-9);
+    }
+
+    #[test]
+    fn watch_attributes_counts_and_raises() {
+        let mut m = CostModel::prior();
+        let mut st = CapStats::default();
+        let add = Kernel::Add;
+        let list = [d(add, 1000), d(add, 3000)];
+        // Estimates 25 us + 75 us; measured 200 us -> attributed 50 + 150.
+        let worst = watch(&mut m, &mut st, &list, 200_000.0, Some(100_000.0)).unwrap();
+        assert!((worst - 150_000.0).abs() < 1e-6);
+        assert_eq!(st.overruns, 1);
+        assert!((st.worst_ns - 150_000.0).abs() < 1e-6);
+        assert!((m.peak[add.index()] - 50.0 * WATCHDOG_MARGIN).abs() < 1e-9);
+        // Uncapped: reported, not counted.
+        let mut st2 = CapStats::default();
+        assert!(watch(&mut m, &mut st2, &list, 1e9, None).is_some());
+        assert_eq!(st2.overruns, 0);
+        // Unusable measurement.
+        assert!(watch(&mut m, &mut st2, &list, f64::NAN, Some(1.0)).is_none());
+        // One dispatch: attribution is exactly the measurement.
+        let one = [d(add, 77)];
+        assert_eq!(
+            watch(&mut m, &mut st2, &one, 12_345.678, None),
+            Some(12_345.678)
+        );
     }
 }

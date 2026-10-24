@@ -2,7 +2,7 @@
 //
 // Bindings 0, 1 and 2 are fixed-size windows of the same arena buffer, one
 // per tensor (operand a, operand b, output), each placed with its own dynamic
-// offset. Binding 3 is one 32-byte parameter record inside the uniform ring,
+// offset. Binding 3 is one 48-byte parameter record inside the uniform ring,
 // also bound with a dynamic offset. `a_off`, `b_off` and `out_off` are
 // element offsets inside the respective window. Ops whose tensors do not fit
 // one window are split by the host into several dispatches (chunks).
@@ -10,6 +10,13 @@
 // Matmul dispatches may cover a block of rows and columns of the output:
 // `m` x `n` is the block, `len` the row stride (the full column count) of B
 // and the output. An unsplit matmul has `len == n`.
+//
+// Matmul dispatches may also cover a slice of the inner dimension (K-split):
+// `k` is the slice depth and `ka` the row stride of A (the full K). The first
+// slice of an output block writes its partial sums (`accumulate == 0`); every
+// later slice adds its partial sums to the stored value (`accumulate == 1`).
+// Slices of one block run as consecutive dispatches in the same queue, and
+// each output element is written by exactly one invocation per dispatch.
 
 struct Params {
     a_off: u32,
@@ -22,6 +29,12 @@ struct Params {
     n: u32,
     // Element-wise kernels: workgroups along x in the dispatch grid.
     groups_x: u32,
+    // Matmul: row stride of A (full K; `k` may be a slice of it).
+    ka: u32,
+    // Matmul: 0 = store the result, 1 = add it to the stored value.
+    accumulate: u32,
+    pad0: u32,
+    pad1: u32,
 }
 
 // All read_write: the same buffer may not be bound read-only and read-write
@@ -82,9 +95,14 @@ fn matmul_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var acc: f32 = 0.0;
     for (var t: u32 = 0u; t < p.k; t = t + 1u) {
-        acc = acc + ta[p.a_off + row * p.k + t] * tb[p.b_off + t * p.len + col];
+        acc = acc + ta[p.a_off + row * p.ka + t] * tb[p.b_off + t * p.len + col];
     }
-    tout[p.out_off + row * p.len + col] = acc;
+    let o = p.out_off + row * p.len + col;
+    if (p.accumulate != 0u) {
+        tout[o] = tout[o] + acc;
+    } else {
+        tout[o] = acc;
+    }
 }
 
 // Tiled row-major matmul: out[m x n] = a[m x k] * b[k x n].
@@ -134,7 +152,7 @@ fn matmul_tiled_main(
             let ak = k0 + e % MM_TK;
             var av: f32 = 0.0;
             if (ar < p.m && ak < p.k) {
-                av = ta[p.a_off + ar * p.k + ak];
+                av = ta[p.a_off + ar * p.ka + ak];
             }
             tile_a[e] = av;
 
@@ -170,7 +188,12 @@ fn matmul_tiled_main(
             for (var j: u32 = 0u; j < MM_RB; j = j + 1u) {
                 let c = col0 + tx + j * MM_THREADS;
                 if (c < p.n) {
-                    tout[p.out_off + r * p.len + c] = acc[i * MM_RB + j];
+                    let o = p.out_off + r * p.len + c;
+                    if (p.accumulate != 0u) {
+                        tout[o] = tout[o] + acc[i * MM_RB + j];
+                    } else {
+                        tout[o] = acc[i * MM_RB + j];
+                    }
                 }
             }
         }
