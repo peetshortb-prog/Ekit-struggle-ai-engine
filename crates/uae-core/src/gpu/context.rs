@@ -117,6 +117,14 @@ impl GpuContext {
         }
     }
 
+    /// Non-blocking: process completed work and fire ready callbacks.
+    pub(crate) fn poll(&self) -> Result<()> {
+        self.device
+            .poll(wgpu::PollType::Poll)
+            .map_err(|e| CoreError::Map(e.to_string()))?;
+        self.take_error()
+    }
+
     /// Block until `index` (or all work, if `None`) has completed.
     pub(crate) fn wait(&self, index: Option<wgpu::SubmissionIndex>) -> Result<()> {
         self.device
