@@ -95,3 +95,103 @@ jobs:
         run: cbindgen --config cbindgen.toml --crate uae-ffi --output include/uae.h
       - name: Fail if header changed
         run: git diff --exit-code -- crates/uae-ffi/include/uae.h
+
+  macos:
+    name: macOS (Metal) build/test + C smoke
+    runs-on: macos-latest
+    env:
+      UAE_REQUIRE_GPU: "1"
+      WGPU_BACKEND: metal
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Probe GPU adapters
+        run: cargo run -p uae-core --example adapter_probe
+      - name: cargo check
+        run: cargo check --workspace --all-targets
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo test
+        run: |
+          cargo test --workspace -- --nocapture 2>&1 | tee test.log
+          if [ "$UAE_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
+            echo "::error::a GPU test skipped although UAE_REQUIRE_GPU=1"
+            exit 1
+          fi
+          grep 'GPU adapter:' test.log | sort -u || echo "GPU adapter: none (GPU tests skipped)"
+      - name: Build uae-ffi (cdylib + staticlib) and query native libs
+        run: |
+          # Force rustc to run so it prints the link line for the staticlib.
+          touch crates/uae-ffi/src/lib.rs
+          cargo rustc -p uae-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1)
+          if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
+          echo "native-static-libs: $libs"
+          echo "UAE_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
+          ls -l target/debug/libuae_ffi.a target/debug/libuae_ffi.dylib
+      - name: Build and run C smoke tests (clang)
+        run: |
+          read -r -a libs <<< "$UAE_NATIVE_LIBS"
+          for ex in smoke async_smoke; do
+            clang -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
+              "crates/uae-ffi/examples/c/$ex.c" target/debug/libuae_ffi.a "${libs[@]}" \
+              -o "target/uae_$ex"
+            "./target/uae_$ex" 2>&1 | tee "$ex.log"
+            if [ "$UAE_REQUIRE_GPU" = "1" ]; then grep -q '^ok: ' "$ex.log"; fi
+          done
+
+  windows:
+    name: Windows (DX12) build/test + C smoke (MSVC)
+    runs-on: windows-latest
+    env:
+      UAE_REQUIRE_GPU: "1"
+      WGPU_BACKEND: dx12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Probe GPU adapters
+        run: cargo run -p uae-core --example adapter_probe
+      - name: cargo check
+        run: cargo check --workspace --all-targets
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo test
+        run: |
+          cargo test --workspace -- --nocapture 2>&1 | tee test.log
+          if [ "$UAE_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
+            echo "::error::a GPU test skipped although UAE_REQUIRE_GPU=1"
+            exit 1
+          fi
+          grep 'GPU adapter:' test.log | sort -u || echo "GPU adapter: none (GPU tests skipped)"
+      - name: Build uae-ffi (cdylib + staticlib) and query native libs
+        run: |
+          touch crates/uae-ffi/src/lib.rs
+          cargo rustc -p uae-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1 | tr -d '\r')
+          if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
+          echo "native-static-libs: $libs"
+          echo "UAE_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
+          ls -l target/debug/uae_ffi.lib target/debug/uae_ffi.dll
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build and run C smoke tests (MSVC cl /W4 /WX)
+        shell: pwsh
+        run: |
+          $libs = $env:UAE_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
+          foreach ($ex in 'smoke', 'async_smoke') {
+            # /MD matches the dynamic CRT the Rust staticlib is built against.
+            cl /nologo /std:c11 /W4 /WX /MD /I crates\uae-ffi\include `
+              "crates\uae-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\uae_$ex.exe" `
+              /link target\debug\uae_ffi.lib @libs
+            if ($LASTEXITCODE -ne 0) { throw "cl failed for $ex.c" }
+            & "target\uae_$ex.exe" 2>&1 | Tee-Object -FilePath "$ex.log"
+            if ($LASTEXITCODE -ne 0) { throw "uae_$ex.exe exited with $LASTEXITCODE" }
+            if ($env:UAE_REQUIRE_GPU -eq '1' -and -not (Select-String -Path "$ex.log" -Pattern '^ok: ' -Quiet)) {
+              throw "uae_$ex.exe did not print its ok: line"
+            }
+          }
