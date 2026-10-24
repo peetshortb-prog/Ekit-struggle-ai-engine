@@ -80,6 +80,14 @@ jobs:
           ./target/uae_async_smoke 2>&1 | tee async_smoke.log
           # Exits 0 without an adapter too, so require its success line.
           grep -q '^ok: ' async_smoke.log
+      - name: Build and run C tick-loop example (budgeted execution)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
+            crates/uae-ffi/examples/c/tick_loop.c target/debug/libuae_ffi.a \
+            -lpthread -ldl -lm -o target/uae_tick_loop
+          ./target/uae_tick_loop 2>&1 | tee tick_loop.log
+          # Exits 0 without an adapter too, so require its success line.
+          grep -q '^ok: ' tick_loop.log
 
   header:
     name: C header in sync (cbindgen 0.29.4)
@@ -143,7 +151,7 @@ jobs:
       - name: Build and run C smoke tests (clang)
         run: |
           read -r -a libs <<< "$UAE_NATIVE_LIBS"
-          for ex in smoke async_smoke; do
+          for ex in smoke async_smoke tick_loop; do
             clang -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
               "crates/uae-ffi/examples/c/$ex.c" target/debug/libuae_ffi.a "${libs[@]}" \
               -o "target/uae_$ex"
@@ -198,7 +206,7 @@ jobs:
         shell: pwsh
         run: |
           $libs = $env:UAE_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
-          foreach ($ex in 'smoke', 'async_smoke') {
+          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop') {
             # /MD matches the dynamic CRT the Rust staticlib is built against.
             cl /nologo /std:c11 /W4 /WX /MD /I crates\uae-ffi\include `
               "crates\uae-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\uae_$ex.exe" `

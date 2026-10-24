@@ -8,7 +8,7 @@ use crate::error::{CoreError, Result};
 use crate::gpu::chunk::{split_elementwise, split_matmul, Piece, WindowGeom};
 use crate::gpu::context::{ContextOptions, GpuContext};
 use crate::gpu::kernels::{
-    ew_grid, Kernel, Kernels, MatmulKernel, Params, MM_TILE, MM_TILED_SHARED_BYTES,
+    ew_grid, Kernel, Kernels, MatmulKernel, Params, KERNEL_COUNT, MM_TILE, MM_TILED_SHARED_BYTES,
     MM_TILED_WORKGROUP, MM_WORKGROUP, PARAMS_SIZE, PIPELINE_COUNT,
 };
 use crate::gpu::ring::{GpuRing, RingConfig, RingStats};
@@ -23,6 +23,165 @@ const MAP_FAILED: u8 = 2;
 pub struct PlanOptions {
     /// Kernel used for every matmul node (default: tiled).
     pub matmul: MatmulKernel,
+}
+
+/// Work caps for [`GpuEngine::prepare_sliced`]: how finely a plan is cut
+/// into dispatches so that [`GpuEngine::tick`] can spread it over frames.
+///
+/// A dispatch is the unit [`GpuEngine::tick`] cannot interrupt, so these
+/// bound how far one tick can overshoot its budget. Smaller caps mean finer
+/// budgeting but more dispatches (each costs a uniform record, see
+/// [`RingConfig::max_dispatches`], and some per-dispatch GPU overhead).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SliceOptions {
+    /// Maximum elements per element-wise dispatch. Rounded down to a whole
+    /// number of `min_storage_buffer_offset_alignment / 4` elements (at
+    /// least one such unit, so 0 means that minimum).
+    pub max_elementwise_elems: u32,
+    /// Maximum multiply-adds (`rows * cols * k`) per matmul dispatch. Blocks
+    /// are whole output tiles (64x64 for the tiled kernel, 8x8 for the
+    /// naive one), so a block can exceed this when one tile row/column
+    /// already does (0 means one tile per block).
+    pub max_matmul_macs: u64,
+}
+
+impl Default for SliceOptions {
+    /// 65,536 elements and 1,048,576 multiply-adds per dispatch. Measured
+    /// in this repo's CI, a full-size tiled matmul dispatch is about 1.5 ms
+    /// on Mesa's lavapipe and about 10 ms on WARP (both CPU rasterizers);
+    /// use smaller caps there for a 1 ms budget.
+    fn default() -> Self {
+        Self {
+            max_elementwise_elems: 1 << 16,
+            max_matmul_macs: 1 << 20,
+        }
+    }
+}
+
+/// Default GPU time budget for one [`GpuEngine::tick`] call.
+pub const DEFAULT_TICK_BUDGET: Duration = Duration::from_millis(1);
+
+/// What one [`GpuEngine::tick`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TickReport {
+    /// Dispatches submitted by this tick (0 when idle or waiting).
+    pub dispatches: u32,
+    /// Predicted GPU time of those dispatches (cost model), nanoseconds.
+    pub estimated_gpu_ns: f64,
+    /// The previous slice was still running on the GPU, so nothing was
+    /// submitted (at most one slice is in flight per engine).
+    pub waiting_for_gpu: bool,
+    /// Measured GPU time (timestamp queries) of the previous slice, if it
+    /// completed during this tick and timing is available.
+    pub previous_slice_gpu_ns: Option<f64>,
+    /// Dispatches in that previous slice (0 if none completed this tick).
+    pub previous_slice_dispatches: u32,
+    /// This tick submitted the last dispatches of a job; its ticket becomes
+    /// readable when the GPU finishes them.
+    pub finished_submitting: bool,
+    /// Budgeted jobs that still have dispatches left after this tick.
+    pub jobs_pending: u32,
+}
+
+/// The tick cost model's current estimates (see [`GpuEngine::tick`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TickCostModel {
+    /// Element-wise add, ns per element.
+    pub add_ns_per_elem: f64,
+    /// Element-wise multiply, ns per element.
+    pub mul_ns_per_elem: f64,
+    /// Naive matmul, ns per multiply-add.
+    pub matmul_naive_ns_per_mac: f64,
+    /// Tiled matmul, ns per multiply-add.
+    pub matmul_tiled_ns_per_mac: f64,
+    /// Number of measured slices folded into the estimates (0: still the
+    /// conservative prior, e.g. without timestamp queries).
+    pub calibrations: u64,
+}
+
+/// Prior GPU cost per unit (element or multiply-add) for add, mul, naive and
+/// tiled matmul, in ns. Rounded up from the slowest adapter in CI, WARP (the
+/// DX12 software rasterizer on GitHub's Windows runners: 22 ns/element,
+/// 14.6 and 9.4 ns/MAC, measured with large dispatches), so an uncalibrated
+/// engine tends to under-fill its budget rather than overshoot it. The model
+/// has no fixed per-dispatch term: the overhead of small sliced dispatches
+/// is not in the prior and is folded into the per-unit rates by calibration.
+const PRIOR_NS_PER_UNIT: [f64; KERNEL_COUNT] = [25.0, 25.0, 15.0, 10.0];
+/// Weight of one measurement in the log-space moving average.
+const COST_ALPHA: f64 = 0.5;
+
+/// Per-kernel GPU cost estimates, calibrated online from timestamp queries.
+#[derive(Clone, Copy, Debug)]
+struct CostModel {
+    ns_per_unit: [f64; KERNEL_COUNT],
+    calibrations: u64,
+}
+
+impl CostModel {
+    const fn prior() -> Self {
+        Self {
+            ns_per_unit: PRIOR_NS_PER_UNIT,
+            calibrations: 0,
+        }
+    }
+
+    fn estimate(&self, d: &TickDispatch) -> f64 {
+        self.ns_per_unit[d.kernel.index()] * d.units as f64
+    }
+
+    /// Fold one measured slice into the estimates. `pred` is the predicted
+    /// ns per kernel of the slice. Each kernel's rate moves towards
+    /// `rate * measured / predicted` by `COST_ALPHA` times its share of the
+    /// prediction, in log space (a 1000x prior error is within 1% after 12
+    /// single-kernel slices, see `cost_model_tests`). The ratio is clamped to
+    /// [1e-4, 1e4] per step so one bogus sample cannot wreck the model.
+    fn update(&mut self, pred: &[f64; KERNEL_COUNT], measured_ns: f64) {
+        let total: f64 = pred.iter().sum();
+        if !(total > 0.0 && measured_ns.is_finite() && measured_ns > 0.0) {
+            return;
+        }
+        let ratio = (measured_ns / total).clamp(1e-4, 1e4);
+        for (rate, &p) in self.ns_per_unit.iter_mut().zip(pred) {
+            if p > 0.0 {
+                *rate *= ratio.powf(COST_ALPHA * p / total);
+            }
+        }
+        self.calibrations += 1;
+    }
+}
+
+/// One dispatch of a plan as [`GpuEngine::tick`] needs it (the params are
+/// already in the slot's uniform records).
+#[derive(Clone, Copy, Debug)]
+struct TickDispatch {
+    kernel: Kernel,
+    windows: [u32; 3],
+    groups: [u32; 3],
+    /// Elements (element-wise) or multiply-adds (matmul).
+    units: u64,
+}
+
+/// A plan submitted with [`GpuEngine::submit_budgeted`]: its ring slot stays
+/// reserved (inputs, uniforms and intermediates persist in it) until the
+/// ticket is read or released.
+#[derive(Debug)]
+struct BudgetJob {
+    frame: FrameTicket,
+    /// Submission order (oldest job is ticked first).
+    seq: u64,
+    /// First uniform record of the job's dispatches in its slot.
+    first_record: u32,
+    /// Next dispatch to submit.
+    cursor: u32,
+    list: Arc<[TickDispatch]>,
+    out_copies: Arc<[[u64; 3]]>,
+    /// Predicted ns per kernel of the slice in flight.
+    slice_pred: [f64; KERNEL_COUNT],
+    slice_dispatches: u32,
+    /// Sum of measured slice GPU times.
+    gpu_ns: f64,
+    slices: u32,
+    measured_slices: u32,
 }
 
 /// Options for [`GpuEngine::new_with`].
@@ -102,6 +261,11 @@ pub struct GpuPlan {
     dispatches: Vec<Dispatch>,
     /// Workgroup grid of each dispatch (same order), for `dispatch_grid`.
     groups: Vec<[u32; 3]>,
+    /// The dispatches as [`GpuEngine::tick`] submits them (shared with
+    /// budgeted jobs without copying).
+    tick_list: Arc<[TickDispatch]>,
+    /// Output copies `(arena offset, offset in the readback range, bytes)`.
+    out_copies: Arc<[[u64; 3]]>,
 }
 
 /// One precomputed dispatch: params (element offsets inside the windows),
@@ -168,6 +332,18 @@ enum AsyncSlot {
     /// The ticket was released before its GPU work finished; the slot is
     /// reusable once the readback map resolves.
     Draining,
+    /// A budgeted job still has dispatches to submit; its record is in
+    /// `GpuEngine::jobs`. The slot is skipped by every other submit.
+    Budgeted,
+}
+
+/// What [`GpuEngine::stage`] prepared in a freshly acquired slot.
+struct Staged {
+    slot: usize,
+    generation: u64,
+    readback_offset: u64,
+    first_record: u32,
+    enc: wgpu::CommandEncoder,
 }
 
 /// Owns the fixed ring and its bind groups, and shares the device and its
@@ -192,6 +368,13 @@ pub struct GpuEngine {
     last_gpu_ns: Option<f64>,
     /// Frames whose timestamp pair was unusable (see `ticks_to_ns`).
     invalid_timestamps: u64,
+    /// Budgeted job per ring slot (`Some` while the slot is `Budgeted`, or
+    /// `Pending` with a finished job not read yet).
+    jobs: Vec<Option<BudgetJob>>,
+    /// Slot whose last tick slice has been submitted but not yet collected.
+    inflight: Option<usize>,
+    next_seq: u64,
+    cost: CostModel,
 }
 
 impl GpuEngine {
@@ -324,6 +507,7 @@ impl GpuEngine {
             .map(|_| Arc::new(AtomicU8::new(MAP_OK)))
             .collect();
         let async_slots = vec![AsyncSlot::Free; cfg.frames_in_flight as usize];
+        let jobs = (0..cfg.frames_in_flight).map(|_| None).collect();
         Ok(Self {
             ctx,
             ring,
@@ -345,6 +529,10 @@ impl GpuEngine {
             timer,
             last_gpu_ns: None,
             invalid_timestamps: 0,
+            jobs,
+            inflight: None,
+            next_seq: 0,
+            cost: CostModel::prior(),
         })
     }
 
@@ -424,6 +612,29 @@ impl GpuEngine {
     /// [`CoreError::CapacityExceeded`]) any node whose dispatch grid would
     /// exceed `max_compute_workgroups_per_dimension`.
     pub fn prepare_with(&self, graph: &Graph, opts: PlanOptions) -> Result<GpuPlan> {
+        self.prepare_impl(graph, opts, None)
+    }
+
+    /// [`Self::prepare_with`], additionally cutting every op into dispatches
+    /// no bigger than `slice` (see [`SliceOptions`]), for budgeted execution
+    /// with [`Self::submit_budgeted`] and [`Self::tick`]. Results are
+    /// bit-identical to an unsliced plan. All splitting happens here; ticks
+    /// only walk the precomputed list.
+    pub fn prepare_sliced(
+        &self,
+        graph: &Graph,
+        opts: PlanOptions,
+        slice: SliceOptions,
+    ) -> Result<GpuPlan> {
+        self.prepare_impl(graph, opts, Some(slice))
+    }
+
+    fn prepare_impl(
+        &self,
+        graph: &Graph,
+        opts: PlanOptions,
+        slice: Option<SliceOptions>,
+    ) -> Result<GpuPlan> {
         let cfg = self.ring.config();
         let limits = self.ctx.limits();
         let max_groups = limits.max_compute_workgroups_per_dimension;
@@ -487,7 +698,8 @@ impl GpuEngine {
                 Kernel::Add | Kernel::Mul => {
                     // numel fits u32 by Shape invariant.
                     let len = out_shape.numel() as u32;
-                    split_elementwise(&self.geom, starts, len, left, &mut pieces)?;
+                    let cap = slice.map(|s| u64::from(s.max_elementwise_elems));
+                    split_elementwise(&self.geom, starts, len, cap, left, &mut pieces)?;
                     (0, 0)
                 }
                 Kernel::MatmulNaive | Kernel::MatmulTiled => {
@@ -497,7 +709,8 @@ impl GpuEngine {
                     } else {
                         MM_WORKGROUP
                     };
-                    split_matmul(&self.geom, starts, m, k, n, rows, left, &mut pieces)?;
+                    let cap = slice.map(|s| s.max_matmul_macs);
+                    split_matmul(&self.geom, starts, m, k, n, rows, cap, left, &mut pieces)?;
                     (k, n)
                 }
             };
@@ -516,9 +729,12 @@ impl GpuEngine {
                         grid
                     }
                     Kernel::MatmulNaive | Kernel::MatmulTiled => {
+                        // A block of `count` rows x `cols` columns; `len` is
+                        // the row stride of B and the output.
                         p.m = pc.count;
                         p.k = k;
-                        p.n = n;
+                        p.n = pc.cols;
+                        p.len = n;
                         let edge = if kernel == Kernel::MatmulTiled {
                             MM_TILE
                         } else {
@@ -541,6 +757,27 @@ impl GpuEngine {
             }
         }
 
+        let tick_list = dispatches
+            .iter()
+            .zip(&groups_all)
+            .map(|(d, &groups)| TickDispatch {
+                kernel: d.kernel,
+                windows: d.windows,
+                groups,
+                units: match d.kernel {
+                    Kernel::Add | Kernel::Mul => u64::from(d.params.len),
+                    Kernel::MatmulNaive | Kernel::MatmulTiled => {
+                        u64::from(d.params.m) * u64::from(d.params.k) * u64::from(d.params.n)
+                    }
+                },
+            })
+            .collect();
+        let mut out_copies = Vec::with_capacity(graph.outputs().len());
+        for (&v, &off) in graph.outputs().iter().zip(&output_offsets) {
+            let bytes = graph.value_shape(v)?.numel() as u64 * 4;
+            out_copies.push([value_offsets[v.0 as usize], off, bytes]);
+        }
+
         Ok(GpuPlan {
             id: NEXT_PLAN_ID.fetch_add(1, Ordering::Relaxed),
             graph: graph.clone(),
@@ -552,6 +789,8 @@ impl GpuEngine {
             output_bytes,
             dispatches,
             groups: groups_all,
+            tick_list,
+            out_copies: out_copies.into(),
         })
     }
 
@@ -560,84 +799,31 @@ impl GpuEngine {
     ///
     /// Returns [`CoreError::Busy`] if the slot it needs holds an unread
     /// [`AsyncTicket`]. If that slot holds a released ticket whose GPU work
-    /// is still running, this waits for it.
+    /// is still running, this waits for it. Slots reserved by unfinished
+    /// budgeted jobs ([`Self::submit_budgeted`]) are skipped; `Busy` if every
+    /// slot is reserved.
     pub fn submit(&mut self, plan: &GpuPlan, inputs: &[&[f32]]) -> Result<FrameTicket> {
         plan.graph.check_inputs(inputs)?;
-        let next = self.ring.next_slot();
+        let next = self.skip_reserved()?;
         match self.async_slots[next] {
             AsyncSlot::Free => {}
-            AsyncSlot::Pending(_) => return Err(CoreError::Busy),
+            AsyncSlot::Pending(_) | AsyncSlot::Budgeted => return Err(CoreError::Busy),
             AsyncSlot::Draining => {
                 self.reclaim(next, true)?;
             }
         }
-        let (slot, generation) = self.ring.acquire(&self.ctx)?;
+        let Staged {
+            slot,
+            generation,
+            readback_offset,
+            first_record,
+            mut enc,
+        } = self.stage(plan, inputs)?;
 
-        // --- sub-allocate this frame's ranges from the fixed segments ---
-        let arena = self.ring.alloc_arena(slot, plan.arena_bytes.max(4))?;
-        let upload = self.ring.alloc_upload(slot, plan.input_bytes)?;
-        let readback = self.ring.alloc_readback(slot, plan.output_bytes)?;
-        let n_nodes = plan.dispatches.len() as u32;
-        let first_record = self.ring.alloc_dispatches(slot, n_nodes)?;
-        // Window offsets and params were computed in `prepare` relative to
-        // the start of the slot's arena buffer. A frame makes exactly one
-        // arena allocation right after `acquire` reset the cursor, so it
-        // starts there; anything else would misplace every window.
-        if arena.offset != 0 {
-            return Err(CoreError::CapacityExceeded(
-                "frame arena range does not start at the arena buffer start",
-            ));
-        }
-
-        // --- CPU writes into the persistently allocated, mapped upload buffer ---
-        for (i, d) in plan.dispatches.iter().enumerate() {
-            self.ring.write_uniform(
-                slot,
-                first_record + i as u32,
-                bytemuck::bytes_of(&d.params),
-            )?;
-        }
-        if plan.input_bytes > 0 {
-            let mut sub = upload;
-            for (data, &off) in inputs.iter().zip(&plan.input_offsets) {
-                let bytes: &[u8] = bytemuck::cast_slice(data);
-                sub.offset = upload.offset + off;
-                sub.size = bytes.len() as u64;
-                self.ring.write_upload(slot, sub, bytes)?;
-            }
-        }
-        self.ring.unmap_upload(slot);
-
-        // --- record copies + dispatches ---
+        // --- record dispatches ---
         let stride = self.ring.uniform_stride;
-        let upload_buf = self.ring.upload_buffer(slot);
         let arena_buf = self.ring.arena_buffer(slot);
         let uniform_base = self.ring.uniform_base(slot);
-        let mut enc = self
-            .ctx
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("uae frame"),
-            });
-        if n_nodes > 0 {
-            enc.copy_buffer_to_buffer(
-                upload_buf,
-                u64::from(first_record) * stride,
-                &self.ring.uniforms,
-                uniform_base + u64::from(first_record) * stride,
-                u64::from(n_nodes) * stride,
-            );
-        }
-        for (k, &v) in plan.graph.inputs().iter().enumerate() {
-            let size = inputs[k].len() as u64 * 4;
-            enc.copy_buffer_to_buffer(
-                upload_buf,
-                self.ring.uniform_segment + upload.offset + plan.input_offsets[k],
-                arena_buf,
-                plan.value_offsets[v.0 as usize],
-                size,
-            );
-        }
         {
             let q = slot as u32 * 2; // < QUERY_SET_MAX_QUERIES: checked in new_with
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -677,15 +863,8 @@ impl GpuEngine {
                 TS_BYTES,
             );
         }
-        for (k, &v) in plan.graph.outputs().iter().enumerate() {
-            let size = plan.graph.value_shape(v)?.numel() as u64 * 4;
-            enc.copy_buffer_to_buffer(
-                arena_buf,
-                plan.value_offsets[v.0 as usize],
-                rb_buf,
-                readback.offset + plan.output_offsets[k],
-                size,
-            );
+        for c in plan.out_copies.iter() {
+            enc.copy_buffer_to_buffer(arena_buf, c[0], rb_buf, readback_offset + c[1], c[2]);
         }
         let fence = self.ctx.queue.submit(std::iter::once(enc.finish()));
         self.ring.set_fence(slot, fence);
@@ -694,7 +873,104 @@ impl GpuEngine {
             slot,
             generation,
             plan_id: plan.id,
+            readback_offset,
+        })
+    }
+
+    /// Advance the ring past slots reserved by budgeted jobs (until their
+    /// ticket is read or released) and
+    /// return the slot the next acquire will use, or `Busy` if all are.
+    fn skip_reserved(&mut self) -> Result<usize> {
+        for _ in 0..self.async_slots.len() {
+            let next = self.ring.next_slot();
+            // A budgeted job keeps its slot until its ticket is read or
+            // released, also after its last slice was submitted (then the
+            // slot is `Pending` but still has a job record).
+            if self.async_slots[next] != AsyncSlot::Budgeted && self.jobs[next].is_none() {
+                return Ok(next);
+            }
+            self.ring.skip();
+        }
+        Err(CoreError::Busy)
+    }
+
+    /// Acquire the next ring slot (the caller checked it is usable), write
+    /// the plan's uniform records and inputs into its mapped upload buffer,
+    /// and start a command encoder with the copies of both into place.
+    fn stage(&mut self, plan: &GpuPlan, inputs: &[&[f32]]) -> Result<Staged> {
+        let (slot, generation) = self.ring.acquire(&self.ctx)?;
+
+        // --- sub-allocate this frame's ranges from the fixed segments ---
+        let arena = self.ring.alloc_arena(slot, plan.arena_bytes.max(4))?;
+        let upload = self.ring.alloc_upload(slot, plan.input_bytes)?;
+        let readback = self.ring.alloc_readback(slot, plan.output_bytes)?;
+        let n_nodes = plan.dispatches.len() as u32;
+        let first_record = self.ring.alloc_dispatches(slot, n_nodes)?;
+        // Window offsets and params were computed in `prepare` relative to
+        // the start of the slot's arena buffer. A frame makes exactly one
+        // arena allocation right after `acquire` reset the cursor, so it
+        // starts there; anything else would misplace every window.
+        if arena.offset != 0 {
+            return Err(CoreError::CapacityExceeded(
+                "frame arena range does not start at the arena buffer start",
+            ));
+        }
+
+        // --- CPU writes into the persistently allocated, mapped upload buffer ---
+        for (i, d) in plan.dispatches.iter().enumerate() {
+            self.ring.write_uniform(
+                slot,
+                first_record + i as u32,
+                bytemuck::bytes_of(&d.params),
+            )?;
+        }
+        if plan.input_bytes > 0 {
+            let mut sub = upload;
+            for (data, &off) in inputs.iter().zip(&plan.input_offsets) {
+                let bytes: &[u8] = bytemuck::cast_slice(data);
+                sub.offset = upload.offset + off;
+                sub.size = bytes.len() as u64;
+                self.ring.write_upload(slot, sub, bytes)?;
+            }
+        }
+        self.ring.unmap_upload(slot);
+
+        // --- record the copies into the uniform ring and the arena ---
+        let stride = self.ring.uniform_stride;
+        let upload_buf = self.ring.upload_buffer(slot);
+        let arena_buf = self.ring.arena_buffer(slot);
+        let uniform_base = self.ring.uniform_base(slot);
+        let mut enc = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("uae frame"),
+            });
+        if n_nodes > 0 {
+            enc.copy_buffer_to_buffer(
+                upload_buf,
+                u64::from(first_record) * stride,
+                &self.ring.uniforms,
+                uniform_base + u64::from(first_record) * stride,
+                u64::from(n_nodes) * stride,
+            );
+        }
+        for (k, &v) in plan.graph.inputs().iter().enumerate() {
+            let size = inputs[k].len() as u64 * 4;
+            enc.copy_buffer_to_buffer(
+                upload_buf,
+                self.ring.uniform_segment + upload.offset + plan.input_offsets[k],
+                arena_buf,
+                plan.value_offsets[v.0 as usize],
+                size,
+            );
+        }
+        Ok(Staged {
+            slot,
+            generation,
             readback_offset: readback.offset,
+            first_record,
+            enc,
         })
     }
 
@@ -806,10 +1082,10 @@ impl GpuEngine {
     /// outstanding. Inputs are copied into the ring before this returns.
     pub fn submit_async(&mut self, plan: &GpuPlan, inputs: &[&[f32]]) -> Result<AsyncTicket> {
         plan.graph.check_inputs(inputs)?;
-        let next = self.ring.next_slot();
+        let next = self.skip_reserved()?;
         match self.async_slots[next] {
             AsyncSlot::Free => {}
-            AsyncSlot::Pending(_) => return Err(CoreError::Busy),
+            AsyncSlot::Pending(_) | AsyncSlot::Budgeted => return Err(CoreError::Busy),
             AsyncSlot::Draining => {
                 if !self.reclaim(next, false)? {
                     return Err(CoreError::Busy);
@@ -888,6 +1164,9 @@ impl GpuEngine {
 
     /// Non-blocking: has the frame finished and its outputs become readable?
     pub fn poll_async(&mut self, ticket: AsyncTicket) -> Result<bool> {
+        if self.is_unfinished_budgeted(ticket) {
+            return Ok(false);
+        }
         let t = self.pending(ticket)?;
         if self.map_state(t.slot) == MAP_PENDING {
             self.poll_device()?;
@@ -898,7 +1177,14 @@ impl GpuEngine {
     /// Block until the frame is readable or `timeout` elapses (`None` = no
     /// limit). Returns whether it is ready; a timeout is `Ok(false)`, not an
     /// error.
+    ///
+    /// A budgeted job ([`Self::submit_budgeted`]) whose dispatches have not
+    /// all been submitted by [`Self::tick`] cannot finish while this waits,
+    /// so for it this returns `Ok(false)` immediately.
     pub fn wait_async(&mut self, ticket: AsyncTicket, timeout: Option<Duration>) -> Result<bool> {
+        if self.is_unfinished_budgeted(ticket) {
+            return Ok(false);
+        }
         let t = self.pending(ticket)?;
         if self.map_state(t.slot) == MAP_PENDING {
             let wait = |idx| {
@@ -945,6 +1231,9 @@ impl GpuEngine {
         ticket: AsyncTicket,
         outputs: &mut [&mut [f32]],
     ) -> Result<()> {
+        if self.is_unfinished_budgeted(ticket) {
+            return Err(CoreError::NotReady);
+        }
         let t = self.pending(ticket)?;
         if t.plan_id != plan.id {
             return Err(CoreError::InvalidId("ticket belongs to a different plan"));
@@ -959,11 +1248,23 @@ impl GpuEngine {
             _ => {
                 self.ring.readback_buffer(t.slot).unmap();
                 self.async_slots[t.slot] = AsyncSlot::Free;
+                self.drop_job(t.slot);
                 self.last_gpu_ns = None;
                 return Err(CoreError::Map("readback map_async failed".into()));
             }
         }
-        let tail = self.timer.as_ref().map(|_| self.ring.readback_tail_offset);
+        // A finished budgeted job: collect its last slice first (its
+        // timestamps are in the readback tail), and report the job's summed
+        // slice times instead of one frame's tail.
+        let budgeted = self.jobs[t.slot].is_some();
+        if budgeted && self.inflight == Some(t.slot) {
+            self.harvest(t.slot)?;
+        }
+        let tail = if budgeted {
+            None
+        } else {
+            self.timer.as_ref().map(|_| self.ring.readback_tail_offset)
+        };
         let buf = self.ring.readback_buffer(t.slot);
         let result = (|| {
             let view = buf
@@ -985,6 +1286,13 @@ impl GpuEngine {
         })();
         buf.unmap();
         self.async_slots[t.slot] = AsyncSlot::Free;
+        if let Some(job) = self.jobs[t.slot].take() {
+            self.last_gpu_ns = None;
+            result?;
+            self.last_gpu_ns =
+                (job.slices > 0 && job.measured_slices == job.slices).then_some(job.gpu_ns);
+            return Ok(());
+        }
         self.record_ticks(result)
     }
 
@@ -992,7 +1300,11 @@ impl GpuEngine {
     /// reusable once the GPU finishes it (immediately if it already has).
     /// Releasing a stale or already-read ticket returns `StaleTicket`.
     pub fn release_async(&mut self, ticket: AsyncTicket) -> Result<()> {
+        if self.is_unfinished_budgeted(ticket) {
+            return self.release_budgeted(ticket.slot as usize);
+        }
         let t = self.pending(ticket)?;
+        self.drop_job(t.slot);
         if self.map_state(t.slot) == MAP_PENDING {
             self.async_slots[t.slot] = AsyncSlot::Draining;
         } else {
@@ -1002,13 +1314,382 @@ impl GpuEngine {
         Ok(())
     }
 
-    /// Number of async frames currently holding a ring slot (unread tickets
-    /// plus released ones still draining).
+    /// Number of async frames currently holding a ring slot (unread tickets,
+    /// released ones still draining, and budgeted jobs).
     pub fn async_in_flight(&self) -> usize {
         self.async_slots
             .iter()
             .filter(|s| **s != AsyncSlot::Free)
             .count()
+    }
+
+    // ------------------------------------------------------------- budgeted
+
+    /// Start a budgeted job: like [`Self::submit_async`], but no dispatch is
+    /// submitted yet. The inputs and the plan's uniform records are copied
+    /// into a ring slot now (one small copy submission); the dispatches are
+    /// submitted later by [`Self::tick`], a few per call, until the plan is
+    /// done. Then the ticket behaves like any async ticket:
+    /// [`Self::poll_async`] / [`Self::read_async`] / [`Self::release_async`].
+    /// Before that, `poll_async` and `wait_async` return `Ok(false)` and
+    /// `read_async` returns [`CoreError::NotReady`].
+    ///
+    /// The job's slot stays reserved (its intermediates persist across
+    /// frames) until the ticket is read or released: [`Self::submit`],
+    /// [`Self::run`] and [`Self::submit_async`] skip it, and return
+    /// [`CoreError::Busy`] only if no other slot is usable. Use a plan from
+    /// [`Self::prepare_sliced`] so single dispatches are small; any plan
+    /// works, but a dispatch is never split across ticks.
+    ///
+    /// Returns `Busy` (nothing submitted) when the next usable slot holds an
+    /// unread async ticket. Creates no GPU resources and does not allocate:
+    /// the job shares the plan's precomputed dispatch list.
+    pub fn submit_budgeted(&mut self, plan: &GpuPlan, inputs: &[&[f32]]) -> Result<AsyncTicket> {
+        plan.graph.check_inputs(inputs)?;
+        let next = self.skip_reserved()?;
+        match self.async_slots[next] {
+            AsyncSlot::Free => {}
+            AsyncSlot::Pending(_) | AsyncSlot::Budgeted => return Err(CoreError::Busy),
+            AsyncSlot::Draining => {
+                if !self.reclaim(next, false)? {
+                    return Err(CoreError::Busy);
+                }
+            }
+        }
+        let st = self.stage(plan, inputs)?;
+        let fence = self.ctx.queue.submit(std::iter::once(st.enc.finish()));
+        self.ring.set_fence(st.slot, fence);
+        let frame = FrameTicket {
+            slot: st.slot,
+            generation: st.generation,
+            plan_id: plan.id,
+            readback_offset: st.readback_offset,
+        };
+        self.jobs[st.slot] = Some(BudgetJob {
+            frame,
+            seq: self.next_seq,
+            first_record: st.first_record,
+            cursor: 0,
+            list: Arc::clone(&plan.tick_list),
+            out_copies: Arc::clone(&plan.out_copies),
+            slice_pred: [0.0; KERNEL_COUNT],
+            slice_dispatches: 0,
+            gpu_ns: 0.0,
+            slices: 0,
+            measured_slices: 0,
+        });
+        self.next_seq += 1;
+        self.async_slots[st.slot] = AsyncSlot::Budgeted;
+        self.ctx.take_error()?;
+        Ok(AsyncTicket {
+            engine_id: self.id,
+            generation: st.generation,
+            slot: st.slot as u32,
+        })
+    }
+
+    /// Call once per game frame. Submits as many of the oldest budgeted
+    /// job's remaining dispatches as the cost model predicts fit in `budget`
+    /// of GPU time (always at least one, since a dispatch cannot be split),
+    /// as one compute pass. Never blocks: it only polls the device.
+    ///
+    /// At most one slice is in flight per engine: if the previous slice has
+    /// not finished on the GPU, nothing is submitted
+    /// ([`TickReport::waiting_for_gpu`]), so the engine never queues more
+    /// than about one budget of work ahead of the game's own GPU work.
+    ///
+    /// Cost model: per kernel, ns per element (element-wise) or per
+    /// multiply-add (matmul), starting from a conservative prior (see
+    /// [`Self::tick_cost_model`]). With GPU timing on
+    /// ([`EngineOptions::gpu_timing`]) every slice's compute pass is timed
+    /// with timestamp queries and the measurement is folded into the
+    /// estimates of the kernels in it. Without timestamps the prior is kept.
+    ///
+    /// The last slice of a job also records the output copies; the ticket
+    /// is then readable as soon as the GPU finishes it. Jobs are served
+    /// oldest first, one job per tick. Creates no GPU resources and does no
+    /// heap allocation in this crate (wgpu allocates internally for the
+    /// command encoder and the map callback, as in [`Self::submit_async`]).
+    pub fn tick(&mut self, budget: Duration) -> Result<TickReport> {
+        let mut rep = TickReport::default();
+        if let Some(s) = self.inflight {
+            if self.map_state(s) == MAP_PENDING {
+                self.poll_device()?;
+            }
+            match self.map_state(s) {
+                MAP_PENDING => {
+                    rep.waiting_for_gpu = true;
+                    rep.jobs_pending = self.jobs_pending();
+                    return Ok(rep);
+                }
+                MAP_OK => {
+                    let (ns, n) = self.harvest(s)?;
+                    rep.previous_slice_gpu_ns = ns;
+                    rep.previous_slice_dispatches = n;
+                }
+                _ => {
+                    // Surface the failure through the ticket: poll/read
+                    // report it and free the slot.
+                    self.inflight = None;
+                    if self.async_slots[s] == AsyncSlot::Budgeted {
+                        if let Some(job) = &self.jobs[s] {
+                            self.async_slots[s] = AsyncSlot::Pending(job.frame);
+                        }
+                    }
+                    return Err(CoreError::Map(
+                        "tick slice: readback map_async failed".into(),
+                    ));
+                }
+            }
+        }
+        let Some(slot) = self.oldest_budgeted() else {
+            return Ok(rep);
+        };
+        let budget_ns = budget.as_secs_f64() * 1e9;
+        let job = self.jobs[slot]
+            .as_ref()
+            .ok_or(CoreError::InvalidId("budgeted slot without a job"))?;
+        let start = job.cursor as usize;
+        let mut end = start;
+        let mut pred = 0.0;
+        let mut per_kernel = [0.0; KERNEL_COUNT];
+        while let Some(d) = job.list.get(end) {
+            let est = self.cost.estimate(d);
+            if end > start && pred + est > budget_ns {
+                break;
+            }
+            pred += est;
+            per_kernel[d.kernel.index()] += est;
+            end += 1;
+        }
+        let last = end == job.list.len();
+
+        let stride = self.ring.uniform_stride;
+        let uniform_base = self.ring.uniform_base(slot);
+        let arena_buf = self.ring.arena_buffer(slot);
+        let rb_buf = self.ring.readback_buffer(slot);
+        let mut enc = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("uae tick"),
+            });
+        {
+            let q = slot as u32 * 2;
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("uae tick slice"),
+                timestamp_writes: self
+                    .timer
+                    .as_ref()
+                    .map(|t| wgpu::ComputePassTimestampWrites {
+                        query_set: &t.query_set,
+                        beginning_of_pass_write_index: Some(q),
+                        end_of_pass_write_index: Some(q + 1),
+                    }),
+            });
+            let bind_group = &self.bind_groups[slot];
+            for (i, d) in job.list[start..end].iter().enumerate() {
+                let record = job.first_record + (start + i) as u32;
+                let uniform_off = uniform_base + u64::from(record) * stride;
+                let [wa, wb, wc] = d.windows;
+                pass.set_pipeline(self.kernels.pipeline(d.kernel));
+                pass.set_bind_group(0, bind_group, &[wa, wb, wc, uniform_off as u32]);
+                let [x, y, z] = d.groups;
+                pass.dispatch_workgroups(x, y, z);
+            }
+        }
+        // The readback buffer's map is the completion signal: the slice's
+        // timestamps go to its tail, or (untimed) 4 bytes go to its start,
+        // which the last slice's output copies overwrite.
+        if let Some(t) = &self.timer {
+            let q = slot as u32 * 2;
+            let rec = slot as u64 * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
+            enc.resolve_query_set(&t.query_set, q..q + 2, &t.resolve, rec);
+            enc.copy_buffer_to_buffer(
+                &t.resolve,
+                rec,
+                rb_buf,
+                self.ring.readback_tail_offset,
+                TS_BYTES,
+            );
+        } else if !last || job.out_copies.is_empty() {
+            enc.copy_buffer_to_buffer(arena_buf, 0, rb_buf, 0, 4);
+        }
+        if last {
+            let base = job.frame.readback_offset;
+            for c in job.out_copies.iter() {
+                enc.copy_buffer_to_buffer(arena_buf, c[0], rb_buf, base + c[1], c[2]);
+            }
+        }
+        let frame = job.frame;
+        let fence = self.ctx.queue.submit(std::iter::once(enc.finish()));
+        self.ring.set_fence(slot, fence);
+        let state = Arc::clone(&self.readback_states[slot]);
+        state.store(MAP_PENDING, Ordering::Release);
+        let cb_state = Arc::clone(&state);
+        self.ring
+            .readback_buffer(slot)
+            .map_async(wgpu::MapMode::Read, .., move |r| {
+                cb_state.store(
+                    if r.is_ok() { MAP_OK } else { MAP_FAILED },
+                    Ordering::Release,
+                );
+            });
+        if let Some(job) = self.jobs[slot].as_mut() {
+            job.cursor = end as u32;
+            job.slice_pred = per_kernel;
+            job.slice_dispatches = (end - start) as u32;
+        }
+        if last {
+            self.async_slots[slot] = AsyncSlot::Pending(frame);
+        }
+        self.inflight = Some(slot);
+        rep.dispatches = (end - start) as u32;
+        rep.estimated_gpu_ns = pred;
+        rep.finished_submitting = last;
+        rep.jobs_pending = self.jobs_pending();
+        self.ctx.take_error()?;
+        Ok(rep)
+    }
+
+    /// The tick cost model's current per-kernel estimates.
+    pub fn tick_cost_model(&self) -> TickCostModel {
+        let r = self.cost.ns_per_unit;
+        TickCostModel {
+            add_ns_per_elem: r[Kernel::Add.index()],
+            mul_ns_per_elem: r[Kernel::Mul.index()],
+            matmul_naive_ns_per_mac: r[Kernel::MatmulNaive.index()],
+            matmul_tiled_ns_per_mac: r[Kernel::MatmulTiled.index()],
+            calibrations: self.cost.calibrations,
+        }
+    }
+
+    /// Budgeted jobs that still have dispatches to submit.
+    pub fn budgeted_jobs_pending(&self) -> usize {
+        self.jobs_pending() as usize
+    }
+
+    fn jobs_pending(&self) -> u32 {
+        self.async_slots
+            .iter()
+            .filter(|s| **s == AsyncSlot::Budgeted)
+            .count() as u32
+    }
+
+    fn oldest_budgeted(&self) -> Option<usize> {
+        let mut best: Option<(u64, usize)> = None;
+        for (i, s) in self.async_slots.iter().enumerate() {
+            if *s != AsyncSlot::Budgeted {
+                continue;
+            }
+            if let Some(job) = &self.jobs[i] {
+                if best.is_none_or(|(seq, _)| job.seq < seq) {
+                    best = Some((job.seq, i));
+                }
+            }
+        }
+        best.map(|(_, i)| i)
+    }
+
+    /// Whether `ticket` names a budgeted job that is still being ticked.
+    fn is_unfinished_budgeted(&self, ticket: AsyncTicket) -> bool {
+        let slot = ticket.slot as usize;
+        ticket.engine_id == self.id
+            && self.async_slots.get(slot) == Some(&AsyncSlot::Budgeted)
+            && self.jobs[slot]
+                .as_ref()
+                .is_some_and(|j| j.frame.generation == ticket.generation)
+    }
+
+    /// Collect the finished slice in flight on `slot` (its map completed):
+    /// read its timestamps, update the cost model, and unmap the readback
+    /// buffer unless the slice was the job's last (then the outputs in it
+    /// wait for `read_async`). Returns the slice's GPU time and dispatches.
+    fn harvest(&mut self, slot: usize) -> Result<(Option<f64>, u32)> {
+        self.inflight = None;
+        let rb = self.ring.readback_buffer(slot);
+        let ns = match &self.timer {
+            Some(t) => {
+                let tail = self.ring.readback_tail_offset;
+                let ticks = {
+                    let view = rb
+                        .get_mapped_range(tail..tail + TS_BYTES)
+                        .map_err(|e| CoreError::Map(e.to_string()))?;
+                    tail_ticks(&view, Some(0))
+                };
+                let ns = ticks.and_then(|(b, e)| ticks_to_ns(b, e, t.period_ns));
+                if ns.is_none() {
+                    self.invalid_timestamps += 1;
+                }
+                ns
+            }
+            None => None,
+        };
+        if self.async_slots[slot] == AsyncSlot::Budgeted {
+            rb.unmap();
+        }
+        let Some(job) = self.jobs[slot].as_mut() else {
+            return Ok((ns, 0));
+        };
+        job.slices += 1;
+        if let Some(ns) = ns {
+            self.cost.update(&job.slice_pred, ns);
+            job.gpu_ns += ns;
+            job.measured_slices += 1;
+        }
+        Ok((ns, job.slice_dispatches))
+    }
+
+    /// Forget the budgeted job record of `slot`, if any.
+    fn drop_job(&mut self, slot: usize) {
+        if self.jobs[slot].take().is_some() && self.inflight == Some(slot) {
+            self.inflight = None;
+        }
+    }
+
+    /// Release an unfinished budgeted job. The slot drains like a released
+    /// async frame: it becomes reusable once the GPU has finished every
+    /// submission that used it.
+    fn release_budgeted(&mut self, slot: usize) -> Result<()> {
+        let in_flight = self.inflight == Some(slot);
+        self.drop_job(slot);
+        if in_flight {
+            if self.map_state(slot) == MAP_PENDING {
+                self.async_slots[slot] = AsyncSlot::Draining;
+                return Ok(());
+            }
+            self.ring.readback_buffer(slot).unmap();
+        }
+        // No slice in flight, but the staging copy may be. Make the slot's
+        // last use observable with a 4-byte copy into its readback buffer.
+        let mut enc = self
+            .ctx
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("uae release budgeted"),
+            });
+        enc.copy_buffer_to_buffer(
+            self.ring.arena_buffer(slot),
+            0,
+            self.ring.readback_buffer(slot),
+            0,
+            4,
+        );
+        let fence = self.ctx.queue.submit(std::iter::once(enc.finish()));
+        self.ring.set_fence(slot, fence);
+        let state = Arc::clone(&self.readback_states[slot]);
+        state.store(MAP_PENDING, Ordering::Release);
+        let cb_state = Arc::clone(&state);
+        self.ring
+            .readback_buffer(slot)
+            .map_async(wgpu::MapMode::Read, .., move |r| {
+                cb_state.store(
+                    if r.is_ok() { MAP_OK } else { MAP_FAILED },
+                    Ordering::Release,
+                );
+            });
+        self.async_slots[slot] = AsyncSlot::Draining;
+        self.ctx.take_error()
     }
 }
 
@@ -1042,5 +1723,75 @@ mod timing_tests {
         assert_eq!(tail_ticks(&buf, None), None);
         // Out of range: no panic.
         assert_eq!(tail_ticks(&buf, Some(30)), None);
+    }
+}
+
+#[cfg(test)]
+mod cost_model_tests {
+    use super::{CostModel, TickDispatch, KERNEL_COUNT, PRIOR_NS_PER_UNIT};
+    use crate::gpu::kernels::Kernel;
+
+    fn d(kernel: Kernel, units: u64) -> TickDispatch {
+        TickDispatch {
+            kernel,
+            windows: [0; 3],
+            groups: [1; 3],
+            units,
+        }
+    }
+
+    /// Feed `steps` slices whose true cost is `truth` ns/unit per kernel.
+    fn run(model: &mut CostModel, slice: &[TickDispatch], truth: &[f64; 4], steps: usize) {
+        for _ in 0..steps {
+            let mut pred = [0.0; KERNEL_COUNT];
+            let mut real = 0.0;
+            for x in slice {
+                pred[x.kernel.index()] += model.estimate(x);
+                real += truth[x.kernel.index()] * x.units as f64;
+            }
+            model.update(&pred, real);
+        }
+    }
+
+    #[test]
+    fn single_kernel_converges_from_a_1000x_prior() {
+        let mut m = CostModel::prior();
+        let tiled = Kernel::MatmulTiled.index();
+        let truth = [1.0, 1.0, 1.0, PRIOR_NS_PER_UNIT[tiled] / 1000.0];
+        run(&mut m, &[d(Kernel::MatmulTiled, 1 << 20)], &truth, 12);
+        let r = m.ns_per_unit[tiled] / truth[tiled];
+        assert!((r - 1.0).abs() < 0.01, "ratio after 12 slices: {r}");
+        // Kernels not in the slice keep their prior.
+        assert_eq!(m.ns_per_unit[Kernel::Add.index()], PRIOR_NS_PER_UNIT[0]);
+        assert_eq!(m.calibrations, 12);
+    }
+
+    #[test]
+    fn mixed_slices_converge_and_bad_samples_are_ignored() {
+        let mut m = CostModel::prior();
+        let truth = [3.0, 2.0, 1.5, 0.5];
+        // Alternate slice mixes so each kernel's share varies.
+        let a = [d(Kernel::Add, 4096), d(Kernel::MatmulTiled, 1 << 16)];
+        let b = [d(Kernel::Mul, 4096), d(Kernel::MatmulTiled, 1 << 14)];
+        let c = [d(Kernel::Add, 1 << 14)];
+        let e = [d(Kernel::Mul, 1 << 14)];
+        for _ in 0..40 {
+            run(&mut m, &a, &truth, 1);
+            run(&mut m, &b, &truth, 1);
+            run(&mut m, &c, &truth, 1);
+            run(&mut m, &e, &truth, 1);
+        }
+        for k in [0, 1, 3] {
+            let r = m.ns_per_unit[k] / truth[k];
+            assert!((r - 1.0).abs() < 0.05, "kernel {k}: ratio {r}");
+        }
+        let before = m;
+        m.update(&[0.0; KERNEL_COUNT], 5.0);
+        m.update(&[1.0, 0.0, 0.0, 0.0], f64::NAN);
+        m.update(&[1.0, 0.0, 0.0, 0.0], 0.0);
+        assert_eq!(m.ns_per_unit, before.ns_per_unit);
+        // One wild sample moves a rate by at most 1e4^0.5 = 100x.
+        m.update(&[1.0, 0.0, 0.0, 0.0], 1e30);
+        assert!(m.ns_per_unit[0] <= before.ns_per_unit[0] * 100.0 * 1.000_001);
     }
 }

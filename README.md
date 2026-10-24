@@ -175,6 +175,54 @@ id, slot, generation), so stale, foreign, released or already-read tickets retur
 `vkQueueSubmit` blocks until the previous submission finishes, so the second in-flight
 submit can take as long as one frame there.
 
+**Per-frame GPU budget (C ABI v3).** To run beside a game without stealing its frame time,
+submit a plan as a budgeted job and call `tick` once per game frame:
+
+```rust
+let plan = engine.prepare_sliced(&graph, PlanOptions::default(), SliceOptions::default())?;
+let ticket = engine.submit_budgeted(&plan, &inputs)?;  // copies inputs, no compute yet
+// every frame:
+let report = engine.tick(DEFAULT_TICK_BUDGET)?;          // never blocks on the GPU
+if engine.poll_async(ticket)? { engine.read_async(&plan, ticket, &mut outputs)?; }
+```
+
+C: `uae_plan_create_sliced`, `uae_plan_submit_budgeted`, `uae_engine_tick(engine, budget_ns,
+&report)`, then the usual `uae_ticket_poll`/`uae_ticket_read`; see `examples/c/tick_loop.c`.
+
+- *Slicing at prepare time.* `prepare_sliced` cuts element-wise ops into dispatches of at most
+  `max_elementwise_elems` and matmuls into blocks of whole output tiles with at most
+  `max_matmul_macs` multiply-adds (row blocks, or row x column blocks when one row of tiles is
+  already too big; the kernels take the full row stride of B and C in `Params::len`). The
+  plan stores the flat dispatch list; ticks only walk it with a cursor. Results are
+  bit-identical to the unsliced plan (same kernels, same per-element summation order), and a
+  sliced plan also works with `run`/`submit_async`.
+- *Tick.* If the previous slice is still running, `tick` only polls (`waiting_for_gpu`), so at
+  most one slice is queued and the engine never runs more than about one budget ahead. Otherwise
+  it records the oldest job's next dispatches into one compute pass, as many as the cost model
+  predicts fit in the budget, but always at least one, because a dispatch can't be split.
+  The last slice also records the output copies; the ticket becomes readable when it finishes.
+- *Cost model.* Per kernel (add, mul, naive matmul, tiled matmul): ns per element or per
+  multiply-add. It starts from a conservative prior (25, 25, 15, 10 ns). That is the WARP
+  CPU rasterizer's order of magnitude, so on faster adapters a slice under-fills the budget until
+  calibrated. With `EngineOptions::gpu_timing` and `TIMESTAMP_QUERY`, every slice's pass is timed
+  (same per-slot query pair and readback tail as frame timing), and each kernel's rate is
+  corrected in log space by the measured/predicted ratio, weighted by the kernel's share of the
+  slice's prediction (step 0.5, ratio clamped to 1e-4..1e4). Without timestamps (e.g. Apple
+  paravirtual Metal) the prior is kept, and the one-slice-in-flight rule is the only throttle.
+  `tick_cost_model()` shows the current rates.
+- *Slots.* A job owns its ring slot (its arena holds the intermediates) until its ticket is
+  read or released, also after its last slice was submitted. `run`, `submit` and
+  `submit_async` skip reserved slots and return `Busy` only when no other slot is usable.
+  With `frames_in_flight = 1`, a job blocks every other frame until it is read.
+- *No allocation in the engine's tick path.* No buffers, bind groups or query sets are created
+  and no `write_buffer` is used. wgpu itself heap-allocates when it encodes and submits
+  a command buffer and registers the map callback; `tests/tick_alloc.rs` measures this, and
+  checks that the live heap doesn't grow across jobs.
+- *Limits.* A single dispatch is never interrupted, so one slice can exceed the budget by up to
+  one dispatch (choose `SliceOptions` for the slowest target). wgpu has no queue priorities,
+  so a slice competes with the game's GPU work rather than yielding to it. Jobs are served
+  oldest first, one job per tick.
+
 ## Build and test
 
 ```sh
@@ -195,5 +243,6 @@ cargo install cbindgen --version 0.29.4 --locked
 (cd crates/uae-ffi && cbindgen --config cbindgen.toml --crate uae-ffi --output include/uae.h)
 ```
 
-C smoke tests: `crates/uae-ffi/examples/c/smoke.c` (sync) and
-`crates/uae-ffi/examples/c/async_smoke.c` (async tickets).
+C smoke tests: `crates/uae-ffi/examples/c/smoke.c` (sync),
+`crates/uae-ffi/examples/c/async_smoke.c` (async tickets) and
+`crates/uae-ffi/examples/c/tick_loop.c` (budgeted job driven by `uae_engine_tick`).
