@@ -182,7 +182,7 @@ fn tick_heap_allocations() {
     wrong.mul_ns_per_elem = 1e-6;
     wrong.matmul_naive_ns_per_mac = 1e-6;
     wrong.matmul_tiled_ns_per_mac = 1e-6;
-    wrong.conservative_ns_per_unit = [1e-6; 4];
+    wrong.conservative_ns_per_unit = [1e-6; uae_core::gpu::TICK_KERNELS];
     eng.set_tick_cost_model(wrong).unwrap();
     let bad = eng
         .prepare_capped(&g, PlanOptions::default(), None, Duration::from_millis(1))
