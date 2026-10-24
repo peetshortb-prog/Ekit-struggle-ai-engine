@@ -5,13 +5,23 @@ use std::sync::Arc;
 
 use crate::error::{CoreError, Result};
 use crate::gpu::context::{ContextOptions, GpuContext};
-use crate::gpu::kernels::{Kernels, Params, EW_WORKGROUP, MM_WORKGROUP, PARAMS_SIZE};
+use crate::gpu::kernels::{
+    Kernel, Kernels, MatmulKernel, Params, EW_WORKGROUP, MM_TILE, MM_TILED_SHARED_BYTES,
+    MM_TILED_WORKGROUP, MM_WORKGROUP, PARAMS_SIZE, PIPELINE_COUNT,
+};
 use crate::gpu::ring::{GpuRing, RingConfig, RingStats};
-use crate::graph::{Graph, Op};
+use crate::graph::Graph;
 
 const MAP_PENDING: u8 = 0;
 const MAP_OK: u8 = 1;
 const MAP_FAILED: u8 = 2;
+
+/// Options for [`GpuEngine::prepare_with`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlanOptions {
+    /// Kernel used for every matmul node (default: tiled).
+    pub matmul: MatmulKernel,
+}
 
 static NEXT_PLAN_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -34,12 +44,18 @@ pub struct GpuPlan {
     /// Per-node params with element offsets relative to the plan's arena range.
     node_params: Vec<Params>,
     node_groups: Vec<[u32; 3]>,
+    node_kernels: Vec<Kernel>,
 }
 
 impl GpuPlan {
     /// The graph this plan executes.
     pub fn graph(&self) -> &Graph {
         &self.graph
+    }
+
+    /// Workgroup grid of every dispatch, in node order.
+    pub fn dispatch_grid(&self) -> &[[u32; 3]] {
+        &self.node_groups
     }
 }
 
@@ -73,6 +89,19 @@ impl GpuEngine {
     /// Allocate the ring and build all pipelines. This is the only place GPU
     /// resources are created.
     pub fn new(ctx: GpuContext, cfg: RingConfig) -> Result<Self> {
+        // The tiled matmul needs these; they are the WebGPU defaults, but a
+        // downlevel device may report less. Fail here, not at dispatch.
+        let limits = ctx.limits();
+        if limits.max_compute_workgroup_storage_size < MM_TILED_SHARED_BYTES
+            || limits.max_compute_invocations_per_workgroup
+                < MM_TILED_WORKGROUP * MM_TILED_WORKGROUP
+            || limits.max_compute_workgroup_size_x < MM_TILED_WORKGROUP
+            || limits.max_compute_workgroup_size_y < MM_TILED_WORKGROUP
+        {
+            return Err(CoreError::CapacityExceeded(
+                "device compute limits below what matmul_tiled_main needs",
+            ));
+        }
         let ring = GpuRing::new(&ctx, cfg)?;
         let kernels = Kernels::new(&ctx.device, ring.arena_segment);
         let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -107,8 +136,8 @@ impl GpuEngine {
             kernels,
             bind_group,
             readback_states,
-            // shader module + bind group layout + pipeline layout + 3 pipelines + bind group
-            resource_creations: 7,
+            // shader module + bind group layout + pipeline layout + pipelines + bind group
+            resource_creations: 4 + PIPELINE_COUNT,
         })
     }
 
@@ -139,8 +168,16 @@ impl GpuEngine {
         self.resource_creations
     }
 
-    /// Compile `graph` against this engine's ring sizes.
+    /// Compile `graph` against this engine's ring sizes with default
+    /// [`PlanOptions`] (tiled matmul).
     pub fn prepare(&self, graph: &Graph) -> Result<GpuPlan> {
+        self.prepare_with(graph, PlanOptions::default())
+    }
+
+    /// Compile `graph` against this engine's ring sizes. Rejects (with
+    /// [`CoreError::CapacityExceeded`]) any node whose dispatch grid would
+    /// exceed `max_compute_workgroups_per_dimension`.
+    pub fn prepare_with(&self, graph: &Graph, opts: PlanOptions) -> Result<GpuPlan> {
         let cfg = self.ring.config();
         let limits = self.ctx.limits();
         let max_groups = limits.max_compute_workgroups_per_dimension;
@@ -194,6 +231,7 @@ impl GpuEngine {
         };
         let mut node_params = Vec::with_capacity(graph.num_nodes());
         let mut node_groups = Vec::with_capacity(graph.num_nodes());
+        let mut node_kernels = Vec::with_capacity(graph.num_nodes());
         for i in 0..graph.num_nodes() {
             let (op, a, b, out) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
             let a_shape = graph.value_shape(a)?;
@@ -204,17 +242,23 @@ impl GpuEngine {
                 out_off: elem(out)?,
                 ..Params::default()
             };
-            let groups = match op {
-                Op::Add | Op::Mul => {
+            let kernel = Kernel::for_op(op, opts.matmul);
+            let groups = match kernel {
+                Kernel::Add | Kernel::Mul => {
                     // numel fits u32 by Shape invariant.
                     p.len = out_shape.numel() as u32;
                     [p.len.div_ceil(EW_WORKGROUP), 1, 1]
                 }
-                Op::MatMul => {
+                Kernel::MatmulNaive | Kernel::MatmulTiled => {
                     p.m = a_shape.dims()[0];
                     p.k = a_shape.dims()[1];
                     p.n = out_shape.dims()[1];
-                    [p.n.div_ceil(MM_WORKGROUP), p.m.div_ceil(MM_WORKGROUP), 1]
+                    let edge = if kernel == Kernel::MatmulTiled {
+                        MM_TILE
+                    } else {
+                        MM_WORKGROUP
+                    };
+                    [p.n.div_ceil(edge), p.m.div_ceil(edge), 1]
                 }
             };
             if groups.iter().any(|&g| g > max_groups) {
@@ -224,6 +268,7 @@ impl GpuEngine {
             }
             node_params.push(p);
             node_groups.push(groups);
+            node_kernels.push(kernel);
         }
 
         Ok(GpuPlan {
@@ -237,6 +282,7 @@ impl GpuEngine {
             output_bytes,
             node_params,
             node_groups,
+            node_kernels,
         })
     }
 
@@ -311,11 +357,10 @@ impl GpuEngine {
                 timestamp_writes: None,
             });
             for i in 0..plan.node_params.len() {
-                let (op, ..) = plan.graph.node(i).ok_or(CoreError::InvalidId("node"))?;
                 let uniform_off = uniform_base + u64::from(first_record + i as u32) * stride;
                 // Both fit in u32: checked in GpuRing::new.
                 let offsets = [arena_base as u32, uniform_off as u32];
-                pass.set_pipeline(self.kernels.pipeline(op));
+                pass.set_pipeline(self.kernels.pipeline(plan.node_kernels[i]));
                 pass.set_bind_group(0, &self.bind_group, &offsets);
                 let [x, y, z] = plan.node_groups[i];
                 pass.dispatch_workgroups(x, y, z);

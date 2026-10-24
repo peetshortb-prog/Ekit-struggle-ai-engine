@@ -1,18 +1,79 @@
 //! GPU integration tests. Each test skips (prints `SKIP` and passes) when no
 //! adapter is available, unless `UAE_REQUIRE_GPU=1` is set, in which case a
 //! missing adapter is a failure.
+//!
+//! All tests share one `GpuContext` (one instance, adapter and device) instead
+//! of creating a device per test thread. Creating devices and pipelines on
+//! several devices at once crashed (SIGSEGV) inside the Vulkan loader's
+//! `vkSetDebugUtilsObjectNameEXT` on lavapipe. Engine (pipeline) creation is
+//! additionally serialized.
+//!
+//! Tests that assert device-wide wgpu-hal counters take `GPU_LOCK` exclusively
+//! so no other test creates or frees GPU objects on the shared device while
+//! they measure. Every other test holds it shared.
 
-use uae_core::gpu::{ContextOptions, GpuEngine, RingConfig};
+use std::ops::{Deref, DerefMut};
+use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use uae_core::gpu::{ContextOptions, GpuContext, GpuEngine, MatmulKernel, PlanOptions, RingConfig};
 use uae_core::graph::CpuExecutor;
 use uae_core::{CoreError, Graph, Shape};
 
-fn engine(cfg: RingConfig) -> Option<GpuEngine> {
-    match GpuEngine::new_headless(&ContextOptions::default(), cfg) {
-        Ok(e) => {
-            let info = e.context().adapter_info();
-            eprintln!("GPU adapter: {} ({:?})", info.name, info.backend);
-            Some(e)
+static SHARED: OnceLock<Result<GpuContext, CoreError>> = OnceLock::new();
+static GPU_LOCK: RwLock<()> = RwLock::new(());
+static ENGINE_INIT: Mutex<()> = Mutex::new(());
+
+#[allow(dead_code)] // the guards are held only for their Drop.
+enum Guard {
+    Shared(RwLockReadGuard<'static, ()>),
+    Exclusive(RwLockWriteGuard<'static, ()>),
+}
+
+/// An engine on the shared device plus the `GPU_LOCK` guard. The engine is
+/// dropped (and the device polled so wgpu frees its buffers) before the guard
+/// is released.
+struct Gpu {
+    eng: Option<GpuEngine>,
+    _guard: Guard,
+}
+
+impl Deref for Gpu {
+    type Target = GpuEngine;
+    fn deref(&self) -> &GpuEngine {
+        self.eng.as_ref().expect("engine present until drop")
+    }
+}
+
+impl DerefMut for Gpu {
+    fn deref_mut(&mut self) -> &mut GpuEngine {
+        self.eng.as_mut().expect("engine present until drop")
+    }
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        if let Some(eng) = self.eng.take() {
+            let device = eng.context().device().clone();
+            drop(eng);
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
         }
+    }
+}
+
+fn shared_context() -> Option<GpuContext> {
+    let ctx = SHARED.get_or_init(|| {
+        let r = GpuContext::new_headless(&ContextOptions::default());
+        if let Ok(c) = &r {
+            let info = c.adapter_info();
+            eprintln!("GPU adapter: {} ({:?})", info.name, info.backend);
+        }
+        r
+    });
+    match ctx {
+        Ok(c) => Some(c.clone()),
         Err(CoreError::NoAdapter(msg)) => {
             if std::env::var("UAE_REQUIRE_GPU").as_deref() == Ok("1") {
                 panic!("UAE_REQUIRE_GPU=1 but no adapter: {msg}");
@@ -20,8 +81,33 @@ fn engine(cfg: RingConfig) -> Option<GpuEngine> {
             eprintln!("SKIP: no GPU adapter ({msg})");
             None
         }
-        Err(e) => panic!("engine init failed: {e}"),
+        Err(e) => panic!("GPU context init failed: {e}"),
     }
+}
+
+fn make(cfg: RingConfig, guard: Guard) -> Option<Gpu> {
+    let ctx = shared_context()?;
+    let eng = {
+        let _init = ENGINE_INIT.lock().unwrap_or_else(|p| p.into_inner());
+        GpuEngine::new(ctx, cfg).unwrap_or_else(|e| panic!("engine init failed: {e}"))
+    };
+    Some(Gpu {
+        eng: Some(eng),
+        _guard: guard,
+    })
+}
+
+/// Engine on the shared device; other tests may run concurrently.
+fn engine(cfg: RingConfig) -> Option<Gpu> {
+    let g = GPU_LOCK.read().unwrap_or_else(|p| p.into_inner());
+    make(cfg, Guard::Shared(g))
+}
+
+/// Engine on the shared device with no other GPU test running, for tests
+/// that compare device-wide wgpu-hal counters.
+fn engine_exclusive(cfg: RingConfig) -> Option<Gpu> {
+    let g = GPU_LOCK.write().unwrap_or_else(|p| p.into_inner());
+    make(cfg, Guard::Exclusive(g))
 }
 
 /// Deterministic pseudo-random data in [-1, 1).
@@ -113,7 +199,7 @@ fn gpu_elementwise_large() {
 
 #[test]
 fn ring_has_zero_allocations_after_init() {
-    let Some(mut eng) = engine(RingConfig::default()) else {
+    let Some(mut eng) = engine_exclusive(RingConfig::default()) else {
         return;
     };
     let g = chain_graph(16, 24, 8);
@@ -244,4 +330,151 @@ fn no_backends_reports_no_adapter_without_panicking() {
         Err(CoreError::NoAdapter(_)) => {}
         other => panic!("expected NoAdapter, got {other:?}"),
     }
+}
+
+const NAIVE: PlanOptions = PlanOptions {
+    matmul: MatmulKernel::Naive,
+};
+const TILED: PlanOptions = PlanOptions {
+    matmul: MatmulKernel::Tiled,
+};
+
+fn matmul_graph(m: u32, k: u32, n: u32) -> Graph {
+    let mut g = Graph::new();
+    let a = g.input(Shape::matrix(m, k).unwrap()).unwrap();
+    let b = g.input(Shape::matrix(k, n).unwrap()).unwrap();
+    let ab = g.matmul(a, b).unwrap();
+    g.mark_output(ab).unwrap();
+    g
+}
+
+/// Runs `a @ b` with `opts` and returns the result.
+fn gpu_matmul(
+    eng: &mut GpuEngine,
+    opts: PlanOptions,
+    m: u32,
+    k: u32,
+    n: u32,
+    a: &[f32],
+    b: &[f32],
+) -> Vec<f32> {
+    let g = matmul_graph(m, k, n);
+    let plan = eng.prepare_with(&g, opts).unwrap();
+    let mut out = vec![f32::NAN; (m * n) as usize];
+    eng.run(&plan, &[a, b], &mut [&mut out]).unwrap();
+    out
+}
+
+fn cpu_matmul(m: u32, k: u32, n: u32, a: &[f32], b: &[f32]) -> Vec<f32> {
+    let mut out = vec![0.0; (m * n) as usize];
+    uae_core::cpu::matmul(a, b, &mut out, m as usize, k as usize, n as usize).unwrap();
+    out
+}
+
+/// Odd, edge-straddling, tall/skinny and K=1 shapes, both kernels, vs the CPU
+/// reference. Inputs are in [-1, 1); f32 sums of up to 129 products differ
+/// from the sequential CPU sum by far less than 1e-4 * (1 + |ref|).
+#[test]
+fn matmul_kernels_match_cpu_on_odd_shapes() {
+    let Some(mut eng) = engine(RingConfig::default()) else {
+        return;
+    };
+    let shapes: [(u32, u32, u32); 9] = [
+        (1, 1, 1),
+        (17, 33, 9),
+        (64, 64, 64),
+        (65, 64, 63),
+        (127, 65, 129),
+        (1000, 3, 2), // tall / skinny output
+        (2, 3, 1000), // short / wide output
+        (513, 1, 7),  // K = 1
+        (40, 1, 70),  // K = 1, both edges partial
+    ];
+    for (idx, &(m, k, n)) in shapes.iter().enumerate() {
+        let a = data((m * k) as usize, 100 + idx as u32);
+        let b = data((k * n) as usize, 200 + idx as u32);
+        let want = cpu_matmul(m, k, n, &a, &b);
+        for opts in [NAIVE, TILED] {
+            let got = gpu_matmul(&mut eng, opts, m, k, n, &a, &b);
+            let max_err = got
+                .iter()
+                .zip(&want)
+                .map(|(g, c)| (g - c).abs())
+                .fold(0.0f32, f32::max);
+            eprintln!("{m}x{k}x{n} {:?}: max abs err {max_err:e}", opts.matmul);
+            assert_close(&got, &want, 1e-4);
+        }
+    }
+}
+
+/// A matmul whose naive grid (n / 8 workgroups) exceeds 65535 is rejected
+/// cleanly; the tiled kernel (n / 64) fits and is correct. A width beyond
+/// 65535 * 64 is rejected for the tiled kernel too.
+#[test]
+fn matmul_dispatch_grid_limit_is_enforced() {
+    let wide = RingConfig {
+        frames_in_flight: 1,
+        arena_bytes: 40 << 20,
+        upload_bytes: 20 << 20,
+        readback_bytes: 20 << 20,
+        ..RingConfig::default()
+    };
+    let Some(mut eng) = engine(wide) else { return };
+    let max = eng.context().limits().max_compute_workgroups_per_dimension;
+    assert!(max >= 65535);
+    let grid_err =
+        CoreError::CapacityExceeded("dispatch exceeds max_compute_workgroups_per_dimension");
+
+    // Naive: 8 columns per workgroup.
+    let n = (max + 1) * 8;
+    let g = matmul_graph(1, 1, n);
+    assert_eq!(eng.prepare_with(&g, NAIVE).unwrap_err(), grid_err);
+    let plan = eng.prepare_with(&g, TILED).unwrap();
+    assert_eq!(plan.dispatch_grid()[0], [n.div_ceil(64), 1, 1]);
+    let a = data(1, 5);
+    let b = data(n as usize, 6);
+    let mut out = vec![f32::NAN; n as usize];
+    eng.run(&plan, &[&a, &b], &mut [&mut out]).unwrap();
+    assert_close(&out, &cpu_matmul(1, 1, n, &a, &b), 1e-6);
+
+    // Tiled: 64 columns per workgroup.
+    let n = max * 64 + 1;
+    let g = matmul_graph(1, 1, n);
+    assert_eq!(eng.prepare_with(&g, TILED).unwrap_err(), grid_err);
+    // Same along y (rows).
+    let g = matmul_graph(n, 1, 1);
+    assert_eq!(eng.prepare_with(&g, TILED).unwrap_err(), grid_err);
+}
+
+/// Alternating naive and tiled plans in the hot loop creates no GPU objects.
+#[test]
+fn ring_zero_allocations_with_both_matmul_kernels() {
+    let Some(mut eng) = engine_exclusive(RingConfig::default()) else {
+        return;
+    };
+    let (m, k, n) = (70u32, 33u32, 65u32);
+    let g = matmul_graph(m, k, n);
+    let naive = eng.prepare_with(&g, NAIVE).unwrap();
+    let tiled = eng.prepare_with(&g, TILED).unwrap();
+    let a = data((m * k) as usize, 21);
+    let b = data((k * n) as usize, 22);
+    let want = cpu_matmul(m, k, n, &a, &b);
+    let mut out = vec![0.0; (m * n) as usize];
+    eng.run(&tiled, &[&a, &b], &mut [&mut out]).unwrap();
+
+    let buffers = eng.buffer_creations();
+    let resources = eng.resource_creations();
+    let hal0 = eng.context().device().get_internal_counters().hal;
+    for i in 0..200 {
+        let plan = if i % 2 == 0 { &naive } else { &tiled };
+        eng.run(plan, &[&a, &b], &mut [&mut out]).unwrap();
+        assert_close(&out, &want, 1e-4);
+    }
+    let hal1 = eng.context().device().get_internal_counters().hal;
+    assert_eq!(eng.buffer_creations(), buffers);
+    assert_eq!(eng.resource_creations(), resources);
+    assert_eq!(hal1.buffers.read(), hal0.buffers.read());
+    assert_eq!(hal1.buffer_memory.read(), hal0.buffer_memory.read());
+    assert_eq!(hal1.bind_groups.read(), hal0.bind_groups.read());
+    assert_eq!(hal1.compute_pipelines.read(), hal0.compute_pipelines.read());
 }
