@@ -58,12 +58,29 @@ fn data(n: usize, seed: u32) -> Vec<f32> {
         .collect()
 }
 
-fn max_p50(v: &mut [u64]) -> (u64, u64) {
-    v.sort_unstable();
-    (
-        v.last().copied().unwrap_or(0),
-        v.get(v.len() / 2).copied().unwrap_or(0),
-    )
+/// Allocation counts per tick go into fixed histograms (the last bucket
+/// means "at least HIST - 1"), so recording a sample never allocates, however
+/// many ticks a slow adapter needs.
+const HIST: usize = 512;
+
+fn record(h: &mut [u64; HIST], allocs: u64) {
+    h[(allocs as usize).min(HIST - 1)] += 1;
+}
+
+/// (samples, p50, max) of a histogram.
+fn summary(h: &[u64; HIST]) -> (u64, usize, usize) {
+    let n: u64 = h.iter().sum();
+    let mut acc = 0;
+    let mut p50 = 0;
+    for (i, &c) in h.iter().enumerate() {
+        acc += c;
+        if acc * 2 >= n && c > 0 {
+            p50 = i;
+            break;
+        }
+    }
+    let max = h.iter().rposition(|&c| c > 0).unwrap_or(0);
+    (n, p50, max)
 }
 
 #[test]
@@ -122,8 +139,8 @@ fn tick_heap_allocations() {
     );
     let inputs: [&[f32]; 3] = [&xa, &xb, &xc];
     let mut out = vec![0.0f32; (m * n) as usize];
-    let mut submit_allocs = Vec::with_capacity(1 << 16);
-    let mut wait_allocs = Vec::with_capacity(1 << 16);
+    let mut submit_allocs = [0u64; HIST];
+    let mut wait_allocs = [0u64; HIST];
     let mut live_after = Vec::with_capacity(16);
     let jobs = 12;
     for job in 0..jobs {
@@ -134,9 +151,9 @@ fn tick_heap_allocations() {
             let d = ALLOCS.load(Ordering::Relaxed) - a0;
             if job > 0 {
                 if r.dispatches > 0 {
-                    submit_allocs.push(d);
+                    record(&mut submit_allocs, d);
                 } else {
-                    wait_allocs.push(d);
+                    record(&mut wait_allocs, d);
                 }
             }
             if eng.poll_async(t).unwrap() {
@@ -147,12 +164,10 @@ fn tick_heap_allocations() {
         eng.tick(Duration::ZERO).unwrap();
         live_after.push(LIVE.load(Ordering::Relaxed));
     }
-    let (smax, sp50) = max_p50(&mut submit_allocs);
-    let (wmax, wp50) = max_p50(&mut wait_allocs);
+    let (sn, sp50, smax) = summary(&submit_allocs);
+    let (wn, wp50, wmax) = summary(&wait_allocs);
     eprintln!(
-        "tick allocs: submitting ticks n={} p50={sp50} max={smax}; waiting ticks n={} p50={wp50} max={wmax}",
-        submit_allocs.len(),
-        wait_allocs.len()
+        "tick allocs: submitting ticks n={sn} p50={sp50} max={smax}; waiting ticks n={wn} p50={wp50} max={wmax}"
     );
     eprintln!("tick allocs: live heap bytes after each job: {live_after:?}");
     // No growth: after warm-up, live heap after a job stays within 64 KiB
