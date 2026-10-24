@@ -170,13 +170,16 @@ enum AsyncSlot {
     Draining,
 }
 
-/// Owns the device, the fixed ring and every pipeline. All GPU objects are
-/// created in [`GpuEngine::new`].
+/// Owns the fixed ring and its bind groups, and shares the device and its
+/// kernels (pipelines) with other engines on the same [`GpuContext`]. All
+/// GPU objects are created in [`GpuEngine::new`] (the kernels by the first
+/// engine on a context); none are created per frame.
 #[derive(Debug)]
 pub struct GpuEngine {
     ctx: GpuContext,
     ring: GpuRing,
-    kernels: Kernels,
+    /// The device's kernels, shared with every engine on the same context.
+    kernels: Arc<Kernels>,
     /// One bind group per ring slot (that slot's arena windows + uniforms).
     bind_groups: Vec<wgpu::BindGroup>,
     geom: WindowGeom,
@@ -258,7 +261,7 @@ impl GpuEngine {
             buffer: ring.arena_segment,
             align,
         };
-        let kernels = Kernels::new(&ctx.device, window);
+        let (kernels, created_kernels) = ctx.kernels_or_init();
         let bind_groups = (0..cfg.frames_in_flight as usize)
             .map(|slot| {
                 let arena = ring.arena_buffer(slot);
@@ -331,10 +334,13 @@ impl GpuEngine {
             async_slots,
             id: NEXT_ENGINE_ID.fetch_add(1, Ordering::Relaxed),
             // shader module + bind group layout + pipeline layout + pipelines
+            // (only if this engine created the device's shared kernels)
             // + one bind group per slot (+ query set when timing)
-            resource_creations: 3
-                + PIPELINE_COUNT
-                + u64::from(cfg.frames_in_flight)
+            resource_creations: if created_kernels {
+                3 + PIPELINE_COUNT
+            } else {
+                0
+            } + u64::from(cfg.frames_in_flight)
                 + u64::from(timer.is_some()),
             timer,
             last_gpu_ns: None,
@@ -401,7 +407,9 @@ impl GpuEngine {
     }
 
     /// Number of non-buffer GPU objects (pipelines, layouts, bind groups,
-    /// shader modules) ever created. Constant after init.
+    /// shader modules) this engine ever created. Constant after init. The
+    /// kernels (module, layouts, pipelines) are shared per device and
+    /// counted only by the engine that created them.
     pub fn resource_creations(&self) -> u64 {
         self.resource_creations
     }
