@@ -1,0 +1,193 @@
+/* C consumer of the budgeted API: a "game loop" that calls uae_engine_tick
+ * once per frame so a big plan, y0 = (a @ b) * c + c, runs a little per
+ * frame instead of all at once.
+ *   uae_plan_create_sliced -> uae_plan_submit_budgeted ->
+ *   every frame: uae_engine_tick(budget) [+ the game's own work] ->
+ *   uae_ticket_poll -> uae_ticket_read
+ * While the job is in progress, ordinary uae_plan_run frames keep working
+ * on the ring's other slot. Checks the result bit-for-bit against a
+ * synchronous run and against a CPU reference, that no GPU buffers are
+ * created, and prints one "ok:" line.
+ * Build (Linux):
+ *   cargo build -p uae-ffi
+ *   cc -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
+ *      crates/uae-ffi/examples/c/tick_loop.c target/debug/libuae_ffi.a \
+ *      -lpthread -ldl -lm -o target/uae_tick_loop && ./target/uae_tick_loop
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "uae.h"
+
+#define M 256u
+#define K 64u
+#define N 192u
+#define MAX_FRAMES 100000u
+
+static int report(const char *what, UaeStatus s) {
+    char msg[256];
+    uae_last_error_message(msg, sizeof msg);
+    fprintf(stderr, "%s failed: %s (%s)\n", what, uae_status_str((int32_t)s), msg);
+    return s == UAE_STATUS_NO_ADAPTER ? 0 : 1;
+}
+
+#define CHECK(expr)                                        \
+    do {                                                   \
+        UaeStatus s_ = (expr);                             \
+        if (s_ != UAE_STATUS_OK) return report(#expr, s_); \
+    } while (0)
+
+#define EXPECT(expr, want)                                                     \
+    do {                                                                       \
+        UaeStatus s_ = (expr);                                                 \
+        if (s_ != (want)) {                                                    \
+            fprintf(stderr, "%s returned %s, expected %s\n", #expr,            \
+                    uae_status_str((int32_t)s_), uae_status_str((int32_t)(want))); \
+            return 1;                                                          \
+        }                                                                      \
+    } while (0)
+
+static float av[M * K], bv[K * N], cv[M * N];
+static float want[M * N], got[M * N], cpu[M * N];
+
+static float val(unsigned i, unsigned mod, float scale) {
+    return ((float)(i % mod) - (float)(mod / 2)) * scale;
+}
+
+static void cpu_reference(void) {
+    unsigned r, col, t;
+    for (r = 0; r < M; ++r) {
+        for (col = 0; col < N; ++col) {
+            float acc = 0.0f;
+            for (t = 0; t < K; ++t) acc += av[r * K + t] * bv[t * N + col];
+            cpu[r * N + col] = acc * cv[r * N + col] + cv[r * N + col];
+        }
+    }
+}
+
+int main(void) {
+    UaeEngine *eng = NULL;
+    UaeGraph *g = NULL;
+    UaePlan *plan = NULL, *whole = NULL;
+    UaeEngineOptions eo;
+    UaeSliceOptions so;
+    UaeTickReport r;
+    UaeTicket t = {0, 0, 0, 0};
+    UaeTensorView ins[3];
+    UaeTensorViewMut out;
+    uint32_t a, b, c, ab, abc, y;
+    const uint32_t da[2] = {M, K}, db[2] = {K, N}, dc[2] = {M, N};
+    uint64_t before = 0, after = 0, max_slice_ns = 0, est_ns = 0;
+    unsigned i, frames = 0, slices = 0, dispatches = 0, timed = 0, game_runs = 0;
+    int ready = 0;
+    float worst = 0.0f;
+
+    for (i = 0; i < M * K; ++i) av[i] = val(i, 13, 0.125f);
+    for (i = 0; i < K * N; ++i) bv[i] = val(i, 7, 0.25f);
+    for (i = 0; i < M * N; ++i) cv[i] = val(i, 5, 1.0f);
+    cpu_reference();
+
+    if (uae_abi_version() != UAE_ABI_VERSION) {
+        fprintf(stderr, "ABI mismatch: lib %u, header %u\n", uae_abi_version(),
+                (unsigned)UAE_ABI_VERSION);
+        return 1;
+    }
+    memset(&eo, 0, sizeof eo);
+    eo.gpu_timing = 1; /* calibrate the cost model when timestamps exist */
+    CHECK(uae_engine_create_with_options(NULL, &eo, &eng));
+    CHECK(uae_engine_buffer_creations(eng, &before));
+
+    CHECK(uae_graph_create(&g));
+    CHECK(uae_graph_input(g, da, 2, &a));
+    CHECK(uae_graph_input(g, db, 2, &b));
+    CHECK(uae_graph_input(g, dc, 2, &c));
+    CHECK(uae_graph_op(g, UAE_OP_MATMUL, a, b, &ab));
+    CHECK(uae_graph_op(g, UAE_OP_MUL, ab, c, &abc));
+    CHECK(uae_graph_op(g, UAE_OP_ADD, abc, c, &y));
+    CHECK(uae_graph_mark_output(g, y));
+    CHECK(uae_slice_options_default(&so));
+    so.max_elementwise_elems = 2048; /* small slices for CPU rasterizers */
+    so.max_matmul_macs = 32768;
+    CHECK(uae_plan_create_sliced(eng, g, &so, &plan));
+    CHECK(uae_plan_create(eng, g, &whole));
+    uae_graph_destroy(g);
+
+    ins[0].data = av; ins[0].len = M * K;
+    ins[1].data = bv; ins[1].len = K * N;
+    ins[2].data = cv; ins[2].len = M * N;
+    out.data = want; out.len = M * N;
+    CHECK(uae_plan_run(eng, whole, ins, 3, &out, 1));
+
+    CHECK(uae_plan_submit_budgeted(eng, plan, ins, 3, &t));
+    out.data = got;
+    EXPECT(uae_ticket_read(eng, plan, t, &out, 1), UAE_STATUS_NOT_READY);
+    while (!ready) {
+        if (++frames > MAX_FRAMES) {
+            fprintf(stderr, "job not done after %u frames\n", (unsigned)MAX_FRAMES);
+            return 1;
+        }
+        CHECK(uae_engine_tick(eng, UAE_DEFAULT_TICK_BUDGET_NS, &r));
+        if (r.dispatches > 0) {
+            ++slices;
+            dispatches += r.dispatches;
+            if (r.estimated_gpu_ns > est_ns) est_ns = r.estimated_gpu_ns;
+        }
+        if (r.previous_slice_gpu_ns != UAE_NO_GPU_TIME) {
+            ++timed;
+            if (r.previous_slice_gpu_ns > max_slice_ns) max_slice_ns = r.previous_slice_gpu_ns;
+        }
+        /* The game's own per-frame work; every 16th frame it also uses the
+         * engine synchronously, on the slot the job does not hold. */
+        if (frames % 16 == 0) {
+            out.data = got;
+            CHECK(uae_plan_run(eng, whole, ins, 3, &out, 1));
+            if (memcmp(got, want, sizeof want) != 0) {
+                fprintf(stderr, "frame %u: sync run during job differs\n", frames);
+                return 1;
+            }
+            ++game_runs;
+        }
+        CHECK(uae_ticket_poll(eng, t, &ready));
+    }
+    memset(got, 0, sizeof got);
+    out.data = got;
+    CHECK(uae_ticket_read(eng, plan, t, &out, 1));
+    EXPECT(uae_ticket_read(eng, plan, t, &out, 1), UAE_STATUS_INVALID_TICKET);
+    if (memcmp(got, want, sizeof want) != 0) {
+        fprintf(stderr, "budgeted result differs from the synchronous run\n");
+        return 1;
+    }
+    for (i = 0; i < M * N; ++i) {
+        float d = fabsf(got[i] - cpu[i]) / (1.0f + fabsf(cpu[i]));
+        if (d > worst) worst = d;
+    }
+    if (worst > 1e-4f) {
+        fprintf(stderr, "budgeted result vs CPU: relative error %g\n", (double)worst);
+        return 1;
+    }
+    if (slices < 2) {
+        fprintf(stderr, "expected the job to take several slices, got %u\n", slices);
+        return 1;
+    }
+    CHECK(uae_engine_buffer_creations(eng, &after));
+    if (before != after) {
+        fprintf(stderr, "GPU buffers created while ticking: %llu -> %llu\n",
+                (unsigned long long)before, (unsigned long long)after);
+        return 1;
+    }
+    uae_plan_destroy(plan);
+    uae_plan_destroy(whole);
+    uae_engine_destroy(eng);
+    if (timed > 0) {
+        printf("ok: tick_loop %u frames, %u slices, %u dispatches, %u game runs, "
+               "max est %.3f ms, max measured slice %.3f ms (%u timed)\n",
+               frames, slices, dispatches, game_runs, (double)est_ns / 1e6,
+               (double)max_slice_ns / 1e6, timed);
+    } else {
+        printf("ok: tick_loop %u frames, %u slices, %u dispatches, %u game runs, "
+               "max est %.3f ms, no GPU timestamps\n",
+               frames, slices, dispatches, game_runs, (double)est_ns / 1e6);
+    }
+    return 0;
+}
