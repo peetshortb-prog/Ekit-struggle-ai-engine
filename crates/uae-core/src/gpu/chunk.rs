@@ -11,8 +11,10 @@
 //!
 //! Plans prepared for budgeted execution (`GpuEngine::prepare_sliced`) are
 //! additionally split by work: element-wise ops into chunks of at most
-//! `max_elems` elements, matmuls into row x column blocks of at most
-//! `max_macs` multiply-adds (whole kernel tiles; never below one tile).
+//! `max_elems` elements, matmuls into row x column (x K-slice) blocks of at
+//! most `max_work` padded multiply-adds (whole kernel tiles and K-steps;
+//! never below one tile and one K-step). The engine derives these limits
+//! from the slice options and the per-dispatch time cap.
 
 use crate::error::{CoreError, Result};
 
@@ -42,6 +44,12 @@ pub(crate) struct Piece {
     /// Matmul: columns of B/C in this block (the row stride stays the full
     /// `n`). Element-wise: 0.
     pub cols: u32,
+    /// Matmul: depth of this block's K slice (`k` when not K-split).
+    /// Element-wise: 0.
+    pub depth: u32,
+    /// Matmul: add to the stored output instead of overwriting it (every
+    /// K slice but the first).
+    pub accumulate: bool,
 }
 
 impl WindowGeom {
@@ -85,6 +93,8 @@ impl WindowGeom {
             offsets: [oa, ob, oc],
             count,
             cols: 0,
+            depth: 0,
+            accumulate: false,
         })
     }
 }
@@ -142,17 +152,47 @@ pub(crate) fn split_elementwise(
     Ok(())
 }
 
-/// Split `out[m x n] = a[m x k] * b[k x n]` into blocks of rows of A/C and,
-/// when `max_macs` requires it, columns of B/C. B must fit one window (every
-/// block reads all `k` rows of its column range). Row blocks are rounded
-/// down to a multiple of `tile` (the kernel's output tile edge) when at least
-/// that many rows fit; column blocks are whole tiles.
+/// Kernel launch granularity of a matmul kernel, used to measure the work of
+/// a block in *padded* units: the GPU runs whole workgroup tiles and whole
+/// K-steps whatever the block's exact size.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MatmulTiling {
+    /// Output tile edge of one workgroup (rows and columns).
+    pub edge: u32,
+    /// K granularity of the kernel's inner loop (1 = any depth).
+    pub k_step: u32,
+}
+
+impl MatmulTiling {
+    /// Padded multiply-adds of a `rows x cols x depth` block.
+    pub fn work(&self, rows: u64, cols: u64, depth: u64) -> u64 {
+        let e = u64::from(self.edge.max(1));
+        let s = u64::from(self.k_step.max(1));
+        rows.div_ceil(e) * e * (cols.div_ceil(e) * e) * (depth.div_ceil(s) * s)
+    }
+
+    /// Smallest possible block: one tile, one K-step.
+    pub fn min_work(&self) -> u64 {
+        self.work(1, 1, 1)
+    }
+}
+
+/// Split `out[m x n] = a[m x k] * b[k x n]` into blocks of rows of A/C,
+/// columns of B/C and, when needed, depth slices of K. B must fit one window.
 ///
-/// `max_macs` caps the multiply-adds (`rows * cols * k`) of one block, but a
-/// block is never smaller than one `tile x tile` output tile (or the whole
-/// matrix if smaller), so a block may exceed the cap when `tile * tile * k`
-/// does. Every output element is computed by exactly one block with the same
-/// k-order as an unsplit dispatch, so results are bit-identical.
+/// `max_work` caps the padded work ([`MatmulTiling::work`]) of one block.
+/// The split prefers, in order: whole rows (row blocks that are multiples of
+/// the tile edge), then whole-K column blocks one tile high, then K-split
+/// slices of one output tile with a depth that is a multiple of `k_step`.
+/// Blocks are never smaller than one tile and one K-step, so a block exceeds
+/// `max_work` only when [`MatmulTiling::min_work`] does; callers that must
+/// enforce the cap check that first.
+///
+/// Without K-split every output element is computed by one block with the
+/// same k-order as an unsplit dispatch, so results are bit-identical. With
+/// K-split, the slices of one output block are pushed consecutively; the
+/// first has `accumulate == false` (stores), the others add to it, so the
+/// summation order (and rounding) differs from the unsplit kernel.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn split_matmul(
     g: &WindowGeom,
@@ -160,8 +200,8 @@ pub(crate) fn split_matmul(
     m: u32,
     k: u32,
     n: u32,
-    tile: u32,
-    max_macs: Option<u64>,
+    tiling: MatmulTiling,
+    max_work: Option<u64>,
     max_pieces: usize,
     out: &mut Vec<Piece>,
 ) -> Result<()> {
@@ -172,43 +212,52 @@ pub(crate) fn split_matmul(
             "matmul operand B exceeds one storage binding window",
         ));
     }
-    let edge = u64::from(tile.max(1));
-    // Work limits: columns per block and rows per block.
-    let (cols, rows_work) = match max_macs {
-        Some(cap) if m64 * n64 * k64 > cap => {
-            if edge.min(m64) * n64 * k64 <= cap {
-                let r = cap / (n64 * k64);
-                (n64, if r >= edge { r - r % edge } else { r.max(1) })
+    let edge = u64::from(tiling.edge.max(1));
+    let step = u64::from(tiling.k_step.max(1));
+    let pad = |x: u64, e: u64| x.div_ceil(e) * e;
+    // Work limits: rows, columns and depth per block.
+    let (rows_work, cols, depth) = match max_work {
+        Some(cap) if tiling.work(m64, n64, k64) > cap => {
+            let (pn, pk) = (pad(n64, edge), pad(k64, step));
+            if tiling.work(edge, n64, k64) <= cap {
+                let r = cap / (pn * pk);
+                (r - r % edge, n64, k64)
+            } else if tiling.work(edge, edge, k64) <= cap {
+                let c = cap / (edge * pk);
+                (edge, (c - c % edge).min(n64), k64)
             } else {
-                let c = cap / (edge * k64);
-                ((c - c % edge).max(edge).min(n64), edge)
+                let d = cap / (edge * edge);
+                (edge, edge.min(n64), (d - d % step).max(step).min(k64))
             }
         }
-        _ => (n64, m64),
+        _ => (m64, n64, k64),
     };
-    let block = |r0: u64, rr: u64, c0: u64, cc: u64| {
+    let block = |r0: u64, rr: u64, c0: u64, cc: u64, k0: u64, kk: u64| {
         let mut p = g.place3(
             [
-                starts[0] + r0 * k64 * 4,
-                starts[1] + c0 * 4,
+                starts[0] + (r0 * k64 + k0) * 4,
+                starts[1] + (k0 * n64 + c0) * 4,
                 starts[2] + (r0 * n64 + c0) * 4,
             ],
             [
-                rr * k64 * 4,
-                ((k64 - 1) * n64 + cc) * 4,
+                ((rr - 1) * k64 + kk) * 4,
+                ((kk - 1) * n64 + cc) * 4,
                 ((rr - 1) * n64 + cc) * 4,
             ],
             rr as u32,
         )?;
         p.cols = cc as u32;
+        p.depth = kk as u32;
+        p.accumulate = k0 > 0;
         Some(p)
     };
-    if cols == n64 && rows_work >= m64 {
-        if let Some(p) = block(0, m64, 0, n64) {
+    if cols == n64 && rows_work >= m64 && depth == k64 {
+        if let Some(p) = block(0, m64, 0, n64, 0, k64) {
             return push(out, p, max_pieces);
         }
     }
-    // Window limit: a block's A rows and C rows (at the full stride n).
+    // Window limit: a block's A rows (at the full stride k) and C rows (at
+    // the full stride n).
     let room = g.window.saturating_sub(g.align);
     let mut rows = (room / (k64 * 4))
         .min(room / (n64 * 4))
@@ -222,7 +271,11 @@ pub(crate) fn split_matmul(
     if rows >= edge {
         rows -= rows % edge;
     }
-    if m64.div_ceil(rows) * n64.div_ceil(cols) > max_pieces as u64 {
+    let count = m64
+        .div_ceil(rows)
+        .saturating_mul(n64.div_ceil(cols))
+        .saturating_mul(k64.div_ceil(depth));
+    if count > max_pieces as u64 {
         return Err(CoreError::CapacityExceeded(
             "chunked op needs more dispatches than max_dispatches",
         ));
@@ -233,10 +286,15 @@ pub(crate) fn split_matmul(
         let mut c0 = 0u64;
         while c0 < n64 {
             let cc = cols.min(n64 - c0);
-            let p = block(r0, rr, c0, cc).ok_or(CoreError::CapacityExceeded(
-                "matmul row chunk does not fit a binding window",
-            ))?;
-            push(out, p, max_pieces)?;
+            let mut k0 = 0u64;
+            while k0 < k64 {
+                let kk = depth.min(k64 - k0);
+                let p = block(r0, rr, c0, cc, k0, kk).ok_or(CoreError::CapacityExceeded(
+                    "matmul row chunk does not fit a binding window",
+                ))?;
+                push(out, p, max_pieces)?;
+                k0 += kk;
+            }
             c0 += cc;
         }
         r0 += rr;
@@ -367,7 +425,7 @@ mod tests {
         let (m, k, n) = (300u32, 20u32, 30u32);
         let starts = [0u64, 24_000, 26_400];
         let mut v = Vec::new();
-        split_matmul(&G, starts, m, k, n, 64, None, 1 << 20, &mut v).unwrap();
+        split_matmul(&G, starts, m, k, n, tl(64), None, 1 << 20, &mut v).unwrap();
         // room = 3840 B: 48 rows of A, 32 rows of C -> 32 rows (< 64, no rounding).
         assert!(v.len() > 1);
         let mut r0 = 0u64;
@@ -388,7 +446,7 @@ mod tests {
         assert_eq!(r0, u64::from(m));
         // Small enough: one dispatch.
         let mut v = Vec::new();
-        split_matmul(&G, [0, 1024, 2048], 8, 8, 8, 64, None, 16, &mut v).unwrap();
+        split_matmul(&G, [0, 1024, 2048], 8, 8, 8, tl(64), None, 16, &mut v).unwrap();
         assert_eq!(v.len(), 1);
         // Rounded to the tile height when >= 64 rows fit.
         let big = WindowGeom {
@@ -403,7 +461,7 @@ mod tests {
             1000,
             64,
             64,
-            64,
+            tl(64),
             None,
             1 << 10,
             &mut v,
@@ -417,7 +475,17 @@ mod tests {
         let mut v = Vec::new();
         // B = 64 x 64 f32 = 16 KiB > 4 KiB window.
         assert_eq!(
-            split_matmul(&G, [0, 100_000, 200_000], 4, 64, 64, 64, None, 16, &mut v),
+            split_matmul(
+                &G,
+                [0, 100_000, 200_000],
+                4,
+                64,
+                64,
+                tl(64),
+                None,
+                16,
+                &mut v
+            ),
             Err(CoreError::CapacityExceeded(
                 "matmul operand B exceeds one storage binding window"
             ))
@@ -425,7 +493,17 @@ mod tests {
         // B = 1 x 1000 = 4000 B fits (aligned start), but one row of the
         // output (n = 1000 -> 4000 B) exceeds the 3840 B usable per chunk.
         assert_eq!(
-            split_matmul(&G, [0, 102_400, 204_800], 4, 1, 1000, 64, None, 16, &mut v),
+            split_matmul(
+                &G,
+                [0, 102_400, 204_800],
+                4,
+                1,
+                1000,
+                tl(64),
+                None,
+                16,
+                &mut v
+            ),
             Err(CoreError::CapacityExceeded(
                 "one row of matmul operand A or output exceeds a storage binding window"
             ))
@@ -473,64 +551,71 @@ mod tests {
         assert!(split_elementwise(&G, [0, 40_000, 80_000], 5000, Some(64), 8, &mut v).is_err());
     }
 
-    /// Recover (row0, col0) of a matmul block from its A and C placements and
-    /// mark every output element it covers.
+    fn tl(edge: u32) -> MatmulTiling {
+        MatmulTiling { edge, k_step: 1 }
+    }
+
+    /// Recover (row0, k0, col0) of a matmul block from its A and B
+    /// placements, check every placement, the work cap and that each output
+    /// element's K slices arrive in order (first stores, the rest
+    /// accumulate) and cover K exactly once.
     fn mark_blocks(
         g: &WindowGeom,
         starts: [u64; 3],
         (m, k, n): (u64, u64, u64),
         pieces: &[Piece],
         cap: u64,
-        tile: u64,
+        tiling: MatmulTiling,
     ) {
-        let mut hits = vec![0u8; (m * n) as usize];
+        let mut next_k = vec![0u64; (m * n) as usize];
         for p in pieces {
-            let a = u64::from(p.windows[0]) + u64::from(p.offsets[0]) * 4 - starts[0];
-            let c = u64::from(p.windows[2]) + u64::from(p.offsets[2]) * 4 - starts[2];
-            let b = u64::from(p.windows[1]) + u64::from(p.offsets[1]) * 4 - starts[1];
-            let (rr, cc) = (u64::from(p.count), u64::from(p.cols));
-            let r0 = a / (k * 4);
-            let c0 = b / 4;
-            assert_eq!(
-                c / 4,
-                r0 * n + c0,
-                "C block start matches A row and B column"
-            );
+            let a = (u64::from(p.windows[0]) + u64::from(p.offsets[0]) * 4 - starts[0]) / 4;
+            let b = (u64::from(p.windows[1]) + u64::from(p.offsets[1]) * 4 - starts[1]) / 4;
+            let c = (u64::from(p.windows[2]) + u64::from(p.offsets[2]) * 4 - starts[2]) / 4;
+            let (rr, cc, kk) = (u64::from(p.count), u64::from(p.cols), u64::from(p.depth));
+            let (r0, k0) = (a / k, a % k);
+            let c0 = b - k0 * n;
+            assert_eq!(c, r0 * n + c0, "C block start matches A row and B column");
+            assert_eq!(p.accumulate, k0 > 0, "first K slice stores");
             check(
                 g,
-                starts[0] + r0 * k * 4,
-                rr * k * 4,
+                starts[0] + a * 4,
+                ((rr - 1) * k + kk) * 4,
                 p.windows[0],
                 p.offsets[0],
             );
             check(
                 g,
-                starts[1] + c0 * 4,
-                ((k - 1) * n + cc) * 4,
+                starts[1] + b * 4,
+                ((kk - 1) * n + cc) * 4,
                 p.windows[1],
                 p.offsets[1],
             );
             check(
                 g,
-                starts[2] + (r0 * n + c0) * 4,
+                starts[2] + c * 4,
                 ((rr - 1) * n + cc) * 4,
                 p.windows[2],
                 p.offsets[2],
             );
-            // Within the work cap unless the block is one tile (or less).
+            // Within the work cap unless the block is the minimum block.
+            let e = u64::from(tiling.edge);
             assert!(
-                rr * cc * k <= cap || (rr <= tile && cc <= tile),
-                "{rr}x{cc}x{k} > {cap}"
+                tiling.work(rr, cc, kk) <= cap
+                    || (rr <= e && cc <= e && kk <= u64::from(tiling.k_step)),
+                "{rr}x{cc}x{kk} > {cap}"
             );
             for r in r0..r0 + rr {
                 for col in c0..c0 + cc {
-                    hits[(r * n + col) as usize] += 1;
+                    let nk = &mut next_k[(r * n + col) as usize];
+                    assert_eq!(*nk, k0, "K slices in order, no gap or overlap");
+                    *nk += kk;
                 }
             }
         }
         assert!(
-            hits.iter().all(|&h| h == 1),
-            "every output element exactly once"
+            next_k.iter().all(|&d| d == k),
+            "every output element gets all of K exactly once"
         );
     }
 
@@ -542,34 +627,46 @@ mod tests {
             align: 256,
         };
         let starts = [0u64, 1 << 20, 2 << 20];
-        // (m, k, n, tile, cap): column blocks, row blocks, a cap below one
-        // tile, and no split needed.
-        for (m, k, n, tile, cap) in [
-            (100u32, 16u32, 200u32, 8u32, 8 * 64 * 16u64),
-            (300, 16, 32, 8, 8 * 32 * 16 * 3),
-            (130, 40, 150, 64, 1000),
-            (64, 8, 64, 64, 1 << 30),
+        // (m, k, n, tiling, cap): column blocks, row blocks, K-split below
+        // one whole-K tile, K-split with K-steps, and no split needed.
+        let tiled = MatmulTiling {
+            edge: 64,
+            k_step: 16,
+        };
+        for (m, k, n, tiling, cap) in [
+            (100u32, 16u32, 200u32, tl(8), 8 * 64 * 16u64),
+            (300, 16, 32, tl(8), 8 * 32 * 16 * 3),
+            (130, 40, 150, tl(8), 1000),
+            (37, 1500, 9, tl(8), 8 * 8 * 300),
+            (130, 200, 70, tiled, 64 * 64 * 48),
+            (130, 40, 150, tiled, 1),
+            (64, 8, 64, tl(64), 1 << 30),
         ] {
             let mut v = Vec::new();
-            split_matmul(&big, starts, m, k, n, tile, Some(cap), 1 << 20, &mut v).unwrap();
+            split_matmul(&big, starts, m, k, n, tiling, Some(cap), 1 << 20, &mut v).unwrap();
             let dims = (u64::from(m), u64::from(k), u64::from(n));
-            mark_blocks(&big, starts, dims, &v, cap, u64::from(tile));
-            // Blocks are whole tiles except the last row/column block.
+            mark_blocks(&big, starts, dims, &v, cap, tiling);
             for p in &v {
-                let r0 = (u64::from(p.windows[0]) + u64::from(p.offsets[0]) * 4 - starts[0])
-                    / (u64::from(k) * 4);
-                let c0 = (u64::from(p.windows[1]) + u64::from(p.offsets[1]) * 4 - starts[1]) / 4;
-                let last_row = r0 + u64::from(p.count) == dims.0;
-                let last_col = c0 + u64::from(p.cols) == dims.2;
-                assert!(last_row || p.count % tile == 0, "rows {}", p.count);
-                assert!(last_col || p.cols % tile == 0, "cols {}", p.cols);
+                // Blocks are whole tiles except the last row/column block,
+                // and slices whole K-steps except the last.
+                let a = (u64::from(p.windows[0]) + u64::from(p.offsets[0]) * 4 - starts[0]) / 4;
+                let b = (u64::from(p.windows[1]) + u64::from(p.offsets[1]) * 4 - starts[1]) / 4;
+                let (r0, k0) = (a / dims.1, a % dims.1);
+                let c0 = b - k0 * dims.2;
+                assert!(r0 + u64::from(p.count) == dims.0 || p.count % tiling.edge == 0);
+                assert!(c0 + u64::from(p.cols) == dims.2 || p.cols % tiling.edge == 0);
+                assert!(
+                    k0 + u64::from(p.depth) == dims.1 || p.depth % tiling.k_step == 0,
+                    "depth {}",
+                    p.depth
+                );
             }
         }
-        // A zero cap means one tile per block.
+        // A zero cap means minimum blocks: 3 x 3 tiles x 8 K-steps of 1.
         let mut v = Vec::new();
-        split_matmul(&big, starts, 20, 8, 20, 8, Some(0), 1 << 20, &mut v).unwrap();
-        assert_eq!(v.len(), 3 * 3);
-        mark_blocks(&big, starts, (20, 8, 20), &v, 0, 8);
+        split_matmul(&big, starts, 20, 8, 20, tl(8), Some(0), 1 << 20, &mut v).unwrap();
+        assert_eq!(v.len(), 3 * 3 * 8);
+        mark_blocks(&big, starts, (20, 8, 20), &v, 0, tl(8));
         // 100x200 with 8x64 blocks: 13 row blocks x 4 column blocks.
         let mut v = Vec::new();
         split_matmul(
@@ -578,18 +675,61 @@ mod tests {
             100,
             16,
             200,
-            8,
+            tl(8),
             Some(8 * 64 * 16),
             1 << 20,
             &mut v,
         )
         .unwrap();
         assert_eq!(v.len(), 13 * 4);
+        assert!(v.iter().all(|p| p.depth == 16 && !p.accumulate));
+        // Huge K, one output tile: depth slices of cap / 64 = 300.
+        let huge = WindowGeom {
+            window: 4 << 20,
+            buffer: 16 << 20,
+            align: 256,
+        };
+        let hs = [0u64, 4 << 20, 8 << 20];
+        let mut v = Vec::new();
+        split_matmul(
+            &huge,
+            hs,
+            5,
+            100_000,
+            3,
+            tl(8),
+            Some(64 * 300),
+            1 << 20,
+            &mut v,
+        )
+        .unwrap();
+        assert_eq!(v.len(), 100_000usize.div_ceil(300));
+        mark_blocks(&huge, hs, (5, 100_000, 3), &v, 64 * 300, tl(8));
         // Too many blocks for max_pieces: clean error, nothing pushed.
         let mut v = Vec::new();
-        assert!(
-            split_matmul(&big, starts, 100, 16, 200, 8, Some(8 * 64 * 16), 10, &mut v).is_err()
-        );
+        assert!(split_matmul(
+            &big,
+            starts,
+            100,
+            16,
+            200,
+            tl(8),
+            Some(8 * 64 * 16),
+            10,
+            &mut v
+        )
+        .is_err());
         assert!(v.is_empty());
+    }
+
+    #[test]
+    fn matmul_tiling_work_is_padded() {
+        let t = MatmulTiling {
+            edge: 64,
+            k_step: 16,
+        };
+        assert_eq!(t.min_work(), 64 * 64 * 16);
+        assert_eq!(t.work(65, 1, 17), 128 * 64 * 32);
+        assert_eq!(tl(8).work(8, 8, 3), 8 * 8 * 3);
     }
 }

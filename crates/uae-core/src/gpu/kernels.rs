@@ -18,6 +18,8 @@ pub(crate) const MM_WORKGROUP: u32 = 8;
 pub(crate) const MM_TILE: u32 = 64;
 /// Workgroup edge of `matmul_tiled_main` (`@workgroup_size(16, 16)`).
 pub(crate) const MM_TILED_WORKGROUP: u32 = 16;
+/// K-step of the tiled matmul's inner loop (`MM_TK` in the WGSL).
+pub(crate) const MM_TILED_K_STEP: u32 = 16;
 /// Shared memory used by `matmul_tiled_main`: two 1024-element f32 tiles.
 pub(crate) const MM_TILED_SHARED_BYTES: u32 = 2 * 1024 * 4;
 
@@ -70,7 +72,7 @@ impl Kernel {
 pub(crate) const PIPELINE_COUNT: u64 = 4;
 
 /// Uniform parameter record; layout matches `Params` in the WGSL
-/// (8 x u32 = 32 bytes, valid for the uniform address space).
+/// (12 x u32 = 48 bytes, valid for the uniform address space).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
 pub(crate) struct Params {
@@ -84,6 +86,12 @@ pub(crate) struct Params {
     pub n: u32,
     /// Element-wise kernels: workgroups along x (see [`ew_grid`]).
     pub groups_x: u32,
+    /// Matmul: row stride of A (the full K; `k` may be a K-split slice).
+    pub ka: u32,
+    /// Matmul: 0 = store the block, 1 = add it to the stored value.
+    pub accumulate: u32,
+    pub pad0: u32,
+    pub pad1: u32,
 }
 
 /// Dispatch grid for an element-wise op over `len` elements.
