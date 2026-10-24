@@ -1,18 +1,79 @@
 //! GPU integration tests. Each test skips (prints `SKIP` and passes) when no
 //! adapter is available, unless `UAE_REQUIRE_GPU=1` is set, in which case a
 //! missing adapter is a failure.
+//!
+//! All tests share one `GpuContext` (one instance, adapter and device) instead
+//! of creating a device per test thread. Creating devices and pipelines on
+//! several devices at once crashed (SIGSEGV) inside the Vulkan loader's
+//! `vkSetDebugUtilsObjectNameEXT` on lavapipe. Engine (pipeline) creation is
+//! additionally serialized.
+//!
+//! Tests that assert device-wide wgpu-hal counters take `GPU_LOCK` exclusively
+//! so no other test creates or frees GPU objects on the shared device while
+//! they measure. Every other test holds it shared.
 
-use uae_core::gpu::{ContextOptions, GpuEngine, MatmulKernel, PlanOptions, RingConfig};
+use std::ops::{Deref, DerefMut};
+use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+use uae_core::gpu::{ContextOptions, GpuContext, GpuEngine, MatmulKernel, PlanOptions, RingConfig};
 use uae_core::graph::CpuExecutor;
 use uae_core::{CoreError, Graph, Shape};
 
-fn engine(cfg: RingConfig) -> Option<GpuEngine> {
-    match GpuEngine::new_headless(&ContextOptions::default(), cfg) {
-        Ok(e) => {
-            let info = e.context().adapter_info();
-            eprintln!("GPU adapter: {} ({:?})", info.name, info.backend);
-            Some(e)
+static SHARED: OnceLock<Result<GpuContext, CoreError>> = OnceLock::new();
+static GPU_LOCK: RwLock<()> = RwLock::new(());
+static ENGINE_INIT: Mutex<()> = Mutex::new(());
+
+#[allow(dead_code)] // the guards are held only for their Drop.
+enum Guard {
+    Shared(RwLockReadGuard<'static, ()>),
+    Exclusive(RwLockWriteGuard<'static, ()>),
+}
+
+/// An engine on the shared device plus the `GPU_LOCK` guard. The engine is
+/// dropped (and the device polled so wgpu frees its buffers) before the guard
+/// is released.
+struct Gpu {
+    eng: Option<GpuEngine>,
+    _guard: Guard,
+}
+
+impl Deref for Gpu {
+    type Target = GpuEngine;
+    fn deref(&self) -> &GpuEngine {
+        self.eng.as_ref().expect("engine present until drop")
+    }
+}
+
+impl DerefMut for Gpu {
+    fn deref_mut(&mut self) -> &mut GpuEngine {
+        self.eng.as_mut().expect("engine present until drop")
+    }
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        if let Some(eng) = self.eng.take() {
+            let device = eng.context().device().clone();
+            drop(eng);
+            let _ = device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
         }
+    }
+}
+
+fn shared_context() -> Option<GpuContext> {
+    let ctx = SHARED.get_or_init(|| {
+        let r = GpuContext::new_headless(&ContextOptions::default());
+        if let Ok(c) = &r {
+            let info = c.adapter_info();
+            eprintln!("GPU adapter: {} ({:?})", info.name, info.backend);
+        }
+        r
+    });
+    match ctx {
+        Ok(c) => Some(c.clone()),
         Err(CoreError::NoAdapter(msg)) => {
             if std::env::var("UAE_REQUIRE_GPU").as_deref() == Ok("1") {
                 panic!("UAE_REQUIRE_GPU=1 but no adapter: {msg}");
@@ -20,8 +81,33 @@ fn engine(cfg: RingConfig) -> Option<GpuEngine> {
             eprintln!("SKIP: no GPU adapter ({msg})");
             None
         }
-        Err(e) => panic!("engine init failed: {e}"),
+        Err(e) => panic!("GPU context init failed: {e}"),
     }
+}
+
+fn make(cfg: RingConfig, guard: Guard) -> Option<Gpu> {
+    let ctx = shared_context()?;
+    let eng = {
+        let _init = ENGINE_INIT.lock().unwrap_or_else(|p| p.into_inner());
+        GpuEngine::new(ctx, cfg).unwrap_or_else(|e| panic!("engine init failed: {e}"))
+    };
+    Some(Gpu {
+        eng: Some(eng),
+        _guard: guard,
+    })
+}
+
+/// Engine on the shared device; other tests may run concurrently.
+fn engine(cfg: RingConfig) -> Option<Gpu> {
+    let g = GPU_LOCK.read().unwrap_or_else(|p| p.into_inner());
+    make(cfg, Guard::Shared(g))
+}
+
+/// Engine on the shared device with no other GPU test running, for tests
+/// that compare device-wide wgpu-hal counters.
+fn engine_exclusive(cfg: RingConfig) -> Option<Gpu> {
+    let g = GPU_LOCK.write().unwrap_or_else(|p| p.into_inner());
+    make(cfg, Guard::Exclusive(g))
 }
 
 /// Deterministic pseudo-random data in [-1, 1).
@@ -113,7 +199,7 @@ fn gpu_elementwise_large() {
 
 #[test]
 fn ring_has_zero_allocations_after_init() {
-    let Some(mut eng) = engine(RingConfig::default()) else {
+    let Some(mut eng) = engine_exclusive(RingConfig::default()) else {
         return;
     };
     let g = chain_graph(16, 24, 8);
@@ -363,7 +449,7 @@ fn matmul_dispatch_grid_limit_is_enforced() {
 /// Alternating naive and tiled plans in the hot loop creates no GPU objects.
 #[test]
 fn ring_zero_allocations_with_both_matmul_kernels() {
-    let Some(mut eng) = engine(RingConfig::default()) else {
+    let Some(mut eng) = engine_exclusive(RingConfig::default()) else {
         return;
     };
     let (m, k, n) = (70u32, 33u32, 65u32);
