@@ -1,10 +1,11 @@
 //! Headless `wgpu` instance / adapter / device setup.
 
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::error::{CoreError, Result};
+use crate::gpu::kernels::Kernels;
 
 /// Upper bound on how long [`GpuContext::wait_for_map`] polls for a map
 /// callback still held by another thread after all GPU work has finished.
@@ -46,6 +47,12 @@ impl Default for ContextOptions {
 /// several engines can run on one device (wgpu's `Device` and `Queue` are
 /// `Clone + Send + Sync`). A device error is then reported by whichever
 /// engine checks the slot first.
+///
+/// Clones also share one set of compiled kernels (shader module, layouts,
+/// pipelines), created by the first engine on the device. Some drivers
+/// compile a pipeline lazily at its first dispatch, per pipeline object:
+/// on WARP (the DX12 software adapter) that took ~33 s for the tiled matmul,
+/// and every engine paid it again while engines owned their pipelines.
 #[derive(Clone, Debug)]
 pub struct GpuContext {
     pub(crate) device: wgpu::Device,
@@ -53,6 +60,7 @@ pub struct GpuContext {
     adapter_info: wgpu::AdapterInfo,
     adapter_features: wgpu::Features,
     error_slot: Arc<Mutex<Option<String>>>,
+    kernels: Arc<OnceLock<Arc<Kernels>>>,
 }
 
 impl GpuContext {
@@ -109,6 +117,7 @@ impl GpuContext {
             adapter_info,
             adapter_features,
             error_slot,
+            kernels: Arc::new(OnceLock::new()),
         })
     }
 
@@ -149,6 +158,18 @@ impl GpuContext {
     /// The underlying device (e.g. for reading internal counters).
     pub fn device(&self) -> &wgpu::Device {
         &self.device
+    }
+
+    /// The device's shared kernels, compiling them on first use, and
+    /// whether this call created them (for the caller's creation counter).
+    /// Called only from engine initialisation.
+    pub(crate) fn kernels_or_init(&self) -> (Arc<Kernels>, bool) {
+        let mut created = false;
+        let k = self.kernels.get_or_init(|| {
+            created = true;
+            Arc::new(Kernels::new(&self.device))
+        });
+        (Arc::clone(k), created)
     }
 
     /// Take the first captured uncaptured device error, if any.

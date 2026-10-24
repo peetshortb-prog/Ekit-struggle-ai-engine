@@ -16,6 +16,10 @@
 //! the GPU-timing tests can use it. Engines only record timestamps when
 //! created with `gpu_timing: true`; every other test runs the default
 //! (untimed) command stream.
+//!
+//! Engines on the shared device also share its compiled kernels (pipelines),
+//! created by whichever test builds the first engine; see
+//! `engines_on_one_device_share_pipelines`.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -109,7 +113,17 @@ fn make_with(cfg: RingConfig, guard: Guard, opts: EngineOptions) -> Option<Gpu> 
     let ctx = shared_context()?;
     let eng = {
         let _init = ENGINE_INIT.lock().unwrap_or_else(|p| p.into_inner());
-        GpuEngine::new_with(ctx, cfg, opts).unwrap_or_else(|e| panic!("engine init failed: {e}"))
+        let t = std::time::Instant::now();
+        let eng = GpuEngine::new_with(ctx, cfg, opts)
+            .unwrap_or_else(|e| panic!("engine init failed: {e}"));
+        // Pipeline creation dominates on some backends (FXC on DX12); CI
+        // greps these lines to see where test time goes.
+        eprintln!(
+            "engine init: {:.1} ms ({})",
+            t.elapsed().as_secs_f64() * 1e3,
+            std::thread::current().name().unwrap_or("?")
+        );
+        eng
     };
     Some(Gpu {
         eng: Some(eng),
@@ -1242,4 +1256,61 @@ fn elementwise_larger_than_default_binding() {
     for (i, ((&o, &x), &y)) in out.iter().zip(&av).zip(&bv).enumerate() {
         assert_eq!(o, x + y, "element {i}");
     }
+}
+
+/// A second engine on the same device, with a different ring and binding
+/// window, reuses the device's pipelines: no compute pipeline, shader module
+/// or pipeline layout is created, it counts only its own bind groups, and it
+/// still matches the CPU with both matmul kernels.
+#[test]
+fn engines_on_one_device_share_pipelines() {
+    let Some(first) = engine_exclusive(RingConfig::default()) else {
+        return;
+    };
+    let ctx = first.context().clone();
+    let hal0 = ctx.device().get_internal_counters().hal;
+    let frames = 3u32;
+    let cfg = RingConfig {
+        frames_in_flight: frames,
+        arena_bytes: 1 << 20,
+        upload_bytes: 1 << 20,
+        readback_bytes: 1 << 20,
+        max_dispatches: 256,
+    };
+    let mut second = {
+        let _init = ENGINE_INIT.lock().unwrap_or_else(|p| p.into_inner());
+        GpuEngine::new_with(
+            ctx.clone(),
+            cfg,
+            EngineOptions {
+                max_binding_bytes: Some(4096),
+                ..EngineOptions::default()
+            },
+        )
+        .unwrap()
+    };
+    let hal1 = ctx.device().get_internal_counters().hal;
+    assert_eq!(hal1.compute_pipelines.read(), hal0.compute_pipelines.read());
+    assert_eq!(hal1.shader_modules.read(), hal0.shader_modules.read());
+    assert_eq!(hal1.pipeline_layouts.read(), hal0.pipeline_layouts.read());
+    assert_eq!(
+        hal1.bind_groups.read(),
+        hal0.bind_groups.read() + frames as isize
+    );
+    assert_eq!(second.resource_creations(), u64::from(frames));
+    assert_ne!(
+        second.binding_window_bytes(),
+        first.binding_window_bytes(),
+        "the two engines should use different windows"
+    );
+    let (m, k, n) = (300u32, 20u32, 30u32);
+    let a = data((m * k) as usize, 11);
+    let b = data((k * n) as usize, 12);
+    let want = cpu_matmul(m, k, n, &a, &b);
+    for matmul in [MatmulKernel::Naive, MatmulKernel::Tiled] {
+        let got = gpu_matmul(&mut second, PlanOptions { matmul }, m, k, n, &a, &b);
+        assert_close(&got, &want, 1e-4);
+    }
+    drop(second);
+    drop(first);
 }
