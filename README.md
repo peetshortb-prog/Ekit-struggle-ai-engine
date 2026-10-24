@@ -194,8 +194,9 @@ C: `uae_plan_create_sliced`, `uae_plan_submit_budgeted`, `uae_engine_tick(engine
   `max_matmul_macs` multiply-adds (row blocks, or row x column blocks when one row of tiles is
   already too big; the kernels take the full row stride of B and C in `Params::len`). The
   plan stores the flat dispatch list; ticks only walk it with a cursor. Results are
-  bit-identical to the unsliced plan (same kernels, same per-element summation order), and a
-  sliced plan also works with `run`/`submit_async`.
+  bit-identical to the unsliced plan (same kernels, same per-element summation order) unless
+  the matmul is split along K (see the dispatch cap below), and a sliced plan also works with
+  `run`/`submit_async`. `prepare_sliced` applies the default 2 ms dispatch cap.
 - *Tick.* If the previous slice is still running, `tick` only polls (`waiting_for_gpu`), so at
   most one slice is queued and the engine never runs more than about one budget ahead. Otherwise
   it records the oldest job's next dispatches into one compute pass, as many as the cost model
@@ -222,6 +223,50 @@ C: `uae_plan_create_sliced`, `uae_plan_submit_budgeted`, `uae_engine_tick(engine
   one dispatch (choose `SliceOptions` for the slowest target). wgpu has no queue priorities,
   so a slice competes with the game's GPU work rather than yielding to it. Jobs are served
   oldest first, one job per tick.
+
+**Per-dispatch time cap (C ABI v4).** A dispatch can't be interrupted, so a long one stalls the
+game's GPU work (and, at about 2 s, trips the Windows TDR). `prepare_capped(graph, opts, slice,
+cap)` builds a plan in which no single dispatch is *estimated* to run longer than `cap` (default
+`DEFAULT_DISPATCH_CAP` = 2 ms for `prepare_sliced`; hard ceiling `MAX_DISPATCH_CAP` = 100 ms). The
+plan works with every path: `run`, `submit`, `submit_async`, `submit_budgeted`.
+
+```rust
+let plan = engine.prepare_capped(&graph, PlanOptions::default(), None, Duration::from_micros(500))?;
+engine.run(&plan, &inputs, &mut outputs)?;           // or submit_budgeted + tick
+if !engine.plan_within_cap(&plan) { /* re-prepare outside the frame loop */ }
+```
+
+C: `uae_plan_create_capped(engine, graph, slice_or_NULL, cap_ns, &plan)`,
+`uae_plan_within_cap`, `uae_engine_cap_stats`; `UaeTickReport` gained
+`previous_slice_max_dispatch_ns`, `cap_overruns` and `worst_dispatch_ns` (hence ABI 4).
+
+- *Estimate.* A dispatch's cost is its padded work (elements rounded up to 64-wide workgroups;
+  matmul MACs with rows and columns rounded up to whole tiles, 64 tiled or 8 naive, and K to whole
+  K-steps, 16 tiled or 1 naive) times the kernel's *conservative* rate: the larger of a decaying
+  peak of observed rates (starting at the prior, decay 0.9 per slice) and 1.5x the moving average.
+- *Splitting.* Element-wise ops are chunked. Matmuls are split by rows, then one-tile-high column
+  blocks, then **K**: slices of one output tile whose partial sums accumulate into C (`Params`
+  gained `ka`, the row stride of A, and `accumulate`; the first slice stores, so stale output is
+  never added to). K-split results are equal to rounding, not bit-identical: measured max error
+  relative to sum|a*b| was at or below the unsplit kernel's in every tested shape (see
+  `k_split_matmul_matches_cpu_and_unsplit`). A tiled matmul whose smallest block (64x64x16 =
+  65,536 padded MACs) can't fit uses the naive kernel (`GpuPlan::tiled_fallbacks`). An op that
+  can't fit even one minimal dispatch (64 elements, or an 8x8x1 block) is rejected with
+  `CapacityExceeded`. B must still fit one binding window.
+- *Watchdog.* With GPU timing, every timed tick slice and every timed frame of a capped plan is
+  checked. Timestamps are per compute pass, so the pass time is attributed to its dispatches in
+  proportion to their estimates: exact for a one-dispatch slice (`tick(Duration::ZERO)`), an
+  approximation otherwise. A dispatch over the cap is counted (`cap_overruns`,
+  `worst_dispatch_ns`, also in `TickReport`) and raises that kernel's conservative rate to the
+  attributed rate x 1.5, so later `prepare_capped` calls cut finer and `plan_within_cap` reports
+  existing plans that no longer fit. It never re-slices a plan by itself (that would allocate);
+  re-prepare outside the frame loop. The watchdog's tick path allocates nothing
+  (`tests/tick_alloc.rs`).
+- *Honest limits.* This is an estimate-based bound, not preemption: a dispatch that runs slower
+  than estimated (contention, clock changes, a cold cache, a bad calibration) runs to completion,
+  and the watchdog only reacts afterwards. Without `TIMESTAMP_QUERY` (e.g. Apple paravirtual
+  Metal) there is no measurement and no watchdog; the uncalibrated prior x 1.5 is the only
+  bound. `set_tick_cost_model` can seed a saved calibration.
 
 ## Build and test
 

@@ -2104,7 +2104,10 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
         let plan = eng.prepare_capped(&g, opts, None, cap).unwrap();
         assert_eq!(plan.dispatch_cap(), Some(cap));
         let est_max = eng.estimated_max_dispatch_ns(&plan);
-        assert!(est_max <= cap_ns, "estimate {est_max} ns over the cap");
+        assert!(
+            est_max <= cap_ns * (1.0 + 1e-9),
+            "estimate {est_max} ns over the cap"
+        );
         let mut got0 = vec![f32::NAN; mn];
         let mut got1 = vec![f32::NAN; mn];
         let (times, last) =

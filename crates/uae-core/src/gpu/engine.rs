@@ -141,6 +141,9 @@ const PEAK_DECAY: f64 = 0.9;
 /// After an overrun the kernel's peak is raised to the overrunning
 /// dispatch's attributed rate times this margin.
 const WATCHDOG_MARGIN: f64 = 1.5;
+/// Relative slack when comparing an estimate with a cap: `floor(cap / rate)`
+/// units times `rate` can exceed `cap` by an ulp.
+const CAP_SLACK: f64 = 1e-9;
 
 /// Per-kernel GPU cost estimates, calibrated online from timestamp queries.
 #[derive(Clone, Copy, Debug)]
@@ -962,7 +965,9 @@ impl GpuEngine {
                         "dispatch exceeds max_compute_workgroups_per_dimension",
                     ));
                 }
-                if cap_ns.is_some_and(|c| self.cost.bound(kernel) * units as f64 > c) {
+                if cap_ns
+                    .is_some_and(|c| self.cost.bound(kernel) * units as f64 > c * (1.0 + CAP_SLACK))
+                {
                     return Err(CoreError::CapacityExceeded(
                         "op cannot be split under the dispatch cap",
                     ));
@@ -1842,7 +1847,7 @@ impl GpuEngine {
         plan.cap_ns.is_none_or(|cap| {
             plan.tick_list
                 .iter()
-                .all(|d| self.cost.bound_estimate(d) <= cap)
+                .all(|d| self.cost.bound_estimate(d) <= cap * (1.0 + CAP_SLACK))
         })
     }
 
