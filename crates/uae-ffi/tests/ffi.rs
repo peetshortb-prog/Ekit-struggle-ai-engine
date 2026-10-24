@@ -2,8 +2,18 @@
 
 use std::ffi::CStr;
 use std::ptr;
+use std::sync::Mutex;
 
 use uae_ffi::*;
+
+/// Tests that create an engine run one at a time: concurrent device and
+/// pipeline creation on several devices crashed inside the Vulkan loader on
+/// lavapipe (see uae-core/tests/gpu.rs).
+static GPU_SERIAL: Mutex<()> = Mutex::new(());
+
+fn gpu_serial() -> std::sync::MutexGuard<'static, ()> {
+    GPU_SERIAL.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 fn last_error() -> String {
     let mut buf = [0 as std::ffi::c_char; 256];
@@ -53,6 +63,49 @@ fn null_and_bad_arguments_are_reported() {
         assert_eq!(uae_graph_mark_output(g, 1234), UaeStatus::InvalidArgument);
         uae_graph_destroy(g);
 
+        // Async entry points reject NULL handles/out-params without a GPU.
+        let mut t = UaeTicket {
+            engine_id: 9,
+            generation: 9,
+            slot: 9,
+            reserved: 9,
+        };
+        assert_eq!(
+            uae_plan_submit(ptr::null_mut(), ptr::null(), ptr::null(), 0, &mut t),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(t, UaeTicket::default(), "ticket zeroed on failure");
+        assert_eq!(
+            uae_plan_submit(
+                ptr::null_mut(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                ptr::null_mut()
+            ),
+            UaeStatus::NullPointer
+        );
+        let mut ready = 7;
+        assert_eq!(
+            uae_ticket_poll(ptr::null_mut(), t, &mut ready),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_ticket_wait(ptr::null_mut(), t, 0, &mut ready),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_ticket_read(ptr::null_mut(), ptr::null(), t, ptr::null(), 0),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_ticket_release(ptr::null_mut(), t),
+            UaeStatus::NullPointer
+        );
+        for (code, text) in [(8, "ring busy"), (9, "not ready"), (10, "invalid ticket")] {
+            assert_eq!(CStr::from_ptr(uae_status_str(code)).to_str().unwrap(), text);
+        }
+
         let s = CStr::from_ptr(uae_status_str(12345));
         assert_eq!(s.to_str().unwrap(), "unknown status");
         assert_eq!(uae_abi_version(), UAE_ABI_VERSION);
@@ -61,6 +114,7 @@ fn null_and_bad_arguments_are_reported() {
 
 #[test]
 fn end_to_end_through_c_abi() {
+    let _serial = gpu_serial();
     // SAFETY: all pointers below reference live locals of the right size.
     unsafe {
         let mut cfg = std::mem::zeroed::<UaeRingConfig>();
@@ -164,6 +218,295 @@ fn end_to_end_through_c_abi() {
         let mut after = 0u64;
         assert_eq!(uae_engine_buffer_creations(eng, &mut after), UaeStatus::Ok);
         assert_eq!(before, after, "buffers created while running");
+
+        uae_plan_destroy(plan);
+        uae_engine_destroy(eng);
+    }
+}
+
+/// Engine + `y = (a @ b) + c` plan, or `None` (SKIP) without an adapter.
+unsafe fn setup() -> Option<(*mut UaeEngine, *mut UaePlan)> {
+    // SAFETY (whole fn): pointers reference live locals of the right size.
+    unsafe {
+        let mut eng = ptr::null_mut();
+        match uae_engine_create(ptr::null(), &mut eng) {
+            UaeStatus::Ok => {}
+            UaeStatus::NoAdapter => {
+                if std::env::var("UAE_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("UAE_REQUIRE_GPU=1 but no adapter: {}", last_error());
+                }
+                eprintln!("SKIP: no GPU adapter ({})", last_error());
+                return None;
+            }
+            s => panic!("engine create failed: {s:?} {}", last_error()),
+        }
+        let mut g = ptr::null_mut();
+        assert_eq!(uae_graph_create(&mut g), UaeStatus::Ok);
+        let (mut a, mut b, mut c, mut ab, mut y) = (0, 0, 0, 0, 0);
+        assert_eq!(
+            uae_graph_input(g, [2u32, 3].as_ptr(), 2, &mut a),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_input(g, [3u32, 2].as_ptr(), 2, &mut b),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_input(g, [2u32, 2].as_ptr(), 2, &mut c),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_op(g, UaeOp::Matmul as u32, a, b, &mut ab),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_op(g, UaeOp::Add as u32, ab, c, &mut y),
+            UaeStatus::Ok
+        );
+        assert_eq!(uae_graph_mark_output(g, y), UaeStatus::Ok);
+        let mut plan = ptr::null_mut();
+        assert_eq!(uae_plan_create(eng, g, &mut plan), UaeStatus::Ok);
+        uae_graph_destroy(g);
+        Some((eng, plan))
+    }
+}
+
+fn view(v: &[f32]) -> UaeTensorView {
+    UaeTensorView {
+        data: v.as_ptr(),
+        len: v.len(),
+    }
+}
+
+fn view_mut(v: &mut [f32]) -> UaeTensorViewMut {
+    UaeTensorViewMut {
+        data: v.as_mut_ptr(),
+        len: v.len(),
+    }
+}
+
+/// Inputs for frame `i` (c varies so frames are distinguishable).
+fn frame_inputs(i: usize) -> ([f32; 6], [f32; 6], [f32; 4]) {
+    let k = (i % 7) as f32;
+    (
+        [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        [7.0, 8.0, 9.0, 10.0, 11.0, 12.0],
+        [k, k + 1.0, k + 2.0, k + 3.0],
+    )
+}
+
+fn expected(i: usize) -> [f32; 4] {
+    let (_, _, c) = frame_inputs(i);
+    [58.0 + c[0], 64.0 + c[1], 139.0 + c[2], 154.0 + c[3]]
+}
+
+#[test]
+fn async_submit_poll_read_through_c_abi() {
+    let _serial = gpu_serial();
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        let Some((eng, plan)) = setup() else { return };
+        let mut before = 0u64;
+        assert_eq!(uae_engine_buffer_creations(eng, &mut before), UaeStatus::Ok);
+
+        let (a0, b0, c0) = frame_inputs(0);
+        let (a1, b1, c1) = frame_inputs(1);
+        let (a2, b2, c2) = frame_inputs(2);
+        let ins0 = [view(&a0), view(&b0), view(&c0)];
+        let ins1 = [view(&a1), view(&b1), view(&c1)];
+        let ins2 = [view(&a2), view(&b2), view(&c2)];
+        let mut out = [0.0f32; 4];
+        let mut sync_out = [0.0f32; 4];
+
+        // Sync reference for frame 0.
+        let souts = [view_mut(&mut sync_out)];
+        assert_eq!(
+            uae_plan_run(eng, plan, ins0.as_ptr(), 3, souts.as_ptr(), 1),
+            UaeStatus::Ok
+        );
+        assert_eq!(sync_out, expected(0));
+
+        // Two frames in flight, third is BUSY (also for the sync run).
+        let (mut t0, mut t1, mut t2) = Default::default();
+        assert_eq!(
+            uae_plan_submit(eng, plan, ins0.as_ptr(), 3, &mut t0),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_plan_submit(eng, plan, ins1.as_ptr(), 3, &mut t1),
+            UaeStatus::Ok
+        );
+        assert_ne!(t0, t1);
+        assert_ne!(t0.engine_id, 0);
+        assert_eq!(
+            uae_plan_submit(eng, plan, ins2.as_ptr(), 3, &mut t2),
+            UaeStatus::Busy
+        );
+        assert_eq!(t2, UaeTicket::default());
+        assert!(last_error().contains("busy"));
+        let outs = [view_mut(&mut out)];
+        assert_eq!(
+            uae_plan_run(eng, plan, ins2.as_ptr(), 3, outs.as_ptr(), 1),
+            UaeStatus::Busy
+        );
+
+        // Non-blocking poll until ready, then read.
+        let mut ready = -1;
+        let mut polls = 0u64;
+        loop {
+            assert_eq!(uae_ticket_poll(eng, t0, &mut ready), UaeStatus::Ok);
+            assert!(ready == 0 || ready == 1);
+            if ready == 1 {
+                break;
+            }
+            polls += 1;
+            assert!(polls < 50_000_000, "frame never completed");
+        }
+        let outs = [view_mut(&mut out)];
+        assert_eq!(
+            uae_ticket_read(eng, plan, t0, outs.as_ptr(), 1),
+            UaeStatus::Ok
+        );
+        assert_eq!(out, sync_out, "async result differs from sync run");
+        // Double read is rejected.
+        assert_eq!(
+            uae_ticket_read(eng, plan, t0, outs.as_ptr(), 1),
+            UaeStatus::InvalidTicket
+        );
+        assert_eq!(
+            uae_ticket_poll(eng, t0, &mut ready),
+            UaeStatus::InvalidTicket
+        );
+        assert_eq!(uae_ticket_release(eng, t0), UaeStatus::InvalidTicket);
+
+        // Bad output views keep the ticket valid.
+        assert_eq!(
+            uae_ticket_read(eng, plan, t1, ptr::null(), 1),
+            UaeStatus::NullPointer
+        );
+        let mut short = [0.0f32; 3];
+        let bad = [view_mut(&mut short)];
+        assert_eq!(
+            uae_ticket_read(eng, plan, t1, bad.as_ptr(), 1),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_ticket_wait(eng, t1, UAE_WAIT_INFINITE, &mut ready),
+            UaeStatus::Ok
+        );
+        assert_eq!(ready, 1);
+        let outs = [view_mut(&mut out)];
+        assert_eq!(
+            uae_ticket_read(eng, plan, t1, outs.as_ptr(), 1),
+            UaeStatus::Ok
+        );
+        assert_eq!(out, expected(1));
+
+        // Stale (forged generation), foreign engine id, all-zero ticket.
+        for bogus in [
+            UaeTicket {
+                generation: t1.generation + 100,
+                ..t1
+            },
+            UaeTicket {
+                engine_id: t1.engine_id + 1000,
+                ..t1
+            },
+            UaeTicket { slot: 1_000, ..t1 },
+            UaeTicket::default(),
+        ] {
+            assert_eq!(
+                uae_ticket_poll(eng, bogus, &mut ready),
+                UaeStatus::InvalidTicket
+            );
+            assert_eq!(
+                uae_ticket_wait(eng, bogus, 0, ptr::null_mut()),
+                UaeStatus::InvalidTicket
+            );
+            assert_eq!(
+                uae_ticket_read(eng, plan, bogus, outs.as_ptr(), 1),
+                UaeStatus::InvalidTicket
+            );
+            assert_eq!(uae_ticket_release(eng, bogus), UaeStatus::InvalidTicket);
+        }
+        // Null out-params on a live engine.
+        assert_eq!(
+            uae_plan_submit(eng, ptr::null(), ins0.as_ptr(), 3, &mut t2),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_plan_submit(eng, plan, ptr::null(), 3, &mut t2),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_ticket_poll(eng, t1, ptr::null_mut()),
+            UaeStatus::NullPointer
+        );
+
+        // Release without reading, with a zero-timeout wait first.
+        assert_eq!(
+            uae_plan_submit(eng, plan, ins2.as_ptr(), 3, &mut t2),
+            UaeStatus::Ok
+        );
+        ready = -1;
+        assert_eq!(uae_ticket_wait(eng, t2, 0, &mut ready), UaeStatus::Ok);
+        assert!(ready == 0 || ready == 1);
+        assert_eq!(uae_ticket_release(eng, t2), UaeStatus::Ok);
+        assert_eq!(uae_ticket_release(eng, t2), UaeStatus::InvalidTicket);
+
+        // 200 async frames, two in flight, results checked, no new buffers.
+        let mut pending: Option<(usize, UaeTicket)> = None;
+        let mut bufs: Vec<([f32; 6], [f32; 6], [f32; 4])> = (0..200).map(frame_inputs).collect();
+        for (i, (a, b, c)) in bufs.iter_mut().enumerate() {
+            let ins = [view(a), view(b), view(c)];
+            let mut t = UaeTicket::default();
+            assert_eq!(
+                uae_plan_submit(eng, plan, ins.as_ptr(), 3, &mut t),
+                UaeStatus::Ok,
+                "frame {i}: {}",
+                last_error()
+            );
+            // Inputs were copied at submit: clobbering them must not matter.
+            c.fill(f32::NAN);
+            if let Some((j, pt)) = pending.take() {
+                let outs = [view_mut(&mut out)];
+                let mut st = uae_ticket_read(eng, plan, pt, outs.as_ptr(), 1);
+                if st == UaeStatus::NotReady {
+                    assert_eq!(
+                        uae_ticket_wait(eng, pt, UAE_WAIT_INFINITE, ptr::null_mut()),
+                        UaeStatus::Ok
+                    );
+                    st = uae_ticket_read(eng, plan, pt, outs.as_ptr(), 1);
+                }
+                assert_eq!(st, UaeStatus::Ok, "frame {j}: {}", last_error());
+                assert_eq!(out, expected(j), "frame {j}");
+            }
+            pending = Some((i, t));
+        }
+        let (j, pt) = pending.unwrap();
+        assert_eq!(
+            uae_ticket_wait(eng, pt, UAE_WAIT_INFINITE, &mut ready),
+            UaeStatus::Ok
+        );
+        let outs = [view_mut(&mut out)];
+        assert_eq!(
+            uae_ticket_read(eng, plan, pt, outs.as_ptr(), 1),
+            UaeStatus::Ok
+        );
+        assert_eq!(out, expected(j));
+
+        // Sync path still works after async use and gives the same answer.
+        let souts = [view_mut(&mut sync_out)];
+        assert_eq!(
+            uae_plan_run(eng, plan, ins0.as_ptr(), 3, souts.as_ptr(), 1),
+            UaeStatus::Ok
+        );
+        assert_eq!(sync_out, expected(0));
+
+        let mut after = 0u64;
+        assert_eq!(uae_engine_buffer_creations(eng, &mut after), UaeStatus::Ok);
+        assert_eq!(before, after, "buffers created by async frames");
+        eprintln!("ffi async: 200 frames, buffers created at init = {after} (unchanged)");
 
         uae_plan_destroy(plan);
         uae_engine_destroy(eng);

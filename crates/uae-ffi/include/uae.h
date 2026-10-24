@@ -11,7 +11,10 @@
 #define UAE_MAX_BINDINGS 16
 
 // ABI version; bumped on any breaking change.
-#define UAE_ABI_VERSION 1
+#define UAE_ABI_VERSION 2
+
+// `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
+#define UAE_WAIT_INFINITE 18446744073709551615ull
 
 // Result code of every C entry point.
 typedef enum UaeStatus {
@@ -32,6 +35,15 @@ typedef enum UaeStatus {
   // A Rust panic was caught at the boundary. The handle involved should be
   // considered unusable and destroyed.
   UAE_STATUS_PANIC = 7,
+  // The ring slot the frame needs still holds an unread async ticket (or a
+  // released one whose GPU work is unfinished). Nothing was submitted; read
+  // or release a ticket and retry.
+  UAE_STATUS_BUSY = 8,
+  // The async frame has not finished on the GPU yet; the ticket stays valid.
+  UAE_STATUS_NOT_READY = 9,
+  // The ticket is stale, already read, released, from another engine, or
+  // was never issued.
+  UAE_STATUS_INVALID_TICKET = 10,
 } UaeStatus;
 
 // Graph operation codes.
@@ -82,6 +94,20 @@ typedef struct UaeTensorViewMut {
   // Number of floats.
   size_t len;
 } UaeTensorViewMut;
+
+// Handle to an async frame from `uae_plan_submit`. Plain data: copy it
+// freely, but it is valid only for the engine that issued it and only until
+// it is read or released. An all-zero ticket is never valid.
+typedef struct UaeTicket {
+  // Issuing engine (never 0 for a real ticket).
+  uint64_t engine_id;
+  // Ring slot generation at submit time.
+  uint64_t generation;
+  // Ring slot index.
+  uint32_t slot;
+  // Always 0; keeps the struct free of implicit padding.
+  uint32_t reserved;
+} UaeTicket;
 
 #ifdef __cplusplus
 extern "C" {
@@ -195,6 +221,8 @@ void uae_plan_destroy(struct UaePlan *plan);
 // outputs and each `len` must equal the value's element count. Output views
 // must not overlap each other or any input view. At most `UAE_MAX_BINDINGS`
 // of each. Performs no heap allocation and creates no GPU resources.
+// Returns `UAE_STATUS_BUSY` (nothing run) if the ring slot it needs is owned
+// by an unread async ticket from `uae_plan_submit`.
 //
 // # Safety
 // `engine`/`plan` must be live handles. `inputs` must be valid for
@@ -208,6 +236,78 @@ enum UaeStatus uae_plan_run(struct UaeEngine *engine,
                             size_t n_inputs,
                             const struct UaeTensorViewMut *outputs,
                             size_t n_outputs);
+
+// Submit one frame without waiting for any earlier frame. Inputs are copied
+// into the GPU ring before this returns, so the caller may reuse them
+// immediately. On success `*out_ticket` identifies the frame; on any failure
+// it is zeroed (an all-zero ticket is never valid).
+//
+// Returns `UAE_STATUS_BUSY` without submitting when the next ring slot is
+// still owned by an unread ticket (with the default 2-slot ring: when two
+// frames are already outstanding), or by a released ticket whose GPU work has
+// not finished. Performs no heap allocation for the ticket and creates no
+// GPU resources. Not thread-safe: serialise all calls on one engine.
+//
+// # Safety
+// `engine`/`plan` must be live handles; `inputs` must be valid for `n_inputs`
+// reads (NULL allowed when 0) and each view's `data` valid for `len` float
+// reads; `out_ticket` must be valid for a write.
+enum UaeStatus uae_plan_submit(struct UaeEngine *engine,
+                               const struct UaePlan *plan,
+                               const struct UaeTensorView *inputs,
+                               size_t n_inputs,
+                               struct UaeTicket *out_ticket);
+
+// Non-blocking check: `*out_ready` is set to 1 if the frame's results can be
+// read now, 0 otherwise. Drives the device with a non-blocking poll.
+// Not thread-safe: serialise all calls on one engine.
+//
+// # Safety
+// `engine` must be a live handle; `out_ready` valid for a write.
+enum UaeStatus uae_ticket_poll(struct UaeEngine *engine,
+                               struct UaeTicket ticket,
+                               int32_t *out_ready);
+
+// Block until the frame is readable or `timeout_ns` nanoseconds pass
+// (`UAE_WAIT_INFINITE` = no limit). `*out_ready` is 1 if ready, 0 on
+// timeout (a timeout is not an error). `out_ready` may be NULL.
+// Not thread-safe: serialise all calls on one engine.
+//
+// # Safety
+// `engine` must be a live handle; `out_ready` NULL or valid for a write.
+enum UaeStatus uae_ticket_wait(struct UaeEngine *engine,
+                               struct UaeTicket ticket,
+                               uint64_t timeout_ns,
+                               int32_t *out_ready);
+
+// Copy a finished frame's outputs into `outputs` and free its ring slot.
+// Outputs are bound positionally like `uae_plan_run` and must not overlap
+// each other; `plan` must be the plan the frame was submitted with.
+//
+// Returns `UAE_STATUS_NOT_READY` if the GPU has not finished (ticket stays
+// valid), a shape/argument error if the views are wrong (ticket stays
+// valid), and `UAE_STATUS_INVALID_TICKET` for a stale, foreign, released or
+// already-read ticket. On success the ticket is consumed.
+// Performs no heap allocation. Not thread-safe: serialise all calls on one
+// engine.
+//
+// # Safety
+// `engine`/`plan` must be live handles; `outputs` valid for `n_outputs`
+// reads (NULL allowed when 0) and each view's `data` valid for `len` float
+// writes.
+enum UaeStatus uae_ticket_read(struct UaeEngine *engine,
+                               const struct UaePlan *plan,
+                               struct UaeTicket ticket,
+                               const struct UaeTensorViewMut *outputs,
+                               size_t n_outputs);
+
+// Discard a frame without reading it. Its ring slot is reused once the GPU
+// has finished it. The ticket is consumed. Not thread-safe: serialise all
+// calls on one engine.
+//
+// # Safety
+// `engine` must be a live handle.
+enum UaeStatus uae_ticket_release(struct UaeEngine *engine, struct UaeTicket ticket);
 
 #ifdef __cplusplus
 }  // extern "C"
