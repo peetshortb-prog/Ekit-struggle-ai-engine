@@ -61,6 +61,55 @@ fn null_and_bad_arguments_are_reported() {
             UaeStatus::ShapeMismatch
         );
         assert_eq!(uae_graph_mark_output(g, 1234), UaeStatus::InvalidArgument);
+        // Row ops (ABI 6): unary entry point, codes shared with uae_core::Op.
+        for (c, core) in [
+            (UaeOp::Add, uae_core::Op::Add),
+            (UaeOp::Mul, uae_core::Op::Mul),
+            (UaeOp::Matmul, uae_core::Op::MatMul),
+            (UaeOp::Relu, uae_core::Op::Relu),
+            (UaeOp::Softmax, uae_core::Op::Softmax),
+            (UaeOp::SumLast, uae_core::Op::SumLast),
+            (UaeOp::MaxLast, uae_core::Op::MaxLast),
+            (UaeOp::SumAll, uae_core::Op::SumAll),
+            (UaeOp::MaxAll, uae_core::Op::MaxAll),
+        ] {
+            assert_eq!(c as u32, core as u32);
+        }
+        assert_eq!(
+            uae_graph_op(g, UaeOp::Relu as u32, a, a, &mut v),
+            UaeStatus::InvalidArgument
+        );
+        assert!(last_error().contains("uae_graph_unary"));
+        assert_eq!(
+            uae_graph_unary(g, UaeOp::Add as u32, a, &mut v),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(
+            uae_graph_unary(g, 99, a, &mut v),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(
+            uae_graph_unary(ptr::null_mut(), UaeOp::Relu as u32, a, &mut v),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_graph_unary(g, UaeOp::Softmax as u32, 777, &mut v),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(
+            uae_graph_unary(g, UaeOp::SumLast as u32, a, ptr::null_mut()),
+            UaeStatus::NullPointer
+        );
+        for op in [
+            UaeOp::Relu,
+            UaeOp::Softmax,
+            UaeOp::SumLast,
+            UaeOp::MaxLast,
+            UaeOp::SumAll,
+            UaeOp::MaxAll,
+        ] {
+            assert_eq!(uae_graph_unary(g, op as u32, a, &mut v), UaeStatus::Ok);
+        }
         uae_graph_destroy(g);
 
         // Async entry points reject NULL handles/out-params without a GPU.

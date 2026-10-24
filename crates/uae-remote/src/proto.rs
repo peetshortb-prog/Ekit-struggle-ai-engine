@@ -408,11 +408,14 @@ pub fn decode_graph(buf: &[u8]) -> Result<Graph, &'static str> {
                 let op = r.u32()?;
                 let a = ValueId(r.u32()?);
                 let b = ValueId(r.u32()?);
-                let res = match op {
-                    x if x == Op::Add as u32 => g.add(a, b),
-                    x if x == Op::Mul as u32 => g.mul(a, b),
-                    x if x == Op::MatMul as u32 => g.matmul(a, b),
-                    _ => return Err("bad op"),
+                let res = match Op::from_code(op) {
+                    Some(Op::Add) => g.add(a, b),
+                    Some(Op::Mul) => g.mul(a, b),
+                    Some(Op::MatMul) => g.matmul(a, b),
+                    // Unary nodes are encoded with b == a (Graph::node).
+                    Some(u) if a == b => g.unary(u, a),
+                    Some(_) => return Err("unary node with two operands"),
+                    None => return Err("bad op"),
                 };
                 res.map_err(|_| "invalid node")?
             }
@@ -518,6 +521,43 @@ mod tests {
             let v = ValueId(v as u32);
             assert_eq!(h.value_shape(v).unwrap(), g.value_shape(v).unwrap());
         }
+    }
+
+    #[test]
+    fn row_ops_roundtrip_and_validation() {
+        let mut g = Graph::new();
+        let x = g.input(Shape::new(&[3, 7]).unwrap()).unwrap();
+        for op in [
+            Op::Relu,
+            Op::Softmax,
+            Op::SumLast,
+            Op::MaxLast,
+            Op::SumAll,
+            Op::MaxAll,
+        ] {
+            let v = g.unary(op, x).unwrap();
+            g.mark_output(v).unwrap();
+        }
+        let mut buf = Vec::new();
+        encode_graph(&g, &mut buf).unwrap();
+        let h = decode_graph(&buf).unwrap();
+        for i in 0..g.num_nodes() {
+            assert_eq!(h.node(i), g.node(i));
+        }
+        for v in 0..g.num_values() {
+            let v = ValueId(v as u32);
+            assert_eq!(h.value_shape(v).unwrap(), g.value_shape(v).unwrap());
+        }
+        // A unary node whose second operand differs is rejected; so is an
+        // unknown op code. Layout: count, input (tag, rank, 2 dims), then
+        // the first node's tag, op, a, b.
+        let b_at = 4 * (1 + 4 + 3);
+        let mut bad = buf.clone();
+        bad[b_at..b_at + 4].copy_from_slice(&5u32.to_le_bytes());
+        assert!(decode_graph(&bad).is_err());
+        let mut bad = buf.clone();
+        bad[b_at - 8..b_at - 4].copy_from_slice(&42u32.to_le_bytes());
+        assert_eq!(decode_graph(&bad).err(), Some("bad op"));
     }
 
     #[test]
