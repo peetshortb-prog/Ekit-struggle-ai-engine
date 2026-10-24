@@ -11,7 +11,7 @@
 #define UAE_MAX_BINDINGS 16
 
 // ABI version; bumped on any breaking change.
-#define UAE_ABI_VERSION 5
+#define UAE_ABI_VERSION 6
 
 // `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 #define UAE_WAIT_INFINITE 18446744073709551615ull
@@ -74,6 +74,20 @@ typedef enum UaeOp {
   UAE_OP_MUL = 1,
   // Row-major matmul `[m,k] x [k,n]`.
   UAE_OP_MATMUL = 2,
+  // `x < 0 ? 0 : x` element-wise (unary; ABI 6).
+  UAE_OP_RELU = 3,
+  // Softmax along the last axis, max-subtracted (unary; ABI 6). `-inf`
+  // entries give 0; an all `-inf` row gives NaN.
+  UAE_OP_SOFTMAX = 4,
+  // Sum along the last axis, `[.., n] -> [.., 1]` (unary; ABI 6).
+  UAE_OP_SUM_LAST = 5,
+  // Maximum along the last axis, `[.., n] -> [.., 1]` (unary; ABI 6).
+  // NaN handling is backend-defined.
+  UAE_OP_MAX_LAST = 6,
+  // Sum of all elements, `-> [1]` (unary; ABI 6).
+  UAE_OP_SUM_ALL = 7,
+  // Maximum of all elements, `-> [1]` (unary; ABI 6).
+  UAE_OP_MAX_ALL = 8,
 } UaeOp;
 
 // Opaque engine handle (device + fixed GPU ring + pipelines).
@@ -116,7 +130,9 @@ typedef struct UaeEngineOptions {
 
 // How finely `uae_plan_create_sliced` cuts work into dispatches.
 typedef struct UaeSliceOptions {
-  // Max elements per element-wise dispatch (>= 1).
+  // Max elements per element-wise dispatch (>= 1). Row ops (ReLU, softmax,
+  // reductions) use it as their cap in units of rows x (columns rounded up
+  // to 64); a row-op dispatch is never smaller than 64 units.
   uint32_t max_elementwise_elems;
   // Must be 0.
   uint32_t reserved;
@@ -308,6 +324,18 @@ enum UaeStatus uae_graph_op(struct UaeGraph *graph,
                             uint32_t a,
                             uint32_t b,
                             uint32_t *out_value);
+
+// Append the one-operand op `op(a)` (`UAE_OP_RELU`, `UAE_OP_SOFTMAX`,
+// `UAE_OP_SUM_LAST`, `UAE_OP_MAX_LAST`, `UAE_OP_SUM_ALL`, `UAE_OP_MAX_ALL`)
+// and write the result value id to `*out_value`. Two-operand codes and
+// unknown codes return `UAE_STATUS_INVALID_ARGUMENT`. (ABI 6)
+//
+// # Safety
+// `graph` must be a live handle and `out_value` valid for a write.
+enum UaeStatus uae_graph_unary(struct UaeGraph *graph,
+                               uint32_t op,
+                               uint32_t a,
+                               uint32_t *out_value);
 
 // Mark a value as an output (outputs are bound in marking order).
 //
