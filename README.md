@@ -64,7 +64,7 @@ are unchanged after init.
 Command encoders and command buffers are still created per frame, as wgpu requires. They
 are command recording objects, not memory buffers.
 
-**Kernels (`gpu/kernels.wgsl`).** The shader module, layouts and the four pipelines are
+**Kernels (`gpu/kernels.wgsl`).** The shader module, layouts and the seven pipelines are
 created once per device: by the first `GpuEngine` built on a `GpuContext`, and shared
 with every engine on clones of that context. The binding windows' `min_binding_size`
 is one `f32`, not the engine's window size, so engines with different windows share
@@ -74,7 +74,8 @@ dispatch took ~33 s, which every engine used to pay again.
 `GpuEngine::resource_creations()` counts the shared objects only for the engine that
 created them.
 
-`add_main`, `mul_main` (64-wide workgroups),
+`add_main`, `mul_main`, `relu_main` (64-wide workgroups), `reduce_main` (64-wide
+row/full sum, max and softmax exp-sum), `softmax_norm_main`,
 `matmul_main` (8x8, naive) and `matmul_tiled_main` (default). All tensors are addressed
 as element offsets into the bound arena segment.
 
@@ -382,5 +383,6 @@ cargo install cbindgen --version 0.29.4 --locked
 ```
 
 C smoke tests: `crates/uae-ffi/examples/c/smoke.c` (sync, plus the ABI 6 row ops),
-`crates/uae-ffi/examples/c/async_smoke.c` (async tickets) and
-`crates/uae-ffi/examples/c/tick_loop.c` (budgeted job driven by `uae_engine_tick`).
+`crates/uae-ffi/examples/c/async_smoke.c` (async tickets),
+`crates/uae-ffi/examples/c/tick_loop.c` (budgeted job driven by `uae_engine_tick`) and
+`crates/uae-ffi/examples/c/remote_loop.c` (out-of-process helper with kill + respawn).

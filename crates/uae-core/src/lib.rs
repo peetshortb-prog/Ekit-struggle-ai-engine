@@ -4,7 +4,8 @@
 //!
 //! * [`tensor`] – structure-of-arrays tensor storage over one contiguous `f32` arena.
 //! * [`cpu`] – CPU reference kernels (ground truth for tests).
-//! * [`graph`] – a minimal static compute graph (add / mul / matmul) with a CPU executor.
+//! * [`graph`] – a minimal static compute graph (`add`, `mul`, `matmul`, `relu`,
+//!   `softmax`, `sum_last`, `max_last`, `sum_all`, `max_all`) with a CPU executor.
 //! * [`gpu`] – headless `wgpu` context, the fixed GPU ring buffer, WGSL kernels and
 //!   the GPU executor.
 //!

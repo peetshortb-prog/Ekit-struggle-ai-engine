@@ -428,15 +428,30 @@ fn long_opts() -> RemoteOptions {
 
 fn os_kill(pid: u32) {
     #[cfg(unix)]
-    let st = std::process::Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status();
+    {
+        let st = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+        assert!(st.expect("run kill").success(), "kill failed");
+    }
     #[cfg(windows)]
-    let st = std::process::Command::new("taskkill")
-        .args(["/F", "/PID", &pid.to_string()])
-        .stdout(std::process::Stdio::null())
-        .status();
-    assert!(st.expect("run kill").success(), "kill failed");
+    {
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+            fn TerminateProcess(proc: *mut std::ffi::c_void, code: u32) -> i32;
+            fn CloseHandle(h: *mut std::ffi::c_void) -> i32;
+        }
+        const PROCESS_TERMINATE: u32 = 0x0001;
+        // SAFETY: Standard Win32 calls on a handle checked for null and closed before return.
+        let ok = unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            assert!(!h.is_null(), "OpenProcess({pid}) failed");
+            let r = TerminateProcess(h, 1);
+            CloseHandle(h);
+            r != 0
+        };
+        assert!(ok, "TerminateProcess({pid}) failed");
+    }
 }
 
 /// Poll until `HostLost`; returns (time to detect, longest poll call).

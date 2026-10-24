@@ -128,6 +128,29 @@ const MM_RB: u32 = 4u;
 var<workgroup> tile_a: array<f32, 1024>; // [MM_TILE][MM_TK]
 var<workgroup> tile_b: array<f32, 1024>; // [MM_TK][MM_TILE]
 
+fn write_row4(r: u32, c0: u32, v: vec4<f32>) {
+    if (r >= p.m) {
+        return;
+    }
+    let row_off = p.out_off + r * p.len;
+    if (c0 < p.n) {
+        let o = row_off + c0;
+        tout[o] = select(v.x, tout[o] + v.x, p.accumulate != 0u);
+    }
+    if (c0 + 16u < p.n) {
+        let o = row_off + c0 + 16u;
+        tout[o] = select(v.y, tout[o] + v.y, p.accumulate != 0u);
+    }
+    if (c0 + 32u < p.n) {
+        let o = row_off + c0 + 32u;
+        tout[o] = select(v.z, tout[o] + v.z, p.accumulate != 0u);
+    }
+    if (c0 + 48u < p.n) {
+        let o = row_off + c0 + 48u;
+        tout[o] = select(v.w, tout[o] + v.w, p.accumulate != 0u);
+    }
+}
+
 @compute @workgroup_size(16, 16)
 fn matmul_tiled_main(
     @builtin(local_invocation_id) lid: vec3<u32>,
@@ -139,10 +162,10 @@ fn matmul_tiled_main(
     let row0 = wid.y * MM_TILE;
     let col0 = wid.x * MM_TILE;
 
-    var acc: array<f32, 16>;
-    for (var z: u32 = 0u; z < 16u; z = z + 1u) {
-        acc[z] = 0.0;
-    }
+    var acc0 = vec4<f32>(0.0);
+    var acc1 = vec4<f32>(0.0);
+    var acc2 = vec4<f32>(0.0);
+    var acc3 = vec4<f32>(0.0);
 
     let tiles = (p.k + MM_TK - 1u) / MM_TK;
     for (var t: u32 = 0u; t < tiles; t = t + 1u) {
@@ -170,37 +193,30 @@ fn matmul_tiled_main(
         workgroupBarrier();
 
         for (var kk: u32 = 0u; kk < MM_TK; kk = kk + 1u) {
-            var a_reg: array<f32, 4>;
-            var b_reg: array<f32, 4>;
-            for (var i: u32 = 0u; i < MM_RB; i = i + 1u) {
-                a_reg[i] = tile_a[(ty + i * MM_THREADS) * MM_TK + kk];
-                b_reg[i] = tile_b[kk * MM_TILE + tx + i * MM_THREADS];
-            }
-            for (var i: u32 = 0u; i < MM_RB; i = i + 1u) {
-                for (var j: u32 = 0u; j < MM_RB; j = j + 1u) {
-                    acc[i * MM_RB + j] = acc[i * MM_RB + j] + a_reg[i] * b_reg[j];
-                }
-            }
+            let b_base = kk * MM_TILE + tx;
+            let b_vec = vec4<f32>(
+                tile_b[b_base],
+                tile_b[b_base + 16u],
+                tile_b[b_base + 32u],
+                tile_b[b_base + 48u],
+            );
+            let a0 = tile_a[ty * MM_TK + kk];
+            let a1 = tile_a[(ty + 16u) * MM_TK + kk];
+            let a2 = tile_a[(ty + 32u) * MM_TK + kk];
+            let a3 = tile_a[(ty + 48u) * MM_TK + kk];
+            acc0 = acc0 + a0 * b_vec;
+            acc1 = acc1 + a1 * b_vec;
+            acc2 = acc2 + a2 * b_vec;
+            acc3 = acc3 + a3 * b_vec;
         }
         workgroupBarrier();
     }
 
-    for (var i: u32 = 0u; i < MM_RB; i = i + 1u) {
-        let r = row0 + ty + i * MM_THREADS;
-        if (r < p.m) {
-            for (var j: u32 = 0u; j < MM_RB; j = j + 1u) {
-                let c = col0 + tx + j * MM_THREADS;
-                if (c < p.n) {
-                    let o = p.out_off + r * p.len + c;
-                    if (p.accumulate != 0u) {
-                        tout[o] = tout[o] + acc[i * MM_RB + j];
-                    } else {
-                        tout[o] = acc[i * MM_RB + j];
-                    }
-                }
-            }
-        }
-    }
+    let c0 = col0 + tx;
+    write_row4(row0 + ty, c0, acc0);
+    write_row4(row0 + ty + 16u, c0, acc1);
+    write_row4(row0 + ty + 32u, c0, acc2);
+    write_row4(row0 + ty + 48u, c0, acc3);
 }
 
 // ReLU: x < 0 ? 0 : x. NaN and -0.0 pass through (as in the CPU reference),
