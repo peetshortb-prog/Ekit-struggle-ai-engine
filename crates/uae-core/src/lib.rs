@@ -1,0 +1,28 @@
+//! # uae-core
+//!
+//! Core of the Ultimate AI Engine:
+//!
+//! * [`tensor`] – structure-of-arrays tensor storage over one contiguous `f32` arena.
+//! * [`cpu`] – CPU reference kernels (ground truth for tests).
+//! * [`graph`] – a minimal static compute graph (add / mul / matmul) with a CPU executor.
+//! * [`gpu`] – headless `wgpu` context, the fixed GPU ring buffer, WGSL kernels and
+//!   the GPU executor.
+//!
+//! ## Ring-buffer rule
+//! Every GPU buffer is created once in [`gpu::GpuEngine::new`]. Per-frame work only
+//! sub-allocates ranges inside fixed ring segments and recycles them; no buffer is
+//! created or destroyed afterwards. [`gpu::GpuEngine::buffer_creations`] exposes a
+//! counter that tests use to prove this.
+
+#![deny(unsafe_op_in_unsafe_fn)]
+#![warn(missing_docs)]
+
+pub mod cpu;
+pub mod error;
+pub mod gpu;
+pub mod graph;
+pub mod tensor;
+
+pub use error::{CoreError, Result};
+pub use graph::{Graph, Op, ValueId};
+pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};

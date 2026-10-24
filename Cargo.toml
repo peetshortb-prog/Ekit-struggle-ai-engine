@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/uae-core", "crates/uae-ffi"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+wgpu = { version = "=30.0.1", default-features = false, features = ["vulkan", "metal", "dx12", "gles", "wgsl", "std", "parking_lot"] }
+pollster = "1.0.1"
+bytemuck = { version = "1.25", features = ["derive"] }
+thiserror = "2"
