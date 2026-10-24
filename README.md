@@ -240,16 +240,21 @@ C: `uae_plan_create_capped(engine, graph, slice_or_NULL, cap_ns, &plan)`,
 `uae_plan_within_cap`, `uae_engine_cap_stats`; `UaeTickReport` gained
 `previous_slice_max_dispatch_ns`, `cap_overruns` and `worst_dispatch_ns` (hence ABI 4).
 
-- *Estimate.* A dispatch's cost is its padded work (elements rounded up to 64-wide workgroups;
+- *Estimate.* A dispatch's cost is a fixed per-dispatch overhead plus its padded work (elements rounded up to 64-wide workgroups;
   matmul MACs with rows and columns rounded up to whole tiles, 64 tiled or 8 naive, and K to whole
   K-steps, 16 tiled or 1 naive) times the kernel's *conservative* rate: the larger of a decaying
   peak of observed rates (starting at the prior, decay 0.9 per slice) and 1.5x the moving average.
+  The overhead (`TickCostModel::dispatch_overhead_ns`) is measured once at engine creation when
+  GPU timing is on: the median of 7 timed one-dispatch frames of a 64-element add, after a
+  warm-up (0 without timing). It matters for small caps on software or high-overhead adapters
+  (WARP: launch overhead comparable to a 250 us cap); a cap at or below it rejects every op.
 - *Splitting.* Element-wise ops are chunked. Matmuls are split by rows, then one-tile-high column
   blocks, then **K**: slices of one output tile whose partial sums accumulate into C (`Params`
   gained `ka`, the row stride of A, and `accumulate`; the first slice stores, so stale output is
-  never added to). K-split results are equal to rounding, not bit-identical: measured max error
-  relative to sum|a*b| was at or below the unsplit kernel's in every tested shape (see
-  `k_split_matmul_matches_cpu_and_unsplit`). A tiled matmul whose smallest block (64x64x16 =
+  never added to). K-split results are equal to rounding, not bit-identical: max error relative
+  to sum|a*b| (vs an f64 reference) is asserted <= 1e-5 and measured 4e-9 to 7e-8, the same
+  order as the unsplit kernel and usually lower, though not always (3x7x5 on macOS: 6.9e-8 vs
+  5.9e-8); see `k_split_matmul_matches_cpu_and_unsplit`. A tiled matmul whose smallest block (64x64x16 =
   65,536 padded MACs) can't fit uses the naive kernel (`GpuPlan::tiled_fallbacks`). An op that
   can't fit even one minimal dispatch (64 elements, or an 8x8x1 block) is rejected with
   `CapacityExceeded`. B must still fit one binding window.
@@ -258,7 +263,7 @@ C: `uae_plan_create_capped(engine, graph, slice_or_NULL, cap_ns, &plan)`,
   proportion to their estimates: exact for a one-dispatch slice (`tick(Duration::ZERO)`), an
   approximation otherwise. A dispatch over the cap is counted (`cap_overruns`,
   `worst_dispatch_ns`, also in `TickReport`) and raises that kernel's conservative rate to the
-  attributed rate x 1.5, so later `prepare_capped` calls cut finer and `plan_within_cap` reports
+  attributed rate (time beyond the measured overhead, at least a quarter of it) x 1.5, so later `prepare_capped` calls cut finer and `plan_within_cap` reports
   existing plans that no longer fit. It never re-slices a plan by itself (that would allocate);
   re-prepare outside the frame loop. The watchdog's tick path allocates nothing
   (`tests/tick_alloc.rs`).
@@ -266,7 +271,8 @@ C: `uae_plan_create_capped(engine, graph, slice_or_NULL, cap_ns, &plan)`,
   than estimated (contention, clock changes, a cold cache, a bad calibration) runs to completion,
   and the watchdog only reacts afterwards. Without `TIMESTAMP_QUERY` (e.g. Apple paravirtual
   Metal) there is no measurement and no watchdog; the uncalibrated prior x 1.5 is the only
-  bound. `set_tick_cost_model` can seed a saved calibration.
+  bound. The overhead is a median of a few samples, not a worst case. `set_tick_cost_model`
+  can seed a saved calibration, including the overhead.
 
 ## Build and test
 

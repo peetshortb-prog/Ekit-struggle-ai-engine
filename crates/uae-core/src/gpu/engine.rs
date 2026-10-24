@@ -122,6 +122,10 @@ pub struct TickCostModel {
     /// [`GpuEngine::prepare_capped`] sizes dispatches with. The larger of a
     /// decaying peak of observed rates and 1.5x the moving average.
     pub conservative_ns_per_unit: [f64; 4],
+    /// Fixed GPU ns per dispatch added to every conservative estimate:
+    /// measured at engine creation when GPU timing is on (median of a few
+    /// one-dispatch frames), else 0.
+    pub dispatch_overhead_ns: f64,
 }
 
 /// Prior GPU cost per unit (element or multiply-add) for add, mul, naive and
@@ -153,6 +157,9 @@ struct CostModel {
     /// Decaying peak of observed rates (starts at the prior): with
     /// `CONSERVATIVE_FACTOR` it bounds dispatch sizes under a cap.
     peak: [f64; KERNEL_COUNT],
+    /// Fixed ns per dispatch (measured at init with GPU timing, else 0);
+    /// added to the conservative bound only.
+    overhead: f64,
     calibrations: u64,
 }
 
@@ -161,6 +168,7 @@ impl CostModel {
         Self {
             ns_per_unit: PRIOR_NS_PER_UNIT,
             peak: PRIOR_NS_PER_UNIT,
+            overhead: 0.0,
             calibrations: 0,
         }
     }
@@ -175,8 +183,9 @@ impl CostModel {
         self.peak[i].max(self.ns_per_unit[i] * CONSERVATIVE_FACTOR)
     }
 
+    /// Conservative ns of one dispatch: fixed overhead + bound rate x units.
     fn bound_estimate(&self, d: &TickDispatch) -> f64 {
-        self.bound(d.kernel) * d.units as f64
+        self.overhead + self.bound(d.kernel) * d.units as f64
     }
 
     /// Raise `kernel`'s peak to at least `ns_per_unit` (watchdog).
@@ -254,7 +263,10 @@ fn watch(
         if let Some(cap) = cap_ns {
             if t > cap {
                 stats.overruns += 1;
-                cost.raise(d.kernel, t / d.units.max(1) as f64 * WATCHDOG_MARGIN);
+                // Time beyond the fixed overhead (at least a quarter of t,
+                // in case the overhead itself was underestimated).
+                let work = (t - cost.overhead).max(0.25 * t);
+                cost.raise(d.kernel, work / d.units.max(1) as f64 * WATCHDOG_MARGIN);
             }
         }
     }
@@ -641,7 +653,7 @@ impl GpuEngine {
             .collect();
         let async_slots = vec![AsyncSlot::Free; cfg.frames_in_flight as usize];
         let jobs = (0..cfg.frames_in_flight).map(|_| None).collect();
-        Ok(Self {
+        let mut eng = Self {
             ctx,
             ring,
             kernels,
@@ -667,7 +679,52 @@ impl GpuEngine {
             next_seq: 0,
             cost: CostModel::prior(),
             cap: CapStats::default(),
-        })
+        };
+        if eng.timer.is_some() {
+            eng.cost.overhead = eng.measure_dispatch_overhead();
+        }
+        Ok(eng)
+    }
+
+    /// Fixed GPU cost of one dispatch in its own compute pass, measured at
+    /// init: one warm-up, then the median of a few timed sync frames of a
+    /// one-dispatch 64-element add (pass begin/end timestamps, so launch and
+    /// pass overhead, not copies). Used only by the dispatch-cap bound. 0 if
+    /// the ring is too small for the probe or no sample was usable. Creates
+    /// no GPU resources (the probe runs through the ring like any frame).
+    fn measure_dispatch_overhead(&mut self) -> f64 {
+        const SAMPLES: usize = 7;
+        let mut g = Graph::new();
+        let built = (|| {
+            let x = g.input(crate::Shape::matrix(1, 64)?)?;
+            let y = g.add(x, x)?;
+            g.mark_output(y)
+        })();
+        let Ok(plan) = built.and_then(|()| self.prepare_with(&g, PlanOptions::default())) else {
+            return 0.0;
+        };
+        let input = [0.0f32; 64];
+        let mut out = [0.0f32; 64];
+        let mut samples = [0.0f64; SAMPLES];
+        let mut n = 0;
+        for i in 0..=SAMPLES {
+            if self.run(&plan, &[&input], &mut [&mut out]).is_err() {
+                break;
+            }
+            if let (true, Some(ns)) = (i > 0, self.last_gpu_ns) {
+                samples[n] = ns;
+                n += 1;
+            }
+        }
+        self.last_gpu_ns = None;
+        // The probe's frames do not count as invalid-timestamp frames.
+        self.invalid_timestamps = 0;
+        if n == 0 {
+            return 0.0;
+        }
+        let s = &mut samples[..n];
+        s.sort_by(f64::total_cmp);
+        s[n / 2]
     }
 
     /// The device context.
@@ -772,9 +829,11 @@ impl GpuEngine {
     /// ([`Self::run`], [`Self::submit`], [`Self::submit_async`],
     /// [`Self::submit_budgeted`]).
     ///
-    /// Each dispatch's duration is estimated with the cost model's
-    /// conservative rate ([`TickCostModel::conservative_ns_per_unit`]) times
-    /// its padded work. Element-wise ops are cut into chunks; matmuls into
+    /// Each dispatch's duration is estimated as the measured fixed
+    /// per-dispatch overhead ([`TickCostModel::dispatch_overhead_ns`]) plus
+    /// the cost model's conservative rate
+    /// ([`TickCostModel::conservative_ns_per_unit`]) times its padded work;
+    /// a cap at or below the overhead rejects every op. Element-wise ops are cut into chunks; matmuls into
     /// row blocks, then one-tile-high column blocks, then K slices of one
     /// output tile (the first slice stores, the rest accumulate into the
     /// output; numerically equivalent but not bit-identical to an unsplit
@@ -868,7 +927,9 @@ impl GpuEngine {
         let mut k_split_ops = 0u32;
         let mut tiled_fallbacks = 0u32;
         // Largest work per dispatch that the cap allows for `kernel`.
-        let cap_units = |kernel: Kernel| cap_ns.map(|c| (c / self.cost.bound(kernel)) as u64);
+        let cap_units = |kernel: Kernel| {
+            cap_ns.map(|c| ((c - self.cost.overhead).max(0.0) / self.cost.bound(kernel)) as u64)
+        };
         let min_opt = |a: Option<u64>, b: Option<u64>| match (a, b) {
             (Some(x), Some(y)) => Some(x.min(y)),
             (x, None) => x,
@@ -965,9 +1026,8 @@ impl GpuEngine {
                         "dispatch exceeds max_compute_workgroups_per_dimension",
                     ));
                 }
-                if cap_ns
-                    .is_some_and(|c| self.cost.bound(kernel) * units as f64 > c * (1.0 + CAP_SLACK))
-                {
+                let est = self.cost.overhead + self.cost.bound(kernel) * units as f64;
+                if cap_ns.is_some_and(|c| est > c * (1.0 + CAP_SLACK)) {
                     return Err(CoreError::CapacityExceeded(
                         "op cannot be split under the dispatch cap",
                     ));
@@ -1802,6 +1862,7 @@ impl GpuEngine {
             matmul_tiled_ns_per_mac: r[Kernel::MatmulTiled.index()],
             calibrations: self.cost.calibrations,
             conservative_ns_per_unit: kernels.map(|k| self.cost.bound(k)),
+            dispatch_overhead_ns: self.cost.overhead,
         }
     }
 
@@ -1824,6 +1885,11 @@ impl GpuEngine {
                 "cost model rates must be finite and > 0",
             ));
         }
+        if !(m.dispatch_overhead_ns.is_finite() && m.dispatch_overhead_ns >= 0.0) {
+            return Err(CoreError::InvalidId(
+                "dispatch overhead must be finite and >= 0",
+            ));
+        }
         let mut peak = mean;
         for (p, &c) in peak.iter_mut().zip(&m.conservative_ns_per_unit) {
             if ok(c) && c > *p {
@@ -1833,6 +1899,7 @@ impl GpuEngine {
         self.cost = CostModel {
             ns_per_unit: mean,
             peak,
+            overhead: m.dispatch_overhead_ns,
             calibrations: m.calibrations,
         };
         Ok(())
@@ -2195,5 +2262,26 @@ mod cost_model_tests {
             watch(&mut m, &mut st2, &one, 12_345.678, None),
             Some(12_345.678)
         );
+    }
+
+    #[test]
+    fn overhead_enters_bound_and_watchdog_raise() {
+        let mut m = CostModel::prior();
+        m.overhead = 40_000.0;
+        let add = Kernel::Add;
+        let one = [d(add, 1000)];
+        let bound0 = m.bound(add);
+        assert!((m.bound_estimate(&one[0]) - (40_000.0 + bound0 * 1000.0)).abs() < 1e-6);
+        // 100 us measured against a 50 us cap: 60 us beyond the overhead.
+        let mut st = CapStats::default();
+        watch(&mut m, &mut st, &one, 100_000.0, Some(50_000.0)).unwrap();
+        assert_eq!(st.overruns, 1);
+        assert!((m.peak[add.index()] - 60.0 * WATCHDOG_MARGIN).abs() < 1e-9);
+        assert!((m.bound_estimate(&one[0]) - (40_000.0 + 90.0 * 1000.0)).abs() < 1e-6);
+        // Overhead overestimated (t below it): a quarter of t still counts.
+        let mut m2 = CostModel::prior();
+        m2.overhead = 1e9;
+        watch(&mut m2, &mut st, &one, 100_000.0, Some(50_000.0)).unwrap();
+        assert!(m2.peak[add.index()] >= 25.0 * WATCHDOG_MARGIN - 1e-9);
     }
 }

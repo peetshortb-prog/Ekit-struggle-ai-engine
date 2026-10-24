@@ -241,7 +241,11 @@ fn tick_heap_allocations() {
     );
     assert_eq!(query_allocs, 0, "cap queries allocated");
     if eng.gpu_timing() {
-        assert_eq!(overruns, 4, "every job of the wrong-seed plan overruns");
+        // Every job's matmul dispatch overruns; its add dispatch may too.
+        assert!(
+            overruns >= 4,
+            "every job of the wrong-seed plan overruns: {overruns}"
+        );
         assert!(!within);
     }
     // No growth: after warm-up, live heap after a job stays within 64 KiB
