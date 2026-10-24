@@ -4,7 +4,7 @@
 //!
 //! | buffer            | usage                         | size                          |
 //! |-------------------|-------------------------------|-------------------------------|
-//! | `arena`           | STORAGE, COPY_DST, COPY_SRC   | `frames * arena_segment`      |
+//! | `arena[f]`        | STORAGE, COPY_DST, COPY_SRC   | `arena_segment`               |
 //! | `uniforms`        | UNIFORM, COPY_DST             | `frames * uniform_segment`    |
 //! | `upload[f]`       | MAP_WRITE, COPY_SRC           | `uniform_segment + upload`    |
 //! | `readback[f]`     | MAP_READ, COPY_DST            | `readback` (+ timing tail)    |
@@ -12,6 +12,12 @@
 //! With GPU timing enabled each readback buffer gets a fixed tail (after the
 //! `readback` bytes) that receives the frame's resolved timestamps, so they
 //! come back through the same `map_async` as the outputs.
+//!
+//! Each slot has its own arena buffer, so one slot's arena can use the whole
+//! `max_buffer_size` (256 MiB by default) rather than sharing it with the
+//! other slots. Kernels never bind a whole arena: they bind fixed-size
+//! windows of it (at most `max_storage_buffer_binding_size`) with dynamic
+//! offsets, so an arena may be larger than one binding.
 //!
 //! The ring has `frames_in_flight` slots. Acquiring a slot waits for that
 //! slot's previous submission (its fence), re-maps its upload buffer and resets
@@ -72,6 +78,7 @@ const fn align_up(v: u64, a: u64) -> u64 {
 
 #[derive(Debug)]
 struct Slot {
+    arena: wgpu::Buffer,
     upload: wgpu::Buffer,
     readback: wgpu::Buffer,
     /// Mapped view of `upload` while the CPU owns it.
@@ -97,10 +104,9 @@ pub(crate) struct Range {
 #[derive(Debug)]
 pub(crate) struct GpuRing {
     cfg: RingConfig,
-    pub arena: wgpu::Buffer,
     pub uniforms: wgpu::Buffer,
     slots: Vec<Slot>,
-    /// Aligned per-slot arena segment size (also the storage binding size).
+    /// Aligned size of every slot's arena buffer.
     pub arena_segment: u64,
     /// Stride between uniform records (min_uniform_buffer_offset_alignment).
     pub uniform_stride: u64,
@@ -135,11 +141,6 @@ impl GpuRing {
             cfg.arena_bytes,
             storage_align.max(wgpu::COPY_BUFFER_ALIGNMENT),
         );
-        if arena_segment > limits.max_storage_buffer_binding_size {
-            return Err(CoreError::CapacityExceeded(
-                "arena segment exceeds max_storage_buffer_binding_size",
-            ));
-        }
         let uniform_stride = align_up(PARAMS_SIZE, uniform_align);
         let uniform_segment = uniform_stride * u64::from(cfg.max_dispatches);
         let upload_size = align_up(uniform_segment + cfg.upload_bytes, wgpu::MAP_ALIGNMENT);
@@ -150,20 +151,17 @@ impl GpuRing {
                 .ok_or(CoreError::CapacityExceeded("readback size overflow"))?,
             wgpu::MAP_ALIGNMENT,
         );
-        let arena_total = arena_segment
-            .checked_mul(frames)
-            .ok_or(CoreError::CapacityExceeded("arena size overflow"))?;
         let uniform_total = uniform_segment
             .checked_mul(frames)
             .ok_or(CoreError::CapacityExceeded("uniform size overflow"))?;
-        // Dynamic offsets are u32: every slot base must be addressable.
-        if (frames - 1) * arena_segment > u64::from(u32::MAX)
+        // Dynamic offsets are u32: every arena window start and every
+        // uniform record must be addressable.
+        if arena_segment > u64::from(u32::MAX)
             || (frames - 1) * uniform_segment + uniform_segment > u64::from(u32::MAX)
-            || arena_segment / 4 > u64::from(u32::MAX)
         {
             return Err(CoreError::CapacityExceeded("ring offsets must fit in u32"));
         }
-        for size in [arena_total, uniform_total, upload_size, readback_size] {
+        for size in [arena_segment, uniform_total, upload_size, readback_size] {
             if size > limits.max_buffer_size {
                 return Err(CoreError::CapacityExceeded(
                     "ring buffer exceeds max_buffer_size",
@@ -181,14 +179,6 @@ impl GpuRing {
                 mapped_at_creation: mapped,
             })
         };
-        let arena = create(
-            "uae ring arena",
-            arena_total,
-            wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC,
-            false,
-        );
         let uniforms = create(
             "uae ring uniforms",
             uniform_total,
@@ -197,6 +187,14 @@ impl GpuRing {
         );
         let mut slots = Vec::with_capacity(cfg.frames_in_flight as usize);
         for _ in 0..cfg.frames_in_flight {
+            let arena = create(
+                "uae ring arena",
+                arena_segment,
+                wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                false,
+            );
             let upload = create(
                 "uae ring upload",
                 upload_size,
@@ -215,6 +213,7 @@ impl GpuRing {
                     .map_err(|e| CoreError::Map(e.to_string()))?,
             );
             slots.push(Slot {
+                arena,
                 upload,
                 readback,
                 upload_view,
@@ -230,7 +229,6 @@ impl GpuRing {
         ctx.take_error()?;
         Ok(Self {
             cfg,
-            arena,
             uniforms,
             slots,
             arena_segment,
@@ -428,9 +426,9 @@ impl GpuRing {
         &self.slots[slot].readback
     }
 
-    /// Absolute byte offset of the slot's arena segment in `arena`.
-    pub fn arena_base(&self, slot: usize) -> u64 {
-        slot as u64 * self.arena_segment
+    /// The slot's arena buffer (`arena_segment` bytes).
+    pub fn arena_buffer(&self, slot: usize) -> &wgpu::Buffer {
+        &self.slots[slot].arena
     }
 
     /// Absolute byte offset of the slot's uniform segment in `uniforms`.
