@@ -20,6 +20,11 @@
 //!   `UAE_STATUS_BUSY` instead of waiting. Tickets are plain values validated
 //!   against the engine on every use; stale, foreign, already-read or
 //!   released tickets return `UAE_STATUS_INVALID_TICKET`.
+//! * Budgeted jobs (`uae_plan_submit_budgeted` + `uae_engine_tick` once per
+//!   game frame) spread a plan's dispatches over many frames, submitting only
+//!   about `budget_ns` of estimated GPU work per tick. They return the same
+//!   tickets, readable once every dispatch has run. A job's ring slot stays
+//!   reserved until its ticket is read or released.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -29,7 +34,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::time::Duration;
 
-use uae_core::gpu::{AsyncTicket, ContextOptions, GpuEngine, GpuPlan, RingConfig};
+use uae_core::gpu::{
+    AsyncTicket, ContextOptions, EngineOptions, GpuContext, GpuEngine, GpuPlan, PlanOptions,
+    RingConfig, SliceOptions, DEFAULT_TICK_BUDGET,
+};
 use uae_core::{CoreError, Graph, Shape, ValueId, MAX_RANK};
 
 /// Maximum number of inputs or outputs `uae_plan_run` accepts per call
@@ -37,10 +45,16 @@ use uae_core::{CoreError, Graph, Shape, ValueId, MAX_RANK};
 pub const UAE_MAX_BINDINGS: usize = 16;
 
 /// ABI version; bumped on any breaking change.
-pub const UAE_ABI_VERSION: u32 = 2;
+pub const UAE_ABI_VERSION: u32 = 3;
 
 /// `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 pub const UAE_WAIT_INFINITE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
+/// Suggested `budget_ns` for `uae_engine_tick`: 1 ms of GPU time per frame.
+pub const UAE_DEFAULT_TICK_BUDGET_NS: u64 = 1_000_000;
+
+/// `UaeTickReport::previous_slice_gpu_ns` value meaning "not measured".
+pub const UAE_NO_GPU_TIME: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
 /// Result code of every C entry point.
 #[repr(C)]
@@ -100,6 +114,56 @@ pub struct UaeRingConfig {
     pub upload_bytes: u64,
     /// Readback staging bytes per slot.
     pub readback_bytes: u64,
+}
+
+/// Engine options for `uae_engine_create_with_options`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UaeEngineOptions {
+    /// Non-zero: time every frame and tick slice with GPU timestamp queries
+    /// when the adapter supports them (needed for the tick cost model to
+    /// calibrate itself; without it the conservative prior is used).
+    pub gpu_timing: u32,
+    /// Must be 0.
+    pub reserved: u32,
+    /// Max bytes one kernel binding window may cover; 0 = the device limit.
+    pub max_binding_bytes: u64,
+}
+
+/// How finely `uae_plan_create_sliced` cuts work into dispatches.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct UaeSliceOptions {
+    /// Max elements per element-wise dispatch (>= 1).
+    pub max_elementwise_elems: u32,
+    /// Must be 0.
+    pub reserved: u32,
+    /// Max multiply-adds (rows x cols x k) per matmul dispatch (>= 1). A
+    /// dispatch is never smaller than one kernel tile.
+    pub max_matmul_macs: u64,
+}
+
+/// What one `uae_engine_tick` call did.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UaeTickReport {
+    /// Dispatches submitted by this tick (0 if it only polled).
+    pub dispatches: u32,
+    /// 1 if nothing was submitted because the previous slice is still
+    /// running on the GPU.
+    pub waiting_for_gpu: u32,
+    /// 1 if this tick submitted the last dispatches of a job.
+    pub finished_submitting: u32,
+    /// Budgeted jobs that still have dispatches to submit.
+    pub jobs_pending: u32,
+    /// Dispatches in the previous slice (collected by this tick), else 0.
+    pub previous_slice_dispatches: u32,
+    /// Always 0.
+    pub reserved: u32,
+    /// Estimated GPU time of what this tick submitted, in ns.
+    pub estimated_gpu_ns: u64,
+    /// Measured GPU time of the previous slice, or `UAE_NO_GPU_TIME`.
+    pub previous_slice_gpu_ns: u64,
 }
 
 /// Read-only view of caller memory holding `len` floats.
@@ -347,6 +411,69 @@ pub unsafe extern "C" fn uae_engine_create(
     })
 }
 
+/// `uae_engine_create` with options. `options` may be NULL for defaults
+/// (no GPU timing). With `gpu_timing` set, the device is created with
+/// timestamp queries when the adapter has them; otherwise timing is off.
+///
+/// # Safety
+/// `config` and `options` must be NULL or point to valid structs; `out` must
+/// be valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_engine_create_with_options(
+    config: *const UaeRingConfig,
+    options: *const UaeEngineOptions,
+    out: *mut *mut UaeEngine,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: `out` is non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        let cfg = if config.is_null() {
+            RingConfig::default()
+        } else {
+            // SAFETY: non-null and points to a valid config by contract.
+            let c = unsafe { &*config };
+            RingConfig {
+                frames_in_flight: c.frames_in_flight,
+                arena_bytes: c.arena_bytes,
+                upload_bytes: c.upload_bytes,
+                readback_bytes: c.readback_bytes,
+                max_dispatches: c.max_dispatches,
+            }
+        };
+        let o = if options.is_null() {
+            UaeEngineOptions::default()
+        } else {
+            // SAFETY: non-null and points to valid options by contract.
+            unsafe { *options }
+        };
+        if o.reserved != 0 {
+            return Err(fail(UaeStatus::InvalidArgument, "reserved must be 0"));
+        }
+        let timing = o.gpu_timing != 0;
+        let ctx = GpuContext::new_headless(&ContextOptions {
+            timestamp_queries: timing,
+            ..ContextOptions::default()
+        })
+        .map_err(map_err)?;
+        let engine = GpuEngine::new_with(
+            ctx,
+            cfg,
+            EngineOptions {
+                gpu_timing: timing,
+                max_binding_bytes: (o.max_binding_bytes != 0).then_some(o.max_binding_bytes),
+            },
+        )
+        .map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeEngine { inner: engine }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
 /// Destroy an engine. NULL is a no-op.
 ///
 /// # Safety
@@ -518,6 +645,77 @@ pub unsafe extern "C" fn uae_plan_create(
         let g = unsafe { graph.as_ref() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "graph is NULL"))?;
         let plan = e.inner.prepare(&g.inner).map_err(map_err)?;
+        let h = Box::into_raw(Box::new(UaePlan { inner: plan }));
+        // SAFETY: as above.
+        unsafe { out.write(h) };
+        Ok(())
+    })
+}
+
+/// Fill `out` with the default slice options (65536 elements per
+/// element-wise dispatch, 2^20 multiply-adds per matmul dispatch).
+///
+/// # Safety
+/// `out` must be NULL or valid for a write of `UaeSliceOptions`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_slice_options_default(out: *mut UaeSliceOptions) -> UaeStatus {
+    guard(|| {
+        let d = SliceOptions::default();
+        let s = UaeSliceOptions {
+            max_elementwise_elems: d.max_elementwise_elems,
+            reserved: 0,
+            max_matmul_macs: d.max_matmul_macs,
+        };
+        // SAFETY: forwarded caller contract.
+        unsafe { write_out(out, s) }
+    })
+}
+
+/// Compile `graph` like `uae_plan_create`, but cut every op into small
+/// dispatches (see `UaeSliceOptions`; NULL = defaults) so
+/// `uae_engine_tick` can spread it over frames in budget-sized slices. The
+/// plan also works with `uae_plan_run` / `uae_plan_submit`. Results are
+/// bit-identical to the unsliced plan.
+///
+/// # Safety
+/// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
+/// valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_plan_create_sliced(
+    engine: *const UaeEngine,
+    graph: *const UaeGraph,
+    slice: *const UaeSliceOptions,
+    out: *mut *mut UaePlan,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null, writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let e = unsafe { engine.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        // SAFETY: as above.
+        let g = unsafe { graph.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "graph is NULL"))?;
+        let so = if slice.is_null() {
+            SliceOptions::default()
+        } else {
+            // SAFETY: non-null and valid by contract.
+            let c = unsafe { *slice };
+            if c.reserved != 0 {
+                return Err(fail(UaeStatus::InvalidArgument, "reserved must be 0"));
+            }
+            SliceOptions {
+                max_elementwise_elems: c.max_elementwise_elems,
+                max_matmul_macs: c.max_matmul_macs,
+            }
+        };
+        let plan = e
+            .inner
+            .prepare_sliced(&g.inner, PlanOptions::default(), so)
+            .map_err(map_err)?;
         let h = Box::into_raw(Box::new(UaePlan { inner: plan }));
         // SAFETY: as above.
         unsafe { out.write(h) };
@@ -928,6 +1126,108 @@ pub unsafe extern "C" fn uae_ticket_release(
         e.inner.release_async(ticket.into()).map_err(map_err)
     })
 }
+
+// --------------------------------------------------------------- budgeted
+
+/// Start a budgeted job: inputs are copied into a ring slot now (the caller
+/// may reuse them immediately), but no compute is submitted until
+/// `uae_engine_tick`. `*out_ticket` is a normal async ticket: poll/wait
+/// report 0 and read returns `UAE_STATUS_NOT_READY` until the GPU has run
+/// every dispatch; then read it with `uae_ticket_read` (or release it).
+/// The job's ring slot stays reserved until then: other frames use the
+/// remaining slots and get `UAE_STATUS_BUSY` only if none is usable.
+/// Returns `UAE_STATUS_BUSY` (nothing submitted, ticket zeroed) if no slot
+/// is free. Not thread-safe: serialise all calls on one engine.
+///
+/// # Safety
+/// Same as `uae_plan_submit`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_plan_submit_budgeted(
+    engine: *mut UaeEngine,
+    plan: *const UaePlan,
+    inputs: *const UaeTensorView,
+    n_inputs: usize,
+    out_ticket: *mut UaeTicket,
+) -> UaeStatus {
+    guard(|| {
+        if out_ticket.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_ticket is NULL"));
+        }
+        // SAFETY: non-null, writable by contract.
+        unsafe { out_ticket.write(UaeTicket::default()) };
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let e = unsafe { engine.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        // SAFETY: as above.
+        let p =
+            unsafe { plan.as_ref() }.ok_or_else(|| fail(UaeStatus::NullPointer, "plan is NULL"))?;
+        // SAFETY: forwarded caller contract.
+        let ins = unsafe { bind_inputs(inputs, n_inputs) }?;
+        let t = e
+            .inner
+            .submit_budgeted(&p.inner, &ins[..n_inputs])
+            .map_err(map_err)?;
+        let ticket = UaeTicket {
+            engine_id: t.engine_id,
+            generation: t.generation,
+            slot: t.slot,
+            reserved: 0,
+        };
+        // SAFETY: as above.
+        unsafe { out_ticket.write(ticket) };
+        Ok(())
+    })
+}
+
+/// Call once per game frame. Never blocks on the GPU. If the previous slice
+/// is still running, only polls (`waiting_for_gpu = 1`). Otherwise submits
+/// the oldest budgeted job's next dispatches, as many as the cost model
+/// estimates fit in `budget_ns` of GPU time (at least one, since a dispatch
+/// cannot be split), as one compute pass. With no job pending it does
+/// nothing. `out_report` may be NULL. Creates no GPU resources. Not
+/// thread-safe: serialise all calls on one engine.
+///
+/// # Safety
+/// `engine` must be a live handle; `out_report` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_engine_tick(
+    engine: *mut UaeEngine,
+    budget_ns: u64,
+    out_report: *mut UaeTickReport,
+) -> UaeStatus {
+    guard(|| {
+        if !out_report.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_report.write(UaeTickReport::default()) };
+        }
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let e = unsafe { engine.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        let r = e
+            .inner
+            .tick(Duration::from_nanos(budget_ns))
+            .map_err(map_err)?;
+        if !out_report.is_null() {
+            let rep = UaeTickReport {
+                dispatches: r.dispatches,
+                waiting_for_gpu: u32::from(r.waiting_for_gpu),
+                finished_submitting: u32::from(r.finished_submitting),
+                jobs_pending: r.jobs_pending,
+                previous_slice_dispatches: r.previous_slice_dispatches,
+                reserved: 0,
+                estimated_gpu_ns: r.estimated_gpu_ns.max(0.0).round() as u64,
+                previous_slice_gpu_ns: r
+                    .previous_slice_gpu_ns
+                    .map_or(UAE_NO_GPU_TIME, |ns| ns.max(0.0).round() as u64),
+            };
+            // SAFETY: as above.
+            unsafe { out_report.write(rep) };
+        }
+        Ok(())
+    })
+}
+
+const _: () = assert!(DEFAULT_TICK_BUDGET.as_nanos() == UAE_DEFAULT_TICK_BUDGET_NS as u128);
 
 #[cfg(test)]
 mod tests {

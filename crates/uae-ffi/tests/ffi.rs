@@ -516,3 +516,173 @@ fn async_submit_poll_read_through_c_abi() {
         uae_engine_destroy(eng);
     }
 }
+
+/// Budgeted job through the C ABI: sliced plan, one tick per "frame",
+/// result equal to `uae_plan_run` on the same plan.
+#[test]
+fn budgeted_tick_loop_through_c_abi() {
+    let _serial = gpu_serial();
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        // Argument checks need no adapter.
+        assert_eq!(
+            uae_engine_tick(ptr::null_mut(), 0, ptr::null_mut()),
+            UaeStatus::NullPointer
+        );
+        let mut so = UaeSliceOptions {
+            max_elementwise_elems: 0,
+            reserved: 7,
+            max_matmul_macs: 0,
+        };
+        assert_eq!(uae_slice_options_default(&mut so), UaeStatus::Ok);
+        assert_eq!(
+            (so.max_elementwise_elems, so.reserved, so.max_matmul_macs),
+            (1 << 16, 0, 1 << 20)
+        );
+        let mut eng = ptr::null_mut();
+        let bad = UaeEngineOptions {
+            gpu_timing: 1,
+            reserved: 1,
+            max_binding_bytes: 0,
+        };
+        assert_eq!(
+            uae_engine_create_with_options(ptr::null(), &bad, &mut eng),
+            UaeStatus::InvalidArgument
+        );
+        assert!(eng.is_null());
+        let opts = UaeEngineOptions {
+            gpu_timing: 1,
+            ..UaeEngineOptions::default()
+        };
+        match uae_engine_create_with_options(ptr::null(), &opts, &mut eng) {
+            UaeStatus::Ok => {}
+            UaeStatus::NoAdapter => {
+                if std::env::var("UAE_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("UAE_REQUIRE_GPU=1 but no adapter: {}", last_error());
+                }
+                eprintln!("SKIP: no GPU adapter ({})", last_error());
+                return;
+            }
+            s => panic!("engine create failed: {s:?} {}", last_error()),
+        }
+        let (m, k, n) = (96u32, 40u32, 72u32);
+        let mut g = ptr::null_mut();
+        assert_eq!(uae_graph_create(&mut g), UaeStatus::Ok);
+        let (mut a, mut b, mut c, mut ab, mut y) = (0, 0, 0, 0, 0);
+        assert_eq!(
+            uae_graph_input(g, [m, k].as_ptr(), 2, &mut a),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_input(g, [k, n].as_ptr(), 2, &mut b),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_input(g, [m, n].as_ptr(), 2, &mut c),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_op(g, UaeOp::Matmul as u32, a, b, &mut ab),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_graph_op(g, UaeOp::Add as u32, ab, c, &mut y),
+            UaeStatus::Ok
+        );
+        assert_eq!(uae_graph_mark_output(g, y), UaeStatus::Ok);
+        let mut plan = ptr::null_mut();
+        so.reserved = 1;
+        assert_eq!(
+            uae_plan_create_sliced(eng, g, &so, &mut plan),
+            UaeStatus::InvalidArgument
+        );
+        assert!(plan.is_null());
+        so = UaeSliceOptions {
+            max_elementwise_elems: 512,
+            reserved: 0,
+            max_matmul_macs: 64 * 64 * 40,
+        };
+        assert_eq!(
+            uae_plan_create_sliced(eng, g, &so, &mut plan),
+            UaeStatus::Ok
+        );
+        uae_graph_destroy(g);
+
+        let av: Vec<f32> = (0..m * k).map(|i| ((i % 13) as f32 - 6.0) / 8.0).collect();
+        let bv: Vec<f32> = (0..k * n).map(|i| ((i % 7) as f32 - 3.0) / 4.0).collect();
+        let cv: Vec<f32> = (0..m * n).map(|i| (i % 5) as f32).collect();
+        let ins = [view(&av), view(&bv), view(&cv)];
+        let mut want = vec![0.0f32; (m * n) as usize];
+        assert_eq!(
+            uae_plan_run(eng, plan, ins.as_ptr(), 3, &view_mut(&mut want), 1),
+            UaeStatus::Ok
+        );
+        let mut before = 0u64;
+        assert_eq!(uae_engine_buffer_creations(eng, &mut before), UaeStatus::Ok);
+
+        let mut t = UaeTicket::default();
+        assert_eq!(
+            uae_plan_submit_budgeted(eng, plan, ins.as_ptr(), 3, &mut t),
+            UaeStatus::Ok
+        );
+        let mut got = vec![f32::NAN; (m * n) as usize];
+        assert_eq!(
+            uae_ticket_read(eng, plan, t, &view_mut(&mut got), 1),
+            UaeStatus::NotReady
+        );
+        let mut ready = 0;
+        let mut submits = 0u32;
+        let mut ticks = 0u32;
+        let mut measured = 0u32;
+        let mut finished = 0u32;
+        while ready == 0 {
+            let mut r = UaeTickReport::default();
+            assert_eq!(uae_engine_tick(eng, 0, &mut r), UaeStatus::Ok);
+            ticks += 1;
+            assert!(ticks < 100_000);
+            assert_eq!(r.reserved, 0);
+            if r.dispatches > 0 {
+                assert_eq!(r.dispatches, 1, "budget 0 submits one dispatch");
+                assert_eq!(r.waiting_for_gpu, 0);
+                submits += 1;
+            }
+            if r.previous_slice_gpu_ns != UAE_NO_GPU_TIME {
+                measured += 1;
+            }
+            finished += r.finished_submitting;
+            assert_eq!(uae_ticket_poll(eng, t, &mut ready), UaeStatus::Ok);
+        }
+        assert!(submits >= 4, "{submits} slices");
+        assert_eq!(finished, 1);
+        eprintln!("ffi tick loop: {ticks} ticks, {submits} slices, {measured} timed");
+        assert_eq!(
+            uae_ticket_read(eng, plan, t, &view_mut(&mut got), 1),
+            UaeStatus::Ok
+        );
+        assert_eq!(got, want);
+        assert_eq!(
+            uae_ticket_read(eng, plan, t, &view_mut(&mut got), 1),
+            UaeStatus::InvalidTicket
+        );
+        // Release mid-job.
+        assert_eq!(
+            uae_plan_submit_budgeted(eng, plan, ins.as_ptr(), 3, &mut t),
+            UaeStatus::Ok
+        );
+        // A NULL report is allowed.
+        assert_eq!(uae_engine_tick(eng, 0, ptr::null_mut()), UaeStatus::Ok);
+        assert_eq!(uae_ticket_release(eng, t), UaeStatus::Ok);
+        assert_eq!(uae_ticket_release(eng, t), UaeStatus::InvalidTicket);
+        let mut r = UaeTickReport::default();
+        assert_eq!(
+            uae_engine_tick(eng, UAE_DEFAULT_TICK_BUDGET_NS, &mut r),
+            UaeStatus::Ok
+        );
+        assert_eq!((r.dispatches, r.jobs_pending), (0, 0));
+        let mut after = 0u64;
+        assert_eq!(uae_engine_buffer_creations(eng, &mut after), UaeStatus::Ok);
+        assert_eq!(before, after, "buffers created while ticking");
+        uae_plan_destroy(plan);
+        uae_engine_destroy(eng);
+    }
+}
