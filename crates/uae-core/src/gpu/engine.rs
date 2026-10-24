@@ -616,10 +616,7 @@ impl GpuEngine {
         });
         let fence = self.ring.fence(ticket.slot);
         let result = (|| {
-            self.ctx.wait(fence)?;
-            if state.load(Ordering::Acquire) == MAP_PENDING {
-                self.ctx.wait(None)?;
-            }
+            self.ctx.wait_for_map(&state, MAP_PENDING, fence)?;
             if state.load(Ordering::Acquire) != MAP_OK {
                 return Err(CoreError::Map("readback map_async failed".into()));
             }
@@ -742,10 +739,11 @@ impl GpuEngine {
     fn reclaim(&mut self, slot: usize, block: bool) -> Result<bool> {
         if self.map_state(slot) == MAP_PENDING {
             if block {
-                self.ctx.wait(self.ring.fence(slot))?;
-                if self.map_state(slot) == MAP_PENDING {
-                    self.ctx.wait(None)?;
-                }
+                self.ctx.wait_for_map(
+                    &self.readback_states[slot],
+                    MAP_PENDING,
+                    self.ring.fence(slot),
+                )?;
             } else {
                 self.poll_device()?;
             }
@@ -804,6 +802,14 @@ impl GpuEngine {
                 }
                 Err(wgpu::PollError::Timeout) => {}
                 Err(e) => return Err(CoreError::Map(e.to_string())),
+            }
+            // Without a timeout the GPU is idle here; if the callback is
+            // still pending another thread's poll holds it (see
+            // `GpuContext::wait_for_map`). With a timeout this can return
+            // `Ok(false)` early in that case; calling again resolves it.
+            if timeout.is_none() {
+                self.ctx
+                    .wait_for_map(&self.readback_states[t.slot], MAP_PENDING, None)?;
             }
             self.ctx.take_error()?;
         }

@@ -283,12 +283,7 @@ impl GpuRing {
             // blocking waits if it did not; `wait(None)` would otherwise also
             // wait for frames still in flight on other slots.
             ctx.poll()?;
-            if slot.map_state.load(Ordering::Acquire) == MAP_PENDING {
-                ctx.wait(fence)?;
-            }
-            if slot.map_state.load(Ordering::Acquire) == MAP_PENDING {
-                ctx.wait(None)?;
-            }
+            ctx.wait_for_map(&slot.map_state, MAP_PENDING, fence)?;
             if slot.map_state.load(Ordering::Acquire) != MAP_OK {
                 return Err(CoreError::Map("upload buffer map_async failed".into()));
             }

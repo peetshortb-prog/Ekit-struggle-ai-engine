@@ -1,8 +1,14 @@
 //! Headless `wgpu` instance / adapter / device setup.
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::error::{CoreError, Result};
+
+/// Upper bound on how long [`GpuContext::wait_for_map`] polls for a map
+/// callback still held by another thread after all GPU work has finished.
+pub(crate) const MAP_CALLBACK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Options for [`GpuContext::new_headless`].
 #[derive(Clone, Debug)]
@@ -160,6 +166,44 @@ impl GpuContext {
             .poll(wgpu::PollType::Poll)
             .map_err(|e| CoreError::Map(e.to_string()))?;
         self.take_error()
+    }
+
+    /// Block until a buffer-map callback has stored something other than
+    /// `pending` in `state`.
+    ///
+    /// Waiting for the GPU is not enough on a shared device: wgpu-core's
+    /// `Device::poll` collects every ready callback, returns from the device
+    /// lock, and only then fires them on the polling thread. Another thread's
+    /// poll can therefore hold this buffer's callback when our own
+    /// `poll(Wait)` returns. Once all work is done, keep polling and yielding
+    /// until the callback has run, bounded by [`MAP_CALLBACK_TIMEOUT`].
+    /// Allocates nothing.
+    pub(crate) fn wait_for_map(
+        &self,
+        state: &AtomicU8,
+        pending: u8,
+        fence: Option<wgpu::SubmissionIndex>,
+    ) -> Result<()> {
+        let is_pending = || state.load(Ordering::Acquire) == pending;
+        if !is_pending() {
+            return Ok(());
+        }
+        self.wait(fence)?;
+        if !is_pending() {
+            return Ok(());
+        }
+        self.wait(None)?;
+        let deadline = Instant::now() + MAP_CALLBACK_TIMEOUT;
+        while is_pending() {
+            if Instant::now() >= deadline {
+                return Err(CoreError::Map(
+                    "map callback did not run after the GPU went idle".into(),
+                ));
+            }
+            self.poll()?;
+            std::thread::yield_now();
+        }
+        Ok(())
     }
 
     /// Block until `index` (or all work, if `None`) has completed.
