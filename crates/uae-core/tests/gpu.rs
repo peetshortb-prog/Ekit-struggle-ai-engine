@@ -2059,8 +2059,9 @@ fn run_one_dispatch_per_tick(
 /// slice time is the dispatch time) is reported against the cap. Covers
 /// matmul splitting (including the tiled -> naive fallback where one tiled
 /// block cannot fit) and element-wise chunking; results stay correct. If the
-/// watchdog flags a plan, it is re-prepared (at most twice) and the
-/// assertions apply to the final plan; every round is reported.
+/// watchdog counts an overrun or the plan drifts out of the cap, it is
+/// re-prepared (at most 4 times); every round is reported and must have its
+/// median under the cap, and the final plan's tail is asserted too.
 #[test]
 fn dispatch_cap_bounds_measured_dispatch_time() {
     let (m, k, n) = (192u32, 160u32, 128u32);
@@ -2106,9 +2107,9 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
         // The documented loop: run the capped plan; if the watchdog counted
         // an overrun or the plan is no longer estimated within the cap
         // (watchdog raise or calibration drift), re-prepare outside the hot
-        // loop and run again. Every round is reported; the
-        // assertions apply to the final plan.
-        for round in 0..3 {
+        // loop and run again. Every round is reported.
+        const ROUNDS: u32 = 5;
+        for round in 0..ROUNDS {
             let round_overruns0 = eng.cap_overruns();
             let plan = eng
                 .prepare_capped(&g, opts, None, cap)
@@ -2148,7 +2149,7 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
             );
             let round_overruns = eng.cap_overruns() - round_overruns0;
             let within = eng.plan_within_cap(&plan);
-            let refit = round < 2 && (round_overruns > 0 || !within);
+            let refit = round + 1 < ROUNDS && (round_overruns > 0 || !within);
             eprintln!(
                 "dispatch cap {:?} round {round}: cap {cap:?}, overhead {:.1} us, {} dispatches, tiled fallbacks {}, K-split ops {}, est max {:.1} us; measured per-dispatch GPU us: {}; over cap: {over}/{}; p99 {:.1} us; max / cap = {:.2}; watchdog overruns {} (this round {round_overruns}); plan within cap now: {within}; {}",
                 opts.matmul,
@@ -2168,6 +2169,9 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
                     "final"
                 }
             );
+            // Every plan, the first included: the median dispatch is under
+            // the cap (quality of the estimate itself).
+            assert!(p50 <= cap_ns, "round {round}: p50 {p50} ns over cap");
             if refit {
                 continue;
             }
@@ -2176,7 +2180,6 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
             // The single worst sample is reported (max / cap above), not
             // asserted: one scheduler hiccup on a software rasterizer can
             // take milliseconds.
-            assert!(p50 <= cap_ns, "p50 {p50} ns over cap");
             assert!(p95 <= 1.5 * cap_ns, "p95 {p95} ns over 1.5x cap");
             assert!(p99 <= 2.0 * cap_ns, "p99 {p99} ns over 2x cap");
             break;
