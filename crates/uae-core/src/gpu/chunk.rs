@@ -48,8 +48,12 @@ pub(crate) struct Piece {
     /// Element-wise: 0.
     pub depth: u32,
     /// Matmul: add to the stored output instead of overwriting it (every
-    /// K slice but the first).
+    /// K slice but the first). Row ops: combine with the stored partial
+    /// (every column slice of a row but the first).
     pub accumulate: bool,
+    /// Row ops: elements of tensor a readable from its offset (the placed
+    /// span, clamped to the tensor). Others: 0.
+    pub valid: u32,
 }
 
 impl WindowGeom {
@@ -95,6 +99,7 @@ impl WindowGeom {
             cols: 0,
             depth: 0,
             accumulate: false,
+            valid: 0,
         })
     }
 }
@@ -298,6 +303,138 @@ pub(crate) fn split_matmul(
             c0 += cc;
         }
         r0 += rr;
+    }
+    Ok(())
+}
+
+/// One tensor of a row op (reductions, softmax passes) as [`split_rows`]
+/// sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowTensor {
+    /// Byte offset of the tensor in the arena buffer.
+    pub start: u64,
+    /// Elements between the starts of consecutive rows.
+    pub stride: u64,
+    /// Elements per row a block touches: `None` = the block's column slice
+    /// (`c0 .. c0 + cc` of the row), `Some(w)` = `w` elements at the row
+    /// start whatever the slice (per-row outputs and statistics).
+    pub width: Option<u64>,
+    /// Elements in the tensor; spans are clamped to it.
+    pub len: u64,
+}
+
+/// Split a row op over `rows` rows of `cols` columns into blocks of whole
+/// rows, or, when one row is too long for the work cap or a window, into
+/// column slices of one row (multiples of `unit` columns; the first slice of
+/// a row has `accumulate == false`, the rest combine with it). `[a, b, out]`
+/// describe the three bound tensors.
+///
+/// The work of a block is `rows x cols` rounded up to whole `unit`s per row
+/// (one `unit`-wide workgroup per row); `max_units` caps it (at least one
+/// row of one `unit`). Errors when more than `max_pieces` dispatches would
+/// be needed or a minimal block does not fit a window.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn split_rows(
+    g: &WindowGeom,
+    t: [RowTensor; 3],
+    rows: u64,
+    cols: u64,
+    unit: u64,
+    max_units: Option<u64>,
+    max_pieces: usize,
+    out: &mut Vec<Piece>,
+) -> Result<()> {
+    if rows == 0 || cols == 0 || unit == 0 {
+        return Err(CoreError::CapacityExceeded("row op needs rows and columns"));
+    }
+    let padded = cols.div_ceil(unit) * unit;
+    let room = g.window.saturating_sub(g.align) / 4;
+    let span = |x: &RowTensor, rr: u64, cc: u64| (rr - 1) * x.stride + x.width.unwrap_or(cc);
+    let block = |r0: u64, rr: u64, c0: u64, cc: u64| -> Option<Piece> {
+        let mut win = [0u32; 3];
+        let mut off = [0u32; 3];
+        let mut valid = 0u64;
+        for (i, x) in t.iter().enumerate() {
+            let first = r0 * x.stride + if x.width.is_none() { c0 } else { 0 };
+            let n = span(x, rr, cc).min(x.len.checked_sub(first)?);
+            if n == 0 {
+                return None;
+            }
+            (win[i], off[i]) = g.place(x.start + first * 4, n * 4)?;
+            if i == 0 {
+                valid = n;
+            }
+        }
+        Some(Piece {
+            windows: win,
+            offsets: off,
+            count: u32::try_from(rr).ok()?,
+            cols: u32::try_from(cc).ok()?,
+            depth: 0,
+            accumulate: c0 > 0,
+            valid: u32::try_from(valid).ok()?,
+        })
+    };
+    let fits_work = max_units.is_none_or(|u| rows.saturating_mul(padded) <= u);
+    if fits_work {
+        if let Some(p) = block(0, rows, 0, cols) {
+            return push(out, p, max_pieces);
+        }
+    }
+    // Column slice: the whole row if it fits the work cap and a window.
+    let mut cc = cols;
+    if let Some(u) = max_units {
+        if padded > u {
+            cc = (u / unit * unit).max(unit);
+        }
+    }
+    if t.iter().any(|x| x.width.is_none()) && cc > room {
+        cc = room / unit * unit;
+    }
+    cc = cc.min(cols);
+    let mut rr = 1;
+    if cc == cols {
+        rr = max_units.map_or(rows, |u| (u / padded).max(1)).min(rows);
+        for x in &t {
+            let w = x.width.unwrap_or(cc);
+            let fit = match room.checked_sub(w) {
+                None => 0,
+                Some(r) if x.stride > 0 => r / x.stride + 1,
+                Some(_) => rows,
+            };
+            rr = rr.min(fit);
+        }
+    }
+    if cc == 0 || rr == 0 || t.iter().any(|x| x.width.unwrap_or(0) > room) {
+        return Err(CoreError::CapacityExceeded(
+            "one row of a row op exceeds a storage binding window",
+        ));
+    }
+    let count = rows.div_ceil(rr).saturating_mul(cols.div_ceil(cc));
+    if count > max_pieces as u64 {
+        return Err(CoreError::CapacityExceeded(
+            "chunked op needs more dispatches than max_dispatches",
+        ));
+    }
+    let mut r0 = 0;
+    while r0 < rows {
+        let nr = rr.min(rows - r0);
+        let mut c0 = 0;
+        while c0 < cols {
+            let nc = cc.min(cols - c0);
+            // The short last row of a full reduction's first stage has no
+            // elements in its later column slices: nothing to do there (its
+            // first slice, at c0 = 0, always exists and stores).
+            if r0 * t[0].stride + c0 >= t[0].len {
+                break;
+            }
+            let p = block(r0, nr, c0, nc).ok_or(CoreError::CapacityExceeded(
+                "row op block does not fit a binding window",
+            ))?;
+            push(out, p, max_pieces)?;
+            c0 += nc;
+        }
+        r0 += nr;
     }
     Ok(())
 }
@@ -720,6 +857,137 @@ mod tests {
         )
         .is_err());
         assert!(v.is_empty());
+    }
+
+    /// Recover each block's (row, column) range from tensor a's placement
+    /// (a has stride `cols`) and check coverage, caps and windows.
+    fn check_rows(
+        g: &WindowGeom,
+        t: [RowTensor; 3],
+        rows: u64,
+        cols: u64,
+        cap: Option<u64>,
+        pieces: &[Piece],
+    ) {
+        let mut next_col = vec![0u64; rows as usize];
+        for p in pieces {
+            let first = (u64::from(p.windows[0]) + u64::from(p.offsets[0]) * 4 - t[0].start) / 4;
+            let (r0, c0) = (first / cols, first % cols);
+            let (rr, cc) = (u64::from(p.count), u64::from(p.cols));
+            assert_eq!(p.accumulate, c0 > 0);
+            assert!(rr == 1 || cc == cols, "multi-row blocks hold whole rows");
+            if let Some(u) = cap {
+                assert!(rr * cc.div_ceil(64) * 64 <= u.max(64), "{rr}x{cc} > {u}");
+            }
+            for (i, x) in t.iter().enumerate() {
+                let f = r0 * x.stride + if x.width.is_none() { c0 } else { 0 };
+                let n = ((rr - 1) * x.stride + x.width.unwrap_or(cc)).min(x.len - f);
+                check(g, x.start + f * 4, n * 4, p.windows[i], p.offsets[i]);
+                if i == 0 {
+                    assert_eq!(u64::from(p.valid), n);
+                }
+            }
+            for r in r0..r0 + rr {
+                assert_eq!(next_col[r as usize], c0, "slices in order, no overlap");
+                next_col[r as usize] += cc;
+            }
+        }
+        assert!(next_col.iter().all(|&c| c == cols), "every column once");
+    }
+
+    #[test]
+    fn rows_split_by_cap_and_window() {
+        let big = WindowGeom {
+            window: 65536,
+            buffer: 1 << 24,
+            align: 256,
+        };
+        // (rows, cols, cap): no split, row blocks, column slices (long rows
+        // and the cap), a row longer than a window, odd sizes.
+        for (g, rows, cols, cap) in [
+            (big, 10u64, 100u64, None),
+            (big, 1000, 100, Some(128 * 10)),
+            (big, 3, 5000, Some(1000)),
+            (G, 2, 3000, None),
+            (G, 7, 1, Some(64)),
+            (G, 1, 1, Some(0)),
+            (big, 4097, 33, Some(64 * 100)),
+        ] {
+            let t = [
+                RowTensor {
+                    start: 512,
+                    stride: cols,
+                    width: None,
+                    len: rows * cols,
+                },
+                RowTensor {
+                    start: 512 + rows * cols * 4 + 4,
+                    stride: 2,
+                    width: Some(2),
+                    len: rows * 2,
+                },
+                RowTensor {
+                    start: 512 + rows * cols * 4 + 4 + rows * 8 + 12,
+                    stride: 1,
+                    width: Some(1),
+                    len: rows,
+                },
+            ];
+            let mut v = Vec::new();
+            split_rows(&g, t, rows, cols, 64, cap, 1 << 20, &mut v).unwrap();
+            check_rows(&g, t, rows, cols, cap, &v);
+            if cap.is_none() && rows * cols * 4 < g.window - g.align {
+                assert_eq!(v.len(), 1);
+            }
+        }
+        // A short last row (full reduction stage 1: 10 rows of 64 over 600
+        // elements) is clamped: the last block's `valid` stops at the end.
+        let t = [
+            RowTensor {
+                start: 0,
+                stride: 64,
+                width: None,
+                len: 600,
+            },
+            RowTensor {
+                start: 4096,
+                stride: 1,
+                width: Some(1),
+                len: 10,
+            },
+            RowTensor {
+                start: 4096,
+                stride: 1,
+                width: Some(1),
+                len: 10,
+            },
+        ];
+        let mut v = Vec::new();
+        split_rows(&G, t, 10, 64, 64, Some(64 * 4), 100, &mut v).unwrap();
+        assert_eq!(v.len(), 3);
+        assert_eq!(v[2].valid, 600 - 8 * 64);
+        // Column-sliced short last row (15000 = 14 x 1024 + 664, slices of
+        // 960 columns): the last row gets one slice, nothing past the end.
+        let x = RowTensor {
+            start: 0,
+            stride: 1024,
+            width: None,
+            len: 15_000,
+        };
+        let part = RowTensor {
+            start: 60_416,
+            stride: 1,
+            width: Some(1),
+            len: 15,
+        };
+        let mut v = Vec::new();
+        split_rows(&G, [x, part, part], 15, 1024, 64, None, 100, &mut v).unwrap();
+        assert_eq!(v.len(), 14 * 2 + 1);
+        let last = v.last().unwrap();
+        assert_eq!((last.cols, last.valid, last.accumulate), (960, 664, false));
+        // Too many pieces: clean error.
+        let mut v = Vec::new();
+        assert!(split_rows(&G, t, 10, 64, 64, Some(64), 5, &mut v).is_err());
     }
 
     #[test]
