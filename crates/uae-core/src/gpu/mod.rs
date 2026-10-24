@@ -8,6 +8,9 @@ mod kernels;
 mod ring;
 
 pub use context::{ContextOptions, GpuContext};
-pub use engine::{AsyncTicket, EngineOptions, FrameTicket, GpuEngine, GpuPlan, PlanOptions};
+pub use engine::{
+    AsyncTicket, EngineOptions, FrameTicket, GpuEngine, GpuPlan, PlanOptions, SliceOptions,
+    TickCostModel, TickReport, DEFAULT_TICK_BUDGET,
+};
 pub use kernels::{MatmulKernel, KERNELS_WGSL};
 pub use ring::{RingConfig, RingStats};
