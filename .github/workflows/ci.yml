@@ -58,6 +58,10 @@ jobs:
             exit 1
           fi
           grep 'GPU adapter:' test.log | sort -u
+      - name: Quick benchmark (end-to-end vs GPU timestamps)
+        # Few iterations, small sizes: it reports whether the adapter has
+        # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
+        run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
       - name: Build uae-ffi
         run: cargo build -p uae-ffi
       - name: Build and run C smoke test
@@ -122,6 +126,10 @@ jobs:
             exit 1
           fi
           grep 'GPU adapter:' test.log | sort -u || echo "GPU adapter: none (GPU tests skipped)"
+      - name: Quick benchmark (end-to-end vs GPU timestamps)
+        # Few iterations, small sizes: it reports whether the adapter has
+        # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
+        run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
       - name: Build uae-ffi (cdylib + staticlib) and query native libs
         run: |
           # Force rustc to run so it prints the link line for the staticlib.
@@ -169,6 +177,10 @@ jobs:
             exit 1
           fi
           grep 'GPU adapter:' test.log | sort -u || echo "GPU adapter: none (GPU tests skipped)"
+      - name: Quick benchmark (end-to-end vs GPU timestamps)
+        # Few iterations, small sizes: it reports whether the adapter has
+        # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
+        run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
       - name: Build uae-ffi (cdylib + staticlib) and query native libs
         run: |
           touch crates/uae-ffi/src/lib.rs
