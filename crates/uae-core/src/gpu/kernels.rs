@@ -1,5 +1,6 @@
-//! WGSL kernels and pipeline objects. Everything here is created once at
-//! engine init.
+//! WGSL kernels and pipeline objects. Everything here is created once per
+//! device ([`crate::gpu::GpuContext`]), by the first engine created on it,
+//! and shared by every engine on that device.
 
 use bytemuck::{Pod, Zeroable};
 
@@ -107,12 +108,18 @@ pub(crate) struct Kernels {
 }
 
 impl Kernels {
-    /// `window_bytes` is the fixed size of each of the three dynamic storage
-    /// bindings (operand a, operand b, output), all windows into the same
-    /// arena buffer. They are all `read_write`: wgpu-core rejects a buffer
-    /// used as both read-only and read-write storage in one dispatch
+    /// Three dynamic storage bindings (operand a, operand b, output), each a
+    /// window into the same arena buffer, plus the dynamic params uniform.
+    /// The windows are all `read_write`: wgpu-core rejects a buffer used as
+    /// both read-only and read-write storage in one dispatch
     /// (`invalid_resource_state`), while repeated read-write use merges.
-    pub fn new(device: &wgpu::Device, window_bytes: u64) -> Self {
+    ///
+    /// `min_binding_size` of the windows is one `f32` (the shader's minimum
+    /// for a runtime-sized `array<f32>`), not the engine's window size, so
+    /// one layout serves engines with different windows. It must stay
+    /// `Some`: with `None` wgpu-core treats the binding as late-sized and
+    /// re-checks (and records) binding sizes on every dispatch.
+    pub fn new(device: &wgpu::Device) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("uae kernels"),
             source: wgpu::ShaderSource::Wgsl(KERNELS_WGSL.into()),
@@ -123,7 +130,7 @@ impl Kernels {
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage { read_only: false },
                 has_dynamic_offset: true,
-                min_binding_size: wgpu::BufferSize::new(window_bytes),
+                min_binding_size: wgpu::BufferSize::new(4),
             },
             count: None,
         };
