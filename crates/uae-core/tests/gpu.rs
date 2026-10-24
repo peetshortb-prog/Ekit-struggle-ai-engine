@@ -579,8 +579,21 @@ fn async_frames_zero_allocations_and_match_sync() {
     };
     let mut prev: Option<(usize, AsyncTicket)> = None;
     let mut released = 0;
+    let mut busy_retries = 0u64;
     for i in 0..FRAMES {
-        let t = eng.submit_async(&plan, &inputs(i)).unwrap();
+        // A released frame keeps its slot until the GPU finishes it, so the
+        // submit that needs that slot may be Busy; each retry polls the
+        // device without blocking.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let t = loop {
+            match eng.submit_async(&plan, &inputs(i)) {
+                Err(CoreError::Busy) if std::time::Instant::now() < deadline => {
+                    busy_retries += 1;
+                    std::thread::yield_now();
+                }
+                r => break r.unwrap(),
+            }
+        };
         if let Some((j, pt)) = prev.take() {
             if j % 17 == 5 {
                 eng.release_async(pt).unwrap();
@@ -618,7 +631,7 @@ fn async_frames_zero_allocations_and_match_sync() {
     assert_eq!(hal1.bind_groups.read(), hal0.bind_groups.read());
     assert_eq!(hal1.compute_pipelines.read(), hal0.compute_pipelines.read());
     eprintln!(
-        "async: {FRAMES} frames ({released} released unread), {buffers} buffers at init, hal live buffers {} -> {}",
+        "async: {FRAMES} frames ({released} released unread, {busy_retries} busy retries), {buffers} buffers at init, hal live buffers {} -> {}",
         hal0.buffers.read(),
         hal1.buffers.read()
     );

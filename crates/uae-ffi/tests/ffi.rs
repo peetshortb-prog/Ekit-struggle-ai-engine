@@ -460,12 +460,16 @@ fn async_submit_poll_read_through_c_abi() {
         for (i, (a, b, c)) in bufs.iter_mut().enumerate() {
             let ins = [view(a), view(b), view(c)];
             let mut t = UaeTicket::default();
-            assert_eq!(
-                uae_plan_submit(eng, plan, ins.as_ptr(), 3, &mut t),
-                UaeStatus::Ok,
-                "frame {i}: {}",
-                last_error()
-            );
+            // The ticket released above keeps its slot until the GPU finishes
+            // it, so a submit needing that slot may be BUSY; each retry polls
+            // the device without blocking.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            let mut st = uae_plan_submit(eng, plan, ins.as_ptr(), 3, &mut t);
+            while st == UaeStatus::Busy && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+                st = uae_plan_submit(eng, plan, ins.as_ptr(), 3, &mut t);
+            }
+            assert_eq!(st, UaeStatus::Ok, "frame {i}: {}", last_error());
             // Inputs were copied at submit: clobbering them must not matter.
             c.fill(f32::NAN);
             if let Some((j, pt)) = pending.take() {
