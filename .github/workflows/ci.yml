@@ -116,7 +116,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
         run: |
-          cargo test --workspace -- --nocapture 2>&1 | tee test.log
+          cargo test --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
           if [ "$UAE_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped although UAE_REQUIRE_GPU=1"
             exit 1
@@ -163,7 +163,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: cargo test
         run: |
-          cargo test --workspace -- --nocapture 2>&1 | tee test.log
+          cargo test --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
           if [ "$UAE_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped although UAE_REQUIRE_GPU=1"
             exit 1
