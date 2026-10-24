@@ -1577,7 +1577,9 @@ fn budgeted_ticks_spread_work_and_match_sync() {
 
 /// Column-blocked tiled matmul (B and out with a row stride wider than the
 /// block) and both kernels: budgeted results equal the unsliced sync run
-/// bit for bit, including with a zero budget (one dispatch per tick).
+/// bit for bit, including with a zero budget (one dispatch per tick). When
+/// the matmul is K-split (partial sums accumulated in the output; always
+/// with the small work cap), results match to a tolerance instead.
 #[test]
 fn budgeted_sliced_plans_match_unsliced_exactly() {
     let Some(mut eng) = engine(RingConfig {
@@ -1616,19 +1618,33 @@ fn budgeted_sliced_plans_match_unsliced_exactly() {
                 max_elementwise_elems: 1000,
                 max_matmul_macs: 64 * 64 * 96,
             },
+            // 8x8 naive blocks or one 64x64 tiled tile, 16 deep: K-split.
             SliceOptions {
                 max_elementwise_elems: 64,
-                max_matmul_macs: 1,
+                max_matmul_macs: 1024,
             },
         ] {
             let plan = eng.prepare_sliced(&g, opts, slices).unwrap();
             assert!(plan.dispatch_count() > whole.dispatch_count());
+            // The small work cap always K-splits; the other one may too,
+            // when the default dispatch cap requires it.
+            let exact = plan.k_split_ops() == 0;
+            if slices.max_matmul_macs == 1024 {
+                assert!(!exact, "{opts:?} {slices:?}");
+            }
+            let same = |got: &[f32], want: &[f32], what: &str| {
+                if exact {
+                    assert_eq!(got, want, "{opts:?} {slices:?} {what}");
+                } else {
+                    assert_close(got, want, 1e-4);
+                }
+            };
             // A sliced plan also runs synchronously.
             let mut s0 = vec![f32::NAN; mn];
             let mut s1 = vec![f32::NAN; mn];
             eng.run(&plan, &inputs, &mut [&mut s0, &mut s1]).unwrap();
-            assert_eq!(s0, want0, "{opts:?} {slices:?} sync");
-            assert_eq!(s1, want1, "{opts:?} {slices:?} sync");
+            same(&s0, &want0, "sync");
+            same(&s1, &want1, "sync");
             for budget in [Duration::ZERO, Duration::from_micros(300)] {
                 let t = eng.submit_budgeted(&plan, &inputs).unwrap();
                 let log = tick_job(&mut eng, t, budget, 50_000);
@@ -1639,8 +1655,13 @@ fn budgeted_sliced_plans_match_unsliced_exactly() {
                 let mut got1 = vec![f32::NAN; mn];
                 eng.read_async(&plan, t, &mut [&mut got0, &mut got1])
                     .unwrap();
-                assert_eq!(got0, want0, "{opts:?} {slices:?} {budget:?}");
-                assert_eq!(got1, want1, "{opts:?} {slices:?} {budget:?}");
+                same(&got0, &want0, "budgeted");
+                same(&got1, &want1, "budgeted");
+                if !exact {
+                    // Same dispatches, same order: K-split budgeted results
+                    // equal the K-split sync run bit for bit.
+                    assert_eq!(got0, s0, "{opts:?} {slices:?} {budget:?}");
+                }
             }
         }
     }
@@ -1850,4 +1871,481 @@ fn budgeted_job_on_single_slot_ring() {
     assert_close(&out, &want, 1e-6);
     eng.run(&plan, &[&p, &x, &y], &mut [&mut out]).unwrap();
     assert_close(&out, &want, 1e-6);
+}
+
+/// Per output element: (f64 reference, sum of |a_ik * b_kj|).
+fn matmul_ref64(a: &[f32], b: &[f32], (m, k, n): (usize, usize, usize)) -> Vec<(f64, f64)> {
+    let mut out = vec![(0.0, 0.0); m * n];
+    for i in 0..m {
+        for t in 0..k {
+            let av = f64::from(a[i * k + t]);
+            for j in 0..n {
+                let p = av * f64::from(b[t * n + j]);
+                let o = &mut out[i * n + j];
+                o.0 += p;
+                o.1 += p.abs();
+            }
+        }
+    }
+    out
+}
+
+/// Max |x - ref| / sum|a*b| (error relative to the magnitude of the terms).
+fn rel_err(x: &[f32], r: &[(f64, f64)]) -> f64 {
+    x.iter()
+        .zip(r)
+        .map(|(&v, &(want, scale))| (f64::from(v) - want).abs() / scale.max(1e-30))
+        .fold(0.0, f64::max)
+}
+
+/// K-split matmuls (partial sums accumulated into the output across
+/// dispatches) agree with an f64 reference, the CPU executor and the unsplit
+/// GPU kernel for odd shapes and a huge K. Reruns of the same plan on reused
+/// ring slots (output already holding old results) give the same bits, so
+/// the first K slice initialises the output.
+#[test]
+fn k_split_matmul_matches_cpu_and_unsplit() {
+    // (m, k, n, also tiled): the tiled kernel pads m and n to 64, so the
+    // huge-K case would be ~1e9 padded MACs; it runs naive only.
+    let shapes = [
+        (37u32, 4099u32, 19u32, true),
+        (65, 1031, 130, true),
+        (3, 7, 5, true),
+        (2, 262_147, 3, false),
+    ];
+    let bytes = shapes
+        .iter()
+        .map(|&(m, k, n, _)| u64::from(m * k + k * n + m * n) * 4)
+        .max()
+        .unwrap();
+    let Some(mut eng) = engine(RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: bytes + (1 << 16),
+        upload_bytes: bytes,
+        readback_bytes: 1 << 20,
+        max_dispatches: 8192,
+    }) else {
+        return;
+    };
+    for (si, &(m, k, n, tiled_ok)) in shapes.iter().enumerate() {
+        let g = matmul_graph(m, k, n);
+        let a = data((m * k) as usize, 300 + si as u32);
+        let b = data((k * n) as usize, 400 + si as u32);
+        let inputs: [&[f32]; 2] = [&a, &b];
+        let mn = (m * n) as usize;
+        let r64 = matmul_ref64(&a, &b, (m as usize, k as usize, n as usize));
+        let mut cpu = vec![0.0; mn];
+        CpuExecutor::new(&g)
+            .unwrap()
+            .run(&g, &inputs, &mut [&mut cpu])
+            .unwrap();
+        let opts_list: &[PlanOptions] = if tiled_ok { &[NAIVE, TILED] } else { &[NAIVE] };
+        for &opts in opts_list {
+            let tiled = opts.matmul == MatmulKernel::Tiled;
+            // About four K slices per output block.
+            let quarter = u64::from(k.div_ceil(4));
+            let macs = if tiled {
+                64 * 64 * quarter.div_ceil(16) * 16
+            } else {
+                8 * 8 * quarter
+            };
+            let whole = eng.prepare_with(&g, opts).unwrap();
+            let split = eng
+                .prepare_capped(
+                    &g,
+                    opts,
+                    Some(SliceOptions {
+                        max_elementwise_elems: 1 << 16,
+                        max_matmul_macs: macs,
+                    }),
+                    uae_core::gpu::DEFAULT_DISPATCH_CAP,
+                )
+                .unwrap();
+            assert_eq!(split.tiled_fallbacks(), 0);
+            if !tiled || k > 16 {
+                assert_eq!(split.k_split_ops(), 1, "{opts:?} {m}x{k}x{n}");
+            }
+            let mut unsplit = vec![f32::NAN; mn];
+            eng.run(&whole, &inputs, &mut [&mut unsplit]).unwrap();
+            let mut got = vec![f32::NAN; mn];
+            eng.run(&split, &inputs, &mut [&mut got]).unwrap();
+            // Reuse both ring slots with stale outputs in them.
+            for _ in 0..3 {
+                let mut again = vec![f32::NAN; mn];
+                eng.run(&split, &inputs, &mut [&mut again]).unwrap();
+                assert_eq!(again, got, "{opts:?} {m}x{k}x{n}: rerun differs");
+            }
+            let (e_split, e_whole, e_cpu) = (
+                rel_err(&got, &r64),
+                rel_err(&unsplit, &r64),
+                rel_err(&cpu, &r64),
+            );
+            let max_abs = got
+                .iter()
+                .zip(&unsplit)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max);
+            let max_abs_cpu = got
+                .iter()
+                .zip(&cpu)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0.0f32, f32::max);
+            eprintln!(
+                "k-split numerics {:?} {m}x{k}x{n}: {} dispatches (unsplit {}); max err / sum|a*b| vs f64: split {e_split:.3e}, unsplit {e_whole:.3e}, cpu {e_cpu:.3e}; max |split - unsplit| = {max_abs:.3e}, max |split - cpu| = {max_abs_cpu:.3e}",
+                opts.matmul,
+                split.dispatch_count(),
+                whole.dispatch_count()
+            );
+            assert!(
+                e_split <= 1e-5,
+                "{opts:?} {m}x{k}x{n}: split error {e_split}"
+            );
+            assert_close(&got, &cpu, 1e-3);
+        }
+    }
+}
+
+/// Engine with GPU timing, alone on the device (timing tests).
+fn timed_exclusive(cfg: RingConfig) -> Option<Gpu> {
+    make_with(
+        cfg,
+        Guard::Exclusive(GPU_LOCK.write().unwrap_or_else(|p| p.into_inner())),
+        EngineOptions {
+            gpu_timing: true,
+            ..EngineOptions::default()
+        },
+    )
+}
+
+/// Run a budgeted job with a zero budget (one dispatch per tick, so every
+/// timed slice is exactly one dispatch). Returns per-dispatch GPU times (ns)
+/// and the last tick report.
+fn run_one_dispatch_per_tick(
+    eng: &mut GpuEngine,
+    plan: &uae_core::gpu::GpuPlan,
+    inputs: &[&[f32]],
+    outputs: &mut [&mut [f32]],
+) -> (Vec<f64>, TickReport) {
+    let t = eng.submit_budgeted(plan, inputs).unwrap();
+    let mut times = Vec::with_capacity(plan.dispatch_count() + 1);
+    let mut ticks = 0u32;
+    let last = loop {
+        ticks += 1;
+        assert!(ticks < 200_000, "job not done");
+        let r = eng.tick(Duration::ZERO).unwrap();
+        if let Some(ns) = r.previous_slice_gpu_ns {
+            assert_eq!(r.previous_slice_dispatches, 1);
+            // One dispatch: the attributed time is the measured time.
+            assert_eq!(r.previous_slice_max_dispatch_ns, Some(ns));
+            times.push(ns);
+        }
+        if eng.poll_async(t).unwrap() {
+            let r2 = eng.tick(Duration::ZERO).unwrap();
+            if let Some(ns) = r2.previous_slice_gpu_ns {
+                times.push(ns);
+                break r2;
+            }
+            break r;
+        }
+        // The rest of the game frame.
+        std::thread::sleep(Duration::from_micros(200));
+    };
+    eng.read_async(plan, t, outputs).unwrap();
+    (times, last)
+}
+
+/// With a tiny cap (250 us), every dispatch of a capped plan is estimated
+/// under the cap (asserted, for every plan), results stay correct, and the
+/// measured per-dispatch GPU time (one dispatch per tick, so the slice time
+/// is the dispatch time) is printed as a distribution (p50/p95/p99/max,
+/// count over the cap) per round. Covers matmul splitting (including the
+/// tiled -> naive fallback where one tiled block cannot fit) and
+/// element-wise chunking. If the watchdog counts an overrun or the plan
+/// drifts out of the cap, it is re-prepared (at most 4 times), as an
+/// application would. Timing is only gated by a 50 ms safety bound: the cap
+/// is an estimate, and shared CI runners are noisy.
+#[test]
+fn dispatch_cap_bounds_measured_dispatch_time() {
+    let (m, k, n) = (192u32, 160u32, 128u32);
+    let mn = (m * n) as usize;
+    let Some(mut eng) = timed_exclusive(RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: ((m * k + k * n + 4 * m * n) * 4) as u64 + (1 << 16),
+        upload_bytes: ((m * k + k * n + m * n) * 4) as u64,
+        readback_bytes: (2 * m * n * 4) as u64,
+        max_dispatches: 4096,
+    }) else {
+        return;
+    };
+    let timed = eng.gpu_timing();
+    let g = chain_graph(m, k, n);
+    let a = data((m * k) as usize, 51);
+    let b = data((k * n) as usize, 52);
+    let c = data(mn, 53);
+    let inputs: [&[f32]; 3] = [&a, &b, &c];
+    let mut cpu0 = vec![0.0; mn];
+    let mut cpu1 = vec![0.0; mn];
+    CpuExecutor::new(&g)
+        .unwrap()
+        .run(&g, &inputs, &mut [&mut cpu0, &mut cpu1])
+        .unwrap();
+    // Calibrate every kernel with ordinary budgeted jobs first.
+    for opts in [NAIVE, TILED] {
+        let cal = eng.prepare_sliced(&g, opts, SLICES).unwrap();
+        for _ in 0..2 {
+            let t = eng.submit_budgeted(&cal, &inputs).unwrap();
+            tick_job(&mut eng, t, Duration::from_millis(1), 50_000);
+            let mut o0 = vec![0.0; mn];
+            let mut o1 = vec![0.0; mn];
+            eng.read_async(&cal, t, &mut [&mut o0, &mut o1]).unwrap();
+        }
+    }
+    let model = eng.tick_cost_model();
+    eprintln!("dispatch cap: cost model after calibration: {model:?}");
+    let cap = Duration::from_micros(250);
+    let cap_ns = cap.as_nanos() as f64;
+    let overruns0 = eng.cap_overruns();
+    for opts in [NAIVE, TILED] {
+        // The documented loop: run the capped plan; if the watchdog counted
+        // an overrun or the plan is no longer estimated within the cap
+        // (watchdog raise or calibration drift), re-prepare outside the hot
+        // loop and run again. Every round is reported.
+        const ROUNDS: u32 = 5;
+        const SAFETY_BOUND_NS: f64 = 50e6; // 50 ms, 1/40 of the TDR
+        for round in 0..ROUNDS {
+            let round_overruns0 = eng.cap_overruns();
+            let plan = eng
+                .prepare_capped(&g, opts, None, cap)
+                .unwrap_or_else(|e| panic!("{opts:?} round {round}: prepare_capped: {e}"));
+            assert_eq!(plan.dispatch_cap(), Some(cap));
+            let est_max = eng.estimated_max_dispatch_ns(&plan);
+            assert!(
+                est_max <= cap_ns * (1.0 + 1e-9),
+                "estimate {est_max} ns over the cap"
+            );
+            let mut got0 = vec![f32::NAN; mn];
+            let mut got1 = vec![f32::NAN; mn];
+            let (times, last) =
+                run_one_dispatch_per_tick(&mut eng, &plan, &inputs, &mut [&mut got0, &mut got1]);
+            assert_close(&got0, &cpu0, 1e-4);
+            assert_close(&got1, &cpu1, 1e-4);
+            assert_eq!(last.cap_overruns, eng.cap_overruns());
+            if !timed {
+                eprintln!(
+                    "dispatch cap {:?}: cap {cap:?}, {} dispatches, tiled fallbacks {}, K-split ops {}, est max {:.1} us; adapter has no timestamp queries, per-dispatch GPU time not measurable",
+                    opts.matmul,
+                    plan.dispatch_count(),
+                    plan.tiled_fallbacks(),
+                    plan.k_split_ops(),
+                    est_max / 1e3
+                );
+                break;
+            }
+            assert_eq!(times.len(), plan.dispatch_count());
+            let us: Vec<f64> = times.iter().map(|t| t / 1e3).collect();
+            let over = times.iter().filter(|&&t| t > cap_ns).count();
+            let (p99, max) = (pct(&times, 0.99), pct(&times, 1.0));
+            let round_overruns = eng.cap_overruns() - round_overruns0;
+            let within = eng.plan_within_cap(&plan);
+            let refit = round + 1 < ROUNDS && (round_overruns > 0 || !within);
+            eprintln!(
+                "dispatch cap {:?} round {round}: cap {cap:?}, overhead {:.1} us, {} dispatches, tiled fallbacks {}, K-split ops {}, est max {:.1} us; measured per-dispatch GPU us: {}; over cap: {over}/{}; p99 {:.1} us; max / cap = {:.2}; watchdog overruns {} (this round {round_overruns}); plan within cap now: {within}; {}",
+                opts.matmul,
+                eng.tick_cost_model().dispatch_overhead_ns / 1e3,
+                plan.dispatch_count(),
+                plan.tiled_fallbacks(),
+                plan.k_split_ops(),
+                est_max / 1e3,
+                stats(&us),
+                times.len(),
+                p99 / 1e3,
+                max / cap_ns,
+                eng.cap_overruns() - overruns0,
+                if refit {
+                    "re-preparing"
+                } else {
+                    "final"
+                }
+            );
+            // Measured times are data (printed above), not a gate: on
+            // shared CI runners (software rasterizers) a scheduler hiccup can
+            // take one dispatch past the cap, and the cap is an estimate, not
+            // preemption. The only timing assertion is a generous safety
+            // bound far below the ~2 s Windows TDR.
+            assert!(
+                max <= SAFETY_BOUND_NS,
+                "round {round}: a dispatch took {max} ns (> {SAFETY_BOUND_NS} ns)"
+            );
+            if refit {
+                continue;
+            }
+            break;
+        }
+    }
+}
+
+/// A deliberately wrong cost seed (1000x too fast) makes `prepare_capped`
+/// build a dispatch far over the cap. The watchdog sees the measured time,
+/// counts the overrun (tick report and engine), raises the kernel's
+/// conservative rate, marks the plan as no longer within the cap, and a
+/// re-prepared plan is cut finer. Works for tick slices and sync frames.
+#[test]
+fn watchdog_reacts_to_underestimated_cost() {
+    let (m, k, n) = (160u32, 160u32, 160u32);
+    let mn = (m * n) as usize;
+    let Some(mut eng) = timed_exclusive(RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: ((m * k + k * n + m * n) * 4) as u64 + (1 << 16),
+        upload_bytes: ((m * k + k * n) * 4) as u64,
+        readback_bytes: (m * n * 4) as u64,
+        max_dispatches: 4096,
+    }) else {
+        return;
+    };
+    let g = matmul_graph(m, k, n);
+    let a = data((m * k) as usize, 61);
+    let b = data((k * n) as usize, 62);
+    let inputs: [&[f32]; 2] = [&a, &b];
+    let mut cpu = vec![0.0; mn];
+    CpuExecutor::new(&g)
+        .unwrap()
+        .run(&g, &inputs, &mut [&mut cpu])
+        .unwrap();
+    let cap = Duration::from_millis(1);
+    let cap_ns = cap.as_nanos() as f64;
+    let mut wrong = eng.tick_cost_model();
+    wrong.add_ns_per_elem = 1e-3;
+    wrong.mul_ns_per_elem = 1e-3;
+    wrong.matmul_naive_ns_per_mac = 1e-3;
+    wrong.matmul_tiled_ns_per_mac = 1e-3;
+    wrong.conservative_ns_per_unit = [1e-3; 4];
+    eng.set_tick_cost_model(wrong).unwrap();
+    let bad = eng.prepare_capped(&g, NAIVE, None, cap).unwrap();
+    assert_eq!(bad.dispatch_count(), 1, "wrong seed: one big dispatch");
+    assert!(eng.plan_within_cap(&bad));
+    let mut out = vec![f32::NAN; mn];
+    let (times, last) = run_one_dispatch_per_tick(&mut eng, &bad, &inputs, &mut [&mut out]);
+    assert_close(&out, &cpu, 1e-4);
+    if !eng.gpu_timing() {
+        assert_eq!(eng.cap_overruns(), 0);
+        eprintln!(
+            "watchdog: adapter has no timestamp queries; the watchdog is inactive (cap_overruns stays 0), prepare-time estimates are the only bound"
+        );
+        return;
+    }
+    let measured = times[0];
+    assert!(
+        measured > cap_ns,
+        "test premise: the {m}x{k}x{n} naive matmul takes {measured} ns, not over {cap_ns}"
+    );
+    assert_eq!(last.cap_overruns, 1);
+    assert_eq!(eng.cap_overruns(), 1);
+    assert_eq!(last.worst_dispatch_ns, Some(measured));
+    assert!(!eng.plan_within_cap(&bad), "overrun marks the plan");
+    let raised = eng.tick_cost_model();
+    let units = f64::from(m * k * n); // 160 is a multiple of the naive tile
+    assert!(
+        raised.conservative_ns_per_unit[2] >= measured / units,
+        "conservative naive rate {} below measured {}",
+        raised.conservative_ns_per_unit[2],
+        measured / units
+    );
+    let good = eng.prepare_capped(&g, NAIVE, None, cap).unwrap();
+    assert!(good.dispatch_count() > 1);
+    assert!(eng.plan_within_cap(&good));
+    let before = eng.cap_overruns();
+    let mut out2 = vec![f32::NAN; mn];
+    let (times2, _) = run_one_dispatch_per_tick(&mut eng, &good, &inputs, &mut [&mut out2]);
+    assert_close(&out2, &cpu, 1e-4);
+    let us: Vec<f64> = times2.iter().map(|t| t / 1e3).collect();
+    eprintln!(
+        "watchdog tick: wrong seed 1e-3 ns/MAC -> 1 dispatch measured {:.1} us vs cap {cap:?}; overruns 1; conservative naive rate raised to {:.3} ns/MAC (measured {:.3}); re-prepared: {} dispatches, per-dispatch GPU us {}, further overruns {}",
+        measured / 1e3,
+        raised.conservative_ns_per_unit[2],
+        measured / units,
+        good.dispatch_count(),
+        stats(&us),
+        eng.cap_overruns() - before
+    );
+    // Sync path: same reaction on a timed `run` of a capped plan.
+    eng.set_tick_cost_model(wrong).unwrap();
+    let bad2 = eng.prepare_capped(&g, NAIVE, None, cap).unwrap();
+    assert_eq!(bad2.dispatch_count(), 1);
+    let before = eng.cap_overruns();
+    let mut out3 = vec![f32::NAN; mn];
+    eng.run(&bad2, &inputs, &mut [&mut out3]).unwrap();
+    assert_close(&out3, &cpu, 1e-4);
+    assert_eq!(eng.cap_overruns(), before + 1, "sync frame overrun counted");
+    assert!(!eng.plan_within_cap(&bad2));
+    eprintln!(
+        "watchdog sync: frame {:.1} us vs cap {cap:?}; overruns {} -> {}",
+        eng.last_gpu_time_ns().unwrap_or(f64::NAN) / 1e3,
+        before,
+        eng.cap_overruns()
+    );
+}
+
+/// Cap validation and clean rejection of what cannot fit.
+#[test]
+fn dispatch_cap_rejects_invalid_and_unsplittable() {
+    let Some(mut eng) = engine(RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: 1 << 20,
+        upload_bytes: 1 << 20,
+        readback_bytes: 1 << 20,
+        max_dispatches: 64,
+    }) else {
+        return;
+    };
+    let g = chain_graph(16, 16, 16);
+    for bad in [Duration::ZERO, Duration::from_millis(101)] {
+        assert!(matches!(
+            eng.prepare_capped(&g, NAIVE, None, bad),
+            Err(CoreError::InvalidId(_))
+        ));
+    }
+    assert!(eng
+        .prepare_capped(&g, NAIVE, None, uae_core::gpu::MAX_DISPATCH_CAP)
+        .is_ok());
+    // 1 ns cannot fit even one 8x8x1 naive block or 64 elements.
+    assert_eq!(
+        eng.prepare_capped(&g, TILED, None, Duration::from_nanos(1))
+            .unwrap_err(),
+        CoreError::CapacityExceeded("matmul cannot be split under the dispatch cap")
+    );
+    let mut ew = Graph::new();
+    let x = ew.input(Shape::matrix(4, 4).unwrap()).unwrap();
+    let y = ew.add(x, x).unwrap();
+    ew.mark_output(y).unwrap();
+    assert_eq!(
+        eng.prepare_capped(&ew, NAIVE, None, Duration::from_nanos(1))
+            .unwrap_err(),
+        CoreError::CapacityExceeded("element-wise op cannot be split under the dispatch cap")
+    );
+    // Too many dispatches for max_dispatches under a small cap: clean error.
+    let big = chain_graph(64, 64, 64);
+    assert!(matches!(
+        eng.prepare_capped(&big, NAIVE, None, Duration::from_micros(2)),
+        Err(CoreError::CapacityExceeded(_))
+    ));
+    // A capped plan with the tiled kernel falls back to naive when one tiled
+    // block (64x64x16 = 65536 padded MACs, prior 10 ns) cannot fit 300 us.
+    let mut model = eng.tick_cost_model();
+    model.calibrations = 0;
+    eng.set_tick_cost_model(model).unwrap();
+    let p = eng
+        .prepare_capped(
+            &chain_graph(16, 16, 16),
+            TILED,
+            None,
+            Duration::from_micros(300),
+        )
+        .unwrap();
+    assert_eq!(p.tiled_fallbacks(), 1);
+    // Non-finite / non-positive cost models are rejected.
+    let mut bad = eng.tick_cost_model();
+    bad.matmul_tiled_ns_per_mac = f64::NAN;
+    assert!(eng.set_tick_cost_model(bad).is_err());
+    bad.matmul_tiled_ns_per_mac = 0.0;
+    assert!(eng.set_tick_cost_model(bad).is_err());
 }
