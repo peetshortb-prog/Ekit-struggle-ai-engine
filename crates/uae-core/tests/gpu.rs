@@ -2218,7 +2218,7 @@ fn watchdog_reacts_to_underestimated_cost() {
     wrong.mul_ns_per_elem = 1e-3;
     wrong.matmul_naive_ns_per_mac = 1e-3;
     wrong.matmul_tiled_ns_per_mac = 1e-3;
-    wrong.conservative_ns_per_unit = [1e-3; 4];
+    wrong.conservative_ns_per_unit = [1e-3; uae_core::gpu::TICK_KERNELS];
     eng.set_tick_cost_model(wrong).unwrap();
     let bad = eng.prepare_capped(&g, NAIVE, None, cap).unwrap();
     assert_eq!(bad.dispatch_count(), 1, "wrong seed: one big dispatch");
