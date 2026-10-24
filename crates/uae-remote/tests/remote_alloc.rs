@@ -99,13 +99,17 @@ fn client_frame_calls_allocate_nothing() {
     let mut out = vec![0.0f32; 64 * 48];
     let ins: [&[f32]; 2] = [&av, &bv];
 
-    // Frame loop: submit, poll every "frame", read when ready.
-    let (frames, jobs, total) = (20_000u32, 50u32, &mut 0u64);
+    // Frame loop: submit, poll every "frame", read when ready. Bounded by
+    // wall time, not a frame count (frame length differs per OS).
+    let jobs = 50u32;
+    let mut total = 0u64;
     let mut done_jobs = 0;
     let mut polls = 0u64;
+    let mut frames = 0u64;
     let mut ticket = None;
     let t0 = Instant::now();
-    for _ in 0..frames {
+    while t0.elapsed() < Duration::from_secs(60) {
+        frames += 1;
         let ((), n) = count(|| {
             r.check().unwrap();
             match ticket {
@@ -121,23 +125,29 @@ fn client_frame_calls_allocate_nothing() {
                 }
             }
         });
-        *total += n;
+        total += n;
         if done_jobs >= jobs && ticket.is_none() {
             break;
         }
         std::thread::sleep(Duration::from_micros(50));
     }
+    println!(
+        "client frame calls: {done_jobs} jobs, {polls} polls, {frames} frames in {:.0} ms, {total} heap allocations (last host job {:.2} ms)",
+        t0.elapsed().as_secs_f64() * 1e3,
+        r.last_host_ns() as f64 / 1e6
+    );
+    assert_eq!(
+        done_jobs,
+        jobs,
+        "jobs did not finish in 60 s (in flight: {:?}, lost: {:?})",
+        ticket,
+        r.lost_reason()
+    );
+    assert_eq!(total, 0, "client hot path allocated");
     let mut want = vec![0.0f32; 64 * 48];
     CpuExecutor::new(&g)
         .unwrap()
         .run(&g, &ins, &mut [&mut want])
         .unwrap();
     assert_eq!(out, want, "small integers: exact on any adapter");
-    println!(
-        "client frame calls: {done_jobs} jobs, {polls} polls in {:.0} ms, {} heap allocations",
-        t0.elapsed().as_secs_f64() * 1e3,
-        *total
-    );
-    assert_eq!(done_jobs, jobs, "jobs did not finish in {frames} frames");
-    assert_eq!(*total, 0, "client hot path allocated");
 }
