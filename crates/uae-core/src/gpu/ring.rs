@@ -234,6 +234,11 @@ impl GpuRing {
         self.cfg
     }
 
+    /// The slot the next [`Self::acquire`] will use.
+    pub fn next_slot(&self) -> usize {
+        (self.current + 1) % self.slots.len()
+    }
+
     pub fn stats(&self) -> RingStats {
         self.stats
     }
@@ -257,7 +262,14 @@ impl GpuRing {
                     Ordering::Release,
                 );
             });
-            ctx.wait(fence)?;
+            // The buffer is idle (its last fence was waited above), so a
+            // non-blocking poll normally resolves the map. Only fall back to
+            // blocking waits if it did not; `wait(None)` would otherwise also
+            // wait for frames still in flight on other slots.
+            ctx.poll()?;
+            if slot.map_state.load(Ordering::Acquire) == MAP_PENDING {
+                ctx.wait(fence)?;
+            }
             if slot.map_state.load(Ordering::Acquire) == MAP_PENDING {
                 ctx.wait(None)?;
             }

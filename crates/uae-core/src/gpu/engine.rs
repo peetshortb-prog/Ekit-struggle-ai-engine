@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::error::{CoreError, Result};
 use crate::gpu::context::{ContextOptions, GpuContext};
@@ -24,6 +25,7 @@ pub struct PlanOptions {
 }
 
 static NEXT_PLAN_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_ENGINE_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A graph compiled for a particular engine's ring sizes. Building a plan
 /// allocates CPU memory and must happen outside the hot loop; running it does
@@ -68,6 +70,35 @@ pub struct FrameTicket {
     readback_offset: u64,
 }
 
+/// Handle to a frame submitted with [`GpuEngine::submit_async`].
+///
+/// Plain data: it can be copied, stored, or round-tripped through C. Every
+/// use is validated against the engine's own record of the slot, so a stale,
+/// already-read, released, foreign or forged ticket is rejected with
+/// [`CoreError::StaleTicket`]; it can never select memory by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AsyncTicket {
+    /// Engine that issued the ticket.
+    pub engine_id: u64,
+    /// Ring slot generation at submit time.
+    pub generation: u64,
+    /// Ring slot index.
+    pub slot: u32,
+}
+
+/// Async state of one ring slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AsyncSlot {
+    /// No async frame owns the slot.
+    Free,
+    /// An unread async frame owns the slot; its readback buffer has a
+    /// `map_async` in flight or completed.
+    Pending(FrameTicket),
+    /// The ticket was released before its GPU work finished; the slot is
+    /// reusable once the readback map resolves.
+    Draining,
+}
+
 /// Owns the device, the fixed ring and every pipeline. All GPU objects are
 /// created in [`GpuEngine::new`].
 #[derive(Debug)]
@@ -77,6 +108,8 @@ pub struct GpuEngine {
     kernels: Kernels,
     bind_group: wgpu::BindGroup,
     readback_states: Vec<Arc<AtomicU8>>,
+    async_slots: Vec<AsyncSlot>,
+    id: u64,
     resource_creations: u64,
 }
 
@@ -130,12 +163,15 @@ impl GpuEngine {
         let readback_states = (0..cfg.frames_in_flight)
             .map(|_| Arc::new(AtomicU8::new(MAP_OK)))
             .collect();
+        let async_slots = vec![AsyncSlot::Free; cfg.frames_in_flight as usize];
         Ok(Self {
             ctx,
             ring,
             kernels,
             bind_group,
             readback_states,
+            async_slots,
+            id: NEXT_ENGINE_ID.fetch_add(1, Ordering::Relaxed),
             // shader module + bind group layout + pipeline layout + pipelines + bind group
             resource_creations: 4 + PIPELINE_COUNT,
         })
@@ -290,8 +326,20 @@ impl GpuEngine {
 
     /// Upload inputs, record all dispatches and submit them in the next ring
     /// slot. Creates no GPU resources.
+    ///
+    /// Returns [`CoreError::Busy`] if the slot it needs holds an unread
+    /// [`AsyncTicket`]. If that slot holds a released ticket whose GPU work
+    /// is still running, this waits for it.
     pub fn submit(&mut self, plan: &GpuPlan, inputs: &[&[f32]]) -> Result<FrameTicket> {
         plan.graph.check_inputs(inputs)?;
+        let next = self.ring.next_slot();
+        match self.async_slots[next] {
+            AsyncSlot::Free => {}
+            AsyncSlot::Pending(_) => return Err(CoreError::Busy),
+            AsyncSlot::Draining => {
+                self.reclaim(next, true)?;
+            }
+        }
         let (slot, generation) = self.ring.acquire(&self.ctx)?;
 
         // --- sub-allocate this frame's ranges from the fixed segments ---
@@ -403,6 +451,11 @@ impl GpuEngine {
         if self.ring.generation(ticket.slot) != ticket.generation {
             return Err(CoreError::StaleTicket);
         }
+        if self.async_slots[ticket.slot] != AsyncSlot::Free {
+            return Err(CoreError::InvalidId(
+                "frame was submitted async; use read_async",
+            ));
+        }
         plan.graph.check_outputs(outputs)?;
         if plan.output_bytes == 0 {
             return self.ctx.wait(self.ring.fence(ticket.slot));
@@ -461,5 +514,212 @@ impl GpuEngine {
         plan.graph.check_outputs(outputs)?;
         let t = self.submit(plan, inputs)?;
         self.readback(plan, t, outputs)
+    }
+
+    // ---------------------------------------------------------------- async
+
+    /// Like [`Self::submit`] but never waits for earlier frames: the readback
+    /// copy is recorded and a `map_async` of the slot's readback buffer is
+    /// started immediately, and the frame is tracked until it is read with
+    /// [`Self::read_async`] or released with [`Self::release_async`].
+    ///
+    /// Returns [`CoreError::Busy`] (nothing submitted) when the slot it needs
+    /// still holds an unread ticket, or a released one whose GPU work is not
+    /// finished. With `frames_in_flight = N`, at most N async frames can be
+    /// outstanding. Inputs are copied into the ring before this returns.
+    pub fn submit_async(&mut self, plan: &GpuPlan, inputs: &[&[f32]]) -> Result<AsyncTicket> {
+        plan.graph.check_inputs(inputs)?;
+        let next = self.ring.next_slot();
+        match self.async_slots[next] {
+            AsyncSlot::Free => {}
+            AsyncSlot::Pending(_) => return Err(CoreError::Busy),
+            AsyncSlot::Draining => {
+                if !self.reclaim(next, false)? {
+                    return Err(CoreError::Busy);
+                }
+            }
+        }
+        let t = self.submit(plan, inputs)?;
+        let state = Arc::clone(&self.readback_states[t.slot]);
+        state.store(MAP_PENDING, Ordering::Release);
+        let cb_state = Arc::clone(&state);
+        self.ring
+            .readback_buffer(t.slot)
+            .map_async(wgpu::MapMode::Read, .., move |r| {
+                cb_state.store(
+                    if r.is_ok() { MAP_OK } else { MAP_FAILED },
+                    Ordering::Release,
+                );
+            });
+        self.async_slots[t.slot] = AsyncSlot::Pending(t);
+        self.ctx.take_error()?;
+        Ok(AsyncTicket {
+            engine_id: self.id,
+            generation: t.generation,
+            // frames_in_flight is a u32, so the slot index fits.
+            slot: t.slot as u32,
+        })
+    }
+
+    /// The engine's record for `ticket`, or `StaleTicket`.
+    fn pending(&self, ticket: AsyncTicket) -> Result<FrameTicket> {
+        if ticket.engine_id != self.id {
+            return Err(CoreError::StaleTicket);
+        }
+        match self.async_slots.get(ticket.slot as usize) {
+            Some(AsyncSlot::Pending(t)) if t.generation == ticket.generation => Ok(*t),
+            _ => Err(CoreError::StaleTicket),
+        }
+    }
+
+    fn map_state(&self, slot: usize) -> u8 {
+        self.readback_states[slot].load(Ordering::Acquire)
+    }
+
+    /// Try to return a draining slot to `Free`. Non-blocking unless `block`.
+    fn reclaim(&mut self, slot: usize, block: bool) -> Result<bool> {
+        if self.map_state(slot) == MAP_PENDING {
+            if block {
+                self.ctx.wait(self.ring.fence(slot))?;
+                if self.map_state(slot) == MAP_PENDING {
+                    self.ctx.wait(None)?;
+                }
+            } else {
+                self.poll_device()?;
+            }
+        }
+        if self.map_state(slot) == MAP_PENDING {
+            return Ok(false);
+        }
+        self.ring.readback_buffer(slot).unmap();
+        self.async_slots[slot] = AsyncSlot::Free;
+        Ok(true)
+    }
+
+    fn poll_device(&self) -> Result<()> {
+        self.ctx.poll()
+    }
+
+    fn ready_from_state(&self, slot: usize) -> Result<bool> {
+        match self.map_state(slot) {
+            MAP_PENDING => Ok(false),
+            MAP_OK => Ok(true),
+            _ => Err(CoreError::Map("readback map_async failed".into())),
+        }
+    }
+
+    /// Non-blocking: has the frame finished and its outputs become readable?
+    pub fn poll_async(&mut self, ticket: AsyncTicket) -> Result<bool> {
+        let t = self.pending(ticket)?;
+        if self.map_state(t.slot) == MAP_PENDING {
+            self.poll_device()?;
+        }
+        self.ready_from_state(t.slot)
+    }
+
+    /// Block until the frame is readable or `timeout` elapses (`None` = no
+    /// limit). Returns whether it is ready; a timeout is `Ok(false)`, not an
+    /// error.
+    pub fn wait_async(&mut self, ticket: AsyncTicket, timeout: Option<Duration>) -> Result<bool> {
+        let t = self.pending(ticket)?;
+        if self.map_state(t.slot) == MAP_PENDING {
+            let wait = |idx| {
+                self.ctx.device.poll(wgpu::PollType::Wait {
+                    submission_index: idx,
+                    timeout,
+                })
+            };
+            match wait(self.ring.fence(t.slot)) {
+                Ok(_) => {
+                    // The map callback normally fires inside that poll; if
+                    // not, the buffer is idle and one more wait resolves it.
+                    if self.map_state(t.slot) == MAP_PENDING {
+                        match wait(None) {
+                            Ok(_) | Err(wgpu::PollError::Timeout) => {}
+                            Err(e) => return Err(CoreError::Map(e.to_string())),
+                        }
+                    }
+                }
+                Err(wgpu::PollError::Timeout) => {}
+                Err(e) => return Err(CoreError::Map(e.to_string())),
+            }
+            self.ctx.take_error()?;
+        }
+        self.ready_from_state(t.slot)
+    }
+
+    /// Copy a finished async frame's outputs and free its slot. Returns
+    /// [`CoreError::NotReady`] (ticket still valid) if the GPU has not
+    /// finished, and a shape/length error (ticket still valid) if `outputs`
+    /// do not match the plan. After success the ticket is consumed; reusing
+    /// it returns [`CoreError::StaleTicket`].
+    pub fn read_async(
+        &mut self,
+        plan: &GpuPlan,
+        ticket: AsyncTicket,
+        outputs: &mut [&mut [f32]],
+    ) -> Result<()> {
+        let t = self.pending(ticket)?;
+        if t.plan_id != plan.id {
+            return Err(CoreError::InvalidId("ticket belongs to a different plan"));
+        }
+        plan.graph.check_outputs(outputs)?;
+        if self.map_state(t.slot) == MAP_PENDING {
+            self.poll_device()?;
+        }
+        match self.map_state(t.slot) {
+            MAP_PENDING => return Err(CoreError::NotReady),
+            MAP_OK => {}
+            _ => {
+                self.ring.readback_buffer(t.slot).unmap();
+                self.async_slots[t.slot] = AsyncSlot::Free;
+                return Err(CoreError::Map("readback map_async failed".into()));
+            }
+        }
+        let buf = self.ring.readback_buffer(t.slot);
+        let result = (|| {
+            let view = buf
+                .get_mapped_range(..)
+                .map_err(|e| CoreError::Map(e.to_string()))?;
+            for (dst, &off) in outputs.iter_mut().zip(&plan.output_offsets) {
+                let start = usize::try_from(t.readback_offset + off)
+                    .map_err(|_| CoreError::CapacityExceeded("readback offset"))?;
+                let end = start + dst.len() * 4;
+                let src = view
+                    .get(start..end)
+                    .ok_or(CoreError::CapacityExceeded("readback range"))?;
+                let (chunks, _) = src.as_chunks::<4>();
+                for (d, c) in dst.iter_mut().zip(chunks) {
+                    *d = f32::from_ne_bytes(*c);
+                }
+            }
+            Ok(())
+        })();
+        buf.unmap();
+        self.async_slots[t.slot] = AsyncSlot::Free;
+        result
+    }
+
+    /// Give up on an async frame without reading it. Its slot becomes
+    /// reusable once the GPU finishes it (immediately if it already has).
+    /// Releasing a stale or already-read ticket returns `StaleTicket`.
+    pub fn release_async(&mut self, ticket: AsyncTicket) -> Result<()> {
+        let t = self.pending(ticket)?;
+        if self.map_state(t.slot) == MAP_PENDING {
+            self.async_slots[t.slot] = AsyncSlot::Draining;
+        } else {
+            self.ring.readback_buffer(t.slot).unmap();
+            self.async_slots[t.slot] = AsyncSlot::Free;
+        }
+        Ok(())
+    }
+
+    /// Number of async frames currently holding a ring slot (unread tickets
+    /// plus released ones still draining).
+    pub fn async_in_flight(&self) -> usize {
+        self.async_slots
+            .iter()
+            .filter(|s| **s != AsyncSlot::Free)
+            .count()
     }
 }
