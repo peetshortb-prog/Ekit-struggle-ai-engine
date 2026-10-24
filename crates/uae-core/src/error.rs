@@ -44,6 +44,14 @@ pub enum CoreError {
     /// A frame ticket refers to a ring slot that has since been reused.
     #[error("stale frame ticket: slot was reused before readback")]
     StaleTicket,
+    /// The ring slot the next frame needs still holds an unread async ticket
+    /// (or a released one whose GPU work has not finished). Read or release
+    /// tickets, then retry. Nothing was submitted.
+    #[error("ring busy: the next ring slot holds an unread async frame")]
+    Busy,
+    /// The async frame has not finished on the GPU yet.
+    #[error("async frame not finished yet")]
+    NotReady,
 }
 
 /// Convenience alias.
