@@ -33,8 +33,15 @@
 //!   counted (`UaeTickReport::cap_overruns`, `uae_engine_cap_stats`) and make
 //!   the cost model more conservative for plans created afterwards
 //!   (`uae_plan_within_cap` tells when to re-create a plan).
+//! * Optional helper process (`uae_remote_*`, ABI 5): the engine runs in a
+//!   separate `uae-host` process so a GPU driver crash or hang cannot take
+//!   the game down; see the `remote` module. The in-process API above is
+//!   unchanged and remains the default.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+
+mod remote;
+pub use remote::*;
 
 use std::cell::RefCell;
 use std::ffi::c_char;
@@ -53,7 +60,7 @@ use uae_core::{CoreError, Graph, Shape, ValueId, MAX_RANK};
 pub const UAE_MAX_BINDINGS: usize = 16;
 
 /// ABI version; bumped on any breaking change.
-pub const UAE_ABI_VERSION: u32 = 4;
+pub const UAE_ABI_VERSION: u32 = 5;
 
 /// `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 pub const UAE_WAIT_INFINITE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -101,6 +108,13 @@ pub enum UaeStatus {
     /// The ticket is stale, already read, released, from another engine, or
     /// was never issued.
     InvalidTicket = 10,
+    /// The `uae-host` helper process crashed, was killed or stopped
+    /// answering (heartbeat timeout). Call `uae_remote_respawn`. (ABI 5)
+    HostLost = 11,
+    /// The `uae-host` executable could not be found or started. (ABI 5)
+    HostSpawnFailed = 12,
+    /// The helper process sent a malformed or unexpected message. (ABI 5)
+    ProtocolError = 13,
 }
 
 /// Graph operation codes.
@@ -346,6 +360,9 @@ pub extern "C" fn uae_status_str(status: i32) -> *const c_char {
         8 => b"ring busy\0",
         9 => b"not ready\0",
         10 => b"invalid ticket\0",
+        11 => b"helper process lost\0",
+        12 => b"helper process could not be started\0",
+        13 => b"helper process protocol error\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()

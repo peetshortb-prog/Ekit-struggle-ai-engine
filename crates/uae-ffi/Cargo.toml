@@ -12,3 +12,4 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 uae-core = { path = "../uae-core" }
+uae-remote = { path = "../uae-remote" }

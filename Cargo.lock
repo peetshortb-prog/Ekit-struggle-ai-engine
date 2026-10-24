@@ -784,6 +784,7 @@ name = "uae-ffi"
 version = "0.1.0"
 dependencies = [
  "uae-core",
+ "uae-remote",
 ]
 
 [[package]]
