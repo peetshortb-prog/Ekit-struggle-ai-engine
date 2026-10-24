@@ -3,6 +3,7 @@
 
 use bytemuck::{Pod, Zeroable};
 
+use crate::error::CoreError;
 use crate::graph::Op;
 
 /// WGSL source of all kernels.
@@ -66,7 +67,32 @@ pub(crate) struct Params {
     pub m: u32,
     pub k: u32,
     pub n: u32,
-    pub _pad: u32,
+    /// Element-wise kernels: workgroups along x (see [`ew_grid`]).
+    pub groups_x: u32,
+}
+
+/// Dispatch grid for an element-wise op over `len` elements.
+///
+/// One 64-wide workgroup per 64 elements, laid out as `x` up to `max_dim`
+/// columns and as many rows `y` as needed. The WGSL recovers the linear
+/// group as `wid.y * groups_x + wid.x` (`groups_x` = returned `x`). For any
+/// `len <= u32::MAX` this needs at most 2^26 groups, i.e. `y <= 1025` when
+/// `max_dim = 65535`. Errors if `len == 0` or `y` would exceed `max_dim`.
+pub(crate) fn ew_grid(len: u32, max_dim: u32) -> Result<[u32; 3], CoreError> {
+    if len == 0 || max_dim == 0 {
+        return Err(CoreError::CapacityExceeded(
+            "element-wise dispatch needs len >= 1",
+        ));
+    }
+    let groups = (len - 1) / EW_WORKGROUP + 1;
+    let x = groups.min(max_dim);
+    let y = groups.div_ceil(x);
+    if y > max_dim {
+        return Err(CoreError::CapacityExceeded(
+            "dispatch exceeds max_compute_workgroups_per_dimension",
+        ));
+    }
+    Ok([x, y, 1])
 }
 
 pub(crate) const PARAMS_SIZE: u64 = std::mem::size_of::<Params>() as u64;
@@ -143,5 +169,62 @@ impl Kernels {
             Kernel::MatmulNaive => &self.matmul,
             Kernel::MatmulTiled => &self.matmul_tiled,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MAX: u32 = 65535; // wgpu 30.0.1 default max_compute_workgroups_per_dimension
+
+    #[test]
+    fn ew_grid_shapes() {
+        assert_eq!(ew_grid(1, MAX), Ok([1, 1, 1]));
+        assert_eq!(ew_grid(63, MAX), Ok([1, 1, 1]));
+        assert_eq!(ew_grid(64, MAX), Ok([1, 1, 1]));
+        assert_eq!(ew_grid(65, MAX), Ok([2, 1, 1]));
+        assert_eq!(ew_grid(MAX * 64, MAX), Ok([MAX, 1, 1]));
+        assert_eq!(ew_grid(MAX * 64 + 1, MAX), Ok([MAX, 2, 1]));
+        assert_eq!(ew_grid(2 * MAX * 64, MAX), Ok([MAX, 2, 1]));
+        assert_eq!(ew_grid(2 * MAX * 64 + 1, MAX), Ok([MAX, 3, 1]));
+        // 2^26 groups: 65535 * 1025 >= 67108864.
+        assert_eq!(ew_grid(u32::MAX, MAX), Ok([MAX, 1025, 1]));
+    }
+
+    #[test]
+    fn ew_grid_covers_every_element_exactly() {
+        for len in [
+            1u32,
+            63,
+            64,
+            65,
+            4095,
+            4097,
+            MAX * 64 - 1,
+            MAX * 64 + 1,
+            u32::MAX,
+        ] {
+            let [x, y, _] = ew_grid(len, MAX).unwrap();
+            let needed = (len - 1) / 64 + 1;
+            let launched = u64::from(x) * u64::from(y);
+            // Enough groups, and fewer than one extra row of waste.
+            assert!(launched >= u64::from(needed), "len {len}");
+            assert!(launched - u64::from(needed) < u64::from(x), "len {len}");
+            // The last needed group's last element index fits u32.
+            assert!(u64::from(needed - 1) * 64 + 63 <= u64::from(u32::MAX));
+        }
+    }
+
+    #[test]
+    fn ew_grid_rejects_cleanly() {
+        let err = Err(CoreError::CapacityExceeded(
+            "dispatch exceeds max_compute_workgroups_per_dimension",
+        ));
+        // With a tiny device limit, 4 x 4 groups = 1024 elements max.
+        assert_eq!(ew_grid(1024, 4), Ok([4, 4, 1]));
+        assert_eq!(ew_grid(1025, 4), err);
+        assert!(ew_grid(0, MAX).is_err());
+        assert!(ew_grid(1, 0).is_err());
     }
 }
