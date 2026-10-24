@@ -10,8 +10,16 @@
 //! * No Rust panic ever unwinds across the boundary: every entry point is
 //!   wrapped in `catch_unwind` and reports `UAE_STATUS_PANIC` instead.
 //! * Handles are not internally synchronised: do not call into the same
-//!   engine from several threads at once.
+//!   engine from several threads at once. This includes the async ticket
+//!   functions: submit, poll, wait, read and release on one engine must be
+//!   serialised by the caller.
 //! * `uae_plan_run` performs no heap allocation and creates no GPU resources.
+//! * Async frames (`uae_plan_submit` ... `uae_ticket_read`) use the same fixed
+//!   ring: at most `frames_in_flight` frames can be outstanding, and a submit
+//!   that would need a slot still owned by an unread ticket returns
+//!   `UAE_STATUS_BUSY` instead of waiting. Tickets are plain values validated
+//!   against the engine on every use; stale, foreign, already-read or
+//!   released tickets return `UAE_STATUS_INVALID_TICKET`.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -19,8 +27,9 @@ use std::cell::RefCell;
 use std::ffi::c_char;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
+use std::time::Duration;
 
-use uae_core::gpu::{ContextOptions, GpuEngine, GpuPlan, RingConfig};
+use uae_core::gpu::{AsyncTicket, ContextOptions, GpuEngine, GpuPlan, RingConfig};
 use uae_core::{CoreError, Graph, Shape, ValueId, MAX_RANK};
 
 /// Maximum number of inputs or outputs `uae_plan_run` accepts per call
@@ -28,7 +37,10 @@ use uae_core::{CoreError, Graph, Shape, ValueId, MAX_RANK};
 pub const UAE_MAX_BINDINGS: usize = 16;
 
 /// ABI version; bumped on any breaking change.
-pub const UAE_ABI_VERSION: u32 = 1;
+pub const UAE_ABI_VERSION: u32 = 2;
+
+/// `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
+pub const UAE_WAIT_INFINITE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
 /// Result code of every C entry point.
 #[repr(C)]
@@ -51,6 +63,15 @@ pub enum UaeStatus {
     /// A Rust panic was caught at the boundary. The handle involved should be
     /// considered unusable and destroyed.
     Panic = 7,
+    /// The ring slot the frame needs still holds an unread async ticket (or a
+    /// released one whose GPU work is unfinished). Nothing was submitted; read
+    /// or release a ticket and retry.
+    Busy = 8,
+    /// The async frame has not finished on the GPU yet; the ticket stays valid.
+    NotReady = 9,
+    /// The ticket is stale, already read, released, from another engine, or
+    /// was never issued.
+    InvalidTicket = 10,
 }
 
 /// Graph operation codes.
@@ -101,6 +122,32 @@ pub struct UaeTensorViewMut {
     pub len: usize,
 }
 
+/// Handle to an async frame from `uae_plan_submit`. Plain data: copy it
+/// freely, but it is valid only for the engine that issued it and only until
+/// it is read or released. An all-zero ticket is never valid.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UaeTicket {
+    /// Issuing engine (never 0 for a real ticket).
+    pub engine_id: u64,
+    /// Ring slot generation at submit time.
+    pub generation: u64,
+    /// Ring slot index.
+    pub slot: u32,
+    /// Always 0; keeps the struct free of implicit padding.
+    pub reserved: u32,
+}
+
+impl From<UaeTicket> for AsyncTicket {
+    fn from(t: UaeTicket) -> Self {
+        AsyncTicket {
+            engine_id: t.engine_id,
+            generation: t.generation,
+            slot: t.slot,
+        }
+    }
+}
+
 /// Opaque engine handle (device + fixed GPU ring + pipelines).
 pub struct UaeEngine {
     inner: GpuEngine,
@@ -135,7 +182,10 @@ fn map_err(e: CoreError) -> UaeStatus {
         | CoreError::ShapeMismatch(_)
         | CoreError::LengthMismatch { .. } => UaeStatus::ShapeMismatch,
         CoreError::CapacityExceeded(_) => UaeStatus::CapacityExceeded,
-        CoreError::InvalidId(_) | CoreError::StaleTicket => UaeStatus::InvalidArgument,
+        CoreError::InvalidId(_) => UaeStatus::InvalidArgument,
+        CoreError::StaleTicket => UaeStatus::InvalidTicket,
+        CoreError::Busy => UaeStatus::Busy,
+        CoreError::NotReady => UaeStatus::NotReady,
         CoreError::NoAdapter(_) => UaeStatus::NoAdapter,
         CoreError::DeviceRequest(_) | CoreError::Device(_) | CoreError::Map(_) => {
             UaeStatus::DeviceError
@@ -201,6 +251,9 @@ pub extern "C" fn uae_status_str(status: i32) -> *const c_char {
         5 => b"no GPU adapter\0",
         6 => b"GPU device error\0",
         7 => b"internal panic\0",
+        8 => b"ring busy\0",
+        9 => b"not ready\0",
+        10 => b"invalid ticket\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()
@@ -511,6 +564,8 @@ fn overlaps(a: (usize, usize), b: (usize, usize)) -> bool {
 /// outputs and each `len` must equal the value's element count. Output views
 /// must not overlap each other or any input view. At most `UAE_MAX_BINDINGS`
 /// of each. Performs no heap allocation and creates no GPU resources.
+/// Returns `UAE_STATUS_BUSY` (nothing run) if the ring slot it needs is owned
+/// by an unread async ticket from `uae_plan_submit`.
 ///
 /// # Safety
 /// `engine`/`plan` must be live handles. `inputs` must be valid for
@@ -608,6 +663,269 @@ pub unsafe extern "C" fn uae_plan_run(
         e.inner
             .run(&p.inner, &ins[..n_inputs], &mut outs[..n_outputs])
             .map_err(map_err)
+    })
+}
+
+// ------------------------------------------------------------------ async
+
+/// Validate a C input view array and borrow it as Rust slices (no allocation).
+///
+/// # Safety
+/// Same contract as the `inputs`/`n_inputs` arguments of `uae_plan_run`; the
+/// returned slices must not outlive the call that received the views.
+unsafe fn bind_inputs<'a>(
+    inputs: *const UaeTensorView,
+    n_inputs: usize,
+) -> Result<[&'a [f32]; UAE_MAX_BINDINGS], UaeStatus> {
+    if n_inputs > UAE_MAX_BINDINGS {
+        return Err(fail(
+            UaeStatus::CapacityExceeded,
+            "more than UAE_MAX_BINDINGS views",
+        ));
+    }
+    if n_inputs > 0 && inputs.is_null() {
+        return Err(fail(UaeStatus::NullPointer, "view array is NULL"));
+    }
+    let views: &[UaeTensorView] = if n_inputs == 0 {
+        &[]
+    } else {
+        // SAFETY: non-null and valid for `n_inputs` (<= 16) reads by contract.
+        unsafe { std::slice::from_raw_parts(inputs, n_inputs) }
+    };
+    for v in views {
+        if v.len > 0 && (v.data.is_null() || !v.data.is_aligned()) {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "input view NULL or misaligned",
+            ));
+        }
+        byte_range(v.data as usize, v.len)?;
+    }
+    let mut ins: [&[f32]; UAE_MAX_BINDINGS] = [&[]; UAE_MAX_BINDINGS];
+    for (slot, v) in ins.iter_mut().zip(views) {
+        if v.len > 0 {
+            // SAFETY: non-null, aligned, valid for `len` reads and not mutated
+            // during the call (caller contract); byte length <= isize::MAX.
+            *slot = unsafe { std::slice::from_raw_parts(v.data, v.len) };
+        }
+    }
+    Ok(ins)
+}
+
+/// Validate a C output view array (no overlaps) and borrow it mutably.
+///
+/// # Safety
+/// Same contract as the `outputs`/`n_outputs` arguments of `uae_plan_run`.
+unsafe fn bind_outputs<'a>(
+    outputs: *const UaeTensorViewMut,
+    n_outputs: usize,
+) -> Result<[&'a mut [f32]; UAE_MAX_BINDINGS], UaeStatus> {
+    if n_outputs > UAE_MAX_BINDINGS {
+        return Err(fail(
+            UaeStatus::CapacityExceeded,
+            "more than UAE_MAX_BINDINGS views",
+        ));
+    }
+    if n_outputs > 0 && outputs.is_null() {
+        return Err(fail(UaeStatus::NullPointer, "view array is NULL"));
+    }
+    let views: &[UaeTensorViewMut] = if n_outputs == 0 {
+        &[]
+    } else {
+        // SAFETY: non-null and valid for `n_outputs` (<= 16) reads by contract.
+        unsafe { std::slice::from_raw_parts(outputs, n_outputs) }
+    };
+    let mut ranges = [(0usize, 0usize); UAE_MAX_BINDINGS];
+    for (i, v) in views.iter().enumerate() {
+        if v.len > 0 && (v.data.is_null() || !v.data.is_aligned()) {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "output view NULL or misaligned",
+            ));
+        }
+        let r = byte_range(v.data as usize, v.len)?;
+        if ranges[..i].iter().any(|&q| overlaps(r, q)) {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "output view overlaps another view",
+            ));
+        }
+        ranges[i] = r;
+    }
+    let mut outs: [&mut [f32]; UAE_MAX_BINDINGS] = std::array::from_fn(|_| &mut [][..]);
+    for (slot, v) in outs.iter_mut().zip(views) {
+        if v.len > 0 {
+            // SAFETY: non-null, aligned, valid for `len` writes (caller
+            // contract) and checked not to overlap any other output view.
+            *slot = unsafe { std::slice::from_raw_parts_mut(v.data, v.len) };
+        }
+    }
+    Ok(outs)
+}
+
+/// Submit one frame without waiting for any earlier frame. Inputs are copied
+/// into the GPU ring before this returns, so the caller may reuse them
+/// immediately. On success `*out_ticket` identifies the frame; on any failure
+/// it is zeroed (an all-zero ticket is never valid).
+///
+/// Returns `UAE_STATUS_BUSY` without submitting when the next ring slot is
+/// still owned by an unread ticket (with the default 2-slot ring: when two
+/// frames are already outstanding), or by a released ticket whose GPU work has
+/// not finished. Performs no heap allocation for the ticket and creates no
+/// GPU resources. Not thread-safe: serialise all calls on one engine.
+///
+/// # Safety
+/// `engine`/`plan` must be live handles; `inputs` must be valid for `n_inputs`
+/// reads (NULL allowed when 0) and each view's `data` valid for `len` float
+/// reads; `out_ticket` must be valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_plan_submit(
+    engine: *mut UaeEngine,
+    plan: *const UaePlan,
+    inputs: *const UaeTensorView,
+    n_inputs: usize,
+    out_ticket: *mut UaeTicket,
+) -> UaeStatus {
+    guard(|| {
+        if out_ticket.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_ticket is NULL"));
+        }
+        // SAFETY: non-null, writable by contract.
+        unsafe { out_ticket.write(UaeTicket::default()) };
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let e = unsafe { engine.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        // SAFETY: as above.
+        let p =
+            unsafe { plan.as_ref() }.ok_or_else(|| fail(UaeStatus::NullPointer, "plan is NULL"))?;
+        // SAFETY: forwarded caller contract.
+        let ins = unsafe { bind_inputs(inputs, n_inputs) }?;
+        let t = e
+            .inner
+            .submit_async(&p.inner, &ins[..n_inputs])
+            .map_err(map_err)?;
+        let ticket = UaeTicket {
+            engine_id: t.engine_id,
+            generation: t.generation,
+            slot: t.slot,
+            reserved: 0,
+        };
+        // SAFETY: as above.
+        unsafe { out_ticket.write(ticket) };
+        Ok(())
+    })
+}
+
+/// Non-blocking check: `*out_ready` is set to 1 if the frame's results can be
+/// read now, 0 otherwise. Drives the device with a non-blocking poll.
+/// Not thread-safe: serialise all calls on one engine.
+///
+/// # Safety
+/// `engine` must be a live handle; `out_ready` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_ticket_poll(
+    engine: *mut UaeEngine,
+    ticket: UaeTicket,
+    out_ready: *mut i32,
+) -> UaeStatus {
+    guard(|| {
+        if out_ready.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_ready is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let e = unsafe { engine.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        let ready = e.inner.poll_async(ticket.into()).map_err(map_err)?;
+        // SAFETY: forwarded caller contract.
+        unsafe { write_out(out_ready, i32::from(ready)) }
+    })
+}
+
+/// Block until the frame is readable or `timeout_ns` nanoseconds pass
+/// (`UAE_WAIT_INFINITE` = no limit). `*out_ready` is 1 if ready, 0 on
+/// timeout (a timeout is not an error). `out_ready` may be NULL.
+/// Not thread-safe: serialise all calls on one engine.
+///
+/// # Safety
+/// `engine` must be a live handle; `out_ready` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_ticket_wait(
+    engine: *mut UaeEngine,
+    ticket: UaeTicket,
+    timeout_ns: u64,
+    out_ready: *mut i32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let e = unsafe { engine.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        let timeout = (timeout_ns != UAE_WAIT_INFINITE).then(|| Duration::from_nanos(timeout_ns));
+        let ready = e
+            .inner
+            .wait_async(ticket.into(), timeout)
+            .map_err(map_err)?;
+        if !out_ready.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_ready.write(i32::from(ready)) };
+        }
+        Ok(())
+    })
+}
+
+/// Copy a finished frame's outputs into `outputs` and free its ring slot.
+/// Outputs are bound positionally like `uae_plan_run` and must not overlap
+/// each other; `plan` must be the plan the frame was submitted with.
+///
+/// Returns `UAE_STATUS_NOT_READY` if the GPU has not finished (ticket stays
+/// valid), a shape/argument error if the views are wrong (ticket stays
+/// valid), and `UAE_STATUS_INVALID_TICKET` for a stale, foreign, released or
+/// already-read ticket. On success the ticket is consumed.
+/// Performs no heap allocation. Not thread-safe: serialise all calls on one
+/// engine.
+///
+/// # Safety
+/// `engine`/`plan` must be live handles; `outputs` valid for `n_outputs`
+/// reads (NULL allowed when 0) and each view's `data` valid for `len` float
+/// writes.
+#[no_mangle]
+pub unsafe extern "C" fn uae_ticket_read(
+    engine: *mut UaeEngine,
+    plan: *const UaePlan,
+    ticket: UaeTicket,
+    outputs: *const UaeTensorViewMut,
+    n_outputs: usize,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let e = unsafe { engine.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        // SAFETY: as above.
+        let p =
+            unsafe { plan.as_ref() }.ok_or_else(|| fail(UaeStatus::NullPointer, "plan is NULL"))?;
+        // SAFETY: forwarded caller contract.
+        let mut outs = unsafe { bind_outputs(outputs, n_outputs) }?;
+        e.inner
+            .read_async(&p.inner, ticket.into(), &mut outs[..n_outputs])
+            .map_err(map_err)
+    })
+}
+
+/// Discard a frame without reading it. Its ring slot is reused once the GPU
+/// has finished it. The ticket is consumed. Not thread-safe: serialise all
+/// calls on one engine.
+///
+/// # Safety
+/// `engine` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_ticket_release(
+    engine: *mut UaeEngine,
+    ticket: UaeTicket,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let e = unsafe { engine.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        e.inner.release_async(ticket.into()).map_err(map_err)
     })
 }
 
