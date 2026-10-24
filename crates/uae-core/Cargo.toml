@@ -1,0 +1,18 @@
+[package]
+name = "uae-core"
+description = "Ultimate AI Engine core: SOA tensors, wgpu compute context, fixed GPU ring buffer, compute graph."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+wgpu.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# `counters` lets the zero-allocation test read wgpu-hal's live object counts.
+wgpu = { workspace = true, features = ["counters"] }

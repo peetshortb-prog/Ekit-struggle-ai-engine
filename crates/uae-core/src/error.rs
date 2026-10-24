@@ -1,0 +1,50 @@
+//! Error type shared by every `uae-core` module.
+
+use thiserror::Error;
+
+/// All fallible `uae-core` operations return this error. Nothing in the
+/// public API panics on bad input; invalid shapes, capacity exhaustion and
+/// GPU failures are all reported here.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum CoreError {
+    /// A shape had rank 0, rank greater than [`crate::tensor::MAX_RANK`], or a
+    /// zero / overflowing dimension.
+    #[error("invalid shape: {0}")]
+    InvalidShape(&'static str),
+    /// Operand shapes are incompatible for the requested op.
+    #[error("shape mismatch: {0}")]
+    ShapeMismatch(&'static str),
+    /// A slice length did not match the element count implied by a shape.
+    #[error("length mismatch: expected {expected} elements, got {got}")]
+    LengthMismatch {
+        /// Element count required by the shape.
+        expected: usize,
+        /// Element count actually supplied.
+        got: usize,
+    },
+    /// A fixed-capacity store or ring segment is full. Capacity is never grown
+    /// implicitly; size it at init time instead.
+    #[error("capacity exceeded: {0}")]
+    CapacityExceeded(&'static str),
+    /// An id/handle does not refer to a live object.
+    #[error("invalid id: {0}")]
+    InvalidId(&'static str),
+    /// No GPU adapter matched the request (e.g. headless box without drivers).
+    #[error("no suitable GPU adapter: {0}")]
+    NoAdapter(String),
+    /// `request_device` failed.
+    #[error("device request failed: {0}")]
+    DeviceRequest(String),
+    /// The device reported a validation / out-of-memory / internal error.
+    #[error("GPU device error: {0}")]
+    Device(String),
+    /// Buffer mapping or polling failed.
+    #[error("GPU map/poll error: {0}")]
+    Map(String),
+    /// A frame ticket refers to a ring slot that has since been reused.
+    #[error("stale frame ticket: slot was reused before readback")]
+    StaleTicket,
+}
+
+/// Convenience alias.
+pub type Result<T, E = CoreError> = std::result::Result<T, E>;
