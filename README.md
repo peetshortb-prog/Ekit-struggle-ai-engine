@@ -103,6 +103,13 @@ bits and so a wrapped value can't be unwrapped. Both options default to off, and
 defaults and the C ABI are unchanged. When `TIMESTAMP_QUERY` is unavailable, `gpu_timing()`
 is false and the bench prints `gpu timing: UNAVAILABLE` and reports end-to-end only.
 
+**Map callbacks on a shared device.** wgpu-core's `Device::poll` collects ready callbacks and
+fires them after it returns from the device lock, on the polling thread. So when several
+engines share one device, our own `poll(Wait)` can return while another thread still holds
+our buffer's map callback. Blocking readbacks, upload re-maps and `wait_async(None)` therefore
+wait for the map flag itself (`GpuContext::wait_for_map`): after the GPU is idle they keep
+polling and yielding, for at most 10 s, without allocating.
+
 **FFI (`uae-ffi`).** `extern "C"` functions with opaque handles (`UaeEngine`, `UaeGraph`,
 `UaePlan`), create/destroy pairs, `UaeStatus` error codes, and a per-thread last-error
 message. Every entry point runs inside `catch_unwind`, so a panic comes back as
