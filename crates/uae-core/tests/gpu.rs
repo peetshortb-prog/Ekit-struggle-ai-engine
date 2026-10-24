@@ -109,7 +109,17 @@ fn make_with(cfg: RingConfig, guard: Guard, opts: EngineOptions) -> Option<Gpu> 
     let ctx = shared_context()?;
     let eng = {
         let _init = ENGINE_INIT.lock().unwrap_or_else(|p| p.into_inner());
-        GpuEngine::new_with(ctx, cfg, opts).unwrap_or_else(|e| panic!("engine init failed: {e}"))
+        let t = std::time::Instant::now();
+        let eng = GpuEngine::new_with(ctx, cfg, opts)
+            .unwrap_or_else(|e| panic!("engine init failed: {e}"));
+        // Pipeline creation dominates on some backends (FXC on DX12); CI
+        // greps these lines to see where test time goes.
+        eprintln!(
+            "engine init: {:.1} ms ({})",
+            t.elapsed().as_secs_f64() * 1e3,
+            std::thread::current().name().unwrap_or("?")
+        );
+        eng
     };
     Some(Gpu {
         eng: Some(eng),
