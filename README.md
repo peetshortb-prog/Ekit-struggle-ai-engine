@@ -243,7 +243,9 @@ C: `uae_plan_create_capped(engine, graph, slice_or_NULL, cap_ns, &plan)`,
 - *Estimate.* A dispatch's cost is a fixed per-dispatch overhead plus its padded work (elements rounded up to 64-wide workgroups;
   matmul MACs with rows and columns rounded up to whole tiles, 64 tiled or 8 naive, and K to whole
   K-steps, 16 tiled or 1 naive) times the kernel's *conservative* rate: the larger of a decaying
-  peak of observed rates (starting at the prior, decay 0.9 per slice) and 1.5x the moving average.
+  peak of observed rates (starting at the prior, decay 0.9 per slice) and 1.5x their moving
+  average, both computed from measured time minus dispatches x overhead (floored at 1/16 of
+  it), so the overhead is not counted twice. Tick budgets keep using gross average rates.
   The overhead (`TickCostModel::dispatch_overhead_ns`) is measured once at engine creation when
   GPU timing is on: the median of 7 timed one-dispatch frames of a 64-element add, after a
   warm-up (0 without timing). It matters for small caps on software or high-overhead adapters

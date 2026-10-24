@@ -2110,7 +2110,9 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
         // assertions apply to the final plan.
         for round in 0..3 {
             let round_overruns0 = eng.cap_overruns();
-            let plan = eng.prepare_capped(&g, opts, None, cap).unwrap();
+            let plan = eng
+                .prepare_capped(&g, opts, None, cap)
+                .unwrap_or_else(|e| panic!("{opts:?} round {round}: prepare_capped: {e}"));
             assert_eq!(plan.dispatch_cap(), Some(cap));
             let est_max = eng.estimated_max_dispatch_ns(&plan);
             assert!(
@@ -2138,12 +2140,17 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
             assert_eq!(times.len(), plan.dispatch_count());
             let us: Vec<f64> = times.iter().map(|t| t / 1e3).collect();
             let over = times.iter().filter(|&&t| t > cap_ns).count();
-            let (p50, p95, max) = (pct(&times, 0.5), pct(&times, 0.95), pct(&times, 1.0));
+            let (p50, p95, p99, max) = (
+                pct(&times, 0.5),
+                pct(&times, 0.95),
+                pct(&times, 0.99),
+                pct(&times, 1.0),
+            );
             let round_overruns = eng.cap_overruns() - round_overruns0;
             let within = eng.plan_within_cap(&plan);
             let refit = round < 2 && (round_overruns > 0 || !within);
             eprintln!(
-                "dispatch cap {:?} round {round}: cap {cap:?}, overhead {:.1} us, {} dispatches, tiled fallbacks {}, K-split ops {}, est max {:.1} us; measured per-dispatch GPU us: {}; over cap: {over}/{}; max / cap = {:.2}; watchdog overruns {} (this round {round_overruns}); plan within cap now: {within}; {}",
+                "dispatch cap {:?} round {round}: cap {cap:?}, overhead {:.1} us, {} dispatches, tiled fallbacks {}, K-split ops {}, est max {:.1} us; measured per-dispatch GPU us: {}; over cap: {over}/{}; p99 {:.1} us; max / cap = {:.2}; watchdog overruns {} (this round {round_overruns}); plan within cap now: {within}; {}",
                 opts.matmul,
                 eng.tick_cost_model().dispatch_overhead_ns / 1e3,
                 plan.dispatch_count(),
@@ -2152,6 +2159,7 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
                 est_max / 1e3,
                 stats(&us),
                 times.len(),
+                p99 / 1e3,
                 max / cap_ns,
                 eng.cap_overruns() - overruns0,
                 if refit {
@@ -2164,11 +2172,13 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
                 continue;
             }
             // Estimate-based bound: the median must be under the cap; the
-            // tail gets a margin for timing noise on shared CI machines
-            // (reported above as max / cap).
+            // tail gets a margin for timing noise on shared CI machines.
+            // The single worst sample is reported (max / cap above), not
+            // asserted: one scheduler hiccup on a software rasterizer can
+            // take milliseconds.
             assert!(p50 <= cap_ns, "p50 {p50} ns over cap");
             assert!(p95 <= 1.5 * cap_ns, "p95 {p95} ns over 1.5x cap");
-            assert!(max <= 4.0 * cap_ns, "max {max} ns over 4x cap");
+            assert!(p99 <= 2.0 * cap_ns, "p99 {p99} ns over 2x cap");
             break;
         }
     }

@@ -119,8 +119,11 @@ pub struct TickCostModel {
     pub calibrations: u64,
     /// Conservative (worst-case) ns per unit for add, mul, naive and tiled
     /// matmul (padded units, see [`SliceOptions::max_matmul_macs`]): what
-    /// [`GpuEngine::prepare_capped`] sizes dispatches with. The larger of a
-    /// decaying peak of observed rates and 1.5x the moving average.
+    /// [`GpuEngine::prepare_capped`] sizes dispatches with, on top of
+    /// `dispatch_overhead_ns`. The larger of a decaying peak of observed
+    /// rates and 1.5x their moving average, both net of the fixed
+    /// per-dispatch overhead (so they can be below the mean rates above,
+    /// which include it).
     pub conservative_ns_per_unit: [f64; 4],
     /// Fixed GPU ns per dispatch added to every conservative estimate:
     /// measured at engine creation when GPU timing is on (median of a few
@@ -156,6 +159,10 @@ struct CostModel {
     ns_per_unit: [f64; KERNEL_COUNT],
     /// Decaying peak of observed rates (starts at the prior): with
     /// `CONSERVATIVE_FACTOR` it bounds dispatch sizes under a cap.
+    /// Mean ns per unit net of the fixed per-dispatch overhead (equal to
+    /// `ns_per_unit` while the overhead is 0); basis of the cap bound.
+    net: [f64; KERNEL_COUNT],
+    /// Decaying peak of net rates (watchdog raises land here too).
     peak: [f64; KERNEL_COUNT],
     /// Fixed ns per dispatch (measured at init with GPU timing, else 0);
     /// added to the conservative bound only.
@@ -167,6 +174,7 @@ impl CostModel {
     const fn prior() -> Self {
         Self {
             ns_per_unit: PRIOR_NS_PER_UNIT,
+            net: PRIOR_NS_PER_UNIT,
             peak: PRIOR_NS_PER_UNIT,
             overhead: 0.0,
             calibrations: 0,
@@ -177,10 +185,10 @@ impl CostModel {
         self.ns_per_unit[d.kernel.index()] * d.units as f64
     }
 
-    /// Conservative ns per unit of `kernel`.
+    /// Conservative ns per unit of `kernel`, net of the fixed overhead.
     fn bound(&self, kernel: Kernel) -> f64 {
         let i = kernel.index();
-        self.peak[i].max(self.ns_per_unit[i] * CONSERVATIVE_FACTOR)
+        self.peak[i].max(self.net[i] * CONSERVATIVE_FACTOR)
     }
 
     /// Conservative ns of one dispatch: fixed overhead + bound rate x units.
@@ -196,23 +204,42 @@ impl CostModel {
         }
     }
 
-    /// Fold one measured slice into the estimates. `pred` is the predicted
-    /// ns per kernel of the slice. Each kernel's rate moves towards
-    /// `rate * measured / predicted` by `COST_ALPHA` times its share of the
-    /// prediction, in log space (a 1000x prior error is within 1% after 12
-    /// single-kernel slices, see `cost_model_tests`). The ratio is clamped to
-    /// [1e-4, 1e4] per step so one bogus sample cannot wreck the model.
-    fn update(&mut self, pred: &[f64; KERNEL_COUNT], measured_ns: f64) {
+    /// Fold one measured slice of `dispatches` dispatches into the
+    /// estimates. `pred` is the predicted ns per kernel of the slice. Each
+    /// kernel's rate moves towards `rate * measured / predicted` by
+    /// `COST_ALPHA` times its share of the prediction, in log space (a 1000x
+    /// prior error is within 1% after 12 single-kernel slices, see
+    /// `cost_model_tests`). The ratio is clamped to [1e-4, 1e4] per step so
+    /// one bogus sample cannot wreck the model.
+    ///
+    /// The mean rates (`ns_per_unit`, used for tick budgets) fold the fixed
+    /// per-dispatch overhead in, as before. The net rates and peaks (the cap
+    /// bound, which adds the overhead separately) use the measurement minus
+    /// `dispatches x overhead`, floored at 1/16 of it; otherwise
+    /// smaller dispatches would look slower per unit and the cap bound would
+    /// count the overhead twice and keep shrinking dispatches.
+    fn update(&mut self, pred: &[f64; KERNEL_COUNT], dispatches: u32, measured_ns: f64) {
         let total: f64 = pred.iter().sum();
         if !(total > 0.0 && measured_ns.is_finite() && measured_ns > 0.0) {
             return;
         }
         let ratio = (measured_ns / total).clamp(1e-4, 1e4);
-        for ((rate, peak), &p) in self.ns_per_unit.iter_mut().zip(&mut self.peak).zip(pred) {
-            if p > 0.0 {
-                // Rate implied if this kernel alone explained the error.
-                *peak = (*rate * ratio).max(*peak * PEAK_DECAY);
-                *rate *= ratio.powf(COST_ALPHA * p / total);
+        let mut net_pred = [0.0; KERNEL_COUNT];
+        for i in 0..KERNEL_COUNT {
+            if pred[i] > 0.0 {
+                net_pred[i] = pred[i] / self.ns_per_unit[i] * self.net[i];
+            }
+        }
+        let net_total: f64 = net_pred.iter().sum();
+        let net_measured =
+            (measured_ns - self.overhead * f64::from(dispatches)).max(measured_ns / 16.0);
+        let net_ratio = (net_measured / net_total).clamp(1e-4, 1e4);
+        for i in 0..KERNEL_COUNT {
+            if pred[i] > 0.0 {
+                // Net rate implied if this kernel alone explained the error.
+                self.peak[i] = (self.net[i] * net_ratio).max(self.peak[i] * PEAK_DECAY);
+                self.net[i] *= net_ratio.powf(COST_ALPHA * net_pred[i] / net_total);
+                self.ns_per_unit[i] *= ratio.powf(COST_ALPHA * pred[i] / total);
             }
         }
         self.calibrations += 1;
@@ -1898,6 +1925,8 @@ impl GpuEngine {
         }
         self.cost = CostModel {
             ns_per_unit: mean,
+            // Gross means are an upper bound on the net rates.
+            net: mean,
             peak,
             overhead: m.dispatch_overhead_ns,
             calibrations: m.calibrations,
@@ -2036,7 +2065,7 @@ impl GpuEngine {
         job.slices += 1;
         let mut worst = None;
         if let Some(ns) = ns {
-            self.cost.update(&job.slice_pred, ns);
+            self.cost.update(&job.slice_pred, job.slice_dispatches, ns);
             let start = job.slice_start as usize;
             let end = start + job.slice_dispatches as usize;
             if let Some(list) = job.list.get(start..end) {
@@ -2162,7 +2191,7 @@ mod cost_model_tests {
                 pred[x.kernel.index()] += model.estimate(x);
                 real += truth[x.kernel.index()] * x.units as f64;
             }
-            model.update(&pred, real);
+            model.update(&pred, slice.len() as u32, real);
         }
     }
 
@@ -2199,12 +2228,12 @@ mod cost_model_tests {
             assert!((r - 1.0).abs() < 0.05, "kernel {k}: ratio {r}");
         }
         let before = m;
-        m.update(&[0.0; KERNEL_COUNT], 5.0);
-        m.update(&[1.0, 0.0, 0.0, 0.0], f64::NAN);
-        m.update(&[1.0, 0.0, 0.0, 0.0], 0.0);
+        m.update(&[0.0; KERNEL_COUNT], 1, 5.0);
+        m.update(&[1.0, 0.0, 0.0, 0.0], 1, f64::NAN);
+        m.update(&[1.0, 0.0, 0.0, 0.0], 1, 0.0);
         assert_eq!(m.ns_per_unit, before.ns_per_unit);
         // One wild sample moves a rate by at most 1e4^0.5 = 100x.
-        m.update(&[1.0, 0.0, 0.0, 0.0], 1e30);
+        m.update(&[1.0, 0.0, 0.0, 0.0], 1, 1e30);
         assert!(m.ns_per_unit[0] <= before.ns_per_unit[0] * 100.0 * 1.000_001);
     }
 
@@ -2230,7 +2259,7 @@ mod cost_model_tests {
             p[naive.index()] = m.estimate(&d(naive, 4096));
             p
         };
-        m.update(&pred, 3.0 * 4096.0);
+        m.update(&pred, 1, 3.0 * 4096.0);
         assert!((m.bound(naive) - 3.0).abs() < 1e-6, "{}", m.bound(naive));
         // ...and decays by PEAK_DECAY per later slice of that kernel.
         let before = m.peak[naive.index()];
@@ -2262,6 +2291,30 @@ mod cost_model_tests {
             watch(&mut m, &mut st2, &one, 12_345.678, None),
             Some(12_345.678)
         );
+    }
+
+    #[test]
+    fn net_rates_exclude_overhead_for_any_dispatch_size() {
+        // True cost: 50 us per dispatch + 2 ns per unit. With the overhead
+        // known, the net rate converges to 2 whether dispatches are big or
+        // small (no feedback from shrinking dispatches), while the gross
+        // mean rate keeps the overhead folded in.
+        let naive = Kernel::MatmulNaive;
+        for units in [10_000u64, 100_000] {
+            let mut m = CostModel::prior();
+            m.overhead = 50_000.0;
+            for _ in 0..60 {
+                let mut pred = [0.0; KERNEL_COUNT];
+                pred[naive.index()] = m.estimate(&d(naive, units));
+                m.update(&pred, 1, 50_000.0 + 2.0 * units as f64);
+            }
+            let net = m.net[naive.index()];
+            assert!((net - 2.0).abs() < 0.02, "units {units}: net {net}");
+            let gross = m.ns_per_unit[naive.index()];
+            let want = (50_000.0 + 2.0 * units as f64) / units as f64;
+            assert!((gross / want - 1.0).abs() < 0.01, "gross {gross} vs {want}");
+            assert!((m.bound(naive) - 3.0).abs() < 0.05, "{}", m.bound(naive));
+        }
     }
 
     #[test]
