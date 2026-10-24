@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/uae-core", "crates/uae-ffi"]
+members = ["crates/uae-core", "crates/uae-ffi", "crates/uae-remote"]
 
 [workspace.package]
 version = "0.1.0"

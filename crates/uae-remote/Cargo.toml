@@ -1,0 +1,20 @@
+[package]
+name = "uae-remote"
+description = "Optional out-of-process mode: a uae-host helper process owns the GPU engine; the game talks to it over a shared-memory ring."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "uae-host"
+path = "src/bin/uae-host.rs"
+
+[dependencies]
+uae-core = { path = "../uae-core" }
+# Cross-platform file-backed shared memory. `MmapRaw` only hands out raw
+# pointers, never references, which is what memory shared with another
+# (untrusted) process needs.
+memmap2 = "0.9.12"
+thiserror.workspace = true
