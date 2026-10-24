@@ -4,7 +4,7 @@
 //! (software adapters) and timings stay meaningful. A test skips (prints
 //! `SKIP`) only when the host reports no adapter and `UAE_REQUIRE_GPU` is not
 //! `1`. Timings are printed as data; the only timing assertions are generous
-//! safety bounds (a client call must not block for 50 ms, host loss must be
+//! safety bounds (no client call may block for 1 s, host loss must be
 //! detected within 5 s).
 
 use std::path::PathBuf;
@@ -22,8 +22,12 @@ use uae_remote::{PrepareOpts, RemoteEngine, RemoteError, RemoteOptions, RemoteTi
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
-/// Generous bound for any single non-blocking client call.
-const CALL_BOUND: Duration = Duration::from_millis(50);
+/// Generous bound for any single non-blocking client call. The calls never
+/// wait for the host (whose waits are bounded by multi-second timeouts);
+/// this only catches such a wait. Single samples of tens of ms happen when a
+/// loaded CI runner deschedules the polling thread (79 ms seen on Windows
+/// with p99 0.4 us), so the bound is far above that.
+const CALL_BOUND: Duration = Duration::from_secs(1);
 /// Generous bound for noticing a dead or hung host.
 const LOSS_BOUND: Duration = Duration::from_secs(5);
 
@@ -142,7 +146,9 @@ fn wait(r: &mut RemoteEngine, t: RemoteTicket, poll_ns: &mut Vec<u64>) {
             t0.elapsed() < Duration::from_secs(120),
             "job did not finish"
         );
-        std::hint::spin_loop();
+        // Yield rather than spin so the host (and a software adapter's
+        // worker threads) get the CPU on small CI runners.
+        std::thread::yield_now();
     }
 }
 
