@@ -94,6 +94,18 @@ taken as integers, so out-of-range values are rejected rather than causing UB.
 `uae_plan_run` rejects output views that overlap inputs or each other, and it doesn't
 heap-allocate.
 
+**Async frames (C ABI v2).** `uae_plan_submit` copies inputs into the ring, submits, starts
+the readback map and returns a `UaeTicket` (plain 24-byte struct, no allocation).
+`uae_ticket_poll` checks without blocking (`PollType::Poll`), `uae_ticket_wait` blocks with
+an optional timeout, `uae_ticket_read` copies the outputs and frees the slot, and
+`uae_ticket_release` drops a frame unread. At most `frames_in_flight` (default 2) tickets can
+be outstanding; a submit that needs a slot still held by one returns `UAE_STATUS_BUSY`
+without waiting. Each ticket is checked against the engine's own record of its slot (engine
+id, slot, generation), so stale, foreign, released or already-read tickets return
+`UAE_STATUS_INVALID_TICKET`. Handles are not thread-safe. Note: on lavapipe the driver's
+`vkQueueSubmit` blocks until the previous submission finishes, so the second in-flight
+submit can take as long as one frame there.
+
 ## Build and test
 
 ```sh
@@ -114,4 +126,5 @@ cargo install cbindgen --version 0.29.4 --locked
 (cd crates/uae-ffi && cbindgen --config cbindgen.toml --crate uae-ffi --output include/uae.h)
 ```
 
-C smoke test: see `crates/uae-ffi/examples/c/smoke.c`.
+C smoke tests: `crates/uae-ffi/examples/c/smoke.c` (sync) and
+`crates/uae-ffi/examples/c/async_smoke.c` (async tickets).
