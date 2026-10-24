@@ -126,7 +126,7 @@ pub struct TickCostModel {
     /// which include it).
     pub conservative_ns_per_unit: [f64; 4],
     /// Fixed GPU ns per dispatch added to every conservative estimate:
-    /// measured at engine creation when GPU timing is on (median of a few
+    /// measured at engine creation when GPU timing is on (fastest of a few
     /// one-dispatch frames), else 0.
     pub dispatch_overhead_ns: f64,
 }
@@ -721,7 +721,7 @@ impl GpuEngine {
     }
 
     /// Fixed GPU cost of one dispatch in its own compute pass, measured at
-    /// init: one warm-up, then the median of a few timed sync frames of a
+    /// init: one warm-up, then the fastest of a few timed sync frames of a
     /// one-dispatch 64-element add (pass begin/end timestamps, so launch and
     /// pass overhead, not copies). Used only by the dispatch-cap bound. 0 if
     /// the ring is too small for the probe or no sample was usable. Creates
@@ -756,9 +756,11 @@ impl GpuEngine {
         if n == 0 {
             return 0.0;
         }
-        let s = &mut samples[..n];
-        s.sort_by(f64::total_cmp);
-        s[n / 2]
+        // The fastest sample: host contention only ever adds time to a
+        // fixed cost, and an inflated overhead would make small caps
+        // unsatisfiable. Slower-than-estimated dispatches are what the
+        // conservative rates and the watchdog are for.
+        samples[..n].iter().copied().fold(f64::INFINITY, f64::min)
     }
 
     /// The device context.
