@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::error::{CoreError, Result};
+use crate::gpu::chunk::{split_elementwise, split_matmul, Piece, WindowGeom};
 use crate::gpu::context::{ContextOptions, GpuContext};
 use crate::gpu::kernels::{
     ew_grid, Kernel, Kernels, MatmulKernel, Params, MM_TILE, MM_TILED_SHARED_BYTES,
@@ -33,6 +34,13 @@ pub struct EngineOptions {
     /// [`ContextOptions::timestamp_queries`](crate::gpu::ContextOptions));
     /// otherwise it is silently off and [`GpuEngine::gpu_timing`] is `false`.
     pub gpu_timing: bool,
+    /// Cap the size of each storage-binding window (bytes) below the
+    /// device's `max_storage_buffer_binding_size` (default `None`: the device
+    /// limit). Rounded down to `min_storage_buffer_offset_alignment`. Ops
+    /// whose tensors do not fit a window are split into several dispatches,
+    /// so a smaller window means more dispatches; it never changes results.
+    /// Mainly for tests that exercise chunking without huge tensors.
+    pub max_binding_bytes: Option<u64>,
 }
 
 /// Bytes of resolved timestamps per frame: begin + end of the compute pass.
@@ -89,10 +97,21 @@ pub struct GpuPlan {
     /// Byte offset of each output within the plan's readback range.
     output_offsets: Vec<u64>,
     output_bytes: u64,
-    /// Per-node params with element offsets relative to the plan's arena range.
-    node_params: Vec<Params>,
-    node_groups: Vec<[u32; 3]>,
-    node_kernels: Vec<Kernel>,
+    /// Every dispatch, in execution order. A node whose tensors do not fit
+    /// one binding window contributes several (chunks).
+    dispatches: Vec<Dispatch>,
+    /// Workgroup grid of each dispatch (same order), for `dispatch_grid`.
+    groups: Vec<[u32; 3]>,
+}
+
+/// One precomputed dispatch: params (element offsets inside the windows),
+/// the pipeline, and the three window offsets (bytes into the slot's arena
+/// buffer, the dynamic offsets of bindings 0..=2).
+#[derive(Clone, Copy, Debug)]
+struct Dispatch {
+    params: Params,
+    kernel: Kernel,
+    windows: [u32; 3],
 }
 
 impl GpuPlan {
@@ -101,9 +120,15 @@ impl GpuPlan {
         &self.graph
     }
 
-    /// Workgroup grid of every dispatch, in node order.
+    /// Workgroup grid of every dispatch, in execution order. Nodes split
+    /// across binding windows contribute one entry per chunk.
     pub fn dispatch_grid(&self) -> &[[u32; 3]] {
-        &self.node_groups
+        &self.groups
+    }
+
+    /// Number of dispatches per frame (>= number of nodes).
+    pub fn dispatch_count(&self) -> usize {
+        self.dispatches.len()
     }
 }
 
@@ -152,7 +177,9 @@ pub struct GpuEngine {
     ctx: GpuContext,
     ring: GpuRing,
     kernels: Kernels,
-    bind_group: wgpu::BindGroup,
+    /// One bind group per ring slot (that slot's arena windows + uniforms).
+    bind_groups: Vec<wgpu::BindGroup>,
+    geom: WindowGeom,
     readback_states: Vec<Arc<AtomicU8>>,
     async_slots: Vec<AsyncSlot>,
     id: u64,
@@ -203,31 +230,65 @@ impl GpuEngine {
                 "device compute limits below what matmul_tiled_main needs",
             ));
         }
+        // Three dynamic storage windows + one dynamic uniform per dispatch.
+        if limits.max_dynamic_storage_buffers_per_pipeline_layout < 3
+            || limits.max_storage_buffers_per_shader_stage < 3
+            || limits.max_dynamic_uniform_buffers_per_pipeline_layout < 1
+        {
+            return Err(CoreError::CapacityExceeded(
+                "device binding limits below 3 dynamic storage + 1 dynamic uniform",
+            ));
+        }
         let timing = opts.gpu_timing && ctx.timestamp_queries();
         let ring = GpuRing::new(&ctx, cfg, if timing { TS_BYTES } else { 0 })?;
-        let kernels = Kernels::new(&ctx.device, ring.arena_segment);
-        let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("uae ring bind group"),
-            layout: &kernels.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
+        let align = u64::from(limits.min_storage_buffer_offset_alignment).max(4);
+        let cap = opts
+            .max_binding_bytes
+            .unwrap_or(u64::MAX)
+            .min(limits.max_storage_buffer_binding_size)
+            .min(ring.arena_segment);
+        let window = cap / align * align;
+        if window == 0 {
+            return Err(CoreError::CapacityExceeded(
+                "storage binding window smaller than min_storage_buffer_offset_alignment",
+            ));
+        }
+        let geom = WindowGeom {
+            window,
+            buffer: ring.arena_segment,
+            align,
+        };
+        let kernels = Kernels::new(&ctx.device, window);
+        let bind_groups = (0..cfg.frames_in_flight as usize)
+            .map(|slot| {
+                let arena = ring.arena_buffer(slot);
+                let win = |binding: u32| wgpu::BindGroupEntry {
+                    binding,
                     resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &ring.arena,
+                        buffer: arena,
                         offset: 0,
-                        size: wgpu::BufferSize::new(ring.arena_segment),
+                        size: wgpu::BufferSize::new(window),
                     }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &ring.uniforms,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(PARAMS_SIZE),
-                    }),
-                },
-            ],
-        });
+                };
+                ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("uae slot bind group"),
+                    layout: &kernels.layout,
+                    entries: &[
+                        win(0),
+                        win(1),
+                        win(2),
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                buffer: &ring.uniforms,
+                                offset: 0,
+                                size: wgpu::BufferSize::new(PARAMS_SIZE),
+                            }),
+                        },
+                    ],
+                })
+            })
+            .collect();
         let timer = if timing {
             let frames = cfg.frames_in_flight;
             let count = frames
@@ -264,13 +325,17 @@ impl GpuEngine {
             ctx,
             ring,
             kernels,
-            bind_group,
+            bind_groups,
+            geom,
             readback_states,
             async_slots,
             id: NEXT_ENGINE_ID.fetch_add(1, Ordering::Relaxed),
-            // shader module + bind group layout + pipeline layout + pipelines + bind group
-            // (+ query set when timing)
-            resource_creations: 4 + PIPELINE_COUNT + u64::from(timer.is_some()),
+            // shader module + bind group layout + pipeline layout + pipelines
+            // + one bind group per slot (+ query set when timing)
+            resource_creations: 3
+                + PIPELINE_COUNT
+                + u64::from(cfg.frames_in_flight)
+                + u64::from(timer.is_some()),
             timer,
             last_gpu_ns: None,
             invalid_timestamps: 0,
@@ -296,6 +361,21 @@ impl GpuEngine {
     /// [`GpuEngine::new`] returns.
     pub fn buffer_creations(&self) -> u64 {
         self.ring.stats().buffer_creations + u64::from(self.timer.is_some())
+    }
+
+    /// Bytes of each storage-binding window: the device's
+    /// `max_storage_buffer_binding_size`, capped by
+    /// [`EngineOptions::max_binding_bytes`] and the arena size, rounded down
+    /// to `min_storage_buffer_offset_alignment`. A tensor (or chunk) must fit
+    /// one window; bigger element-wise ops and matmul rows are split.
+    pub fn binding_window_bytes(&self) -> u64 {
+        self.geom.window
+    }
+
+    /// Bytes of each ring slot's arena buffer (the largest graph a plan can
+    /// hold, all values together).
+    pub fn arena_buffer_bytes(&self) -> u64 {
+        self.geom.buffer
     }
 
     /// Whether frames are GPU-timed (requested and supported).
@@ -377,58 +457,80 @@ impl GpuEngine {
                 "graph outputs exceed readback segment",
             ));
         }
-        if graph.num_nodes() > cfg.max_dispatches as usize {
+        let max = cfg.max_dispatches as usize;
+        if graph.num_nodes() > max {
             return Err(CoreError::CapacityExceeded(
                 "graph has more nodes than max_dispatches",
             ));
         }
 
-        let elem = |v: crate::graph::ValueId| -> Result<u32> {
-            u32::try_from(value_offsets[v.0 as usize] / 4)
-                .map_err(|_| CoreError::CapacityExceeded("element offset exceeds u32"))
-        };
-        let mut node_params = Vec::with_capacity(graph.num_nodes());
-        let mut node_groups = Vec::with_capacity(graph.num_nodes());
-        let mut node_kernels = Vec::with_capacity(graph.num_nodes());
+        let mut dispatches = Vec::with_capacity(graph.num_nodes());
+        let mut groups_all = Vec::with_capacity(graph.num_nodes());
+        let mut pieces: Vec<Piece> = Vec::new();
         for i in 0..graph.num_nodes() {
             let (op, a, b, out) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
             let a_shape = graph.value_shape(a)?;
             let out_shape = graph.value_shape(out)?;
-            let mut p = Params {
-                a_off: elem(a)?,
-                b_off: elem(b)?,
-                out_off: elem(out)?,
-                ..Params::default()
-            };
+            let starts = [a, b, out].map(|v| value_offsets[v.0 as usize]);
             let kernel = Kernel::for_op(op, opts.matmul);
-            let groups = match kernel {
+            let left = max - dispatches.len();
+            pieces.clear();
+            let (k, n) = match kernel {
                 Kernel::Add | Kernel::Mul => {
                     // numel fits u32 by Shape invariant.
-                    p.len = out_shape.numel() as u32;
-                    let grid = ew_grid(p.len, max_groups)?;
-                    p.groups_x = grid[0];
-                    grid
+                    let len = out_shape.numel() as u32;
+                    split_elementwise(&self.geom, starts, len, left, &mut pieces)?;
+                    (0, 0)
                 }
                 Kernel::MatmulNaive | Kernel::MatmulTiled => {
-                    p.m = a_shape.dims()[0];
-                    p.k = a_shape.dims()[1];
-                    p.n = out_shape.dims()[1];
-                    let edge = if kernel == Kernel::MatmulTiled {
+                    let (m, k, n) = (a_shape.dims()[0], a_shape.dims()[1], out_shape.dims()[1]);
+                    let rows = if kernel == Kernel::MatmulTiled {
                         MM_TILE
                     } else {
                         MM_WORKGROUP
                     };
-                    [p.n.div_ceil(edge), p.m.div_ceil(edge), 1]
+                    split_matmul(&self.geom, starts, m, k, n, rows, left, &mut pieces)?;
+                    (k, n)
                 }
             };
-            if groups.iter().any(|&g| g > max_groups) {
-                return Err(CoreError::CapacityExceeded(
-                    "dispatch exceeds max_compute_workgroups_per_dimension",
-                ));
+            for pc in &pieces {
+                let mut p = Params {
+                    a_off: pc.offsets[0],
+                    b_off: pc.offsets[1],
+                    out_off: pc.offsets[2],
+                    ..Params::default()
+                };
+                let grid = match kernel {
+                    Kernel::Add | Kernel::Mul => {
+                        p.len = pc.count;
+                        let grid = ew_grid(p.len, max_groups)?;
+                        p.groups_x = grid[0];
+                        grid
+                    }
+                    Kernel::MatmulNaive | Kernel::MatmulTiled => {
+                        p.m = pc.count;
+                        p.k = k;
+                        p.n = n;
+                        let edge = if kernel == Kernel::MatmulTiled {
+                            MM_TILE
+                        } else {
+                            MM_WORKGROUP
+                        };
+                        [p.n.div_ceil(edge), p.m.div_ceil(edge), 1]
+                    }
+                };
+                if grid.iter().any(|&g| g > max_groups) {
+                    return Err(CoreError::CapacityExceeded(
+                        "dispatch exceeds max_compute_workgroups_per_dimension",
+                    ));
+                }
+                dispatches.push(Dispatch {
+                    params: p,
+                    kernel,
+                    windows: pc.windows,
+                });
+                groups_all.push(grid);
             }
-            node_params.push(p);
-            node_groups.push(groups);
-            node_kernels.push(kernel);
         }
 
         Ok(GpuPlan {
@@ -440,9 +542,8 @@ impl GpuEngine {
             input_bytes,
             output_offsets,
             output_bytes,
-            node_params,
-            node_groups,
-            node_kernels,
+            dispatches,
+            groups: groups_all,
         })
     }
 
@@ -468,19 +569,25 @@ impl GpuEngine {
         let arena = self.ring.alloc_arena(slot, plan.arena_bytes.max(4))?;
         let upload = self.ring.alloc_upload(slot, plan.input_bytes)?;
         let readback = self.ring.alloc_readback(slot, plan.output_bytes)?;
-        let n_nodes = plan.node_params.len() as u32;
+        let n_nodes = plan.dispatches.len() as u32;
         let first_record = self.ring.alloc_dispatches(slot, n_nodes)?;
-        let base_elem = u32::try_from(arena.offset / 4)
-            .map_err(|_| CoreError::CapacityExceeded("arena offset"))?;
+        // Window offsets and params were computed in `prepare` relative to
+        // the start of the slot's arena buffer. A frame makes exactly one
+        // arena allocation right after `acquire` reset the cursor, so it
+        // starts there; anything else would misplace every window.
+        if arena.offset != 0 {
+            return Err(CoreError::CapacityExceeded(
+                "frame arena range does not start at the arena buffer start",
+            ));
+        }
 
         // --- CPU writes into the persistently allocated, mapped upload buffer ---
-        for (i, p) in plan.node_params.iter().enumerate() {
-            let mut p = *p;
-            p.a_off += base_elem;
-            p.b_off += base_elem;
-            p.out_off += base_elem;
-            self.ring
-                .write_uniform(slot, first_record + i as u32, bytemuck::bytes_of(&p))?;
+        for (i, d) in plan.dispatches.iter().enumerate() {
+            self.ring.write_uniform(
+                slot,
+                first_record + i as u32,
+                bytemuck::bytes_of(&d.params),
+            )?;
         }
         if plan.input_bytes > 0 {
             let mut sub = upload;
@@ -496,7 +603,7 @@ impl GpuEngine {
         // --- record copies + dispatches ---
         let stride = self.ring.uniform_stride;
         let upload_buf = self.ring.upload_buffer(slot);
-        let arena_base = self.ring.arena_base(slot);
+        let arena_buf = self.ring.arena_buffer(slot);
         let uniform_base = self.ring.uniform_base(slot);
         let mut enc = self
             .ctx
@@ -518,8 +625,8 @@ impl GpuEngine {
             enc.copy_buffer_to_buffer(
                 upload_buf,
                 self.ring.uniform_segment + upload.offset + plan.input_offsets[k],
-                &self.ring.arena,
-                arena_base + arena.offset + plan.value_offsets[v.0 as usize],
+                arena_buf,
+                plan.value_offsets[v.0 as usize],
                 size,
             );
         }
@@ -536,13 +643,16 @@ impl GpuEngine {
                         end_of_pass_write_index: Some(q + 1),
                     }),
             });
-            for i in 0..plan.node_params.len() {
+            let bind_group = &self.bind_groups[slot];
+            for (i, d) in plan.dispatches.iter().enumerate() {
                 let uniform_off = uniform_base + u64::from(first_record + i as u32) * stride;
-                // Both fit in u32: checked in GpuRing::new.
-                let offsets = [arena_base as u32, uniform_off as u32];
-                pass.set_pipeline(self.kernels.pipeline(plan.node_kernels[i]));
-                pass.set_bind_group(0, &self.bind_group, &offsets);
-                let [x, y, z] = plan.node_groups[i];
+                // Fits u32: checked in GpuRing::new. Window offsets are u32
+                // by construction (arena buffer <= u32::MAX bytes).
+                let [wa, wb, wc] = d.windows;
+                let offsets = [wa, wb, wc, uniform_off as u32];
+                pass.set_pipeline(self.kernels.pipeline(d.kernel));
+                pass.set_bind_group(0, bind_group, &offsets);
+                let [x, y, z] = plan.groups[i];
                 pass.dispatch_workgroups(x, y, z);
             }
         }
@@ -562,8 +672,8 @@ impl GpuEngine {
         for (k, &v) in plan.graph.outputs().iter().enumerate() {
             let size = plan.graph.value_shape(v)?.numel() as u64 * 4;
             enc.copy_buffer_to_buffer(
-                &self.ring.arena,
-                arena_base + arena.offset + plan.value_offsets[v.0 as usize],
+                arena_buf,
+                plan.value_offsets[v.0 as usize],
                 rb_buf,
                 readback.offset + plan.output_offsets[k],
                 size,
