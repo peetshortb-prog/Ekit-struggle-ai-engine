@@ -230,6 +230,101 @@ fn remote_results_match_in_process() {
     }
 }
 
+/// Row ops (ABI 6) through the helper process: relu, softmax and the four
+/// reductions of one input.
+#[test]
+fn remote_row_ops_match_in_process() {
+    let _s = serial();
+    let Some(mut r) = spawn(RemoteOptions::default()) else {
+        return;
+    };
+    let mut eng = GpuEngine::new_headless(&ContextOptions::default(), RingConfig::default())
+        .expect("in-process engine");
+    for &(m, n) in &[(1u32, 1u32), (5, 63), (64, 300), (3, 5000)] {
+        let mut g = Graph::new();
+        let x = g.input(Shape::matrix(m, n).unwrap()).unwrap();
+        let outs = [
+            g.relu(x).unwrap(),
+            g.softmax(x).unwrap(),
+            g.sum_last(x).unwrap(),
+            g.max_last(x).unwrap(),
+            g.sum_all(x).unwrap(),
+            g.max_all(x).unwrap(),
+        ];
+        for &v in &outs {
+            g.mark_output(v).unwrap();
+        }
+        let (mu, nu) = (m as usize, n as usize);
+        let sizes = [mu * nu, mu * nu, mu, mu, 1, 1];
+        let xv = data(mu * nu, 7);
+        let ins: [&[f32]; 1] = [&xv];
+        let alloc = || -> Vec<Vec<f32>> { sizes.iter().map(|&s| vec![0.0; s]).collect() };
+        let run_cpu = {
+            let mut o = alloc();
+            let mut refs: Vec<&mut [f32]> = o.iter_mut().map(|v| v.as_mut_slice()).collect();
+            CpuExecutor::new(&g)
+                .unwrap()
+                .run(&g, &ins, &mut refs)
+                .unwrap();
+            o
+        };
+        let local = eng.prepare(&g).unwrap();
+        let mut lo = alloc();
+        {
+            let mut refs: Vec<&mut [f32]> = lo.iter_mut().map(|v| v.as_mut_slice()).collect();
+            eng.run(&local, &ins, &mut refs).unwrap();
+        }
+        for (slice, cap_ns) in [
+            (None, 0),
+            (
+                Some(SliceOptions {
+                    max_elementwise_elems: 1024,
+                    max_matmul_macs: 65536,
+                }),
+                500_000,
+            ),
+        ] {
+            let plan = r
+                .prepare(
+                    &g,
+                    PrepareOpts {
+                        matmul: MatmulKernel::Tiled,
+                        slice,
+                        cap_ns,
+                    },
+                )
+                .unwrap();
+            let t = r.submit(plan, &ins).unwrap();
+            wait(&mut r, t, &mut Vec::new());
+            let mut ro = alloc();
+            {
+                let mut refs: Vec<&mut [f32]> = ro.iter_mut().map(|v| v.as_mut_slice()).collect();
+                r.read(plan, t, &mut refs).unwrap();
+            }
+            for i in 0..outs.len() {
+                if slice.is_none() {
+                    // Same plan in both processes: bit-identical.
+                    assert!(
+                        ro[i]
+                            .iter()
+                            .zip(&lo[i])
+                            .all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "{m}x{n} output {i}: remote differs from in-process"
+                    );
+                }
+                let e = max_rel_err(&ro[i], &run_cpu[i]);
+                assert!(
+                    e < 1e-4,
+                    "{m}x{n} output {i} sliced={}: rel err {e}",
+                    slice.is_some()
+                );
+            }
+            r.destroy_plan(plan).unwrap();
+        }
+        println!("row ops {m}x{n}: remote matches in-process (bit-identical) and CPU (sliced)");
+    }
+}
+
 #[test]
 fn client_call_latency_and_overhead() {
     let _s = serial();
