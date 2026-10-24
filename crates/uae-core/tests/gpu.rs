@@ -14,8 +14,8 @@
 //!
 //! The shared device requests `TIMESTAMP_QUERY` when the adapter has it, so
 //! the GPU-timing tests can use it. Engines only record timestamps when
-//! created with `EngineOptions { gpu_timing: true }`; every other test runs
-//! the default (untimed) command stream.
+//! created with `gpu_timing: true`; every other test runs the default
+//! (untimed) command stream.
 
 use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -816,9 +816,9 @@ fn gpu_timing_is_off_by_default() {
     let mut out = vec![0.0; 64];
     eng.run(&plan, &[&a, &a], &mut [&mut out]).unwrap();
     assert_eq!(eng.last_gpu_time_ns(), None);
-    // Default ring: arena + uniforms + (upload + readback) per slot.
+    // Default ring: uniforms + (arena + upload + readback) per slot.
     let frames = u64::from(RingConfig::default().frames_in_flight);
-    assert_eq!(eng.buffer_creations(), 2 + 2 * frames);
+    assert_eq!(eng.buffer_creations(), 1 + 3 * frames);
 }
 
 /// GPU time of a frame must be finite, non-negative and no longer than the
@@ -845,7 +845,10 @@ fn gpu_timing_plausible_and_zero_allocations() {
     let Some(mut eng) = make_with(
         cfg,
         Guard::Exclusive(GPU_LOCK.write().unwrap_or_else(|p| p.into_inner())),
-        EngineOptions { gpu_timing: true },
+        EngineOptions {
+            gpu_timing: true,
+            ..EngineOptions::default()
+        },
     ) else {
         return;
     };
@@ -866,7 +869,7 @@ fn gpu_timing_plausible_and_zero_allocations() {
         eng.context().timestamp_period()
     );
     // One query set + one resolve buffer on top of the default ring.
-    assert_eq!(eng.buffer_creations(), 2 + 2 * 2 + 1);
+    assert_eq!(eng.buffer_creations(), 1 + 3 * 2 + 1);
 
     let small = eng.prepare(&matmul_graph(8, 8, 8)).unwrap();
     let big = eng
@@ -961,4 +964,282 @@ fn gpu_timing_plausible_and_zero_allocations() {
         valid > FRAMES / 2,
         "most timed frames should give a usable timestamp pair ({valid}/{FRAMES})"
     );
+}
+
+// ------------------------------------------------- ops split across bindings
+
+/// A small binding window (a few alignment units) so chunking is exercised
+/// quickly on every adapter, whatever its real binding limit.
+fn small_window(ctx_align: u32) -> u64 {
+    (16 * u64::from(ctx_align)).max(4096)
+}
+
+fn chunk_engine(arena: u64, guard: Guard, gpu_timing: bool) -> Option<(Gpu, u64, u64)> {
+    let align = shared_context()?
+        .limits()
+        .min_storage_buffer_offset_alignment;
+    let window = small_window(align);
+    let cfg = RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: arena,
+        upload_bytes: arena,
+        readback_bytes: arena,
+        max_dispatches: 2048,
+    };
+    let eng = make_with(
+        cfg,
+        guard,
+        EngineOptions {
+            gpu_timing,
+            max_binding_bytes: Some(window),
+        },
+    )?;
+    assert_eq!(eng.binding_window_bytes(), window);
+    Some((eng, window, u64::from(align)))
+}
+
+/// out = (a + b) * a, optionally after a 3-element input that shifts every
+/// tensor off the storage-offset alignment.
+fn ew_chain(len: u32, pad: bool) -> Graph {
+    let mut g = Graph::new();
+    if pad {
+        g.input(Shape::new(&[3]).unwrap()).unwrap();
+    }
+    let a = g.input(Shape::new(&[len]).unwrap()).unwrap();
+    let b = g.input(Shape::new(&[len]).unwrap()).unwrap();
+    let s = g.add(a, b).unwrap();
+    let o = g.mul(s, a).unwrap();
+    g.mark_output(o).unwrap();
+    g
+}
+
+#[test]
+fn chunked_elementwise_matches_cpu() {
+    let Some((mut eng, window, align)) = chunk_engine(
+        4 << 20,
+        Guard::Shared(GPU_LOCK.read().unwrap_or_else(|p| p.into_inner())),
+        false,
+    ) else {
+        return;
+    };
+    let wl = (window / 4) as u32; // elements in one window
+    let ce = ((window - align) / 4) as u32; // elements per chunk
+    eprintln!("chunk test: window {window} B, align {align} B, chunk {ce} elements");
+    for len in [
+        1,
+        ce - 1,
+        ce,
+        ce + 1,
+        wl - 1,
+        wl,
+        wl + 1,
+        2 * ce,
+        3 * ce + 1,
+        7 * ce + 13,
+        50_000,
+    ] {
+        for pad in [false, true] {
+            let g = ew_chain(len, pad);
+            let plan = eng.prepare(&g).unwrap();
+            if u64::from(len) * 4 > window {
+                assert!(plan.dispatch_count() > 2, "len {len} must be chunked");
+            }
+            if u64::from(len) * 4 <= window - align {
+                assert_eq!(plan.dispatch_count(), 2, "len {len} fits one window");
+            }
+            let a = data(len as usize, 7 + len);
+            let b = data(len as usize, 9 + len);
+            let p3 = [0.5f32; 3];
+            let want: Vec<f32> = a.iter().zip(&b).map(|(x, y)| (x + y) * x).collect();
+            let mut out = vec![f32::NAN; len as usize];
+            if pad {
+                eng.run(&plan, &[&p3, &a, &b], &mut [&mut out]).unwrap();
+            } else {
+                eng.run(&plan, &[&a, &b], &mut [&mut out]).unwrap();
+            }
+            assert_close(&out, &want, 1e-6);
+        }
+    }
+}
+
+#[test]
+fn chunked_matmul_matches_cpu_and_rejects_cleanly() {
+    let Some((mut eng, window, _)) = chunk_engine(
+        4 << 20,
+        Guard::Shared(GPU_LOCK.read().unwrap_or_else(|p| p.into_inner())),
+        false,
+    ) else {
+        return;
+    };
+    // (m, k, n): B fits the window, A and/or C don't -> row chunks.
+    for (m, k, n) in [
+        (300u32, 20u32, 30u32),
+        (129, 7, 33),
+        (1000, 3, 5),
+        (77, 1, 9),
+        (8, 8, 8),
+    ] {
+        let a = data((m * k) as usize, m + 1);
+        let b = data((k * n) as usize, n + 2);
+        let want = cpu_matmul(m, k, n, &a, &b);
+        for matmul in [MatmulKernel::Naive, MatmulKernel::Tiled] {
+            let g = matmul_graph(m, k, n);
+            let plan = eng.prepare_with(&g, PlanOptions { matmul }).unwrap();
+            let big = u64::from(m) * u64::from(k.max(n)) * 4 > window;
+            if big {
+                assert!(plan.dispatch_count() > 1, "{m}x{k}x{n} must be chunked");
+            }
+            let mut out = vec![f32::NAN; (m * n) as usize];
+            eng.run(&plan, &[&a, &b], &mut [&mut out]).unwrap();
+            assert_close(&out, &want, 1e-4);
+        }
+    }
+    // B larger than a window: rejected at prepare, not at dispatch.
+    let side = ((window / 4) as f64).sqrt() as u32 + 2;
+    assert_eq!(
+        eng.prepare(&matmul_graph(4, side, side)).err(),
+        Some(CoreError::CapacityExceeded(
+            "matmul operand B exceeds one storage binding window"
+        ))
+    );
+    // One output row larger than a window (B = 1 x n fits only if aligned,
+    // so just require a clean CapacityExceeded either way).
+    let n = (window / 4) as u32;
+    assert!(matches!(
+        eng.prepare(&matmul_graph(2, 1, n)),
+        Err(CoreError::CapacityExceeded(_))
+    ));
+}
+
+#[test]
+fn chunked_plans_zero_allocations_and_gpu_timing() {
+    let Some((mut eng, _window, _)) = chunk_engine(
+        4 << 20,
+        Guard::Exclusive(GPU_LOCK.write().unwrap_or_else(|p| p.into_inner())),
+        true,
+    ) else {
+        return;
+    };
+    let len = 20_000u32;
+    let ew = eng.prepare(&ew_chain(len, true)).unwrap();
+    let mm = eng
+        .prepare_with(
+            &matmul_graph(300, 20, 30),
+            PlanOptions {
+                matmul: MatmulKernel::Tiled,
+            },
+        )
+        .unwrap();
+    assert!(ew.dispatch_count() > 2 && mm.dispatch_count() > 1);
+    let p3 = [0.25f32; 3];
+    let a = data(len as usize, 1);
+    let b = data(len as usize, 2);
+    let ma = data(300 * 20, 3);
+    let mb = data(20 * 30, 4);
+    let mut o_ew = vec![0.0; len as usize];
+    let mut o_mm = vec![0.0; 300 * 30];
+    eng.run(&ew, &[&p3, &a, &b], &mut [&mut o_ew]).unwrap();
+    eng.run(&mm, &[&ma, &mb], &mut [&mut o_mm]).unwrap();
+    let (first_ew, first_mm) = (o_ew.clone(), o_mm.clone());
+    assert_close(&o_mm, &cpu_matmul(300, 20, 30, &ma, &mb), 1e-4);
+
+    let buffers = eng.buffer_creations();
+    let resources = eng.resource_creations();
+    let hal0 = eng.context().device().get_internal_counters().hal;
+    let mut timed = 0u32;
+    const FRAMES: u32 = 50;
+    for i in 0..FRAMES {
+        eng.run(&ew, &[&p3, &a, &b], &mut [&mut o_ew]).unwrap();
+        if let Some(ns) = eng.last_gpu_time_ns() {
+            assert!(ns.is_finite() && ns >= 0.0);
+            timed += 1;
+        }
+        if i % 2 == 0 {
+            // Both slots in flight with chunked plans.
+            let t0 = eng.submit(&mm, &[&ma, &mb]).unwrap();
+            let t1 = eng.submit(&ew, &[&p3, &a, &b]).unwrap();
+            eng.readback(&mm, t0, &mut [&mut o_mm]).unwrap();
+            eng.readback(&ew, t1, &mut [&mut o_ew]).unwrap();
+        } else {
+            let t = eng.submit_async(&mm, &[&ma, &mb]).unwrap();
+            assert!(eng.wait_async(t, None).unwrap());
+            eng.read_async(&mm, t, &mut [&mut o_mm]).unwrap();
+        }
+        assert_eq!(o_ew, first_ew, "frame {i}");
+        assert_eq!(o_mm, first_mm, "frame {i}");
+    }
+    let hal1 = eng.context().device().get_internal_counters().hal;
+    assert_eq!(eng.buffer_creations(), buffers);
+    assert_eq!(eng.resource_creations(), resources);
+    assert_eq!(hal1.buffers.read(), hal0.buffers.read());
+    assert_eq!(hal1.buffer_memory.read(), hal0.buffer_memory.read());
+    assert_eq!(hal1.bind_groups.read(), hal0.bind_groups.read());
+    if eng.gpu_timing() {
+        assert!(
+            timed > FRAMES / 2,
+            "GPU timing across chunks: {timed}/{FRAMES}"
+        );
+        eprintln!(
+            "chunked: {} + {} dispatches per frame, GPU timing valid {timed}/{FRAMES}",
+            ew.dispatch_count(),
+            mm.dispatch_count()
+        );
+    } else {
+        eprintln!("chunked: GPU timing unavailable on this adapter; allocation checks only");
+    }
+}
+
+/// c = a + b with each tensor 1M elements larger than the WebGPU default
+/// binding (128 MiB), so on adapters reporting that limit (lavapipe) the op
+/// really is split across bindings; elsewhere it runs as one big binding.
+/// Needs ~415 MiB of arena; reports and returns if the device can't hold it.
+#[test]
+fn elementwise_larger_than_default_binding() {
+    let Some(ctx) = shared_context() else { return };
+    let len: u32 = (128 << 20) / 4 + 1_000_000;
+    let bytes = u64::from(len) * 4;
+    let limits = ctx.limits();
+    if 3 * bytes > limits.max_buffer_size {
+        eprintln!(
+            "big binding test: not run, needs {} B arena > max_buffer_size {}",
+            3 * bytes,
+            limits.max_buffer_size
+        );
+        return;
+    }
+    let cfg = RingConfig {
+        frames_in_flight: 1,
+        arena_bytes: 3 * bytes,
+        upload_bytes: 2 * bytes,
+        readback_bytes: bytes,
+        max_dispatches: 16,
+    };
+    let Some(mut eng) = make_with(
+        cfg,
+        Guard::Exclusive(GPU_LOCK.write().unwrap_or_else(|p| p.into_inner())),
+        EngineOptions::default(),
+    ) else {
+        return;
+    };
+    let mut g = Graph::new();
+    let a = g.input(Shape::new(&[len]).unwrap()).unwrap();
+    let b = g.input(Shape::new(&[len]).unwrap()).unwrap();
+    let c = g.add(a, b).unwrap();
+    g.mark_output(c).unwrap();
+    let plan = eng.prepare(&g).unwrap();
+    eprintln!(
+        "big binding test: {len} elements ({bytes} B per tensor), window {} B, {} dispatch(es)",
+        eng.binding_window_bytes(),
+        plan.dispatch_count()
+    );
+    if eng.binding_window_bytes() < bytes {
+        assert!(plan.dispatch_count() > 1);
+    }
+    let av: Vec<f32> = (0..len).map(|i| (i % 1000) as f32).collect();
+    let bv: Vec<f32> = (0..len).map(|i| (i % 7) as f32 * 0.5).collect();
+    let mut out = vec![f32::NAN; len as usize];
+    eng.run(&plan, &[&av, &bv], &mut [&mut out]).unwrap();
+    for (i, ((&o, &x), &y)) in out.iter().zip(&av).zip(&bv).enumerate() {
+        assert_eq!(o, x + y, "element {i}");
+    }
 }
