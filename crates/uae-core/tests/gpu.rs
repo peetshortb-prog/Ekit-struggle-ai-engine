@@ -15,7 +15,9 @@
 use std::ops::{Deref, DerefMut};
 use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use uae_core::gpu::{ContextOptions, GpuContext, GpuEngine, MatmulKernel, PlanOptions, RingConfig};
+use uae_core::gpu::{
+    AsyncTicket, ContextOptions, GpuContext, GpuEngine, MatmulKernel, PlanOptions, RingConfig,
+};
 use uae_core::graph::CpuExecutor;
 use uae_core::{CoreError, Graph, Shape};
 
@@ -529,4 +531,243 @@ fn elementwise_any_size_matches_cpu() {
             assert_close(&out, &want, 1e-6);
         }
     }
+}
+
+/// Four distinct input sets for `chain_graph(16, 24, 8)` and the outputs the
+/// synchronous path produces for each.
+#[allow(clippy::type_complexity)]
+fn async_fixture(
+    eng: &mut GpuEngine,
+    plan: &uae_core::gpu::GpuPlan,
+) -> Vec<([Vec<f32>; 3], [Vec<f32>; 2])> {
+    (0..4u32)
+        .map(|s| {
+            let ins = [
+                data(16 * 24, 100 + s),
+                data(24 * 8, 200 + s),
+                data(16 * 8, 300 + s),
+            ];
+            let mut o0 = vec![0.0; 16 * 8];
+            let mut o1 = vec![0.0; 16 * 8];
+            eng.run(plan, &[&ins[0], &ins[1], &ins[2]], &mut [&mut o0, &mut o1])
+                .unwrap();
+            (ins, [o0, o1])
+        })
+        .collect()
+}
+
+#[test]
+fn async_frames_zero_allocations_and_match_sync() {
+    let Some(mut eng) = engine_exclusive(RingConfig::default()) else {
+        return;
+    };
+    let g = chain_graph(16, 24, 8);
+    let plan = eng.prepare(&g).unwrap();
+    let fx = async_fixture(&mut eng, &plan);
+    let mut o0 = vec![0.0; 16 * 8];
+    let mut o1 = vec![0.0; 16 * 8];
+
+    let buffers = eng.buffer_creations();
+    let resources = eng.resource_creations();
+    let hal0 = eng.context().device().get_internal_counters().hal;
+
+    // Keep two frames in flight: submit i+1 before reading i.
+    const FRAMES: usize = 200;
+    let inputs = |i: usize| -> [&[f32]; 3] {
+        let f = &fx[i % fx.len()].0;
+        [&f[0], &f[1], &f[2]]
+    };
+    let mut prev: Option<(usize, AsyncTicket)> = None;
+    let mut released = 0;
+    for i in 0..FRAMES {
+        let t = eng.submit_async(&plan, &inputs(i)).unwrap();
+        if let Some((j, pt)) = prev.take() {
+            if j % 17 == 5 {
+                eng.release_async(pt).unwrap();
+                released += 1;
+            } else {
+                while !eng.poll_async(pt).unwrap() {
+                    std::hint::spin_loop();
+                }
+                eng.read_async(&plan, pt, &mut [&mut o0, &mut o1]).unwrap();
+                let want = &fx[j % fx.len()].1;
+                assert_eq!(o0, want[0], "frame {j} out0 != sync");
+                assert_eq!(o1, want[1], "frame {j} out1 != sync");
+            }
+        }
+        prev = Some((i, t));
+    }
+    let (j, pt) = prev.unwrap();
+    assert!(eng.wait_async(pt, None).unwrap());
+    eng.read_async(&plan, pt, &mut [&mut o0, &mut o1]).unwrap();
+    assert_eq!(o0, fx[j % fx.len()].1[0]);
+    // Released slots drain on the next submit that needs them.
+    eng.run(&plan, &inputs(0), &mut [&mut o0, &mut o1]).unwrap();
+    eng.run(&plan, &inputs(1), &mut [&mut o0, &mut o1]).unwrap();
+    assert_eq!(eng.async_in_flight(), 0);
+
+    let hal1 = eng.context().device().get_internal_counters().hal;
+    assert_eq!(
+        eng.buffer_creations(),
+        buffers,
+        "async path created buffers"
+    );
+    assert_eq!(eng.resource_creations(), resources);
+    assert_eq!(hal1.buffers.read(), hal0.buffers.read());
+    assert_eq!(hal1.buffer_memory.read(), hal0.buffer_memory.read());
+    assert_eq!(hal1.bind_groups.read(), hal0.bind_groups.read());
+    assert_eq!(hal1.compute_pipelines.read(), hal0.compute_pipelines.read());
+    eprintln!(
+        "async: {FRAMES} frames ({released} released unread), {buffers} buffers at init, hal live buffers {} -> {}",
+        hal0.buffers.read(),
+        hal1.buffers.read()
+    );
+}
+
+#[test]
+fn async_ticket_rules() {
+    let Some(mut eng) = engine(RingConfig::default()) else {
+        return;
+    };
+    let g = chain_graph(16, 24, 8);
+    let plan = eng.prepare(&g).unwrap();
+    let other_plan = eng.prepare(&chain_graph(16, 24, 8)).unwrap();
+    let fx = async_fixture(&mut eng, &plan);
+    let ins = |k: usize| -> [&[f32]; 3] { [&fx[k].0[0], &fx[k].0[1], &fx[k].0[2]] };
+    let mut o0 = vec![0.0; 16 * 8];
+    let mut o1 = vec![0.0; 16 * 8];
+
+    // Two frames in flight; a third submit (async or sync) is Busy.
+    let t0 = eng.submit_async(&plan, &ins(0)).unwrap();
+    let t1 = eng.submit_async(&plan, &ins(1)).unwrap();
+    assert_ne!(t0, t1);
+    assert_eq!(eng.async_in_flight(), 2);
+    assert_eq!(eng.submit_async(&plan, &ins(2)), Err(CoreError::Busy));
+    assert_eq!(
+        eng.run(&plan, &ins(2), &mut [&mut o0, &mut o1]),
+        Err(CoreError::Busy)
+    );
+    assert_eq!(eng.submit(&plan, &ins(2)).err(), Some(CoreError::Busy));
+
+    // Wrong plan, wrong output shape: rejected, ticket stays valid.
+    assert!(matches!(
+        eng.read_async(&other_plan, t0, &mut [&mut o0, &mut o1]),
+        Err(CoreError::InvalidId(_))
+    ));
+    let mut short = vec![0.0; 3];
+    assert!(eng
+        .read_async(&plan, t0, &mut [&mut short, &mut o1])
+        .is_err());
+
+    // Forged / foreign tickets.
+    let forged = AsyncTicket {
+        generation: t0.generation + 7,
+        ..t0
+    };
+    assert_eq!(eng.poll_async(forged), Err(CoreError::StaleTicket));
+    let bad_slot = AsyncTicket { slot: 99, ..t0 };
+    assert_eq!(eng.release_async(bad_slot), Err(CoreError::StaleTicket));
+    let foreign = AsyncTicket {
+        engine_id: t0.engine_id.wrapping_add(1_000_000),
+        ..t0
+    };
+    assert_eq!(
+        eng.read_async(&plan, foreign, &mut [&mut o0, &mut o1]),
+        Err(CoreError::StaleTicket)
+    );
+
+    // Read out of order; results match the sync path.
+    assert!(eng.wait_async(t1, None).unwrap());
+    eng.read_async(&plan, t1, &mut [&mut o0, &mut o1]).unwrap();
+    assert_eq!(o0, fx[1].1[0]);
+    assert_eq!(o1, fx[1].1[1]);
+    // Double read / reuse of a consumed ticket.
+    assert_eq!(
+        eng.read_async(&plan, t1, &mut [&mut o0, &mut o1]),
+        Err(CoreError::StaleTicket)
+    );
+    assert_eq!(eng.poll_async(t1), Err(CoreError::StaleTicket));
+    assert_eq!(eng.wait_async(t1, None), Err(CoreError::StaleTicket));
+    assert_eq!(eng.release_async(t1), Err(CoreError::StaleTicket));
+    // Slot 0 (t0) is still owned, and it is the next slot: still Busy.
+    assert_eq!(eng.submit_async(&plan, &ins(2)), Err(CoreError::Busy));
+    assert!(eng
+        .wait_async(t0, Some(std::time::Duration::from_secs(30)))
+        .unwrap());
+    eng.read_async(&plan, t0, &mut [&mut o0, &mut o1]).unwrap();
+    assert_eq!(o0, fx[0].1[0]);
+    assert_eq!(o1, fx[0].1[1]);
+
+    // Release before completion, then the slot comes back.
+    let t2 = eng.submit_async(&plan, &ins(2)).unwrap();
+    eng.release_async(t2).unwrap();
+    assert_eq!(eng.release_async(t2), Err(CoreError::StaleTicket));
+    let t3 = eng.submit_async(&plan, &ins(3)).unwrap();
+    // Next slot is t2's (released, maybe draining): sync run waits for it.
+    eng.run(&plan, &ins(0), &mut [&mut o0, &mut o1]).unwrap();
+    assert_eq!(o0, fx[0].1[0]);
+    assert!(eng.wait_async(t3, None).unwrap());
+    eng.read_async(&plan, t3, &mut [&mut o0, &mut o1]).unwrap();
+    assert_eq!(o0, fx[3].1[0]);
+    assert_eq!(eng.async_in_flight(), 0);
+
+    // A sync FrameTicket cannot be confused with an async one and vice versa:
+    // tickets from a second engine are rejected.
+    let ctx = eng.context().clone();
+    let mut eng2 = {
+        let _init = ENGINE_INIT.lock().unwrap_or_else(|p| p.into_inner());
+        GpuEngine::new(ctx, RingConfig::default()).unwrap()
+    };
+    let plan2 = eng2.prepare(&g).unwrap();
+    let u = eng2.submit_async(&plan2, &ins(0)).unwrap();
+    assert_ne!(u.engine_id, t0.engine_id);
+    assert_eq!(eng.poll_async(u), Err(CoreError::StaleTicket));
+    eng2.wait_async(u, None).unwrap();
+    eng2.read_async(&plan2, u, &mut [&mut o0, &mut o1]).unwrap();
+    assert_eq!(o0, fx[0].1[0]);
+}
+
+#[test]
+fn async_two_large_frames_in_flight() {
+    // Two 1024^3 matmuls in flight, read back in order. Timings are printed,
+    // not asserted: on lavapipe the driver's vkQueueSubmit itself blocks
+    // until the previous submission finishes (seen in a gdb backtrace:
+    // ash::Device::queue_submit -> pthread_cond_wait), so whether the second
+    // submit returns early depends on the driver, not on the engine.
+    let cfg = RingConfig {
+        arena_bytes: 16 << 20,
+        upload_bytes: 12 << 20,
+        readback_bytes: 8 << 20,
+        ..RingConfig::default()
+    };
+    let Some(mut eng) = engine(cfg) else { return };
+    let n = 1024u32;
+    let g = matmul_graph(n, n, n);
+    let plan = eng.prepare(&g).unwrap();
+    let a = data((n * n) as usize, 41);
+    let b = data((n * n) as usize, 42);
+    let b2: Vec<f32> = b.iter().map(|x| x * 0.5).collect();
+    let mut want0 = vec![0.0; (n * n) as usize];
+    let mut want1 = vec![0.0; (n * n) as usize];
+    eng.run(&plan, &[&a, &b], &mut [&mut want0]).unwrap();
+    eng.run(&plan, &[&a, &b2], &mut [&mut want1]).unwrap();
+
+    let start = std::time::Instant::now();
+    let t0 = eng.submit_async(&plan, &[&a, &b]).unwrap();
+    let s0 = start.elapsed();
+    let t1 = eng.submit_async(&plan, &[&a, &b2]).unwrap();
+    let s1 = start.elapsed();
+    let ready0 = eng.poll_async(t0).unwrap();
+    assert!(eng.wait_async(t0, None).unwrap());
+    let w0 = start.elapsed();
+    let mut out = vec![0.0; (n * n) as usize];
+    eng.read_async(&plan, t0, &mut [&mut out]).unwrap();
+    assert_eq!(out, want0);
+    assert!(eng.wait_async(t1, None).unwrap());
+    let w1 = start.elapsed();
+    eng.read_async(&plan, t1, &mut [&mut out]).unwrap();
+    assert_eq!(out, want1);
+    eprintln!(
+        "async 1024^3 x2: submit0 {s0:?}, submit1 {s1:?}, frame0 ready after submit1: {ready0}, frame0 done {w0:?}, frame1 done {w1:?}"
+    );
 }
