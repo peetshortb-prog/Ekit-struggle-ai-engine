@@ -157,6 +157,9 @@ jobs:
     env:
       UAE_REQUIRE_GPU: "1"
       WGPU_BACKEND: dx12
+      # wgpu's `Auto` uses FXC unless a dxcompiler.dll is found (the runner
+      # has none). Pin it so the tested compiler can't change with the image.
+      WGPU_DX12_COMPILER: fxc
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
