@@ -1,9 +1,10 @@
 // uae-core compute kernels.
 //
-// Bindings 0, 1 and 2 are fixed-size windows of the same arena buffer, one
-// per tensor (operand a, operand b, output), each placed with its own dynamic
-// offset. Binding 3 is one 48-byte parameter record inside the uniform ring,
-// also bound with a dynamic offset. `a_off`, `b_off` and `out_off` are
+// Bindings 0, 1, 2 and 4 are fixed-size windows of the same arena buffer
+// (operand a, operand b, output, and optional auxiliary operand c such as fused
+// matmul bias), each placed with its own dynamic offset. Binding 3 is one
+// 48-byte parameter record inside the uniform ring, also bound with a dynamic
+// offset. `a_off`, `b_off`, `out_off` and `ostride` (when used as `c_off`) are
 // element offsets inside the respective window. Ops whose tensors do not fit
 // one window are split by the host into several dispatches (chunks).
 //
@@ -35,8 +36,10 @@ struct Params {
     // stored value (add; max for reduce mode 1).
     accumulate: u32,
     // Reduce: 0 = sum, 1 = max, 2 = sum of exp(x - out[row]).
+    // Matmul: 0 = plain matmul, 1 = fused + bias (from `tc`) + ReLU on final write.
     mode: u32,
     // Reduce: element stride between consecutive rows' outputs.
+    // Matmul (mode == 1): element offset of bias inside `tc`.
     ostride: u32,
 }
 
@@ -46,6 +49,7 @@ struct Params {
 @group(0) @binding(1) var<storage, read_write> tb: array<f32>;
 @group(0) @binding(2) var<storage, read_write> tout: array<f32>;
 @group(0) @binding(3) var<uniform> p: Params;
+@group(0) @binding(4) var<storage, read_write> tc: array<f32>;
 
 // Element-wise kernels use a 2D grid so more than 65535 x 64 elements fit:
 // group g = wid.y * groups_x + wid.x covers elements [64g, 64g + 64).
@@ -72,7 +76,14 @@ fn add_main(
     if (i == 0xffffffffu) {
         return;
     }
-    tout[p.out_off + i] = ta[p.a_off + i] + tb[p.b_off + i];
+    if (p.n == 0u) {
+        tout[p.out_off + i] = ta[p.a_off + i] + tb[p.b_off + i];
+    } else {
+        let r = i / p.n;
+        let c = i - r * p.n;
+        let off = r * p.ka + c;
+        tout[p.out_off + off] = ta[p.a_off + off] + tb[p.b_off + c];
+    }
 }
 
 @compute @workgroup_size(64)
@@ -85,6 +96,15 @@ fn mul_main(
         return;
     }
     tout[p.out_off + i] = ta[p.a_off + i] * tb[p.b_off + i];
+}
+
+fn finish_matmul_cell(o: u32, c: u32, val: f32) {
+    var v = select(val, tout[o] + val, p.accumulate != 0u);
+    if (p.mode != 0u) {
+        v = v + tc[p.ostride + c];
+        v = select(v, 0.0, v < 0.0);
+    }
+    tout[o] = v;
 }
 
 // Naive row-major matmul: out[m x n] = a[m x k] * b[k x n].
@@ -101,11 +121,7 @@ fn matmul_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         acc = acc + ta[p.a_off + row * p.ka + t] * tb[p.b_off + t * p.len + col];
     }
     let o = p.out_off + row * p.len + col;
-    if (p.accumulate != 0u) {
-        tout[o] = tout[o] + acc;
-    } else {
-        tout[o] = acc;
-    }
+    finish_matmul_cell(o, col, acc);
 }
 
 // Tiled row-major matmul: out[m x n] = a[m x k] * b[k x n].
@@ -134,20 +150,16 @@ fn write_row4(r: u32, c0: u32, v: vec4<f32>) {
     }
     let row_off = p.out_off + r * p.len;
     if (c0 < p.n) {
-        let o = row_off + c0;
-        tout[o] = select(v.x, tout[o] + v.x, p.accumulate != 0u);
+        finish_matmul_cell(row_off + c0, c0, v.x);
     }
     if (c0 + 16u < p.n) {
-        let o = row_off + c0 + 16u;
-        tout[o] = select(v.y, tout[o] + v.y, p.accumulate != 0u);
+        finish_matmul_cell(row_off + c0 + 16u, c0 + 16u, v.y);
     }
     if (c0 + 32u < p.n) {
-        let o = row_off + c0 + 32u;
-        tout[o] = select(v.z, tout[o] + v.z, p.accumulate != 0u);
+        finish_matmul_cell(row_off + c0 + 32u, c0 + 32u, v.z);
     }
     if (c0 + 48u < p.n) {
-        let o = row_off + c0 + 48u;
-        tout[o] = select(v.w, tout[o] + v.w, p.accumulate != 0u);
+        finish_matmul_cell(row_off + c0 + 48u, c0 + 48u, v.w);
     }
 }
 

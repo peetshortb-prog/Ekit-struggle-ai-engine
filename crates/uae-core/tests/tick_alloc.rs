@@ -105,9 +105,10 @@ fn tick_heap_allocations() {
     let mut g = Graph::new();
     let a = g.input(Shape::matrix(m, k).unwrap()).unwrap();
     let b = g.input(Shape::matrix(k, n).unwrap()).unwrap();
+    let bias = g.input(Shape::new(&[n]).unwrap()).unwrap();
     let c = g.input(Shape::matrix(m, n).unwrap()).unwrap();
-    let ab = g.matmul(a, b).unwrap();
-    let o = g.add(ab, c).unwrap();
+    let h = g.matmul_bias_relu(a, b, bias).unwrap();
+    let o = g.add(h, c).unwrap();
     g.mark_output(o).unwrap();
     let mut eng = GpuEngine::new_with(
         ctx,
@@ -134,12 +135,14 @@ fn tick_heap_allocations() {
             },
         )
         .unwrap();
-    let (xa, xb, xc) = (
+    assert_eq!(plan.fused_ops(), 1);
+    let (xa, xb, xbias, xc) = (
         data((m * k) as usize, 1),
         data((k * n) as usize, 2),
+        data(n as usize, 4),
         data((m * n) as usize, 3),
     );
-    let inputs: [&[f32]; 3] = [&xa, &xb, &xc];
+    let inputs: [&[f32]; 4] = [&xa, &xb, &xbias, &xc];
     let mut out = vec![0.0f32; (m * n) as usize];
     let mut submit_allocs = [0u64; HIST];
     let mut wait_allocs = [0u64; HIST];

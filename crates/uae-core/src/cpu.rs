@@ -21,6 +21,49 @@ pub fn add(a: &[f32], b: &[f32], out: &mut [f32]) -> Result<()> {
     Ok(())
 }
 
+/// Broadcast-add `bias` (`cols` elements) along the last axis of `a`:
+/// `out[r * cols + c] = a[r * cols + c] + bias[c]`.
+pub fn add_bias(a: &[f32], bias: &[f32], out: &mut [f32]) -> Result<()> {
+    let cols = bias.len();
+    if cols == 0 || a.len() != out.len() || !a.len().is_multiple_of(cols) {
+        return Err(CoreError::ShapeMismatch(
+            "add_bias operand lengths do not match the bias length",
+        ));
+    }
+    for (orow, arow) in out.chunks_exact_mut(cols).zip(a.chunks_exact(cols)) {
+        for ((o, &x), &b) in orow.iter_mut().zip(arow).zip(bias) {
+            *o = x + b;
+        }
+    }
+    Ok(())
+}
+
+/// Fused `out[m×n] = relu(a[m×k] · b[k×n] + bias[n])`. Preserves NaN and
+/// `-0.0` like [`relu`].
+pub fn matmul_bias_relu(
+    a: &[f32],
+    b: &[f32],
+    bias: &[f32],
+    out: &mut [f32],
+    m: usize,
+    k: usize,
+    n: usize,
+) -> Result<()> {
+    if bias.len() != n {
+        return Err(CoreError::ShapeMismatch(
+            "matmul_bias_relu bias length does not match n",
+        ));
+    }
+    matmul(a, b, out, m, k, n)?;
+    for (orow, _) in out.chunks_exact_mut(n).zip(0..m) {
+        for (o, &bi) in orow.iter_mut().zip(bias) {
+            let v = *o + bi;
+            *o = if v < 0.0 { 0.0 } else { v };
+        }
+    }
+    Ok(())
+}
+
 /// `out[i] = a[i] * b[i]`
 pub fn mul(a: &[f32], b: &[f32], out: &mut [f32]) -> Result<()> {
     check_elementwise(a, b, out)?;
@@ -129,6 +172,12 @@ mod tests {
         mul(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0], &mut o).unwrap();
         assert_eq!(o, [10.0, 40.0, 90.0]);
         assert!(add(&[1.0], &[1.0, 2.0], &mut o).is_err());
+
+        let mut bo = [0.0; 6];
+        add_bias(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], &[10.0, -5.0, 0.5], &mut bo).unwrap();
+        assert_eq!(bo, [11.0, -3.0, 3.5, 14.0, 0.0, 6.5]);
+        assert!(add_bias(&[1.0, 2.0, 3.0], &[1.0, 2.0], &mut o).is_err());
+        assert!(add_bias(&[1.0, 2.0, 3.0], &[], &mut o).is_err());
     }
 
     #[test]
@@ -139,6 +188,10 @@ mod tests {
         matmul(&a, &b, &mut o, 2, 3, 2).unwrap();
         assert_eq!(o, [58.0, 64.0, 139.0, 154.0]);
         assert!(matmul(&a, &b, &mut o, 3, 3, 2).is_err());
+
+        matmul_bias_relu(&a, &b, &[-60.0, -64.0], &mut o, 2, 3, 2).unwrap();
+        assert_eq!(o, [0.0, 0.0, 79.0, 90.0]);
+        assert!(matmul_bias_relu(&a, &b, &[1.0], &mut o, 2, 3, 2).is_err());
     }
 
     #[test]

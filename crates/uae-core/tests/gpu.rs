@@ -2361,3 +2361,312 @@ fn dispatch_cap_rejects_invalid_and_unsplittable() {
     bad_cons.conservative_ns_per_unit[0] = 0.0;
     assert!(eng.set_tick_cost_model(bad_cons).is_err());
 }
+
+/// Last-axis broadcast `add` / `add_bias` (`[.., n] + [n]` or `[1, .., n]`)
+/// matches `cpu::add_bias` and `CpuExecutor` across rank 2/3/4 shapes, odd row
+/// widths, long rows that must be column-sliced across a 4 KiB binding window,
+/// sliced plans, and budgeted ticks.
+#[test]
+fn broadcast_add_bias_matches_cpu_across_shapes_windows_and_slices() {
+    let cfg = RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: 1 << 20,
+        upload_bytes: 1 << 20,
+        readback_bytes: 1 << 20,
+        max_dispatches: 512,
+    };
+    let Some(mut eng) = make_with(
+        cfg,
+        Guard::Shared(GPU_LOCK.read().unwrap_or_else(|p| p.into_inner())),
+        EngineOptions {
+            max_binding_bytes: Some(4096),
+            ..EngineOptions::default()
+        },
+    ) else {
+        return;
+    };
+    for (a_dims, b_dims) in [
+        (&[1u32, 1][..], &[1u32][..]),
+        (&[7, 13], &[13]),
+        (&[65, 63], &[1, 63]),
+        (&[4, 17, 64], &[64]),
+        (&[2, 3, 5, 37], &[1, 1, 37]),
+        // 1500 cols = 6000 B > 4096 B window: forces column slicing of both A and bias.
+        (&[3, 1500], &[1500]),
+    ] {
+        let sa = Shape::new(a_dims).unwrap();
+        let sb = Shape::new(b_dims).unwrap();
+        let mut g = Graph::new();
+        let va = g.input(sa).unwrap();
+        let vb = g.input(sb).unwrap();
+        let vo = g.add_bias(va, vb).unwrap();
+        g.mark_output(vo).unwrap();
+
+        let a = data(sa.numel(), 700 + sa.numel() as u32);
+        let b = data(sb.numel(), 800 + sb.numel() as u32);
+        let mut want = vec![0.0f32; sa.numel()];
+        uae_core::cpu::add_bias(&a, &b, &mut want).unwrap();
+        let mut cpu_out = vec![0.0f32; sa.numel()];
+        CpuExecutor::new(&g)
+            .unwrap()
+            .run(&g, &[&a, &b], &mut [&mut cpu_out])
+            .unwrap();
+        assert_eq!(want, cpu_out);
+
+        let plan = eng.prepare(&g).unwrap();
+        assert_eq!(plan.fused_ops(), 0);
+        let mut got = vec![f32::NAN; sa.numel()];
+        eng.run(&plan, &[&a, &b], &mut [&mut got]).unwrap();
+        assert_close(&got, &want, 1e-6);
+
+        let sliced = eng
+            .prepare_sliced(
+                &g,
+                NAIVE,
+                SliceOptions {
+                    max_elementwise_elems: 128,
+                    max_matmul_macs: 4096,
+                },
+            )
+            .unwrap();
+        let t = eng.submit_budgeted(&sliced, &[&a, &b]).unwrap();
+        tick_job(&mut eng, t, Duration::from_micros(50), 10_000);
+        let mut bgot = vec![f32::NAN; sa.numel()];
+        eng.read_async(&sliced, t, &mut [&mut bgot]).unwrap();
+        assert_eq!(bgot, got, "a_dims={a_dims:?} b_dims={b_dims:?}");
+    }
+}
+
+/// Fused `MatMul + Bias + ReLU` (`matmul -> add_bias -> relu`):
+/// - collapses the 3-node subgraph into 1 matmul dispatch (`plan.fused_ops() == 1`)
+///   when intermediate values have a single consumer and are not graph outputs;
+/// - elides both intermediate `[m, n]` tensors from the arena;
+/// - leaves the subgraph unfused (`plan.fused_ops() == 0`) when either
+///   intermediate is a graph output or has another consumer;
+/// - matches `cpu::matmul_bias_relu`, `CpuExecutor`, and unfused GPU execution
+///   across Naive and Tiled kernels, 4 KiB binding windows, K-split dispatches,
+///   and budgeted ticks.
+#[test]
+fn fused_matmul_bias_relu_elides_intermediates_and_matches_cpu_and_unfused() {
+    let cfg = RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: 8 << 20,
+        upload_bytes: 4 << 20,
+        readback_bytes: 4 << 20,
+        max_dispatches: 2048,
+    };
+    let Some(mut eng) = timed_exclusive(cfg) else {
+        return;
+    };
+    for &(m, k, n) in &[
+        (1u32, 1u32, 1u32),
+        (13, 19, 7),
+        (64, 64, 64),
+        (65, 96, 130),
+        (130, 70, 90),
+    ] {
+        let (mu, ku, nu) = (m as usize, k as usize, n as usize);
+        let a = data(mu * ku, 900 + m);
+        let b = data(ku * nu, 950 + k);
+        let bias = data(nu, 990 + n);
+        let mut cpu_ref = vec![0.0f32; mu * nu];
+        uae_core::cpu::matmul_bias_relu(&a, &b, &bias, &mut cpu_ref, mu, ku, nu).unwrap();
+
+        // Graph 1: fused via `matmul_bias_relu` helper.
+        let mut gf = Graph::new();
+        let va = gf.input(Shape::matrix(m, k).unwrap()).unwrap();
+        let vb = gf.input(Shape::matrix(k, n).unwrap()).unwrap();
+        let vbias = gf.input(Shape::new(&[n]).unwrap()).unwrap();
+        let vout = gf.matmul_bias_relu(va, vb, vbias).unwrap();
+        gf.mark_output(vout).unwrap();
+
+        // Graph 2: unfused because the pre-ReLU sum is also marked as an output.
+        let mut gu = Graph::new();
+        let ua = gu.input(Shape::matrix(m, k).unwrap()).unwrap();
+        let ub = gu.input(Shape::matrix(k, n).unwrap()).unwrap();
+        let ubias = gu.input(Shape::matrix(1, n).unwrap()).unwrap();
+        let umm = gu.matmul(ua, ub).unwrap();
+        let uadd = gu.add(umm, ubias).unwrap();
+        let uout = gu.relu(uadd).unwrap();
+        gu.mark_output(uout).unwrap();
+        gu.mark_output(uadd).unwrap();
+
+        let inputs: [&[f32]; 3] = [&a, &b, &bias];
+        for opts in [NAIVE, TILED] {
+            let pf = eng.prepare_with(&gf, opts).unwrap();
+            let pu = eng.prepare_with(&gu, opts).unwrap();
+            assert_eq!(pf.fused_ops(), 1, "{opts:?} {m}x{k}x{n}");
+            assert_eq!(pf.dispatch_count(), 1, "{opts:?} {m}x{k}x{n}");
+            assert_eq!(pu.fused_ops(), 0, "{opts:?} {m}x{k}x{n}");
+            assert_eq!(pu.dispatch_count(), 3, "{opts:?} {m}x{k}x{n}");
+
+            let mut out_f = vec![f32::NAN; mu * nu];
+            eng.run(&pf, &inputs, &mut [&mut out_f]).unwrap();
+            let mut out_u = vec![f32::NAN; mu * nu];
+            let mut out_uadd = vec![f32::NAN; mu * nu];
+            eng.run(&pu, &inputs, &mut [&mut out_u, &mut out_uadd])
+                .unwrap();
+
+            // Unsliced fused vs unfused GPU execute identical arithmetic per cell.
+            assert_eq!(out_f, out_u, "{opts:?} {m}x{k}x{n}: fused != unfused");
+            assert_close(&out_f, &cpu_ref, 1e-4);
+
+            // Force K-split on the fused plan: bias + ReLU must only run on the
+            // final K slice, never on partial sums.
+            let k_split = eng
+                .prepare_sliced(
+                    &gf,
+                    opts,
+                    SliceOptions {
+                        max_elementwise_elems: 64,
+                        max_matmul_macs: 1024,
+                    },
+                )
+                .unwrap();
+            assert_eq!(k_split.fused_ops(), 1);
+            if k > 16 {
+                assert_eq!(k_split.k_split_ops(), 1, "{opts:?} {m}x{k}x{n}");
+            }
+            let mut out_ks = vec![f32::NAN; mu * nu];
+            eng.run(&k_split, &inputs, &mut [&mut out_ks]).unwrap();
+            assert_close(&out_ks, &cpu_ref, 1e-4);
+
+            let t = eng.submit_budgeted(&k_split, &inputs).unwrap();
+            tick_job(&mut eng, t, Duration::from_micros(100), 20_000);
+            let mut out_budget = vec![f32::NAN; mu * nu];
+            eng.read_async(&k_split, t, &mut [&mut out_budget]).unwrap();
+            assert_eq!(out_budget, out_ks);
+        }
+    }
+
+    // Benchmark 512x512x512 fused (1 dispatch) vs unfused (3 dispatches: MatMul + Add + ReLU).
+    let (m, k, n) = (512u32, 512u32, 512u32);
+    let (mu, ku, nu) = (m as usize, k as usize, n as usize);
+    let a = data(mu * ku, 1001);
+    let b = data(ku * nu, 1002);
+    let bias = data(nu, 1003);
+    let inputs: [&[f32]; 3] = [&a, &b, &bias];
+    let mut gf = Graph::new();
+    let va = gf.input(Shape::matrix(m, k).unwrap()).unwrap();
+    let vb = gf.input(Shape::matrix(k, n).unwrap()).unwrap();
+    let vbias = gf.input(Shape::new(&[n]).unwrap()).unwrap();
+    let vout = gf.matmul_bias_relu(va, vb, vbias).unwrap();
+    gf.mark_output(vout).unwrap();
+
+    let mut gu = Graph::new();
+    let ua = gu.input(Shape::matrix(m, k).unwrap()).unwrap();
+    let ub = gu.input(Shape::matrix(k, n).unwrap()).unwrap();
+    let ubias = gu.input(Shape::new(&[n]).unwrap()).unwrap();
+    let umm = gu.matmul(ua, ub).unwrap();
+    let uadd = gu.add_bias(umm, ubias).unwrap();
+    let uout = gu.relu(uadd).unwrap();
+    gu.mark_output(uout).unwrap();
+    // Second consumer of `umm` prevents fusion while keeping 1 output copy.
+    let ukeep = gu.relu(umm).unwrap();
+    let _ = ukeep;
+
+    let pf = eng.prepare_with(&gf, TILED).unwrap();
+    let pu = eng.prepare_with(&gu, TILED).unwrap();
+    assert_eq!((pf.fused_ops(), pf.dispatch_count()), (1, 1));
+    assert_eq!((pu.fused_ops(), pu.dispatch_count()), (0, 4));
+
+    // Also compare against a 3-dispatch unfused plan (mark `uadd` output vs elided).
+    let mut gu3 = Graph::new();
+    let ua3 = gu3.input(Shape::matrix(m, k).unwrap()).unwrap();
+    let ub3 = gu3.input(Shape::matrix(k, n).unwrap()).unwrap();
+    let ubias3 = gu3.input(Shape::new(&[n]).unwrap()).unwrap();
+    let umm3 = gu3.matmul(ua3, ub3).unwrap();
+    let uadd3 = gu3.add_bias(umm3, ubias3).unwrap();
+    let uout3 = gu3.relu(uadd3).unwrap();
+    gu3.mark_output(uout3).unwrap();
+    gu3.mark_output(uadd3).unwrap();
+    let pu3 = eng.prepare_with(&gu3, TILED).unwrap();
+    assert_eq!((pu3.fused_ops(), pu3.dispatch_count()), (0, 3));
+
+    let mut out_f = vec![0.0f32; mu * nu];
+    let mut out_u = vec![0.0f32; mu * nu];
+    let mut out_u2 = vec![0.0f32; mu * nu];
+    for _ in 0..3 {
+        eng.run(&pf, &inputs, &mut [&mut out_f]).unwrap();
+        eng.run(&pu3, &inputs, &mut [&mut out_u, &mut out_u2])
+            .unwrap();
+    }
+    assert_eq!(out_f, out_u);
+    if eng.gpu_timing() {
+        let mut f_us = Vec::with_capacity(15);
+        let mut u_us = Vec::with_capacity(15);
+        for _ in 0..15 {
+            eng.run(&pf, &inputs, &mut [&mut out_f]).unwrap();
+            if let Some(ns) = eng.last_gpu_time_ns() {
+                f_us.push(ns / 1e3);
+            }
+            eng.run(&pu3, &inputs, &mut [&mut out_u, &mut out_u2])
+                .unwrap();
+            if let Some(ns) = eng.last_gpu_time_ns() {
+                u_us.push(ns / 1e3);
+            }
+        }
+        eprintln!(
+            "fused vs unfused 512x512x512 tiled: fused (1 dispatch) GPU us [{}], unfused (3 dispatches) GPU us [{}], p50 speedup {:.2}x",
+            stats(&f_us),
+            stats(&u_us),
+            pct(&u_us, 0.50) / pct(&f_us, 0.50).max(1e-9),
+        );
+    }
+    drop(eng);
+
+    // Arena elision proof + 4 KiB binding window test:
+    // Inputs: A (32x32 = 4096 B), B (32x32 = 4096 B), bias (32 = 128 B) -> 8320 B.
+    // Fused output: 32x32 = 4096 B. Total with elision = 12,416 B (fits in 16 KiB arena).
+    // Without elision (2 extra 32x32 intermediates = +8192 B) -> 20,608 B (> 16 KiB arena).
+    let tight_cfg = RingConfig {
+        frames_in_flight: 1,
+        arena_bytes: 16 * 1024,
+        upload_bytes: 16 * 1024,
+        readback_bytes: 16 * 1024,
+        max_dispatches: 64,
+    };
+    let Some(mut tight_eng) = make_with(
+        tight_cfg,
+        Guard::Shared(GPU_LOCK.read().unwrap_or_else(|p| p.into_inner())),
+        EngineOptions {
+            max_binding_bytes: Some(4096),
+            ..EngineOptions::default()
+        },
+    ) else {
+        return;
+    };
+    let mut g_tight = Graph::new();
+    let ta = g_tight.input(Shape::matrix(32, 32).unwrap()).unwrap();
+    let tb = g_tight.input(Shape::matrix(32, 32).unwrap()).unwrap();
+    let tbias = g_tight.input(Shape::new(&[32]).unwrap()).unwrap();
+    let tout = g_tight.matmul_bias_relu(ta, tb, tbias).unwrap();
+    g_tight.mark_output(tout).unwrap();
+    let p_tight = tight_eng.prepare_with(&g_tight, NAIVE).unwrap();
+    assert_eq!(p_tight.fused_ops(), 1);
+    let xa = data(32 * 32, 1101);
+    let xb = data(32 * 32, 1102);
+    let xbias = data(32, 1103);
+    let mut got_tight = vec![0.0f32; 32 * 32];
+    let mut want_tight = vec![0.0f32; 32 * 32];
+    uae_core::cpu::matmul_bias_relu(&xa, &xb, &xbias, &mut want_tight, 32, 32, 32).unwrap();
+    tight_eng
+        .run(&p_tight, &[&xa, &xb, &xbias], &mut [&mut got_tight])
+        .unwrap();
+    assert_close(&got_tight, &want_tight, 1e-5);
+
+    // Same graph with intermediate marked as output cannot elide -> exceeds 16 KiB arena.
+    let mut g_unelided = Graph::new();
+    let ua = g_unelided.input(Shape::matrix(32, 32).unwrap()).unwrap();
+    let ub = g_unelided.input(Shape::matrix(32, 32).unwrap()).unwrap();
+    let ubias = g_unelided.input(Shape::new(&[32]).unwrap()).unwrap();
+    let umm = g_unelided.matmul(ua, ub).unwrap();
+    let uadd = g_unelided.add_bias(umm, ubias).unwrap();
+    let uout = g_unelided.relu(uadd).unwrap();
+    g_unelided.mark_output(uout).unwrap();
+    g_unelided.mark_output(umm).unwrap();
+    assert_eq!(
+        tight_eng.prepare_with(&g_unelided, NAIVE).unwrap_err(),
+        CoreError::CapacityExceeded("graph does not fit in one arena segment")
+    );
+}

@@ -14,7 +14,9 @@ use crate::tensor::{Shape, TensorId, TensorStore};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Op {
-    /// Element-wise addition of two equal-shaped tensors.
+    /// Element-wise addition of two equal-shaped tensors, or last-axis
+    /// broadcast addition of a `[n]` / `[1, .., 1, n]` bias vector onto a
+    /// `[.., n]` tensor.
     Add = 0,
     /// Element-wise multiplication of two equal-shaped tensors.
     Mul = 1,
@@ -94,6 +96,13 @@ pub struct Graph {
     outputs: Vec<ValueId>,
 }
 
+/// Whether `bias` is a 1-row/1D vector matching the last axis of `a` (`[n]`
+/// or `[1, .., 1, n]` where `n = a.dims()[a.rank() - 1]`).
+pub(crate) fn is_bias_for(a: Shape, bias: Shape) -> bool {
+    let last = a.dims()[a.rank() - 1];
+    bias.dims()[bias.rank() - 1] == last && bias.numel() == last as usize
+}
+
 impl Graph {
     /// Empty graph.
     pub fn new() -> Self {
@@ -126,7 +135,15 @@ impl Graph {
         let sa = self.shape_of(a)?;
         let sb = self.shape_of(b)?;
         let out_shape = match op {
-            Op::Add | Op::Mul => {
+            Op::Add => {
+                if sa != sb && !is_bias_for(sa, sb) {
+                    return Err(CoreError::ShapeMismatch(
+                        "add needs equal shapes or a last-axis bias",
+                    ));
+                }
+                sa
+            }
+            Op::Mul => {
                 if sa != sb {
                     return Err(CoreError::ShapeMismatch(
                         "element-wise op needs equal shapes",
@@ -162,9 +179,33 @@ impl Graph {
         Ok(out)
     }
 
-    /// `a + b`
+    /// `a + b` (equal shapes, or `b` broadcast along the last axis of `a`).
     pub fn add(&mut self, a: ValueId, b: ValueId) -> Result<ValueId> {
         self.push_node(Op::Add, a, b)
+    }
+
+    /// Broadcast-add a 1-row/1D `bias` vector (`[n]` or `[1, .., 1, n]`) onto
+    /// the last axis `n` of `a` (`[.., n]`). Rejects a non-bias `bias` shape
+    /// even when it equals `a`'s shape with more than one row.
+    pub fn add_bias(&mut self, a: ValueId, bias: ValueId) -> Result<ValueId> {
+        let sa = self.shape_of(a)?;
+        let sb = self.shape_of(bias)?;
+        if !is_bias_for(sa, sb) {
+            return Err(CoreError::ShapeMismatch(
+                "bias must have 1 row matching the last dimension of a",
+            ));
+        }
+        self.push_node(Op::Add, a, bias)
+    }
+
+    /// MLP hidden layer `relu(a @ b + bias)`. Appends [`Op::MatMul`],
+    /// [`Self::add_bias`] and [`Op::Relu`]; [`crate::gpu::GpuEngine::prepare`]
+    /// fuses the three into one matmul dispatch when the intermediates are not
+    /// used elsewhere.
+    pub fn matmul_bias_relu(&mut self, a: ValueId, b: ValueId, bias: ValueId) -> Result<ValueId> {
+        let mm = self.matmul(a, b)?;
+        let biased = self.add_bias(mm, bias)?;
+        self.relu(biased)
     }
 
     /// `a * b` (element-wise)
@@ -361,17 +402,19 @@ impl CpuExecutor {
                     debug_assert_eq!(out.0 as usize, vi);
                     next_node += 1;
                     let a_shape = self.store.shape(TensorId(a.0))?;
+                    let b_shape = self.store.shape(TensorId(b.0))?;
                     let a_off = self.store.offset(TensorId(a.0))? as usize;
                     let b_off = self.store.offset(TensorId(b.0))? as usize;
                     let a_len = a_shape.numel();
-                    let b_len = self.store.shape(TensorId(b.0))?.numel();
+                    let b_len = b_shape.numel();
                     let id = self.store.insert_zeroed(shape)?;
                     let (prefix, dst) = self.store.split_last_mut(id)?;
                     let src_a = &prefix[a_off..a_off + a_len];
                     let src_b = &prefix[b_off..b_off + b_len];
                     let last = a_shape.dims()[a_shape.rank() - 1] as usize;
                     match op {
-                        Op::Add => cpu::add(src_a, src_b, dst)?,
+                        Op::Add if a_shape == b_shape => cpu::add(src_a, src_b, dst)?,
+                        Op::Add => cpu::add_bias(src_a, src_b, dst)?,
                         Op::Mul => cpu::mul(src_a, src_b, dst)?,
                         Op::Relu => cpu::relu(src_a, dst)?,
                         Op::Softmax => cpu::softmax_rows(src_a, dst, last)?,
@@ -405,7 +448,17 @@ mod tests {
         let mut g = Graph::new();
         let a = g.input(Shape::matrix(2, 3).unwrap()).unwrap();
         let b = g.input(Shape::matrix(2, 2).unwrap()).unwrap();
+        let bias3 = g.input(Shape::new(&[3]).unwrap()).unwrap();
+        let bias13 = g.input(Shape::matrix(1, 3).unwrap()).unwrap();
+        let bias31 = g.input(Shape::matrix(3, 1).unwrap()).unwrap();
         assert!(g.add(a, b).is_err());
+        assert!(g.add_bias(a, a).is_err());
+        assert!(g.add(a, bias31).is_err());
+        assert!(g.add_bias(a, bias31).is_err());
+        let s0 = g.add(a, bias3).unwrap();
+        let s1 = g.add_bias(a, bias13).unwrap();
+        assert_eq!(g.value_shape(s0).unwrap(), g.value_shape(a).unwrap());
+        assert_eq!(g.value_shape(s1).unwrap(), g.value_shape(a).unwrap());
         assert!(g.matmul(a, b).is_err());
         assert!(g.matmul(b, a).is_ok());
         assert!(g.add(a, ValueId(99)).is_err());

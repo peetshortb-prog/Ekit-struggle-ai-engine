@@ -138,8 +138,10 @@ pub(crate) struct Params {
     /// value (add, or max for mode 1).
     pub accumulate: u32,
     /// Reduce: 0 = sum, 1 = max, 2 = sum of `exp(x - out[row])`.
+    /// Matmul: 0 = plain matmul, 1 = fused `+ bias + ReLU` on final write.
     pub mode: u32,
     /// Reduce: element stride between the outputs of consecutive rows.
+    /// Matmul (`mode == 1`): element offset of the bias vector inside `tc`.
     pub ostride: u32,
 }
 
@@ -240,6 +242,7 @@ impl Kernels {
                     },
                     count: None,
                 },
+                window(4),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
