@@ -25,7 +25,7 @@ use uae_core::{CoreError, Graph, Op, Shape, ValueId, MAX_RANK};
 /// `"UAEHOST1"`.
 pub const MAGIC: u64 = 0x5541_4548_4f53_5431;
 /// Bumped on any change of the layout or the messages.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 /// Page size used for alignment of every region.
 pub const PAGE: usize = 4096;
 /// Bytes reserved for [`Header`].
@@ -40,6 +40,8 @@ pub const MAX_BINDINGS: usize = 16;
 pub const MAX_PLANS: usize = 64;
 /// Max values (inputs + nodes) of a graph sent to the host.
 pub const MAX_GRAPH_VALUES: usize = 1 << 16;
+/// Brain table size of the host (brain ids are `0..MAX_BRAINS`).
+pub const MAX_BRAINS: usize = 16;
 
 /// Request kinds (`Header::req_kind`).
 pub mod req {
@@ -53,6 +55,15 @@ pub mod req {
     pub const DESTROY_PLAN: u32 = 4;
     /// Exit cleanly.
     pub const SHUTDOWN: u32 = 5;
+    /// Parse a text brain (and optional adapter) into brain slot `brain_id`
+    /// and size its CPU thinker. Init-time. (protocol 2)
+    pub const LOAD_BRAIN: u32 = 6;
+    /// Run the CPU thinker of a brain slot over rows in the data region and
+    /// answer with the report. Synchronous; refused while a GPU job is in
+    /// flight, because both use the data region. (protocol 2)
+    pub const THINK: u32 = 7;
+    /// Free brain slot `brain_id`. (protocol 2)
+    pub const UNLOAD_BRAIN: u32 = 8;
 }
 
 /// Host status codes (`Header::resp_status`, `Header::job_status`).
@@ -72,6 +83,8 @@ pub mod code {
     pub const UNKNOWN_PLAN: u32 = 10;
     /// Request before a successful `INIT`.
     pub const NOT_INITIALIZED: u32 = 11;
+    /// Brain slot empty or out of range.
+    pub const UNKNOWN_BRAIN: u32 = 12;
 }
 
 /// `Header::host_state` values.
@@ -176,9 +189,13 @@ pub fn core_code(e: &CoreError) -> u32 {
         | CoreError::ShapeMismatch(_)
         | CoreError::LengthMismatch { .. } => code::SHAPE,
         CoreError::CapacityExceeded(_) => code::CAPACITY,
-        CoreError::InvalidId(_) | CoreError::InvalidBrain(_) | CoreError::InvalidAdapter(_) => {
-            code::INVALID_ARGUMENT
-        }
+        CoreError::InvalidId(_)
+        | CoreError::InvalidBrain(_)
+        | CoreError::InvalidAdapter(_)
+        | CoreError::FileSyntax { .. }
+        // Stale state is decided by the client (`apply_decisions`), never by
+        // the host, so it cannot come back over the wire.
+        | CoreError::StaleState { .. } => code::INVALID_ARGUMENT,
         CoreError::NoAdapter(_) => code::NO_ADAPTER,
         CoreError::DeviceRequest(_) | CoreError::Device(_) | CoreError::Map(_) => code::DEVICE,
         CoreError::Busy => code::BUSY,
@@ -490,9 +507,339 @@ impl Bindings {
     }
 }
 
+// ------------------------------------------------------------- thinker
+
+use uae_core::{Decision, NpcCandidates, ThinkReport, TraceEntry};
+
+/// `u32` words of one [`NpcCandidates`] on the wire (field order of the struct).
+pub const CAND_WORDS: usize = 6 + 1 + 8 + 8 + 1 + 8 + 8 + 1;
+/// `u32` words of one [`Decision`].
+pub const DECISION_WORDS: usize = 4;
+/// `u32` words of one [`TraceEntry`].
+pub const TRACE_WORDS: usize = 10;
+/// Bytes of an encoded [`ThinkReport`] (the `THINK` response payload).
+pub const REPORT_BYTES: usize = 6 * 4 + 2 * 8;
+
+/// Encode candidates into `out` (`CAND_WORDS` words).
+pub fn cand_to_words(c: &NpcCandidates, out: &mut [u32]) {
+    let mut i = 0;
+    let mut put = |v: u32| {
+        out[i] = v;
+        i += 1;
+    };
+    for v in [
+        c.npc_id,
+        c.interrupt,
+        c.trace_sample,
+        c.goal_id,
+        c.plan_step,
+        c.goal_age_pulses,
+        c.last_verb_id,
+    ] {
+        put(v);
+    }
+    c.target_ids.iter().for_each(|&v| put(v));
+    c.target_scores.iter().for_each(|&v| put(v.to_bits()));
+    put(c.target_mask);
+    c.waypoint_ids.iter().for_each(|&v| put(v));
+    c.waypoint_costs.iter().for_each(|&v| put(v.to_bits()));
+    put(c.waypoint_mask);
+}
+
+/// Decode candidates from `w` (`CAND_WORDS` words). Any bit pattern is a valid value.
+pub fn cand_from_words(w: &[u32]) -> NpcCandidates {
+    let mut c = NpcCandidates {
+        npc_id: w[0],
+        interrupt: w[1],
+        trace_sample: w[2],
+        goal_id: w[3],
+        plan_step: w[4],
+        goal_age_pulses: w[5],
+        last_verb_id: w[6],
+        ..NpcCandidates::default()
+    };
+    let mut i = 7;
+    for v in c.target_ids.iter_mut() {
+        *v = w[i];
+        i += 1;
+    }
+    for v in c.target_scores.iter_mut() {
+        *v = f32::from_bits(w[i]);
+        i += 1;
+    }
+    c.target_mask = w[i];
+    i += 1;
+    for v in c.waypoint_ids.iter_mut() {
+        *v = w[i];
+        i += 1;
+    }
+    for v in c.waypoint_costs.iter_mut() {
+        *v = f32::from_bits(w[i]);
+        i += 1;
+    }
+    c.waypoint_mask = w[i];
+    c
+}
+
+/// Encode a decision into `out` (`DECISION_WORDS` words).
+pub fn decision_to_words(d: &Decision, out: &mut [u32]) {
+    out[0] = d.verb_id;
+    out[1] = d.target_id;
+    out[2] = d.waypoint_id;
+    out[3] = d.score.to_bits();
+}
+
+/// Decode a decision from `w` (`DECISION_WORDS` words).
+pub fn decision_from_words(w: &[u32]) -> Decision {
+    Decision {
+        verb_id: w[0],
+        target_id: w[1],
+        waypoint_id: w[2],
+        score: f32::from_bits(w[3]),
+    }
+}
+
+/// Encode a trace entry into `out` (`TRACE_WORDS` words).
+pub fn trace_to_words(t: &TraceEntry, out: &mut [u32]) {
+    out.copy_from_slice(&[
+        t.npc_id,
+        t.goal_id,
+        t.plan_step,
+        t.verb_id,
+        t.target_id,
+        t.waypoint_id,
+        t.score.to_bits(),
+        t.top_feature_id,
+        t.reason,
+        t.goal_age_pulses,
+    ]);
+}
+
+/// Decode a trace entry from `w` (`TRACE_WORDS` words).
+pub fn trace_from_words(w: &[u32]) -> TraceEntry {
+    TraceEntry {
+        npc_id: w[0],
+        goal_id: w[1],
+        plan_step: w[2],
+        verb_id: w[3],
+        target_id: w[4],
+        waypoint_id: w[5],
+        score: f32::from_bits(w[6]),
+        top_feature_id: w[7],
+        reason: w[8],
+        goal_age_pulses: w[9],
+    }
+}
+
+/// Encode a report into `out`.
+pub fn report_to_bytes(r: &ThinkReport) -> [u8; REPORT_BYTES] {
+    let mut o = [0u8; REPORT_BYTES];
+    for (i, v) in [
+        r.rows_processed,
+        r.rows_failed,
+        r.rows_no_legal,
+        r.trace_count,
+        r.used_gpu,
+        0,
+    ]
+    .iter()
+    .enumerate()
+    {
+        o[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    o[24..32].copy_from_slice(&r.measured_cpu_ns.to_le_bytes());
+    o[32..40].copy_from_slice(&r.state_version.to_le_bytes());
+    o
+}
+
+/// Decode a report from untrusted bytes.
+pub fn report_from_bytes(b: &[u8]) -> Result<ThinkReport, &'static str> {
+    if b.len() != REPORT_BYTES {
+        return Err("bad think report length");
+    }
+    let u = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+    let q = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    Ok(ThinkReport {
+        rows_processed: u(0),
+        rows_failed: u(1),
+        rows_no_legal: u(2),
+        trace_count: u(3),
+        used_gpu: u(4),
+        reserved: 0,
+        measured_cpu_ns: q(24),
+        state_version: q(32),
+    })
+}
+
+/// `LOAD_BRAIN` message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadBrainMsg {
+    pub brain_id: u32,
+    pub max_batch: u32,
+    pub max_trace: u32,
+    pub brain_text: String,
+    pub adapter_text: Option<String>,
+}
+
+impl LoadBrainMsg {
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        put_u32(out, self.brain_id);
+        put_u32(out, self.max_batch);
+        put_u32(out, self.max_trace);
+        put_u32(out, self.adapter_text.is_some() as u32);
+        put_u32(out, self.brain_text.len() as u32);
+        put_u32(
+            out,
+            self.adapter_text.as_ref().map_or(0, |a| a.len()) as u32,
+        );
+        out.extend_from_slice(self.brain_text.as_bytes());
+        if let Some(a) = &self.adapter_text {
+            out.extend_from_slice(a.as_bytes());
+        }
+    }
+    pub fn decode(buf: &[u8]) -> Result<Self, &'static str> {
+        let mut r = Reader::new(buf);
+        let brain_id = r.u32()?;
+        let max_batch = r.u32()?;
+        let max_trace = r.u32()?;
+        let has_adapter = match r.u32()? {
+            0 => false,
+            1 => true,
+            _ => return Err("bad adapter flag"),
+        };
+        let bl = r.u32()? as usize;
+        let al = r.u32()? as usize;
+        let rest = r.rest();
+        if bl.checked_add(al) != Some(rest.len()) || (!has_adapter && al != 0) {
+            return Err("brain/adapter lengths do not match the message");
+        }
+        let brain_text = std::str::from_utf8(&rest[..bl])
+            .map_err(|_| "brain text is not UTF-8")?
+            .to_owned();
+        let adapter_text = if has_adapter {
+            Some(
+                std::str::from_utf8(&rest[bl..])
+                    .map_err(|_| "adapter text is not UTF-8")?
+                    .to_owned(),
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            brain_id,
+            max_batch,
+            max_trace,
+            brain_text,
+            adapter_text,
+        })
+    }
+}
+
+/// Data-region layout of one `THINK` (all offsets in bytes, 4-byte aligned):
+/// raw rows, mask, candidates, decisions (in/out), traces (out).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThinkLayout {
+    pub raw_off: usize,
+    pub raw_len: usize,
+    pub mask_off: usize,
+    pub mask_len: usize,
+    pub cand_off: usize,
+    pub dec_off: usize,
+    pub trace_off: usize,
+    pub bytes: usize,
+}
+
+impl ThinkLayout {
+    /// Layout for `rows` rows of `stride` raw floats, `actions` verbs and
+    /// `max_trace` trace slots. `None` on overflow.
+    pub fn of(rows: usize, stride: usize, actions: usize, max_trace: usize) -> Option<Self> {
+        let raw_len = rows.checked_mul(stride)?;
+        let mask_len = rows.checked_mul(actions)?;
+        let mask_off = raw_len.checked_mul(4)?;
+        let cand_off = mask_off.checked_add(mask_len.checked_mul(4)?)?;
+        let dec_off = cand_off.checked_add(rows.checked_mul(CAND_WORDS * 4)?)?;
+        let trace_off = dec_off.checked_add(rows.checked_mul(DECISION_WORDS * 4)?)?;
+        let bytes = trace_off.checked_add(max_trace.checked_mul(TRACE_WORDS * 4)?)?;
+        Some(Self {
+            raw_off: 0,
+            raw_len,
+            mask_off,
+            mask_len,
+            cand_off,
+            dec_off,
+            trace_off,
+            bytes,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinker_codecs_roundtrip_and_reject_bad_loads() {
+        let mut c = NpcCandidates {
+            npc_id: 7,
+            interrupt: 1,
+            trace_sample: 1,
+            goal_id: 3,
+            plan_step: 2,
+            goal_age_pulses: 9,
+            last_verb_id: u32::MAX,
+            target_mask: 0b101,
+            waypoint_mask: 0b11,
+            ..NpcCandidates::default()
+        };
+        c.target_ids[2] = 44;
+        c.target_scores[2] = -1.5;
+        c.waypoint_ids[1] = 55;
+        c.waypoint_costs[1] = f32::NAN;
+        let mut w = [0u32; CAND_WORDS];
+        cand_to_words(&c, &mut w);
+        let d = cand_from_words(&w);
+        assert_eq!(d.target_ids, c.target_ids);
+        assert_eq!(d.target_scores, c.target_scores);
+        assert_eq!(d.waypoint_costs[1].to_bits(), c.waypoint_costs[1].to_bits());
+        assert_eq!(
+            (d.last_verb_id, d.target_mask, d.waypoint_mask),
+            (u32::MAX, 0b101, 0b11)
+        );
+        assert_eq!(CAND_WORDS * 4, std::mem::size_of::<NpcCandidates>());
+        assert_eq!(TRACE_WORDS * 4, std::mem::size_of::<TraceEntry>());
+        assert_eq!(DECISION_WORDS * 4, std::mem::size_of::<Decision>());
+
+        let rep = ThinkReport {
+            rows_processed: 3,
+            rows_failed: 1,
+            rows_no_legal: 2,
+            trace_count: 1,
+            used_gpu: 0,
+            reserved: 0,
+            measured_cpu_ns: 1234,
+            state_version: u64::MAX - 1,
+        };
+        assert_eq!(report_from_bytes(&report_to_bytes(&rep)).unwrap(), rep);
+        assert!(report_from_bytes(&[0u8; 8]).is_err());
+
+        let m = LoadBrainMsg {
+            brain_id: 1,
+            max_batch: 64,
+            max_trace: 8,
+            brain_text: "brain".into(),
+            adapter_text: Some("adapter".into()),
+        };
+        let mut buf = Vec::new();
+        m.encode(&mut buf);
+        assert_eq!(LoadBrainMsg::decode(&buf).unwrap(), m);
+        for cut in 0..buf.len() {
+            assert!(LoadBrainMsg::decode(&buf[..cut]).is_err());
+        }
+        let mut bad = buf.clone();
+        bad[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(LoadBrainMsg::decode(&bad).is_err());
+        assert!(ThinkLayout::of(usize::MAX, 2, 2, 1).is_none());
+    }
 
     fn sample() -> Graph {
         let mut g = Graph::new();

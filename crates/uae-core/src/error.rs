@@ -58,6 +58,27 @@ pub enum CoreError {
     /// An observation adapter file or row is invalid or has a schema mismatch.
     #[error("invalid adapter: {0}")]
     InvalidAdapter(&'static str),
+    /// A text brain or adapter file has a plain, line-numbered error that a
+    /// stranger can fix in a text editor (for example
+    /// `brain line 14: unknown feature 'mana'`).
+    #[error("{file} line {line}: {msg}")]
+    FileSyntax {
+        /// `"brain"` or `"adapter"`.
+        file: &'static str,
+        /// 1-based line number in the file.
+        line: usize,
+        /// Plain-language reason.
+        msg: String,
+    },
+    /// A result was computed for a `state_version` the game has since moved
+    /// past. It was not applied; the NPCs keep their last decision.
+    #[error("stale state_version: result was for {result}, game is at {current}")]
+    StaleState {
+        /// `state_version` the batch was computed for.
+        result: u64,
+        /// `state_version` the game reports now.
+        current: u64,
+    },
 }
 
 /// Convenience alias.

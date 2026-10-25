@@ -32,7 +32,7 @@ use crate::tensor::Shape;
 pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 
 /// Current binary format version of [`Brain::to_bytes`] / [`Brain::from_bytes`].
-pub const BRAIN_FORMAT_VERSION: u32 = 1;
+pub const BRAIN_FORMAT_VERSION: u32 = 3;
 
 /// Highest C ABI version supported by this build of `uae-core`.
 pub const BRAIN_MAX_ABI_VERSION: u32 = 7;
@@ -54,6 +54,26 @@ pub const MAX_TARGETS: usize = 8;
 /// Maximum candidate waypoints nominated per NPC row (`waypoint_id` in `0..MAX_WAYPOINTS`).
 pub const MAX_WAYPOINTS: usize = 8;
 
+/// Id returned in `verb_id`, `target_id` or `waypoint_id` when nothing legal
+/// was nominated for that slot. It is never one of the game's own ids, so a
+/// caller that checks for it cannot act on an id it did not send.
+pub const NO_ID: u32 = u32::MAX;
+
+/// Largest `|weight|`, `|bias|` or `switch_cost` a text brain may use, so a
+/// sum of terms cannot overflow `f32` for sensible feature values.
+pub const MAX_UTILITY_WEIGHT: f32 = 1.0e6;
+
+/// Feature and action names: letters, digits, `_`, `-`, `.`.
+fn plain_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_NAME_BYTES
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// One parsed `action` block: name, bias, feature terms, and the weight on a candidate target.
+type ActionBlock = (String, f32, Vec<(usize, f32)>, f32);
+
 /// One plug-and-play NPC role brain loaded from or saved to a text or binary brain file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Brain {
@@ -73,6 +93,13 @@ pub struct Brain {
     confidence_threshold: f32,
     safe_action_id: u32,
     survive_action_id: u32,
+    /// Utility subtracted from every action except the NPC's current one.
+    switch_cost: f32,
+    /// Per-verb weight on a candidate's `target_scores` slot. `0` means the
+    /// verb does not care which candidate wins, and the highest game score is
+    /// the tie-break. A positive weight prefers a high score; a negative weight
+    /// prefers a low one, so heal and charge can pick different targets.
+    target_weights: Vec<f32>,
 }
 
 impl Brain {
@@ -200,7 +227,32 @@ impl Brain {
             confidence_threshold,
             safe_action_id,
             survive_action_id: safe_action_id,
+            switch_cost: 0.0,
+            target_weights: vec![0.0; action_count as usize],
         })
+    }
+
+    /// Set the per-verb candidate-target weights. Length must equal `action_count`.
+    pub fn with_target_weights(mut self, weights: &[f32]) -> Result<Self> {
+        if weights.len() != self.action_names.len() {
+            return Err(CoreError::InvalidBrain(
+                "target weight count must equal action_count",
+            ));
+        }
+        for &w in weights {
+            if !w.is_finite() || !(-1.0e6..=1.0e6).contains(&w) {
+                return Err(CoreError::InvalidBrain(
+                    "target weight must be finite and between -1000000 and 1000000",
+                ));
+            }
+        }
+        self.target_weights = weights.to_vec();
+        Ok(self)
+    }
+
+    /// Weight this verb applies to a candidate target score. `0` when unset.
+    pub fn target_weight(&self, verb: usize) -> f32 {
+        self.target_weights.get(verb).copied().unwrap_or(0.0)
     }
 
     /// Configure `survive_action_id` (forced on interrupt) and `waypoint_slots` (`1..=8`).
@@ -220,6 +272,24 @@ impl Brain {
         self.survive_action_id = survive_action_id;
         self.waypoint_slots = waypoint_slots;
         Ok(self)
+    }
+
+    /// Set the switch cost (finite, `>= 0`): utility subtracted from every
+    /// action other than the one the NPC is already doing, so a small score
+    /// lead does not flip the decision every pulse.
+    pub fn with_switch_cost(mut self, switch_cost: f32) -> Result<Self> {
+        if !switch_cost.is_finite() || switch_cost < 0.0 {
+            return Err(CoreError::InvalidBrain(
+                "switch_cost must be finite and >= 0",
+            ));
+        }
+        self.switch_cost = switch_cost;
+        Ok(self)
+    }
+
+    /// Utility subtracted from every action except the NPC's current one.
+    pub fn switch_cost(&self) -> f32 {
+        self.switch_cost
     }
 
     /// Brain weights/model version (`>= 1`).
@@ -331,19 +401,28 @@ impl Brain {
             .map(|i| i as u32)
     }
 
-    /// Format this [`Brain`] as a human-editable plain-text brain file.
-    pub fn to_text(&self) -> String {
-        let mut s = String::with_capacity(512 + self.weights.len() * 12);
-        s.push_str("# UAE Brain v1\n");
+    /// Format this [`Brain`] as a readable utility text file.
+    ///
+    /// Only single-layer (utility) brains have a text form. A multi-layer brain
+    /// built through [`Brain::new`] is an opaque weight matrix and is refused,
+    /// because the text file is the thing a stranger edits.
+    pub fn to_text(&self) -> Result<String> {
+        if self.num_layers() != 1 {
+            return Err(CoreError::InvalidBrain(
+                "only a single-layer utility brain has a text form",
+            ));
+        }
+        let mut s = String::with_capacity(512 + self.weights.len() * 24);
+        s.push_str("# UAE Brain v1 (utility)\n");
         s.push_str(&format!("brain_version = {}\n", self.brain_version));
         s.push_str(&format!("schema_version = {}\n", self.schema_version));
         s.push_str(&format!("min_abi = {}\n", self.min_abi));
-        s.push_str(&format!("style_count = {}\n", self.style_count));
         s.push_str(&format!("waypoint_slots = {}\n", self.waypoint_slots));
         s.push_str(&format!(
             "confidence_threshold = {:?}\n",
             self.confidence_threshold
         ));
+        s.push_str(&format!("switch_cost = {:?}\n", self.switch_cost));
         s.push_str(&format!(
             "safe_action = {}\n",
             self.action_names[self.safe_action_id as usize]
@@ -353,191 +432,356 @@ impl Brain {
             self.action_names[self.survive_action_id as usize]
         ));
         s.push_str(&format!("features = {}\n", self.feature_names.join(", ")));
-        s.push_str(&format!("actions = {}\n", self.action_names.join(", ")));
-        let hidden: Vec<String> = self.layer_out_dims[..self.num_layers() - 1]
-            .iter()
-            .map(u32::to_string)
-            .collect();
-        s.push_str(&format!("hidden_dims = {}\n", hidden.join(", ")));
-        s.push_str("weights = [\n");
-        for l in 0..self.num_layers() {
-            let (in_d, out_d) = self.layer_shape(l).unwrap();
-            let w = self.layer_weights(l).unwrap();
-            let b = self.layer_bias(l).unwrap();
-            s.push_str(&format!(
-                "  # layer {l}: W[{in_d}x{out_d}] + b[{out_d}]\n  "
-            ));
-            for (i, val) in w.iter().chain(b.iter()).enumerate() {
-                if i > 0 {
-                    s.push(' ');
-                }
-                s.push_str(&format!("{val:?}"));
+        let a = self.action_count() as usize;
+        let w = self.layer_weights(0).unwrap();
+        let b = self.layer_bias(0).unwrap();
+        for (o, name) in self.action_names.iter().enumerate() {
+            s.push_str(&format!("\naction {name}\n"));
+            if b[o] != 0.0 {
+                s.push_str(&format!("  bias {:?}\n", b[o]));
             }
-            s.push('\n');
+            for (k, feat) in self.feature_names.iter().enumerate() {
+                let wv = w[k * a + o];
+                if wv != 0.0 {
+                    s.push_str(&format!("  feature {feat} {wv:?}\n"));
+                }
+            }
+            if self.target_weights[o] != 0.0 {
+                s.push_str(&format!("  target {:?}\n", self.target_weights[o]));
+            }
         }
-        s.push_str("]\n");
-        s
+        Ok(s)
     }
 
-    /// Parse and validate a [`Brain`] from a human-editable plain-text brain file.
+    /// Parse and check a readable utility brain file.
+    ///
+    /// ```text
+    /// brain_version = 1
+    /// schema_version = 1
+    /// confidence_threshold = 0.30
+    /// switch_cost = 1.5
+    /// safe_action = hold_cover
+    /// survive_action = flee
+    /// features = health, distance, goal_progress
+    ///
+    /// action charge
+    ///   feature health 1.0
+    ///   feature distance -0.5
+    ///   feature goal_progress 2.0
+    /// ```
+    ///
+    /// The score of an action is `bias + sum(feature * weight)`; features not
+    /// listed under an action weigh `0`. `switch_cost` is subtracted from every
+    /// action except the one the NPC is already doing. Errors are plain and
+    /// carry the line number. An unlabeled `weights = [...]` matrix is refused.
     pub fn from_text(text: &str) -> Result<Self> {
-        let mut brain_version: Option<u32> = None;
-        let mut schema_version: Option<u32> = None;
-        let mut min_abi: u32 = BRAIN_MAX_ABI_VERSION;
-        let mut style_count: u32 = 1;
-        let mut waypoint_slots: u32 = MAX_WAYPOINTS as u32;
-        let mut confidence_threshold: Option<f32> = None;
-        let mut safe_action_name: Option<String> = None;
-        let mut survive_action_name: Option<String> = None;
-        let mut feature_names: Option<Vec<String>> = None;
-        let mut action_names: Option<Vec<String>> = None;
-        let mut hidden_dims: Vec<u32> = Vec::new();
-        let mut weights: Vec<f32> = Vec::new();
-        let mut in_weights = false;
+        fn err(line: usize, msg: impl Into<String>) -> CoreError {
+            CoreError::FileSyntax {
+                file: "brain",
+                line,
+                msg: msg.into(),
+            }
+        }
+        fn num<T: std::str::FromStr>(line: usize, key: &str, val: &str) -> Result<T> {
+            val.parse::<T>()
+                .map_err(|_| err(line, format!("'{key}' needs a number, got '{val}'")))
+        }
+        fn utility(line: usize, what: &str, v: f32) -> Result<f32> {
+            if v.is_finite() && v.abs() <= MAX_UTILITY_WEIGHT {
+                Ok(v)
+            } else {
+                Err(err(
+                    line,
+                    format!("{what} must be a number between -1000000 and 1000000"),
+                ))
+            }
+        }
+        const BLOB: &str = "an unlabeled weight matrix is not allowed; write 'action <name>' blocks with 'feature <name> <weight>' lines";
 
-        for raw_line in text.lines() {
+        let mut brain_version: Option<(usize, u32)> = None;
+        let mut schema_version: Option<(usize, u32)> = None;
+        let mut min_abi: (usize, u32) = (0, BRAIN_MAX_ABI_VERSION);
+        let mut waypoint_slots: (usize, u32) = (0, MAX_WAYPOINTS as u32);
+        let mut confidence_threshold: Option<(usize, f32)> = None;
+        let mut switch_cost: f32 = 0.0;
+        let mut safe_action_name: Option<(usize, String)> = None;
+        let mut survive_action_name: Option<(usize, String)> = None;
+        let mut feature_names: Option<Vec<String>> = None;
+        let mut actions: Vec<ActionBlock> = Vec::new();
+        let mut bias_seen = false;
+        let mut seen_keys: Vec<String> = Vec::new();
+        // Editors on Windows may save a UTF-8 byte-order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+
+        for (idx, raw_line) in text.lines().enumerate() {
+            let ln = idx + 1;
             let line = raw_line.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
                 continue;
             }
-            if in_weights {
-                if let Some(before_close) = line.strip_suffix(']') {
-                    parse_weight_tokens(before_close, &mut weights)?;
-                    in_weights = false;
-                } else {
-                    parse_weight_tokens(line, &mut weights)?;
+            let mut words = line.split_whitespace();
+            let head = words.next().unwrap_or("");
+            match head {
+                "action" => {
+                    let name = words
+                        .next()
+                        .ok_or_else(|| err(ln, "'action' needs a name"))?;
+                    if words.next().is_some() {
+                        return Err(err(ln, "an action name cannot contain spaces"));
+                    }
+                    if !plain_name(name) {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "action name '{name}' may only use letters, digits, '_', '-' and '.'"
+                            ),
+                        ));
+                    }
+                    if actions.iter().any(|(n, _, _, _)| n == name) {
+                        return Err(err(ln, format!("action '{name}' is declared twice")));
+                    }
+                    actions.push((name.to_owned(), 0.0, Vec::new(), f32::NAN));
+                    bias_seen = false;
+                    continue;
                 }
-                continue;
+                "feature" => {
+                    let feats = feature_names
+                        .as_ref()
+                        .ok_or_else(|| err(ln, "put 'features = ...' before the first action"))?;
+                    let Some(act) = actions.last_mut() else {
+                        return Err(err(ln, "'feature' line must be inside an 'action' block"));
+                    };
+                    let (Some(fname), Some(wtxt), None) =
+                        (words.next(), words.next(), words.next())
+                    else {
+                        return Err(err(ln, "expected 'feature <name> <weight>'"));
+                    };
+                    let fi = feats
+                        .iter()
+                        .position(|f| f == fname)
+                        .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
+                    let wv = utility(ln, "weight", num(ln, fname, wtxt)?)?;
+                    if act.2.iter().any(|&(i, _)| i == fi) {
+                        return Err(err(
+                            ln,
+                            format!("feature '{fname}' is listed twice in action '{}'", act.0),
+                        ));
+                    }
+                    act.2.push((fi, wv));
+                    continue;
+                }
+                "target" => {
+                    let Some(act) = actions.last_mut() else {
+                        return Err(err(ln, "'target' line must be inside an 'action' block"));
+                    };
+                    let (Some(wtxt), None) = (words.next(), words.next()) else {
+                        return Err(err(ln, "expected 'target <weight>'"));
+                    };
+                    if act.3.is_finite() {
+                        return Err(err(ln, format!("action '{}' has two target lines", act.0)));
+                    }
+                    act.3 = utility(ln, "target weight", num(ln, "target", wtxt)?)?;
+                    continue;
+                }
+                "bias" => {
+                    let Some(act) = actions.last_mut() else {
+                        return Err(err(ln, "'bias' line must be inside an 'action' block"));
+                    };
+                    let (Some(btxt), None) = (words.next(), words.next()) else {
+                        return Err(err(ln, "expected 'bias <number>'"));
+                    };
+                    if bias_seen {
+                        return Err(err(ln, format!("action '{}' has two bias lines", act.0)));
+                    }
+                    act.1 = utility(ln, "bias", num(ln, "bias", btxt)?)?;
+                    bias_seen = true;
+                    continue;
+                }
+                _ => {}
             }
+
             let Some((k, v)) = line.split_once('=') else {
-                return Err(CoreError::InvalidBrain(
-                    "expected 'key = value' line in text brain file",
+                return Err(err(
+                    ln,
+                    "expected 'key = value', 'action <name>', 'feature <name> <weight>', 'target <weight>' or 'bias <number>'",
                 ));
             };
             let key = k.trim();
             let val = v.trim();
+            if matches!(key, "weights" | "hidden_dims") {
+                return Err(err(ln, BLOB));
+            }
+            if !actions.is_empty() {
+                return Err(err(
+                    ln,
+                    "settings must come before the first 'action' block",
+                ));
+            }
+            if seen_keys.iter().any(|s| s == key) {
+                return Err(err(ln, format!("'{key}' is set twice")));
+            }
+            seen_keys.push(key.to_owned());
             match key {
                 "brain_version" => {
-                    brain_version = Some(
-                        val.parse::<u32>()
-                            .map_err(|_| CoreError::InvalidBrain("invalid brain_version"))?,
-                    );
+                    let bv: u32 = num(ln, key, val)?;
+                    if bv == 0 {
+                        return Err(err(ln, "brain_version must be 1 or more"));
+                    }
+                    brain_version = Some((ln, bv));
                 }
                 "schema_version" => {
-                    schema_version = Some(
-                        val.parse::<u32>()
-                            .map_err(|_| CoreError::InvalidBrain("invalid schema_version"))?,
-                    );
+                    let sv: u32 = num(ln, key, val)?;
+                    if sv == 0 {
+                        return Err(err(ln, "schema_version must be 1 or more"));
+                    }
+                    schema_version = Some((ln, sv));
                 }
                 "min_abi" => {
-                    min_abi = val
-                        .parse::<u32>()
-                        .map_err(|_| CoreError::InvalidBrain("invalid min_abi"))?;
-                }
-                "style_count" => {
-                    style_count = val
-                        .parse::<u32>()
-                        .map_err(|_| CoreError::InvalidBrain("invalid style_count"))?;
+                    let m: u32 = num(ln, key, val)?;
+                    if m == 0 || m > BRAIN_MAX_ABI_VERSION {
+                        return Err(err(
+                            ln,
+                            format!("min_abi must be between 1 and {BRAIN_MAX_ABI_VERSION} (this engine)"),
+                        ));
+                    }
+                    min_abi = (ln, m);
                 }
                 "waypoint_slots" => {
-                    waypoint_slots = val
-                        .parse::<u32>()
-                        .map_err(|_| CoreError::InvalidBrain("invalid waypoint_slots"))?;
+                    let w: u32 = num(ln, key, val)?;
+                    if w == 0 || w as usize > MAX_WAYPOINTS {
+                        return Err(err(ln, "waypoint_slots must be between 1 and 8"));
+                    }
+                    waypoint_slots = (ln, w);
                 }
                 "confidence_threshold" => {
-                    confidence_threshold =
-                        Some(val.parse::<f32>().map_err(|_| {
-                            CoreError::InvalidBrain("invalid confidence_threshold")
-                        })?);
+                    let c: f32 = num(ln, key, val)?;
+                    if !c.is_finite() || !(0.0..=1.0).contains(&c) {
+                        return Err(err(ln, "confidence_threshold must be between 0.0 and 1.0"));
+                    }
+                    confidence_threshold = Some((ln, c));
                 }
-                "safe_action" => {
-                    safe_action_name = Some(val.to_owned());
+                "switch_cost" => {
+                    let sc: f32 = num(ln, key, val)?;
+                    if !sc.is_finite() || !(0.0..=MAX_UTILITY_WEIGHT).contains(&sc) {
+                        return Err(err(
+                            ln,
+                            "switch_cost must be a number between 0 and 1000000",
+                        ));
+                    }
+                    switch_cost = sc;
                 }
-                "survive_action" => {
-                    survive_action_name = Some(val.to_owned());
-                }
+                "safe_action" => safe_action_name = Some((ln, val.to_owned())),
+                "survive_action" => survive_action_name = Some((ln, val.to_owned())),
                 "features" => {
-                    feature_names = Some(
-                        val.split(',')
-                            .map(|s| s.trim().to_owned())
-                            .filter(|s| !s.is_empty())
-                            .collect(),
-                    );
-                }
-                "actions" => {
-                    action_names = Some(
-                        val.split(',')
-                            .map(|s| s.trim().to_owned())
-                            .filter(|s| !s.is_empty())
-                            .collect(),
-                    );
-                }
-                "hidden_dims" => {
-                    hidden_dims.clear();
-                    if !val.is_empty() {
-                        for part in val.split(',') {
-                            let p = part.trim();
-                            if !p.is_empty() {
-                                hidden_dims.push(p.parse::<u32>().map_err(|_| {
-                                    CoreError::InvalidBrain("invalid hidden_dims entry")
-                                })?);
-                            }
+                    let list: Vec<String> = val
+                        .split(',')
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if list.is_empty() {
+                        return Err(err(ln, "'features =' lists no features"));
+                    }
+                    if let Some(bad) = list.iter().find(|f| !plain_name(f)) {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "feature name '{bad}' may only use letters, digits, '_', '-' and '.' (separate names with commas)"
+                            ),
+                        ));
+                    }
+                    for (i, f) in list.iter().enumerate() {
+                        if list[..i].contains(f) {
+                            return Err(err(ln, format!("feature '{f}' is listed twice")));
                         }
                     }
+                    feature_names = Some(list);
                 }
-                "weights" => {
-                    let rest = val
-                        .strip_prefix('[')
-                        .ok_or(CoreError::InvalidBrain("weights must start with '['"))?;
-                    if let Some(inner) = rest.strip_suffix(']') {
-                        parse_weight_tokens(inner, &mut weights)?;
-                    } else {
-                        parse_weight_tokens(rest, &mut weights)?;
-                        in_weights = true;
+                "style_count" => {
+                    let sc: u32 = num(ln, key, val)?;
+                    if sc != 1 {
+                        return Err(err(
+                            ln,
+                            "style slices are not built yet; style_count must be 1",
+                        ));
                     }
                 }
-                _ => {
-                    return Err(CoreError::InvalidBrain("unknown key in text brain file"));
+                "actions" => {
+                    return Err(err(
+                        ln,
+                        "actions are declared with 'action <name>' blocks, not an 'actions =' list",
+                    ));
                 }
+                _ => return Err(err(ln, format!("unknown setting '{key}'"))),
             }
         }
-        if in_weights {
-            return Err(CoreError::InvalidBrain("unclosed weights '[' block"));
-        }
 
-        let bv = brain_version.ok_or(CoreError::InvalidBrain("missing brain_version"))?;
-        let sv = schema_version.ok_or(CoreError::InvalidBrain("missing schema_version"))?;
-        let ct =
-            confidence_threshold.ok_or(CoreError::InvalidBrain("missing confidence_threshold"))?;
-        let feats = feature_names.ok_or(CoreError::InvalidBrain("missing features"))?;
-        let acts = action_names.ok_or(CoreError::InvalidBrain("missing actions"))?;
-        let safe_name = safe_action_name.ok_or(CoreError::InvalidBrain("missing safe_action"))?;
-        let safe_id = acts
+        let last = text.lines().count().max(1);
+        let (_, bv) = brain_version.ok_or_else(|| err(last, "missing 'brain_version = N'"))?;
+        let (_, sv) = schema_version.ok_or_else(|| err(last, "missing 'schema_version = N'"))?;
+        let (_, ct) = confidence_threshold
+            .ok_or_else(|| err(last, "missing 'confidence_threshold = 0.x'"))?;
+        let feats = feature_names.ok_or_else(|| err(last, "missing 'features = a, b, c'"))?;
+        if feats.len() > MAX_BRAIN_IO {
+            return Err(err(last, format!("more than {MAX_BRAIN_IO} features")));
+        }
+        if actions.is_empty() {
+            return Err(err(last, "the brain has no 'action <name>' blocks"));
+        }
+        if actions.len() > MAX_BRAIN_IO {
+            return Err(err(last, format!("more than {MAX_BRAIN_IO} actions")));
+        }
+        let (safe_ln, safe_name) =
+            safe_action_name.ok_or_else(|| err(last, "missing 'safe_action = <action>'"))?;
+        let safe_id = actions
             .iter()
-            .position(|a| a == &safe_name)
-            .ok_or(CoreError::InvalidBrain("unknown safe_action"))? as u32;
+            .position(|(n, _, _, _)| *n == safe_name)
+            .ok_or_else(|| {
+                err(
+                    safe_ln,
+                    format!("safe_action '{safe_name}' is not an action"),
+                )
+            })? as u32;
         let survive_id = match survive_action_name {
-            Some(ref name) => acts
+            Some((ln, ref name)) => actions
                 .iter()
-                .position(|a| a == name)
-                .ok_or(CoreError::InvalidBrain("unknown survive_action"))?
+                .position(|(n, _, _, _)| n == name)
+                .ok_or_else(|| err(ln, format!("survive_action '{name}' is not an action")))?
                 as u32,
             None => safe_id,
         };
 
+        // Compile to one linear layer: W[F x A] (row = feature, column = action), b[A].
+        // Every value was range-checked above, so `Brain::new` cannot fail on it.
+        let f = feats.len();
+        let a = actions.len();
+        let mut weights = vec![0.0f32; f * a + a];
+        let target_weights: Vec<f32> = actions
+            .iter()
+            .map(|a| if a.3.is_finite() { a.3 } else { 0.0 })
+            .collect();
+        for (o, (_, bias, terms, _)) in actions.iter().enumerate() {
+            for &(k, wv) in terms {
+                weights[k * a + o] = wv;
+            }
+            weights[f * a + o] = *bias;
+        }
+        let action_names: Vec<String> = actions.into_iter().map(|(n, _, _, _)| n).collect();
+
         let brain = Self::new(
             bv,
             sv,
-            min_abi,
+            min_abi.1,
             feats,
-            acts,
-            &hidden_dims,
+            action_names,
+            &[],
             weights,
-            style_count,
+            1,
             ct,
             safe_id,
-        )?;
-        brain.with_survive_and_waypoints(survive_id, waypoint_slots)
+        )?
+        .with_switch_cost(switch_cost)?
+        .with_target_weights(&target_weights)?;
+        brain.with_survive_and_waypoints(survive_id, waypoint_slots.1)
     }
 
     /// Plain-error checker for a text brain buffer.
@@ -545,17 +789,23 @@ impl Brain {
         Self::from_text(text).map(|_| ())
     }
 
-    /// Load a [`Brain`] from a file path (auto-detects binary `"UAEBRN01"` vs plain-text).
+    /// Load a readable utility brain from a text file at `path`.
+    ///
+    /// A binary `UAEBRN01` blob is refused here: the plug-and-play file is the
+    /// text a stranger can edit. Binary brains remain available in memory
+    /// through [`Brain::from_bytes`] (for example the output of an offline job
+    /// that is installed later through hot-swap).
     pub fn load_path(path: &std::path::Path) -> Result<Self> {
         let bytes = std::fs::read(path)
             .map_err(|_| CoreError::InvalidBrain("failed to read brain file from path"))?;
         if bytes.len() >= 8 && u64::from_le_bytes(bytes[..8].try_into().unwrap()) == BRAIN_MAGIC {
-            Self::from_bytes(&bytes)
-        } else {
-            let text = std::str::from_utf8(&bytes)
-                .map_err(|_| CoreError::InvalidBrain("brain file is not valid UTF-8 text"))?;
-            Self::from_text(text)
+            return Err(CoreError::InvalidBrain(
+                "binary brain blob refused: ship a readable text brain file",
+            ));
         }
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| CoreError::InvalidBrain("brain file is not valid UTF-8 text"))?;
+        Self::from_text(text)
     }
 
     /// Validate a brain file on disk without replacing any live state.
@@ -579,6 +829,10 @@ impl Brain {
         out.extend_from_slice(&self.confidence_threshold.to_bits().to_le_bytes());
         out.extend_from_slice(&self.safe_action_id.to_le_bytes());
         out.extend_from_slice(&self.survive_action_id.to_le_bytes());
+        out.extend_from_slice(&self.switch_cost.to_bits().to_le_bytes());
+        for &w in &self.target_weights {
+            out.extend_from_slice(&w.to_bits().to_le_bytes());
+        }
 
         for name in &self.feature_names {
             let b = name.as_bytes();
@@ -623,12 +877,17 @@ impl Brain {
         let confidence_threshold = f32::from_bits(r.read_u32()?);
         let safe_action_id = r.read_u32()?;
         let survive_action_id = r.read_u32()?;
+        let switch_cost = f32::from_bits(r.read_u32()?);
+        if n_actions == 0 || n_actions > MAX_BRAIN_IO {
+            return Err(CoreError::InvalidBrain("action_count out of range"));
+        }
+        let mut target_weights = Vec::with_capacity(n_actions);
+        for _ in 0..n_actions {
+            target_weights.push(f32::from_bits(r.read_u32()?));
+        }
 
         if n_features == 0 || n_features > MAX_BRAIN_IO {
             return Err(CoreError::InvalidBrain("feature_count out of range"));
-        }
-        if n_actions == 0 || n_actions > MAX_BRAIN_IO {
-            return Err(CoreError::InvalidBrain("action_count out of range"));
         }
         if n_layers == 0 || n_layers > MAX_BRAIN_LAYERS {
             return Err(CoreError::InvalidBrain("num_layers out of range"));
@@ -677,7 +936,9 @@ impl Brain {
             style_count,
             confidence_threshold,
             safe_action_id,
-        )?;
+        )?
+        .with_switch_cost(switch_cost)?
+        .with_target_weights(&target_weights)?;
         brain.with_survive_and_waypoints(survive_action_id, waypoint_slots)
     }
 
@@ -693,13 +954,11 @@ impl Brain {
     /// Returns `0` if not even a single row fits in the supplied ring configuration.
     pub fn max_batch_with_data(&self, cfg: &RingConfig, data_bytes: Option<u64>) -> u32 {
         let num_layers = self.num_layers();
-        // Dispatch count for `build_graph(B)` when B >= 1:
-        //   - (num_layers - 1) fused hidden `matmul_bias_relu` dispatches
-        //   - 1 output `matmul` (may K-split if K > 16 and M * N < 4096; wait:
-        //     let's account for worst-case K-split on any matmul when B is small!)
-        // Wait: in `GpuEngine::prepare_impl`, a matmul with M*N < 4096 and K > 16
-        // uses 2 dispatches (k_split_main + reduce_rows_sum). So worst-case dispatches
-        // across all `num_layers` matmuls is `2 * num_layers + 5` (1 bias add + 3 softmax + 1 mul).
+        // Minimum dispatches for `build_graph(B)`, B >= 1: each of the
+        // `num_layers` matmuls may K-split into 2 dispatches (`k_split_main` +
+        // `reduce_rows_sum`) when M * N < 4096 and K > 16 in
+        // `GpuEngine::prepare_impl`, plus 1 bias add, 3 softmax passes and 1
+        // mask mul: `2 * num_layers + 5`.
         let min_dispatches = (2 * num_layers + 5) as u32;
         if cfg.max_dispatches < min_dispatches {
             return 0;
@@ -916,9 +1175,12 @@ impl Brain {
     ///    raw score or all legal actions have score `0.0`.
     /// 2. Among legal actions (`mask[r * A + a] > 0.0`), the action with the
     ///    highest score wins (ties break to the lowest action index).
-    /// 3. If the winning score is `< confidence_threshold` (or no action in the row
-    ///    had `mask > 0.0`), `safe_action_id` is selected if it is legal
-    ///    (`mask[r * A + safe_action_id] > 0.0`) or if no action in the row is legal.
+    /// 3. Scores are renormalized over the legal actions, so `scores` holds each
+    ///    legal action's confidence among the legal ones. If the winning score is
+    ///    `< confidence_threshold`, `safe_action_id` is
+    ///    selected if it is legal (`mask[r * A + safe_action_id] > 0.0`).
+    /// 4. A row with no legal action gets [`NO_ID`]: a masked action is never
+    ///    returned, not even the safe one. The caller keeps that NPC's last action.
     pub fn select_actions(
         &self,
         mask: &[f32],
@@ -959,6 +1221,7 @@ impl Brain {
             let row_scores = &mut scores[r * a..(r + 1) * a];
             let mut best_action: Option<usize> = None;
             let mut best_score = f32::NEG_INFINITY;
+            let mut legal_sum = 0.0f32;
 
             for col in 0..a {
                 let m = row_mask[col];
@@ -969,6 +1232,7 @@ impl Brain {
                         0.0
                     };
                     row_scores[col] = s;
+                    legal_sum += s;
                     if best_action.is_none() || s > best_score {
                         best_score = s;
                         best_action = Some(col);
@@ -976,6 +1240,13 @@ impl Brain {
                 } else {
                     row_scores[col] = 0.0;
                 }
+            }
+            // Confidence among the legal actions only (same rule as the CPU thinker).
+            if legal_sum > 0.0 {
+                for v in row_scores.iter_mut() {
+                    *v /= legal_sum;
+                }
+                best_score /= legal_sum;
             }
 
             let chosen = match best_action {
@@ -987,7 +1258,7 @@ impl Brain {
                         act as u32
                     }
                 }
-                None => self.safe_action_id,
+                None => NO_ID,
             };
             out_actions[r] = chosen;
         }
@@ -1081,19 +1352,6 @@ fn validate_names(names: &[String], err: &'static str) -> Result<()> {
         }
         if names[..i].iter().any(|prev| prev == n) {
             return Err(CoreError::InvalidBrain(err));
-        }
-    }
-    Ok(())
-}
-
-fn parse_weight_tokens(s: &str, out: &mut Vec<f32>) -> Result<()> {
-    for tok in s.split(|c: char| c.is_whitespace() || c == ',') {
-        let t = tok.trim();
-        if !t.is_empty() {
-            let v = t
-                .parse::<f32>()
-                .map_err(|_| CoreError::InvalidBrain("invalid float in weights block"))?;
-            out.push(v);
         }
     }
     Ok(())
@@ -1280,6 +1538,24 @@ mod tests {
             actions[1], 2,
             "masked actions 0 and 1 must never win; legal action 2 wins"
         );
+
+        // A row where every action is masked returns NO_ID, never the masked safe action.
+        let all_masked = [0.0f32; 3];
+        let mut one_score = [0.0f32; 3];
+        let mut one_action = [7u32; 1];
+        brain
+            .eval_cpu(
+                &features[..2],
+                &all_masked,
+                &mut one_score,
+                &mut one_action,
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            one_action[0], NO_ID,
+            "all-masked row must not return a masked action"
+        );
     }
 
     #[test]
@@ -1306,9 +1582,15 @@ mod tests {
         let mut graph_scores = vec![0.0f32; (b * brain.action_count()) as usize];
         exec.run(&g, &bound[..n_in], &mut [&mut graph_scores])
             .unwrap();
+        // Same order as the GPU profile: graph, readback, then the CPU supervisor.
+        let mut graph_actions = vec![0u32; b as usize];
+        brain
+            .select_actions(&mask, &mut graph_scores, &mut graph_actions, b)
+            .unwrap();
         for (x, y) in cpu_scores.iter().zip(&graph_scores) {
             assert!((x - y).abs() < 1e-6, "cpu={x} vs graph={y}");
         }
+        assert_eq!(cpu_actions, graph_actions);
 
         let small_ring = RingConfig {
             frames_in_flight: 2,

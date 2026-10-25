@@ -1,26 +1,43 @@
-# UAE Brain v1 — Sample NPC role brain (human-editable text format)
+# UAE Brain v1 - sample role: one rifleman in a squad.
+#
+# Each action's score is   bias + sum(feature * weight).
+# Features not listed under an action weigh 0.
+# The supervisor then applies the game's mask (a masked action never wins),
+# falls back to safe_action when the winner is under confidence_threshold,
+# and forces survive_action while the game raises an interrupt.
+# switch_cost is taken off every action except the one the NPC is already doing.
+# Optional inside an action: `target <weight>`. A positive weight prefers a high
+# target_scores slot; a negative weight prefers a low one. Omit it and the
+# verb keeps the game's highest-scored legal target.
+#
+# Change one number, save, and the decision changes. No Rust, no shader.
+
 brain_version = 1
 schema_version = 1
 min_abi = 7
-style_count = 3
 waypoint_slots = 8
 confidence_threshold = 0.30
+switch_cost = 1.5
 safe_action = hold_cover
 survive_action = flee
-features = hp_ratio, ammo_ratio, cover_dist, threat_level
-actions = hold_cover, advance, flank, flee
-hidden_dims = 4
-weights = [
-  # layer 0: W[4x4] + b[4]
-  1.0 0.0 0.0 0.0
-  0.0 1.0 0.0 0.0
-  0.0 0.0 1.0 0.0
-  0.0 0.0 0.0 1.0
-  0.0 0.0 0.0 0.0
-  # layer 1: W[4x4] + b[4]
-  0.2 0.1 0.0 0.0
-  0.0 2.0 0.1 0.0
-  0.1 0.0 1.5 0.0
-  0.0 0.0 0.0 1.5
-  0.0 0.0 0.0 0.0
-]
+features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
+
+action hold_cover
+  bias 0.5
+  feature cover_dist -1.0
+  feature threat_level 0.5
+
+action advance
+  feature hp_ratio 1.0
+  feature ammo_ratio 2.0
+  feature threat_level -1.0
+  feature goal_progress 2.0
+
+action flank
+  feature hp_ratio 0.5
+  feature ammo_ratio 1.0
+  feature cover_dist 1.5
+
+action flee
+  feature hp_ratio -2.0
+  feature threat_level 1.5

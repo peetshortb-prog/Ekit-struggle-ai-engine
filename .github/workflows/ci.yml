@@ -88,6 +88,13 @@ jobs:
           ./target/uae_tick_loop 2>&1 | tee tick_loop.log
           # Exits 0 without an adapter too, so require its success line.
           grep -q '^ok: ' tick_loop.log
+      - name: Build and run C CPU-thinker example (text brain, no GPU needed)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
+            crates/uae-ffi/examples/c/think_cpu.c target/debug/libuae_ffi.a \
+            -lpthread -ldl -lm -o target/uae_think_cpu
+          ./target/uae_think_cpu 2>&1 | tee think_cpu.log
+          grep -q '^ok: ' think_cpu.log
       - name: Build and run C remote-loop example (helper process, host kill)
         env:
           UAE_HOST_PATH: target/debug/uae-host
@@ -164,7 +171,7 @@ jobs:
           UAE_HOST_PATH: target/debug/uae-host
         run: |
           read -r -a libs <<< "$UAE_NATIVE_LIBS"
-          for ex in smoke async_smoke tick_loop remote_loop; do
+          for ex in smoke async_smoke tick_loop remote_loop think_cpu; do
             clang -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
               "crates/uae-ffi/examples/c/$ex.c" target/debug/libuae_ffi.a "${libs[@]}" \
               -o "target/uae_$ex"
@@ -223,7 +230,7 @@ jobs:
           UAE_HOST_PATH: target\debug\uae-host.exe
         run: |
           $libs = $env:UAE_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
-          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop') {
+          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu') {
             # /MD matches the dynamic CRT the Rust staticlib is built against.
             cl /nologo /std:c11 /W4 /WX /MD /I crates\uae-ffi\include `
               "crates\uae-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\uae_$ex.exe" `

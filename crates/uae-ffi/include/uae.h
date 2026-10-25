@@ -19,6 +19,10 @@
 // ABI version; bumped on any breaking change.
 #define UAE_ABI_VERSION 7
 
+// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
+// that slot. Never one of the game's own ids. (ABI 7)
+#define UAE_NO_ID 4294967295u
+
 // `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 #define UAE_WAIT_INFINITE 18446744073709551615ull
 
@@ -70,6 +74,9 @@ typedef enum UaeStatus {
   UAE_STATUS_HOST_SPAWN_FAILED = 12,
   // The helper process sent a malformed or unexpected message. (ABI 5)
   UAE_STATUS_PROTOCOL_ERROR = 13,
+  // A result was computed for a `state_version` the game has moved past.
+  // It was not applied; every NPC keeps its last decision. (ABI 7)
+  UAE_STATUS_STALE_STATE = 14,
 } UaeStatus;
 
 // Graph operation codes.
@@ -98,17 +105,20 @@ typedef enum UaeOp {
 
 // Reason why a decision was selected or vetoed by the supervisor (ABI 7).
 typedef enum UaeTraceReason {
-  // Highest-scoring legal verb exceeded `confidence_threshold`.
+  // The brain's top verb was legal and confident; it won.
   UAE_TRACE_REASON_CHOSEN = 0,
-  // The raw top-scoring verb was masked out (`mask <= 0.0`).
+  // The brain's top verb was masked (`mask <= 0.0`); the best legal verb won.
   UAE_TRACE_REASON_MASKED = 1,
-  // The winning legal score was below `confidence_threshold` (fell back to `safe_action`).
+  // The best legal verb was under `confidence_threshold` but already was
+  // `safe_action`, so the supervisor changed nothing.
   UAE_TRACE_REASON_LOW_CONFIDENCE = 2,
-  // An external interrupt preempted normal scoring and forced `survive_action`.
+  // The game raised an interrupt: `survive_action` was forced if it was legal
+  // toward a legal target, otherwise the best legal verb was kept.
   UAE_TRACE_REASON_INTERRUPT = 3,
   // An interrupt cleared and the resident resumed its previous goal.
   UAE_TRACE_REASON_RESUMED_GOAL = 4,
-  // The supervisor vetoed the brain's top choice.
+  // The best legal verb was under `confidence_threshold`; the supervisor
+  // replaced it with `safe_action`.
   UAE_TRACE_REASON_SUPERVISOR_VETO = 5,
 } UaeTraceReason;
 
@@ -250,6 +260,9 @@ typedef struct UaeNpcCandidates {
   uint32_t plan_step;
   // Pulses spent on the active goal (copied into trace).
   uint32_t goal_age_pulses;
+  // Verb the NPC is doing now (`UAE_NO_ID` if none). Every other verb pays
+  // the brain's `switch_cost`.
+  uint32_t last_verb_id;
   // Nominated target IDs (`0..UAE_MAX_TARGETS`).
   uint32_t target_ids[UAE_MAX_TARGETS];
   // Game-nominated utility/affinity for each target candidate (`0..UAE_MAX_TARGETS`).
@@ -266,13 +279,13 @@ typedef struct UaeNpcCandidates {
 
 // Three-ID decision output for one NPC row (ABI 7).
 typedef struct UaeDecision {
-  // Chosen action/verb index (`0..action_count`).
+  // Index into this pulse's short legal list (mask > 0, ascending, at most 8).
   uint32_t verb_id;
-  // Chosen target ID from the NPC's nominated `target_ids`.
+  // Chosen target ID from the NPC's nominated `target_ids`, or `UAE_NO_ID`.
   uint32_t target_id;
-  // Chosen next-step waypoint ID from the NPC's nominated `waypoint_ids`.
+  // Chosen next-step waypoint ID from the NPC's nominated `waypoint_ids`, or `UAE_NO_ID`.
   uint32_t waypoint_id;
-  // Winning post-mask probability score (`0.0..=1.0`).
+  // Confidence of the chosen verb among the legal verbs (`0.0..=1.0`).
   float score;
 } UaeDecision;
 
@@ -284,7 +297,7 @@ typedef struct UaeTraceEntry {
   uint32_t goal_id;
   // Current step index (`0..4`) in the resident's 4-step plan.
   uint32_t plan_step;
-  // Chosen action/verb index (`0..action_count`).
+  // Stable action id (`0..action_count`), not the legal-list index.
   uint32_t verb_id;
   // Chosen target ID.
   uint32_t target_id;
@@ -292,7 +305,9 @@ typedef struct UaeTraceEntry {
   uint32_t waypoint_id;
   // Winning score (`0.0..=1.0`).
   float score;
-  // Index (`0..feature_count`) of the feature that most moved the winning score.
+  // Index (`0..feature_count`) of the feature that most moved the winning
+  // score, or `UAE_NO_ID` when no feature pushed it ahead (its bias decided,
+  // or the scores were not finite).
   uint32_t top_feature_id;
   // `UaeTraceReason` code (`0..=5`).
   uint32_t reason;
@@ -302,16 +317,22 @@ typedef struct UaeTraceEntry {
 
 // Summary of one `uae_thinker_think_cpu` call, including self-timed CPU nanoseconds (ABI 7).
 typedef struct UaeThinkReport {
-  // Number of valid NPC rows evaluated in this batch.
+  // Rows that received a new decision.
   uint32_t rows_processed;
-  // Number of rows skipped due to short/corrupt observation data (kept previous decision).
+  // Rows skipped due to short/corrupt observation data (kept previous decision).
   uint32_t rows_failed;
+  // Rows where no verb was legal (kept previous decision; a masked verb is never returned).
+  uint32_t rows_no_legal;
   // Number of sampled `UaeTraceEntry` records written in this call.
   uint32_t trace_count;
   // `0` when executed on the deterministic CPU thinker, `1` if routed to GPU.
   uint32_t used_gpu;
+  // Reserved, always `0`.
+  uint32_t reserved;
   // Measured wall-clock CPU execution time of this batch in nanoseconds.
   uint64_t measured_cpu_ns;
+  // The game's `state_version` this batch was computed for (echoed).
+  uint64_t state_version;
 } UaeThinkReport;
 
 // Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
@@ -664,8 +685,11 @@ enum UaeStatus uae_engine_tick(struct UaeEngine *engine,
                                uint64_t budget_ns,
                                struct UaeTickReport *out_report);
 
-// Load and validate a binary brain file (`len` bytes at `bytes`) and write the
-// opaque handle to `*out`. On failure `*out` is set to NULL. (ABI 7)
+// Load and validate a brain from memory (`len` bytes at `bytes`) and write the
+// opaque handle to `*out`. On failure `*out` is set to NULL. The bytes are a
+// readable utility text brain, or a binary `UAEBRN01` brain (for example from
+// an offline job). Files on disk go through `uae_brain_load_file`, which only
+// accepts the text form. (ABI 7)
 //
 // # Safety
 // `bytes` must be valid for `len` byte reads (NULL rejected); `out` must be
@@ -749,8 +773,9 @@ enum UaeStatus uae_brain_select_actions(const struct UaeBrain *brain,
                                         uint32_t *out_actions,
                                         size_t n_actions_out);
 
-// Load and validate a text or binary brain file from disk at `path`
-// (NUL-terminated UTF-8 path) and write the handle to `*out`. (ABI 7)
+// Load and check a readable utility text brain file from disk at `path`
+// (NUL-terminated UTF-8 path) and write the handle to `*out`. A binary
+// brain blob is refused here. (ABI 7)
 //
 // # Safety
 // `path` must be a valid NUL-terminated string; `out` valid for a pointer write.
@@ -853,7 +878,12 @@ void uae_thinker_destroy(struct UaeThinker *thinker);
 // NPCs, writing `(verb_id, target_id, waypoint_id, score)` into `out_decisions`,
 // sampled traces into `out_traces` (up to `max_traces_out`), and the self-timed
 // report (`measured_cpu_ns`) into `*out_report`. `adapter` may be NULL when
-// `raw_or_features` already holds `[batch_rows * feature_count]` features. (ABI 7)
+// `raw_or_features` already holds `[batch_rows * feature_count]` features.
+//
+// `out_decisions` is in/out: on entry it holds each NPC's last decision, and a
+// row that fails (bad observation row, or no legal verb) keeps it. `state_version`
+// is the game's world version for this batch; it is echoed in
+// `out_report->state_version` for `uae_decisions_apply`. (ABI 7)
 //
 // # Safety
 // `thinker` and `brain` must be live handles; `adapter` NULL or a live handle;
@@ -863,6 +893,7 @@ void uae_thinker_destroy(struct UaeThinker *thinker);
 // for `max_traces_out` writes; `out_report` NULL or valid for a write.
 enum UaeStatus uae_thinker_think_cpu(struct UaeThinker *thinker,
                                      const struct UaeBrain *brain,
+                                     uint64_t state_version,
                                      const struct UaeAdapter *adapter,
                                      struct UaeTensorView raw_or_features,
                                      size_t row_stride,
@@ -873,6 +904,25 @@ enum UaeStatus uae_thinker_think_cpu(struct UaeThinker *thinker,
                                      struct UaeTraceEntry *out_traces,
                                      size_t max_traces_out,
                                      struct UaeThinkReport *out_report);
+
+// Copy `fresh` decisions into `live` only if the game is still at the
+// `state_version` the batch in `report` was computed for.
+//
+// Returns `UAE_STATUS_STALE_STATE` and copies nothing when the versions
+// differ, so every NPC keeps its last decision. A report that does not
+// cover `rows` (for example the zeroed report of a failed call) is refused
+// with `UAE_STATUS_SHAPE_MISMATCH`. Use it when a batch is
+// computed on another thread or in `uae-host` and the world may have moved
+// on before the result is read. (ABI 7)
+//
+// # Safety
+// `report` valid for a read; `fresh` and `live` valid for `rows` reads /
+// writes and not overlapping.
+enum UaeStatus uae_decisions_apply(const struct UaeThinkReport *report,
+                                   uint64_t current_state_version,
+                                   const struct UaeDecision *fresh,
+                                   struct UaeDecision *live,
+                                   uint32_t rows);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).
@@ -956,7 +1006,9 @@ enum UaeStatus uae_remote_read(struct UaeRemote *remote,
 // `remote` must be a live handle.
 enum UaeStatus uae_remote_check(struct UaeRemote *remote);
 
-// Stop the old host if needed, start a new one and re-create every plan.
+// Stop the old host if needed, start a new one, re-create every plan and
+// re-load every brain (plan and brain ids stay valid). If one fails the rest
+// are still tried and the first error is returned.
 // Init-time call (blocks up to the start-up and request timeouts).
 //
 // # Safety
@@ -969,6 +1021,60 @@ enum UaeStatus uae_remote_respawn(struct UaeRemote *remote);
 // # Safety
 // `remote` must be a live handle.
 enum UaeStatus uae_remote_kill_host(struct UaeRemote *remote);
+
+// Load a readable utility text brain (and, if `adapter_path` is not NULL, its
+// observation adapter) into the host, and size the host's CPU thinker for
+// `max_batch` rows and `max_trace` sampled traces. Both files are parsed and
+// checked here and in the host; a bad file returns
+// `UAE_STATUS_INVALID_ARGUMENT` with the plain, line-numbered message in
+// `uae_last_error_message`. `UAE_STATUS_INVALID_ARGUMENT` also when the rows
+// do not fit `data_bytes`. Init-time call. `*out_brain` stays valid across
+// `uae_remote_respawn`. (ABI 7)
+//
+// # Safety
+// `remote` live; `brain_path` a valid C string; `adapter_path` NULL or a
+// valid C string; `out_brain` valid for a write.
+enum UaeStatus uae_remote_brain_load_file(struct UaeRemote *remote,
+                                          const char *brain_path,
+                                          const char *adapter_path,
+                                          uint32_t max_batch,
+                                          uint32_t max_trace,
+                                          uint32_t *out_brain);
+
+// Free a brain in the host. Init-time call. (ABI 7)
+//
+// # Safety
+// `remote` must be a live handle.
+enum UaeStatus uae_remote_brain_unload(struct UaeRemote *remote, uint32_t brain);
+
+// `uae_thinker_think_cpu` in the host: same arguments (the row stride and
+// adapter were fixed by `uae_remote_brain_load_file`), same ids, scores and
+// traces bit for bit. Stricter on buffers: `raw_or_features` must hold exactly
+// `batch_rows * stride` floats (in-process, a short buffer fails only the
+// missing rows). The client checks every returned decision is unchanged or
+// legal (verb unmasked, target and waypoint nominated or `UAE_NO_ID`), else
+// `UAE_STATUS_PROTOCOL_ERROR` and nothing is written. Waits for the host's answer, bounded by `request_timeout_ns`;
+// `UAE_STATUS_BUSY` while a GPU job is in flight; `UAE_STATUS_HOST_LOST` if
+// the host died. Allocates nothing on success. `out_decisions` is in/out.
+// Feed `*out_report` to `uae_decisions_apply`. (ABI 7)
+//
+// # Safety
+// `remote` live; views valid for their `len` reads; `candidates` valid for
+// `batch_rows` reads; `out_decisions` valid for `batch_rows` reads/writes;
+// `out_traces` NULL (when `max_traces_out == 0`) or valid for
+// `max_traces_out` writes; `out_report` NULL or valid for a write. Output
+// buffers must not overlap any input.
+enum UaeStatus uae_remote_think_cpu(struct UaeRemote *remote,
+                                    uint32_t brain,
+                                    uint64_t state_version,
+                                    struct UaeTensorView raw_or_features,
+                                    struct UaeTensorView action_mask,
+                                    const struct UaeNpcCandidates *candidates,
+                                    uint32_t batch_rows,
+                                    struct UaeDecision *out_decisions,
+                                    struct UaeTraceEntry *out_traces,
+                                    size_t max_traces_out,
+                                    struct UaeThinkReport *out_report);
 
 #ifdef __cplusplus
 }  // extern "C"

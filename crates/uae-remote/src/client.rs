@@ -5,6 +5,12 @@
 //!   [`RemoteEngine::destroy_plan`] and [`RemoteEngine::respawn`] are
 //!   init-time calls. They wait for the host's answer, bounded by
 //!   [`RemoteOptions::startup_timeout`] / [`RemoteOptions::request_timeout`].
+//! * [`RemoteEngine::load_brain`] parses a text brain (and adapter) in the
+//!   host at load; [`RemoteEngine::think`] runs that brain's CPU thinker in
+//!   the host and waits for the answer (bounded by
+//!   [`RemoteOptions::request_timeout`]). It is the same `CpuThinker` and the
+//!   same file as in-process, so the ids match. It allocates nothing on
+//!   success, and is refused with `Busy` while a GPU job is in flight.
 //! * [`RemoteEngine::submit`], [`RemoteEngine::poll`] and
 //!   [`RemoteEngine::read`] are per-frame calls. They never wait for the
 //!   host: they copy into or out of shared memory, check a few atomics and
@@ -23,13 +29,17 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use uae_core::gpu::{RingConfig, DEFAULT_TICK_BUDGET};
-use uae_core::Graph;
+use uae_core::{
+    Brain, Decision, Graph, NpcCandidates, ObservationAdapter, ThinkReport, TraceEntry, NO_ID,
+};
 
 use crate::host::FAULT_ENV;
 pub use crate::proto::PrepareOpts;
 use crate::proto::{
-    code, encode_graph, encode_prepare, host_state, job_state, req, Bindings, InitMsg, Layout,
-    MAGIC, MAX_PLANS, PAGE, PROTOCOL_VERSION,
+    cand_to_words, code, decision_from_words, decision_to_words, encode_graph, encode_prepare,
+    host_state, job_state, report_from_bytes, req, trace_from_words, Bindings, InitMsg, Layout,
+    LoadBrainMsg, ThinkLayout, CAND_WORDS, DECISION_WORDS, MAGIC, MAX_BRAINS, MAX_PLANS, PAGE,
+    PROTOCOL_VERSION, REPORT_BYTES, TRACE_WORDS,
 };
 use crate::shm::{new_path, Region, Shm};
 
@@ -178,6 +188,31 @@ struct PlanRec {
     bind: Bindings,
 }
 
+/// Handle of a brain loaded into the host (`0..MAX_BRAINS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemoteBrain(u32);
+
+impl RemoteBrain {
+    pub fn id(self) -> u32 {
+        self.0
+    }
+    pub fn from_id(id: u32) -> Self {
+        Self(id)
+    }
+}
+
+struct BrainRec {
+    /// Full `LOAD_BRAIN` payload, re-sent by `respawn`.
+    msg: Vec<u8>,
+    actions: usize,
+    stride: usize,
+    max_batch: usize,
+    max_trace: usize,
+    /// Scratch for word <-> byte copies, sized at load.
+    bytes: Vec<u8>,
+    words: Vec<u32>,
+}
+
 #[derive(Clone, Copy)]
 struct Job {
     ticket: u64,
@@ -209,6 +244,7 @@ pub struct RemoteEngine {
     pending_submit: Option<u64>,
     job: Option<Job>,
     plans: Vec<Option<PlanRec>>,
+    brains: Vec<Option<BrainRec>>,
     beat: u64,
     beat_at: Instant,
     adapter: String,
@@ -243,6 +279,7 @@ impl RemoteEngine {
             pending_submit: None,
             job: None,
             plans: (0..MAX_PLANS).map(|_| None).collect(),
+            brains: (0..MAX_BRAINS).map(|_| None).collect(),
             beat: 0,
             beat_at: Instant::now(),
             adapter: String::new(),
@@ -434,6 +471,29 @@ impl RemoteEngine {
         claimed_len: u32,
         timeout: Duration,
     ) -> Result<String> {
+        let (status, len) = self.post_and_wait(kind, payload, claimed_len, timeout)?;
+        let mut buf = vec![0u8; len];
+        self.shm().read(Region::Response, 0, &mut buf);
+        let msg = String::from_utf8_lossy(&buf).into_owned();
+        if status == code::OK {
+            Ok(msg)
+        } else {
+            Err(RemoteError::Host {
+                code: status,
+                message: msg,
+            })
+        }
+    }
+
+    /// Post a request and wait (bounded) for its answer; returns the status
+    /// and the response length. Allocates nothing.
+    fn post_and_wait(
+        &mut self,
+        kind: u32,
+        payload: &[u8],
+        claimed_len: u32,
+        timeout: Duration,
+    ) -> Result<(u32, usize)> {
         if let Some(why) = self.lost {
             return Err(RemoteError::HostLost(why));
         }
@@ -493,19 +553,9 @@ impl RemoteEngine {
         if len > shm.layout().ctrl_bytes {
             return Err(RemoteError::Protocol("response length out of range"));
         }
-        let mut buf = vec![0u8; len];
-        shm.read(Region::Response, 0, &mut buf);
-        let msg = String::from_utf8_lossy(&buf).into_owned();
         // The host was busy with this request; restart the heartbeat window.
         self.beat_at = Instant::now();
-        if status == code::OK {
-            Ok(msg)
-        } else {
-            Err(RemoteError::Host {
-                code: status,
-                message: msg,
-            })
-        }
+        Ok((status, len))
     }
 
     /// If the pending SUBMIT has been answered, consume the answer.
@@ -687,6 +737,279 @@ impl RemoteEngine {
         Ok(())
     }
 
+    /// Parse `brain_text` (and `adapter_text`, if any) here and in the host,
+    /// and size the host's CPU thinker for `max_batch` rows and `max_trace`
+    /// sampled traces. Init-time call. A bad file returns the plain,
+    /// line-numbered error locally, before anything is sent.
+    pub fn load_brain(
+        &mut self,
+        brain_text: &str,
+        adapter_text: Option<&str>,
+        max_batch: u32,
+        max_trace: u32,
+    ) -> Result<RemoteBrain> {
+        self.check_alive()?;
+        let brain = Brain::from_text(brain_text).map_err(|e| RemoteError::Host {
+            code: code::INVALID_ARGUMENT,
+            message: e.to_string(),
+        })?;
+        let stride = match adapter_text {
+            Some(t) => ObservationAdapter::from_text(t, &brain)
+                .map_err(|e| RemoteError::Host {
+                    code: code::INVALID_ARGUMENT,
+                    message: e.to_string(),
+                })?
+                .num_fields() as usize,
+            None => brain.feature_count() as usize,
+        };
+        if max_batch == 0 {
+            return Err(RemoteError::InvalidArgument("max_batch must be >= 1"));
+        }
+        let actions = brain.action_count() as usize;
+        let (rows, traces) = (max_batch as usize, max_trace as usize);
+        let lay = ThinkLayout::of(rows, stride, actions, traces)
+            .ok_or(RemoteError::InvalidArgument("max_batch too large"))?;
+        if lay.bytes > self.shm().layout().data_bytes {
+            return Err(RemoteError::InvalidArgument(
+                "max_batch rows exceed RemoteOptions::data_bytes",
+            ));
+        }
+        let id = self
+            .brains
+            .iter()
+            .position(Option::is_none)
+            .ok_or(RemoteError::InvalidArgument("too many remote brains"))?;
+        let mut msg = Vec::new();
+        LoadBrainMsg {
+            brain_id: id as u32,
+            max_batch,
+            max_trace,
+            brain_text: brain_text.to_owned(),
+            adapter_text: adapter_text.map(str::to_owned),
+        }
+        .encode(&mut msg);
+        let word_cap = (rows * CAND_WORDS)
+            .max(rows * DECISION_WORDS)
+            .max(traces * TRACE_WORDS);
+        let timeout = self.opts.request_timeout;
+        self.request(req::LOAD_BRAIN, &msg, timeout)?;
+        self.brains[id] = Some(BrainRec {
+            msg,
+            actions,
+            stride,
+            max_batch: rows,
+            max_trace: traces,
+            bytes: vec![0u8; word_cap * 4],
+            words: vec![0u32; word_cap],
+        });
+        Ok(RemoteBrain(id as u32))
+    }
+
+    /// Free a brain in the host. Init-time call.
+    pub fn unload_brain(&mut self, brain: RemoteBrain) -> Result<()> {
+        let id = brain.0 as usize;
+        if self.brains.get(id).is_none_or(Option::is_none) {
+            return Err(RemoteError::InvalidArgument("unknown brain"));
+        }
+        if self.lost.is_none() {
+            let timeout = self.opts.request_timeout;
+            match self.request(req::UNLOAD_BRAIN, &brain.0.to_le_bytes(), timeout) {
+                Ok(_) | Err(RemoteError::HostLost(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.brains[id] = None;
+        Ok(())
+    }
+
+    /// Run the brain's CPU thinker in the host over `candidates.len()` rows.
+    ///
+    /// Same contract as [`uae_core::CpuThinker::think_batch`]: `decisions` is
+    /// in/out (rows that fail keep their last decision), `state_version` is
+    /// echoed in the report for [`uae_core::apply_decisions`], and up to
+    /// `traces.len()` sampled traces are copied back. Waits for the host's
+    /// answer, bounded by `request_timeout`. `Busy` while a GPU job is in
+    /// flight. Allocates nothing on success.
+    #[allow(clippy::too_many_arguments)]
+    pub fn think(
+        &mut self,
+        brain: RemoteBrain,
+        state_version: u64,
+        raw_or_features: &[f32],
+        action_mask: &[f32],
+        candidates: &[NpcCandidates],
+        decisions: &mut [Decision],
+        traces: &mut [TraceEntry],
+    ) -> Result<(ThinkReport, usize)> {
+        self.check_alive()?;
+        self.take_submit_response()?;
+        if self.job.is_some() || self.pending_submit.is_some() {
+            return Err(RemoteError::Busy);
+        }
+        let id = brain.0 as usize;
+        let Some(Some(rec)) = self.brains.get_mut(id) else {
+            return Err(RemoteError::InvalidArgument("unknown brain"));
+        };
+        let rows = candidates.len();
+        if rows == 0 {
+            return Err(RemoteError::Shape("rows must be >= 1"));
+        }
+        if rows > rec.max_batch {
+            // Same status as the in-process thinker (CapacityExceeded).
+            return Err(RemoteError::Host {
+                code: code::CAPACITY,
+                message: "rows exceed the brain's max_batch".into(),
+            });
+        }
+        if decisions.len() != rows
+            || raw_or_features.len() != rows * rec.stride
+            || action_mask.len() != rows * rec.actions
+        {
+            return Err(RemoteError::Shape(
+                "raw, mask or decisions length does not match the rows",
+            ));
+        }
+        let lay = ThinkLayout::of(rows, rec.stride, rec.actions, rec.max_trace)
+            .ok_or(RemoteError::InvalidArgument("layout overflow"))?;
+        let file = self.file.shm.as_ref().expect("shared memory mapped");
+        let mut ok = file.write_f32(lay.raw_off, raw_or_features)
+            && file.write_f32(lay.mask_off, action_mask);
+        for (i, c) in candidates.iter().enumerate() {
+            cand_to_words(c, &mut rec.words[i * CAND_WORDS..(i + 1) * CAND_WORDS]);
+        }
+        ok = ok
+            && put_words(
+                file,
+                lay.cand_off,
+                &rec.words[..rows * CAND_WORDS],
+                &mut rec.bytes,
+            );
+        for (i, d) in decisions.iter().enumerate() {
+            decision_to_words(
+                d,
+                &mut rec.words[i * DECISION_WORDS..(i + 1) * DECISION_WORDS],
+            );
+        }
+        ok = ok
+            && put_words(
+                file,
+                lay.dec_off,
+                &rec.words[..rows * DECISION_WORDS],
+                &mut rec.bytes,
+            );
+        if !ok {
+            return Err(RemoteError::InvalidArgument("rows outside the data region"));
+        }
+        let mut msg = [0u8; 16];
+        msg[..4].copy_from_slice(&brain.0.to_le_bytes());
+        msg[4..8].copy_from_slice(&(rows as u32).to_le_bytes());
+        msg[8..].copy_from_slice(&state_version.to_le_bytes());
+        let timeout = self.opts.request_timeout;
+        let (status, len) = self.post_and_wait(req::THINK, &msg, 16, timeout)?;
+        if status != code::OK {
+            // Error path: allocating the message is fine here.
+            let mut buf = vec![0u8; len];
+            self.shm().read(Region::Response, 0, &mut buf);
+            return Err(RemoteError::Host {
+                code: status,
+                message: String::from_utf8_lossy(&buf).into_owned(),
+            });
+        }
+        if len != REPORT_BYTES {
+            return Err(RemoteError::Protocol("bad think report length"));
+        }
+        let mut rb = [0u8; REPORT_BYTES];
+        self.shm().read(Region::Response, 0, &mut rb);
+        let rep = report_from_bytes(&rb).map_err(RemoteError::Protocol)?;
+        if rep.state_version != state_version
+            || (u64::from(rep.rows_processed)
+                + u64::from(rep.rows_failed)
+                + u64::from(rep.rows_no_legal))
+                != rows as u64
+            || rep.trace_count as usize > rec_max_trace(&self.brains, id)
+        {
+            return Err(RemoteError::Protocol(
+                "think report does not match the request",
+            ));
+        }
+        let file = self.file.shm.as_ref().expect("shared memory mapped");
+        let Some(Some(rec)) = self.brains.get_mut(id) else {
+            return Err(RemoteError::InvalidArgument("unknown brain"));
+        };
+        if !get_words(
+            file,
+            lay.dec_off,
+            rows * DECISION_WORDS,
+            &mut rec.bytes,
+            &mut rec.words,
+        ) {
+            return Err(RemoteError::Protocol("decisions outside the data region"));
+        }
+        // Do not trust the host: every row is either unchanged (kept) or a
+        // legal verb aimed at a nominated legal target and waypoint (or NO_ID).
+        // All rows are checked before any is written, so a bad answer changes nothing.
+        let actions = rec.actions;
+        for (i, (d, c)) in decisions.iter().zip(candidates).enumerate() {
+            let got = decision_from_words(&rec.words[i * DECISION_WORDS..(i + 1) * DECISION_WORDS]);
+            let kept = got.verb_id == d.verb_id
+                && got.target_id == d.target_id
+                && got.waypoint_id == d.waypoint_id
+                && got.score.to_bits() == d.score.to_bits();
+            if kept {
+                continue;
+            }
+            // verb_id is an index into this row's short legal list (mask > 0,
+            // ascending, at most 8), not a stable action id.
+            let v = got.verb_id as usize;
+            let row = &action_mask[i * actions..(i + 1) * actions];
+            let mut seen = 0usize;
+            let mut in_list = false;
+            for &m in row {
+                if m.is_finite() && m > 0.0 {
+                    if seen == v && seen < 8 {
+                        in_list = true;
+                        break;
+                    }
+                    seen += 1;
+                    if seen == 8 {
+                        break;
+                    }
+                }
+            }
+            let nominated = |id: u32, ids: &[u32], mask: u32| {
+                id == NO_ID
+                    || ids
+                        .iter()
+                        .enumerate()
+                        .any(|(s, &x)| x == id && mask & (1 << s) != 0)
+            };
+            let ok = in_list
+                && got.score.is_finite()
+                && nominated(got.target_id, &c.target_ids, c.target_mask)
+                && nominated(got.waypoint_id, &c.waypoint_ids, c.waypoint_mask);
+            if !ok {
+                return Err(RemoteError::Protocol("host returned an illegal decision"));
+            }
+        }
+        for (i, d) in decisions.iter_mut().enumerate() {
+            *d = decision_from_words(&rec.words[i * DECISION_WORDS..(i + 1) * DECISION_WORDS]);
+        }
+        let n_tr = (rep.trace_count as usize).min(traces.len());
+        if !get_words(
+            file,
+            lay.trace_off,
+            n_tr * TRACE_WORDS,
+            &mut rec.bytes,
+            &mut rec.words,
+        ) {
+            return Err(RemoteError::Protocol("traces outside the data region"));
+        }
+        for (i, t) in traces[..n_tr].iter_mut().enumerate() {
+            *t = trace_from_words(&rec.words[i * TRACE_WORDS..(i + 1) * TRACE_WORDS]);
+        }
+        Ok((rep, n_tr))
+    }
+
     /// Non-blocking health check: `Ok` while the host is alive.
     pub fn check(&mut self) -> Result<()> {
         self.check_alive()
@@ -705,13 +1028,34 @@ impl RemoteEngine {
         self.start_host()?;
         self.respawns += 1;
         let timeout = self.opts.request_timeout;
-        for i in 0..self.plans.len() {
-            let Some(msg) = self.plans[i].as_ref().map(|r| r.msg.clone()) else {
-                continue;
-            };
-            self.request(req::PREPARE, &msg, timeout)?;
+        // Re-create everything; one failed plan does not skip the brains. A
+        // lost host stops the loop. The first error is returned.
+        let mut first: Option<RemoteError> = None;
+        let msgs: Vec<(u32, Vec<u8>)> = self
+            .plans
+            .iter()
+            .flatten()
+            .map(|r| (req::PREPARE, r.msg.clone()))
+            .chain(
+                self.brains
+                    .iter()
+                    .flatten()
+                    .map(|r| (req::LOAD_BRAIN, r.msg.clone())),
+            )
+            .collect();
+        for (kind, msg) in msgs {
+            if let Err(e) = self.request(kind, &msg, timeout) {
+                let lost = matches!(e, RemoteError::HostLost(_));
+                first.get_or_insert(e);
+                if lost {
+                    break;
+                }
+            }
         }
-        Ok(())
+        match first {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 
     /// Hard-kill the host (SIGKILL / TerminateProcess) without telling the
@@ -761,6 +1105,34 @@ impl RemoteEngine {
     pub fn respawns(&self) -> u32 {
         self.respawns
     }
+}
+
+fn rec_max_trace(brains: &[Option<BrainRec>], id: usize) -> usize {
+    brains
+        .get(id)
+        .and_then(Option::as_ref)
+        .map_or(0, |r| r.max_trace)
+}
+
+/// Copy `words` little-endian into the data region at `off` via `bytes`.
+fn put_words(shm: &Shm, off: usize, words: &[u32], bytes: &mut [u8]) -> bool {
+    let bb = &mut bytes[..words.len() * 4];
+    for (c, w) in bb.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+        c.copy_from_slice(&w.to_le_bytes());
+    }
+    shm.write(Region::Data, off, bb)
+}
+
+/// Copy `n` little-endian words out of the data region at `off`.
+fn get_words(shm: &Shm, off: usize, n: usize, bytes: &mut [u8], words: &mut [u32]) -> bool {
+    let bb = &mut bytes[..n * 4];
+    if !shm.read(Region::Data, off, bb) {
+        return false;
+    }
+    for (w, c) in words[..n].iter_mut().zip(bb.as_chunks::<4>().0) {
+        *w = u32::from_le_bytes(*c);
+    }
+    true
 }
 
 impl Drop for RemoteEngine {
