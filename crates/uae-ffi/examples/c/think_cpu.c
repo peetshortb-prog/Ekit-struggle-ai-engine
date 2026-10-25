@@ -156,9 +156,68 @@ int main(int argc, char **argv) {
         CHECK(uae_decisions_apply(&rep, state_version, fresh, live, ROWS));
     }
 
+    /* Long-term life: one resident keeps a goal, an interrupt switches it to
+     * stay_alive, and when the interrupt clears the same goal comes back. */
+    {
+        const float calm[FIELDS] = {100.0f, 10.0f, 5.0f, 0.0f, 0.0f};
+        UaeLife *life = NULL;
+        UaeNpcCandidates c;
+        UaeDecision d;
+        UaeTraceEntry t;
+        UaeThinkReport rep;
+        UaeResidentInfo before, during, after;
+        UaeTensorView fv;
+        const uint32_t resident = 0;
+        uint32_t take_hill = 0, stay_alive = 0;
+        uint64_t pulse;
+
+        CHECK(uae_brain_goal_id(brain, "take_hill", &take_hill));
+        CHECK(uae_brain_goal_id(brain, "stay_alive", &stay_alive));
+        CHECK(uae_life_create(16, &life));
+        memset(&c, 0, sizeof c);
+        c.npc_id = 7;
+        c.trace_sample = 1;
+        c.last_verb_id = UAE_NO_ID;
+        c.target_ids[0] = 70;
+        c.target_mask = 1u;
+        c.waypoint_ids[0] = 5;
+        c.waypoint_mask = 1u;
+        c.legal_count = VERBS;
+        for (r = 0; r < VERBS; ++r) c.legal_verbs[r] = (uint32_t)r;
+        memset(&d, 0, sizeof d);
+        fv.data = calm;
+        fv.len = FIELDS;
+        for (pulse = 0; pulse < 6; ++pulse) {
+            c.interrupt = (pulse == 2 || pulse == 3) ? 1u : 0u;
+            if (pulse == 2) CHECK(uae_life_info(life, resident, &before));
+            CHECK(uae_thinker_think_life(thinker, brain, life, &resident, pulse, pulse,
+                                         adapter, fv, FIELDS, &c, 1, &d, &t, 1, &rep));
+            if (pulse == 3) CHECK(uae_life_info(life, resident, &during));
+            if (pulse == 4 && t.reason != UAE_TRACE_REASON_RESUMED_GOAL) {
+                fprintf(stderr, "pulse 4: expected RESUMED_GOAL, got %u\n", (unsigned)t.reason);
+                return 1;
+            }
+        }
+        CHECK(uae_life_push_event(life, resident, 42));
+        CHECK(uae_life_info(life, resident, &after));
+        if (before.goal_id != take_hill || during.goal_id != stay_alive ||
+            after.goal_id != take_hill || after.progress < before.progress ||
+            after.memory_len != 1 || after.memory[0] != 42) {
+            fprintf(stderr, "goal did not resume: before %u during %u after %u\n",
+                    (unsigned)before.goal_id, (unsigned)during.goal_id,
+                    (unsigned)after.goal_id);
+            return 1;
+        }
+        printf("goal take_hill: progress %.2f before the interrupt, %.2f after; plan step %u\n",
+               (double)before.progress, (double)after.progress, (unsigned)after.plan_step);
+        uae_life_destroy(life);
+    }
+
     uae_thinker_destroy(thinker);
     uae_adapter_destroy(adapter);
     uae_brain_destroy(brain);
-    printf("ok: CPU thinker decided %u NPCs from the text brain\n", (unsigned)ROWS);
+    printf("ok: CPU thinker decided %u NPCs from the text brain; a goal resumed after an "
+           "interrupt\n",
+           (unsigned)ROWS);
     return 0;
 }

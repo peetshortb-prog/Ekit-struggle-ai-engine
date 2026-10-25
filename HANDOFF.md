@@ -252,7 +252,7 @@ Two reviews ran on a copy of the owner's working tree (`3478056`), built offline
 - It refuses `weights = [`, `hidden_dims`, `actions =` and `style_count != 1` (style slices are not built), each with a plain message.
 - Errors are `CoreError::FileSyntax { file, line, msg }`, for example `brain line 29: unknown feature 'mana'`.
 - `Brain::load_path` refuses a binary blob. `Brain::from_bytes` / `uae_brain_load` still accept one in memory.
-- `to_text` returns an error for a multi-layer brain. The binary format is now version 2 (it carries `switch_cost`).
+- `to_text` returns an error for a multi-layer brain. The binary format has grown since (3: target features, 4: goals); see section 14 round 5 and section 15.
 - `examples/sample_role.brain` is now a readable utility: 4 actions, 5 features including `goal_progress`. `sample_role.adapter` maps `objective -> goal_progress`.
 
 *Supervisor and decision*
@@ -412,13 +412,13 @@ Also fixed from that pass:
 - The `1 << 24` upper bound in `max_batch`'s binary search is a search bound, not a population cap. It is left as is.
 
 ## 15. Build-order step 3: long-term life (Oct 25, 2026; separate patch)
-Delivered as `step3-goals.patch`, on top of the uncommitted step-2 tree, so it can be its own PR. Apply it on a new branch after step 2 is committed: `git switch -c life-goals` then `git apply step3-goals.patch`. Not on any branch yet. It ran on llvmpipe/GL only.
+Branch `step3-goals`, stacked on `brain-file-and-batch` (PR #17), ported to the legal-list API (no `action_mask`; `skip_illegal_steps` reads the row's legal-list mask). A long-term goal remembers `best_score_target` (highest finite game `target_scores`); each verb still picks its own target when it acts.
 
 **Brain file.**
 - `goal <name>` blocks come after the actions. Each can have `feature <name> <weight>` / `bias` lines (how attractive the goal is), `advance <action> <amount>`, `plan <a1> [a2 a3 a4]`, `complete_at <progress>` (required) and `deadline <pulses>` (0 means none).
 - New settings: `goal_weight` (default 1.0), `plan_bonus` (default 0) and `interrupt_goal = <goal>`.
 - Errors are plain and carry line numbers. There are at most 64 goals, and plans have a fixed length of 4.
-- The text form round-trips. Binary brains carry no goals.
+- The text form and the binary form (format v4) round-trip, goals included.
 - The sample adds `take_hill`, `resupply` and `stay_alive` (the `interrupt_goal`).
 
 **Resident table** (`uae-core/src/life.rs`, `LifeTable`). It is SOA, sized once with `max_residents` and fallible allocation. Each resident has:
@@ -446,7 +446,7 @@ Delivered as `step3-goals.patch`, on top of the uncommitted step-2 tree, so it c
 - `uae.h` was hand-edited in cbindgen style; CI's header-sync job must confirm it.
 
 **Tests.**
-- `crates/uae-core/tests/life.rs`, 6 tests:
+- `crates/uae-core/tests/life.rs`, 9 tests (the last is a row with no legal verb leaving its resident untouched):
   - an interrupt, then the same goal resumes with its progress and age;
   - the active goal flips a close call (hold_cover beats advance while resupplying);
   - goals complete and are re-picked, and a deadline forces a re-pick;

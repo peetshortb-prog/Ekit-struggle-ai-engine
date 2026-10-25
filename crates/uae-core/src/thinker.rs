@@ -12,6 +12,7 @@ use crate::brain::{
 pub const TARGET_FEATURE_SLOTS: usize = MAX_TARGETS * MAX_TARGET_FEATURES;
 use crate::cpu;
 use crate::error::{CoreError, Result};
+use crate::life::LifeTable;
 
 /// One game-field to brain-feature mapping inside an [`ObservationAdapter`].
 #[derive(Clone, Debug, PartialEq)]
@@ -329,7 +330,8 @@ pub enum TraceReason {
 pub struct TraceEntry {
     /// Game-supplied NPC identifier.
     pub npc_id: u32,
-    /// Active long-term goal ID (`0` when unset).
+    /// Active long-term goal ID: from the resident table on the life path when
+    /// the brain has goals (`UAE_NO_ID` when none), else copied from the candidates.
     pub goal_id: u32,
     /// Current step index (`0..4`) in the resident's 4-step plan.
     pub plan_step: u32,
@@ -624,6 +626,90 @@ impl CpuThinker {
         out_decisions: &mut [Decision],
         batch_rows: u32,
     ) -> Result<ThinkReport> {
+        self.think_impl(
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            out_decisions,
+            batch_rows,
+            None,
+        )
+    }
+
+    /// [`Self::think_batch`] with long-term life (build-order step 3).
+    ///
+    /// `residents[r]` is row `r`'s index in `life`; each resident may appear
+    /// at most once per batch (not checked: a repeated resident is not UB, but
+    /// its second row sees the first row's goal pass). For every valid row that
+    /// has at least one legal verb, in this order:
+    /// 1. the life-goal clock runs if it is due ([`LifeTable`]): no goal,
+    ///    goal complete, deadline passed, or the row's interrupt flag started
+    ///    or cleared;
+    /// 2. every verb's score gets `goal_weight * advance[goal][verb]`, plus
+    ///    `plan_bonus` for the plan's next step, before the switch cost and
+    ///    the supervisor;
+    /// 3. the chosen verb advances the goal's progress and plan step.
+    ///
+    /// The trace takes `goal_id`, `plan_step` and the goal's age from `life`,
+    /// not from the candidates (when the brain has goals), and says
+    /// `ResumedGoal` on the pulse a paused goal comes back, unless the
+    /// supervisor's `Interrupt` or `SupervisorVeto` applies that pulse. `pulse`
+    /// is the game's sim pulse counter (it drives deadlines). Allocates
+    /// nothing. Failed rows and rows with no legal verb do not touch their
+    /// resident.
+    #[allow(clippy::too_many_arguments)]
+    pub fn think_batch_life(
+        &mut self,
+        brain: &Brain,
+        life: &mut LifeTable,
+        residents: &[u32],
+        pulse: u64,
+        state_version: u64,
+        adapter: Option<&ObservationAdapter>,
+        raw_or_features: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        out_decisions: &mut [Decision],
+        batch_rows: u32,
+    ) -> Result<ThinkReport> {
+        if residents.len() != batch_rows as usize {
+            return Err(CoreError::LengthMismatch {
+                expected: batch_rows as usize,
+                got: residents.len(),
+            });
+        }
+        if residents.iter().any(|&r| r >= life.max_residents()) {
+            return Err(CoreError::InvalidId("resident index out of range"));
+        }
+        self.think_impl(
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            out_decisions,
+            batch_rows,
+            Some((life, residents, pulse)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn think_impl(
+        &mut self,
+        brain: &Brain,
+        state_version: u64,
+        adapter: Option<&ObservationAdapter>,
+        raw_or_features: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        out_decisions: &mut [Decision],
+        batch_rows: u32,
+        mut life: Option<(&mut LifeTable, &[u32], u64)>,
+    ) -> Result<ThinkReport> {
         let t0 = Instant::now();
         if batch_rows == 0 {
             return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
@@ -776,6 +862,38 @@ impl CpuThinker {
         // Add bias in-place via `probs` as temporary before `softmax_rows`.
         cpu::add_bias(&self.logits[..out_len], b_last, &mut self.probs[..out_len])?;
         self.logits[..out_len].copy_from_slice(&self.probs[..out_len]);
+        // Life clocks (step 3): due goal passes, then the goal term on every verb.
+        if let Some((table, residents, pulse)) = life.as_mut() {
+            if !brain.goals().is_empty() {
+                for r in 0..b {
+                    if !self.row_valid[r] {
+                        continue;
+                    }
+                    // A row with no legal verb returns no decision, so it must not
+                    // run its resident's goal clock or consume an interrupt edge.
+                    if !self.mask_buf[r * a..(r + 1) * a]
+                        .iter()
+                        .any(|&m| m.is_finite() && m > 0.0)
+                    {
+                        continue;
+                    }
+                    let i = residents[r] as usize;
+                    let cand = &candidates[r];
+                    table.goal_pass_one(
+                        brain,
+                        i,
+                        &self.feat_buf[r * f..(r + 1) * f],
+                        cand.interrupt != 0,
+                        best_score_target(cand),
+                        *pulse,
+                    );
+                    table.skip_illegal_steps(i, &self.mask_buf[r * a..(r + 1) * a]);
+                    for (col, l) in self.logits[r * a..(r + 1) * a].iter_mut().enumerate() {
+                        *l += table.goal_bonus(brain, i, col);
+                    }
+                }
+            }
+        }
         // Switch cost: every verb except the one the NPC is doing pays it.
         let switch_cost = brain.switch_cost();
         if switch_cost > 0.0 {
@@ -956,6 +1074,24 @@ impl CpuThinker {
                 continue;
             };
             let verb_slot = verb_slot as u32;
+            let (goal_id, plan_step, goal_age, reason) = match life.as_mut() {
+                Some((table, residents, _)) if !brain.goals().is_empty() => {
+                    let i = residents[r] as usize;
+                    let resumed = table.change_of(i) == crate::life::GoalChange::Resumed;
+                    let g = (table.goal_of(i), table.plan_step_of(i), table.pulses_of(i));
+                    table.record_action(brain, i, chosen_verb as usize);
+                    // The supervisor's own reasons (interrupt, veto) stay visible.
+                    let why = if resumed
+                        && !matches!(reason, TraceReason::Interrupt | TraceReason::SupervisorVeto)
+                    {
+                        TraceReason::ResumedGoal
+                    } else {
+                        reason
+                    };
+                    (g.0, g.1, g.2, why)
+                }
+                _ => (cand.goal_id, cand.plan_step, cand.goal_age_pulses, reason),
+            };
 
             out_decisions[r] = Decision {
                 verb_id: verb_slot,
@@ -981,15 +1117,15 @@ impl CpuThinker {
                 };
                 self.traces.push(TraceEntry {
                     npc_id: cand.npc_id,
-                    goal_id: cand.goal_id,
-                    plan_step: cand.plan_step,
+                    goal_id,
+                    plan_step,
                     action_id: chosen_verb,
                     target_id,
                     waypoint_id,
                     score: chosen_score,
                     top_feature_id,
                     reason: reason as u32,
-                    goal_age_pulses: cand.goal_age_pulses,
+                    goal_age_pulses: goal_age,
                 });
             }
         }
@@ -1006,6 +1142,22 @@ impl CpuThinker {
             state_version,
         })
     }
+}
+
+/// The nominated legal target with the highest finite game `target_scores`
+/// (ties go to the lower slot), or [`NO_ID`]. This is the target a long-term
+/// goal remembers; each verb still picks its own target when it acts.
+fn best_score_target(cand: &NpcCandidates) -> u32 {
+    let mut best: Option<(usize, f32)> = None;
+    for t in 0..MAX_TARGETS {
+        if cand.target_mask & (1 << t) == 0 || !cand.target_scores[t].is_finite() {
+            continue;
+        }
+        if best.is_none_or(|(_, s)| cand.target_scores[t] > s) {
+            best = Some((t, cand.target_scores[t]));
+        }
+    }
+    best.map_or(NO_ID, |(t, _)| cand.target_ids[t])
 }
 
 /// A kept decision's `verb_id` must index *this* pulse's legal list: the
@@ -1308,9 +1460,7 @@ mod tests {
         let again = Brain::from_text(&brain.to_text().unwrap()).unwrap();
         assert_eq!(brain, again);
         // Reordering the action blocks changes ids, and lookup by name follows.
-        let reordered = BRAIN.replace("action hold_cover", "action hold_cover_tmp");
-        let reordered =
-            reordered.replace("safe_action = hold_cover", "safe_action = hold_cover_tmp");
+        let reordered = BRAIN.replace("hold_cover", "hold_cover_tmp");
         let b2 = Brain::from_text(&reordered).unwrap();
         assert_eq!(b2.verb_id("hold_cover_tmp"), Some(HOLD));
     }

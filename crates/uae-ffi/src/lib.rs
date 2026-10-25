@@ -65,8 +65,8 @@ use uae_core::gpu::{
     RingConfig, SliceOptions, DEFAULT_DISPATCH_CAP, DEFAULT_TICK_BUDGET, MAX_DISPATCH_CAP,
 };
 use uae_core::{
-    Brain, CoreError, CpuThinker, Decision, Graph, NpcCandidates, ObservationAdapter, Shape,
-    ValueId, MAX_RANK,
+    Brain, CoreError, CpuThinker, Decision, Graph, LifeTable, NpcCandidates, ObservationAdapter,
+    Shape, ValueId, MAX_RANK,
 };
 
 /// Maximum number of inputs or outputs `uae_plan_run` accepts per call
@@ -96,6 +96,15 @@ pub const UAE_ABI_VERSION: u32 = 7;
 /// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 /// that slot. Never one of the game's own ids. (ABI 7)
 pub const UAE_NO_ID: u32 = 0xFFFF_FFFFu32;
+
+/// Fixed plan length of every goal and resident (ABI 7).
+pub const UAE_PLAN_LEN: usize = 4;
+
+/// Fixed number of remembered events per resident (ABI 7).
+pub const UAE_MEMORY_LEN: usize = 8;
+
+/// `UaeResidentInfo::deadline_pulse` value meaning "no deadline" (ABI 7).
+pub const UAE_NO_DEADLINE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
 /// `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 pub const UAE_WAIT_INFINITE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -345,6 +354,39 @@ pub struct UaeThinker {
     inner: CpuThinker,
 }
 
+/// Opaque resident table for long-term life (ABI 7).
+pub struct UaeLife {
+    inner: LifeTable,
+}
+
+/// Snapshot of one resident's long-term life (ABI 7).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UaeResidentInfo {
+    /// Active goal id (`uae_brain_goal_id`), or `UAE_NO_ID`.
+    pub goal_id: u32,
+    /// Target the goal is aimed at (best nominated target when picked), or `UAE_NO_ID`.
+    pub goal_target_id: u32,
+    /// Plan verb ids, `UAE_NO_ID` past the plan's end.
+    pub plan: [u32; UAE_PLAN_LEN],
+    /// Index of the next plan step.
+    pub plan_step: u32,
+    /// Non-zero while an interrupt holds the resident on `interrupt_goal`.
+    pub interrupted: u32,
+    /// Progress toward the goal's `complete_at`.
+    pub progress: f32,
+    /// Pulses spent on the active goal.
+    pub pulses_on_goal: u32,
+    /// Pulse at which the goal is dropped (`UAE_NO_DEADLINE` = never).
+    pub deadline_pulse: u64,
+    /// The last events the game pushed, oldest first; `memory_len` are valid.
+    pub memory: [u32; UAE_MEMORY_LEN],
+    /// Number of valid `memory` entries (`0..=UAE_MEMORY_LEN`).
+    pub memory_len: u32,
+    /// Reserved, `0`.
+    pub reserved: u32,
+}
+
 /// Reason why a decision was selected or vetoed by the supervisor (ABI 7).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,7 +436,8 @@ pub struct UaeDecision {
 pub struct UaeTraceEntry {
     /// Game-supplied NPC identifier.
     pub npc_id: u32,
-    /// Active long-term goal ID (`0` when unset).
+    /// Active long-term goal ID: from the resident table on the life path when
+    /// the brain has goals (`UAE_NO_ID` when none), else copied from the candidates.
     pub goal_id: u32,
     /// Current step index (`0..4`) in the resident's 4-step plan.
     pub plan_step: u32,
@@ -2373,7 +2416,102 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
     max_traces_out: usize,
     out_report: *mut UaeThinkReport,
 ) -> UaeStatus {
-    guard(|| {
+    // SAFETY: forwarded caller contract.
+    guard(|| unsafe {
+        think_common(
+            thinker,
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+            None,
+        )
+    })
+}
+
+/// `uae_thinker_think_cpu` with long-term life (build-order step 3).
+///
+/// `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
+/// resident at most once per batch (not checked). For every valid row with at
+/// least one legal verb the due life-goal
+/// clock runs (no goal, goal complete, deadline passed, or the row's
+/// `interrupt` flag started or cleared), every verb gets the active goal's
+/// `goal_weight * advance` (+ `plan_bonus` for the plan's next step), and the
+/// chosen verb advances the goal. When an interrupt clears, the saved goal is
+/// active again with its progress; that pulse's trace says
+/// `UAE_TRACE_REASON_RESUMED_GOAL` unless the reason is `INTERRUPT` or
+/// `SUPERVISOR_VETO`. Rows with no legal verb do not touch their resident. The
+/// trace's goal fields come from `life` when the brain has goals.
+/// `pulse` is the game's sim pulse counter (drives deadlines). CPU only;
+/// allocates nothing. (ABI 7)
+///
+/// # Safety
+/// As `uae_thinker_think_cpu`; `life` a live handle used by one thread;
+/// `residents` valid for `batch_rows` reads and not overlapping `out_decisions`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_thinker_think_life(
+    thinker: *mut UaeThinker,
+    brain: *const UaeBrain,
+    life: *mut UaeLife,
+    residents: *const u32,
+    pulse: u64,
+    state_version: u64,
+    adapter: *const UaeAdapter,
+    raw_or_features: UaeTensorView,
+    row_stride: usize,
+    candidates: *const UaeNpcCandidates,
+    batch_rows: u32,
+    out_decisions: *mut UaeDecision,
+    out_traces: *mut UaeTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut UaeThinkReport,
+) -> UaeStatus {
+    // SAFETY: forwarded caller contract.
+    guard(|| unsafe {
+        think_common(
+            thinker,
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+            Some((life, residents, pulse)),
+        )
+    })
+}
+
+/// Shared body of the two think entry points (checks, then the core call).
+#[allow(clippy::too_many_arguments)]
+unsafe fn think_common(
+    thinker: *mut UaeThinker,
+    brain: *const UaeBrain,
+    state_version: u64,
+    adapter: *const UaeAdapter,
+    raw_or_features: UaeTensorView,
+    row_stride: usize,
+    candidates: *const UaeNpcCandidates,
+    batch_rows: u32,
+    out_decisions: *mut UaeDecision,
+    out_traces: *mut UaeTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut UaeThinkReport,
+    life: Option<(*mut UaeLife, *const u32, u64)>,
+) -> Result<(), UaeStatus> {
+    {
         if !out_report.is_null() {
             if !out_report.is_aligned() {
                 return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
@@ -2471,9 +2609,8 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
         let decs: &mut [Decision] =
             unsafe { std::slice::from_raw_parts_mut(out_decisions.cast::<Decision>(), b) };
 
-        let rep = th
-            .inner
-            .think_batch(
+        let rep = match life {
+            None => th.inner.think_batch(
                 &br.inner,
                 state_version,
                 ad,
@@ -2482,8 +2619,42 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
                 cands,
                 decs,
                 batch_rows,
-            )
-            .map_err(map_err)?;
+            ),
+            Some((lp, residents, pulse)) => {
+                // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+                let lt = unsafe { lp.as_mut() }
+                    .ok_or_else(|| fail(UaeStatus::NullPointer, "life is NULL"))?;
+                if residents.is_null() {
+                    return Err(fail(UaeStatus::NullPointer, "residents is NULL"));
+                }
+                if !residents.is_aligned() {
+                    return Err(fail(UaeStatus::InvalidArgument, "residents is misaligned"));
+                }
+                let res_range = byte_range(residents as usize, b)?;
+                if overlaps(res_range, dec_range) {
+                    return Err(fail(
+                        UaeStatus::InvalidArgument,
+                        "out_decisions overlaps residents",
+                    ));
+                }
+                // SAFETY: non-null, aligned, valid for `b` reads by contract.
+                let res = unsafe { std::slice::from_raw_parts(residents, b) };
+                th.inner.think_batch_life(
+                    &br.inner,
+                    &mut lt.inner,
+                    res,
+                    pulse,
+                    state_version,
+                    ad,
+                    ins[0],
+                    row_stride,
+                    cands,
+                    decs,
+                    batch_rows,
+                )
+            }
+        }
+        .map_err(map_err)?;
 
         let traces = th.inner.traces();
         let n_copy = traces.len().min(max_traces_out);
@@ -2512,7 +2683,7 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
             unsafe { out_report.write(r) };
         }
         Ok(())
-    })
+    }
 }
 
 /// Copy `fresh` decisions into `live` only if the game is still at the
@@ -2575,7 +2746,158 @@ pub unsafe extern "C" fn uae_decisions_apply(
     })
 }
 
+/// Look up a goal id (`0..goal_count`) by its NUL-terminated `name` from the
+/// loaded brain file. Returns `UAE_STATUS_INVALID_ARGUMENT` if `name` is not a
+/// goal in `brain`. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `name` a valid NUL-terminated string;
+/// `out_goal_id` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_goal_id(
+    brain: *const UaeBrain,
+    name: *const c_char,
+    out_goal_id: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        if out_goal_id.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_goal_id is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        if name.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "name is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "name is not valid UTF-8"))?;
+        let id = b
+            .inner
+            .goal_id(s)
+            .ok_or_else(|| fail(UaeStatus::InvalidArgument, "unknown goal name"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_goal_id.write(id) };
+        Ok(())
+    })
+}
+
+/// Create the fixed resident table for `max_residents` residents (sized from
+/// the game's own RAM budget; nothing grows later). (ABI 7)
+///
+/// # Safety
+/// `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_life_create(max_residents: u32, out: *mut *mut UaeLife) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        let t = LifeTable::new(max_residents).map_err(map_err)?;
+        let h = Box::into_raw(Box::new(UaeLife { inner: t }));
+        // SAFETY: as above.
+        unsafe { out.write(h) };
+        Ok(())
+    })
+}
+
+/// Destroy a resident table. NULL is a no-op. (ABI 7)
+///
+/// # Safety
+/// `life` must be NULL or a live handle from `uae_life_create`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_life_destroy(life: *mut UaeLife) {
+    if life.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw; ownership returned once.
+        drop(unsafe { Box::from_raw(life) });
+    }));
+}
+
+/// Record an event the game reported for `resident` (betrayed, helped, won,
+/// lost ...). Keeps the last `UAE_MEMORY_LEN`. The engine never invents
+/// events. (ABI 7)
+///
+/// # Safety
+/// `life` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_life_push_event(
+    life: *mut UaeLife,
+    resident: u32,
+    event_id: u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let l =
+            unsafe { life.as_mut() }.ok_or_else(|| fail(UaeStatus::NullPointer, "life is NULL"))?;
+        l.inner.push_event(resident, event_id).map_err(map_err)
+    })
+}
+
+/// Forget `resident` (it left the game); its slot can be reused. (ABI 7)
+///
+/// # Safety
+/// `life` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_life_clear(life: *mut UaeLife, resident: u32) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let l =
+            unsafe { life.as_mut() }.ok_or_else(|| fail(UaeStatus::NullPointer, "life is NULL"))?;
+        l.inner.clear(resident).map_err(map_err)
+    })
+}
+
+/// Read one resident's goal, plan, progress and memory. (ABI 7)
+///
+/// # Safety
+/// `life` must be a live handle; `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_life_info(
+    life: *const UaeLife,
+    resident: u32,
+    out: *mut UaeResidentInfo,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(UaeStatus::NullPointer, "life is NULL"))?;
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        if !out.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "out is misaligned"));
+        }
+        let i = l.inner.info(resident).map_err(map_err)?;
+        let o = UaeResidentInfo {
+            goal_id: i.goal_id,
+            goal_target_id: i.goal_target_id,
+            plan: i.plan,
+            plan_step: i.plan_step,
+            interrupted: i.interrupted,
+            progress: i.progress,
+            pulses_on_goal: i.pulses_on_goal,
+            deadline_pulse: i.deadline_pulse,
+            memory: i.memory,
+            memory_len: i.memory_len,
+            reserved: 0,
+        };
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out.write(o) };
+        Ok(())
+    })
+}
+
 const _: () = assert!(std::mem::size_of::<UaeDecision>() == std::mem::size_of::<Decision>());
+const _: () = assert!(
+    std::mem::size_of::<UaeResidentInfo>() == std::mem::size_of::<uae_core::ResidentInfo>()
+);
+const _: () = assert!(UAE_PLAN_LEN == uae_core::PLAN_LEN && UAE_MEMORY_LEN == uae_core::MEMORY_LEN);
 const _: () =
     assert!(std::mem::size_of::<UaeNpcCandidates>() == std::mem::size_of::<NpcCandidates>());
 const _: () =
