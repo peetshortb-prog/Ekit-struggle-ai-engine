@@ -959,8 +959,10 @@ impl RemoteEngine {
                 continue;
             }
             // verb_id indexes this row's legal list and must name action_id.
-            let lc = (c.legal_count as usize).min(c.legal_verbs.len());
-            let in_list = (got.verb_id as usize) < lc
+            // An over-long list is a failed row, so no fresh answer is valid for it.
+            let lc = c.legal_count as usize;
+            let in_list = lc <= c.legal_verbs.len()
+                && (got.verb_id as usize) < lc
                 && c.legal_verbs[got.verb_id as usize] == got.action_id
                 && (got.action_id as usize) < actions;
             let nominated = |id: u32, ids: &[u32], mask: u32| {
