@@ -496,7 +496,8 @@ mod tests {
         let mut g = Graph::new();
         let a = g.input(Shape::matrix(4, 3).unwrap()).unwrap();
         let b = g.input(Shape::matrix(3, 5).unwrap()).unwrap();
-        let m = g.matmul(a, b).unwrap();
+        let bias = g.input(Shape::new(&[5]).unwrap()).unwrap();
+        let m = g.matmul_bias_relu(a, b, bias).unwrap();
         let c = g.input(Shape::matrix(4, 5).unwrap()).unwrap();
         let y = g.add(m, c).unwrap();
         let z = g.mul(y, c).unwrap();

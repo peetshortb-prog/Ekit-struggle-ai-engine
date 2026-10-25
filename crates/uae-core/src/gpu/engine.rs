@@ -284,7 +284,7 @@ impl CostModel {
 #[derive(Clone, Copy, Debug)]
 struct TickDispatch {
     kernel: Kernel,
-    windows: [u32; 3],
+    windows: [u32; 4],
     groups: [u32; 3],
     /// Padded cost units: elements rounded up to whole 64-wide workgroups
     /// (element-wise) or multiply-adds rounded up to whole tiles and K-steps
@@ -466,11 +466,14 @@ struct Emit<'a> {
     max_groups: u32,
     cap_ns: Option<f64>,
     cost: &'a CostModel,
+    geom: &'a WindowGeom,
 }
 
 impl Emit<'_> {
     /// `k`, `n`: matmul K and N (row strides of A and B/C). Row ops: `k` is
-    /// the input row stride, `ostride` the output stride.
+    /// the input row stride, `ostride` the output stride. `bias_start` is the
+    /// arena byte offset of a fused matmul's bias vector (`None` when unfused).
+    #[allow(clippy::too_many_arguments)]
     fn pieces(
         &mut self,
         kernel: Kernel,
@@ -478,11 +481,13 @@ impl Emit<'_> {
         k: u32,
         n: u32,
         ostride: u32,
+        bias_start: Option<u64>,
         tiling: impl Fn(Kernel) -> MatmulTiling,
     ) -> Result<()> {
         let w = u64::from(EW_WORKGROUP);
         let rw = u64::from(RED_WORKGROUP);
         for pc in pieces {
+            let mut windows = [pc.windows[0], pc.windows[1], pc.windows[2], 0];
             let mut p = Params {
                 a_off: pc.offsets[0],
                 b_off: pc.offsets[1],
@@ -491,7 +496,14 @@ impl Emit<'_> {
             };
             let (grid, units) = match kernel {
                 Kernel::Add | Kernel::Mul | Kernel::Relu => {
-                    p.len = pc.count;
+                    if pc.cols > 0 {
+                        p.m = pc.count;
+                        p.n = pc.cols;
+                        p.ka = k;
+                        p.len = pc.count * pc.cols;
+                    } else {
+                        p.len = pc.count;
+                    }
                     let grid = ew_grid(p.len, self.max_groups)?;
                     p.groups_x = grid[0];
                     (grid, u64::from(p.len).div_ceil(w) * w)
@@ -506,6 +518,17 @@ impl Emit<'_> {
                     p.len = n;
                     p.ka = k;
                     p.accumulate = u32::from(pc.accumulate);
+                    if let (Some(bs), true) = (bias_start, pc.last_k) {
+                        let (wd, od) = self
+                            .geom
+                            .place(bs + u64::from(pc.c0) * 4, u64::from(pc.cols) * 4)
+                            .ok_or(CoreError::CapacityExceeded(
+                                "fused matmul bias slice does not fit a binding window",
+                            ))?;
+                        windows[3] = wd;
+                        p.ostride = od;
+                        p.mode = 1;
+                    }
                     let t = tiling(kernel);
                     let units = t.work(u64::from(p.m), u64::from(p.n), u64::from(p.k));
                     ([p.n.div_ceil(t.edge), p.m.div_ceil(t.edge), 1], units)
@@ -548,7 +571,7 @@ impl Emit<'_> {
             self.dispatches.push(Dispatch {
                 params: p,
                 kernel,
-                windows: pc.windows,
+                windows,
             });
             self.groups.push(grid);
             self.units.push(units);
@@ -593,16 +616,18 @@ pub struct GpuPlan {
     /// Tiled matmul ops prepared with the naive kernel instead because one
     /// tiled block could not fit the cap.
     tiled_fallbacks: u32,
+    /// `MatMul + Bias + ReLU` subgraphs fused into a single matmul kernel pass.
+    fused_ops: u32,
 }
 
 /// One precomputed dispatch: params (element offsets inside the windows),
-/// the pipeline, and the three window offsets (bytes into the slot's arena
-/// buffer, the dynamic offsets of bindings 0..=2).
+/// the pipeline, and the four window offsets (bytes into the slot's arena
+/// buffer, the dynamic offsets of bindings 0, 1, 2, 4).
 #[derive(Clone, Copy, Debug)]
 struct Dispatch {
     params: Params,
     kernel: Kernel,
-    windows: [u32; 3],
+    windows: [u32; 4],
 }
 
 impl GpuPlan {
@@ -638,6 +663,11 @@ impl GpuPlan {
     /// block (64x64 outputs x 16 K) could not fit the dispatch cap.
     pub fn tiled_fallbacks(&self) -> usize {
         self.tiled_fallbacks as usize
+    }
+
+    /// `MatMul + Bias + ReLU` subgraphs fused into a single matmul kernel pass.
+    pub fn fused_ops(&self) -> usize {
+        self.fused_ops as usize
     }
 }
 
@@ -762,13 +792,13 @@ impl GpuEngine {
                 "device compute limits below what matmul_tiled_main needs",
             ));
         }
-        // Three dynamic storage windows + one dynamic uniform per dispatch.
-        if limits.max_dynamic_storage_buffers_per_pipeline_layout < 3
-            || limits.max_storage_buffers_per_shader_stage < 3
+        // Four dynamic storage windows + one dynamic uniform per dispatch.
+        if limits.max_dynamic_storage_buffers_per_pipeline_layout < 4
+            || limits.max_storage_buffers_per_shader_stage < 4
             || limits.max_dynamic_uniform_buffers_per_pipeline_layout < 1
         {
             return Err(CoreError::CapacityExceeded(
-                "device binding limits below 3 dynamic storage + 1 dynamic uniform",
+                "device binding limits below 4 dynamic storage + 1 dynamic uniform",
             ));
         }
         let timing = opts.gpu_timing && ctx.timestamp_queries();
@@ -817,6 +847,7 @@ impl GpuEngine {
                                 size: wgpu::BufferSize::new(PARAMS_SIZE),
                             }),
                         },
+                        win(4),
                     ],
                 })
             })
@@ -1079,12 +1110,66 @@ impl GpuEngine {
         let limits = self.ctx.limits();
         let max_groups = limits.max_compute_workgroups_per_dimension;
 
-        let mut value_offsets = Vec::with_capacity(graph.num_values());
+        let n_vals = graph.num_values();
+        let n_nodes = graph.num_nodes();
+        let mut is_output = vec![false; n_vals];
+        for &v in graph.outputs() {
+            is_output[v.0 as usize] = true;
+        }
+        let mut uses = vec![0u32; n_vals];
+        let mut only_consumer = vec![0usize; n_vals];
+        for i in 0..n_nodes {
+            let (op, a, b, _) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
+            uses[a.0 as usize] += 1;
+            only_consumer[a.0 as usize] = i;
+            if matches!(op, Op::Add | Op::Mul | Op::MatMul) {
+                uses[b.0 as usize] += 1;
+                only_consumer[b.0 as usize] = i;
+            }
+        }
+        // Detect single-use `MatMul -> Add(bias) -> Relu` chains and fuse them
+        // into the `Relu` node's position (topologically after `a`, `b`, and
+        // `bias`), eliding the two intermediate tensors from the arena.
+        let mut skip_node = vec![false; n_nodes];
+        let mut fused_at_relu = vec![None; n_nodes];
+        let mut elided_value = vec![false; n_vals];
+        let mut fused_ops = 0u32;
+        for i in 0..n_nodes {
+            let (op_i, a, b, mm_out) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
+            if op_i != Op::MatMul || is_output[mm_out.0 as usize] || uses[mm_out.0 as usize] != 1 {
+                continue;
+            }
+            let j = only_consumer[mm_out.0 as usize];
+            let (op_j, add_a, add_b, add_out) =
+                graph.node(j).ok_or(CoreError::InvalidId("node"))?;
+            if op_j != Op::Add || is_output[add_out.0 as usize] || uses[add_out.0 as usize] != 1 {
+                continue;
+            }
+            let bias = if add_a == mm_out { add_b } else { add_a };
+            if !crate::graph::is_bias_for(graph.value_shape(mm_out)?, graph.value_shape(bias)?) {
+                continue;
+            }
+            let k = only_consumer[add_out.0 as usize];
+            let (op_k, _, _, _) = graph.node(k).ok_or(CoreError::InvalidId("node"))?;
+            if op_k != Op::Relu {
+                continue;
+            }
+            skip_node[i] = true;
+            skip_node[j] = true;
+            fused_at_relu[k] = Some((a, b, bias));
+            elided_value[mm_out.0 as usize] = true;
+            elided_value[add_out.0 as usize] = true;
+            fused_ops += 1;
+        }
+
+        let mut value_offsets = Vec::with_capacity(n_vals);
         let mut cursor = 0u64;
-        for i in 0..graph.num_values() {
+        for (i, &elided) in elided_value.iter().enumerate() {
             let shape = graph.value_shape(crate::graph::ValueId(i as u32))?;
             value_offsets.push(cursor);
-            cursor += shape.numel() as u64 * 4;
+            if !elided {
+                cursor += shape.numel() as u64 * 4;
+            }
         }
         // Hidden scratch of multi-pass row ops (softmax row statistics,
         // full-reduction partials) after every value: one region reused by
@@ -1137,15 +1222,15 @@ impl GpuEngine {
             ));
         }
         let max = cfg.max_dispatches as usize;
-        if graph.num_nodes() > max {
+        if n_nodes - (fused_ops as usize * 2) > max {
             return Err(CoreError::CapacityExceeded(
                 "graph has more nodes than max_dispatches",
             ));
         }
 
-        let mut dispatches = Vec::with_capacity(graph.num_nodes());
-        let mut groups_all = Vec::with_capacity(graph.num_nodes());
-        let mut units_all: Vec<u64> = Vec::with_capacity(graph.num_nodes());
+        let mut dispatches = Vec::with_capacity(n_nodes);
+        let mut groups_all = Vec::with_capacity(n_nodes);
+        let mut units_all: Vec<u64> = Vec::with_capacity(n_nodes);
         let mut pieces: Vec<Piece> = Vec::new();
         let mut k_split_ops = 0u32;
         let mut tiled_fallbacks = 0u32;
@@ -1176,56 +1261,80 @@ impl GpuEngine {
             max_groups,
             cap_ns,
             cost: &self.cost,
+            geom: &self.geom,
         };
-        for i in 0..graph.num_nodes() {
-            let (op, a, b, out_v) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
+        for i in 0..n_nodes {
+            if skip_node[i] {
+                continue;
+            }
+            let (op, a, b, out_v, bias_start) = match fused_at_relu[i] {
+                Some((mm_a, mm_b, bias)) => {
+                    let (_, _, _, out_v) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
+                    (
+                        Op::MatMul,
+                        mm_a,
+                        mm_b,
+                        out_v,
+                        Some(value_offsets[bias.0 as usize]),
+                    )
+                }
+                None => {
+                    let (op, a, b, out_v) = graph.node(i).ok_or(CoreError::InvalidId("node"))?;
+                    (op, a, b, out_v, None)
+                }
+            };
             let a_shape = graph.value_shape(a)?;
+            let b_shape = graph.value_shape(b)?;
             let out_shape = graph.value_shape(out_v)?;
             let starts = [a, b, out_v].map(|v| value_offsets[v.0 as usize]);
             let left = max - out.dispatches.len();
             pieces.clear();
-            if let Some(mut kernel) = Kernel::for_simple_op(op, opts.matmul) {
-                let (k, n) = match kernel {
-                    Kernel::MatmulNaive | Kernel::MatmulTiled => {
-                        let (m, k, n) = (a_shape.dims()[0], a_shape.dims()[1], out_shape.dims()[1]);
-                        if kernel == Kernel::MatmulTiled
-                            && cap_units(kernel).is_some_and(|c| c < tiling(kernel).min_work())
-                        {
-                            kernel = Kernel::MatmulNaive;
-                            tiled_fallbacks += 1;
+            let is_broadcast_add = op == Op::Add && a_shape != b_shape;
+            if !is_broadcast_add {
+                if let Some(mut kernel) = Kernel::for_simple_op(op, opts.matmul) {
+                    let (k, n) = match kernel {
+                        Kernel::MatmulNaive | Kernel::MatmulTiled => {
+                            let (m, k, n) =
+                                (a_shape.dims()[0], a_shape.dims()[1], out_shape.dims()[1]);
+                            if kernel == Kernel::MatmulTiled
+                                && cap_units(kernel).is_some_and(|c| c < tiling(kernel).min_work())
+                            {
+                                kernel = Kernel::MatmulNaive;
+                                tiled_fallbacks += 1;
+                            }
+                            let by_cap = cap_units(kernel);
+                            let t = tiling(kernel);
+                            if by_cap.is_some_and(|c| c < t.min_work()) {
+                                return Err(CoreError::CapacityExceeded(
+                                    "matmul cannot be split under the dispatch cap",
+                                ));
+                            }
+                            let cap = min_opt(slice.map(|s| s.max_matmul_macs), by_cap);
+                            split_matmul(&self.geom, starts, m, k, n, t, cap, left, &mut pieces)?;
+                            if pieces.iter().any(|p| p.depth < k) {
+                                k_split_ops += 1;
+                            }
+                            (k, n)
                         }
-                        let by_cap = cap_units(kernel);
-                        let t = tiling(kernel);
-                        if by_cap.is_some_and(|c| c < t.min_work()) {
-                            return Err(CoreError::CapacityExceeded(
-                                "matmul cannot be split under the dispatch cap",
-                            ));
+                        _ => {
+                            // Element-wise (equal-shape add, mul, relu). numel fits
+                            // u32 by the Shape invariant.
+                            let len = out_shape.numel() as u32;
+                            let by_cap = cap_units(kernel).map(|u| u / ew_unit * ew_unit);
+                            if by_cap.is_some_and(|c| c < u64::from(len).min(ew_unit)) {
+                                return Err(CoreError::CapacityExceeded(
+                                    "element-wise op cannot be split under the dispatch cap",
+                                ));
+                            }
+                            let cap =
+                                min_opt(slice.map(|s| u64::from(s.max_elementwise_elems)), by_cap);
+                            split_elementwise(&self.geom, starts, len, cap, left, &mut pieces)?;
+                            (0, 0)
                         }
-                        let cap = min_opt(slice.map(|s| s.max_matmul_macs), by_cap);
-                        split_matmul(&self.geom, starts, m, k, n, t, cap, left, &mut pieces)?;
-                        if pieces.iter().any(|p| p.depth < k) {
-                            k_split_ops += 1;
-                        }
-                        (k, n)
-                    }
-                    _ => {
-                        // Element-wise (add, mul, relu). numel fits u32 by
-                        // the Shape invariant.
-                        let len = out_shape.numel() as u32;
-                        let by_cap = cap_units(kernel).map(|u| u / ew_unit * ew_unit);
-                        if by_cap.is_some_and(|c| c < u64::from(len).min(ew_unit)) {
-                            return Err(CoreError::CapacityExceeded(
-                                "element-wise op cannot be split under the dispatch cap",
-                            ));
-                        }
-                        let cap =
-                            min_opt(slice.map(|s| u64::from(s.max_elementwise_elems)), by_cap);
-                        split_elementwise(&self.geom, starts, len, cap, left, &mut pieces)?;
-                        (0, 0)
-                    }
-                };
-                out.pieces(kernel, &pieces, k, n, 0, tiling)?;
-                continue;
+                    };
+                    out.pieces(kernel, &pieces, k, n, 0, bias_start, tiling)?;
+                    continue;
+                }
             }
             // Row ops: one or more row-reduction / normalisation passes.
             let numel = a_shape.numel() as u64;
@@ -1304,7 +1413,18 @@ impl GpuEngine {
                         )),
                     ];
                 }
-                Op::Add | Op::Mul | Op::MatMul | Op::Relu => {
+                Op::Add => {
+                    let bias_row = whole(starts[1], 0, last);
+                    let o = whole(starts[2], last, numel);
+                    stages[0] = Some(RowStage::new(
+                        Kernel::Add,
+                        [input, bias_row, o],
+                        rows,
+                        last,
+                        0,
+                    ));
+                }
+                Op::Mul | Op::MatMul | Op::Relu => {
                     return Err(CoreError::InvalidId("op without a GPU lowering"));
                 }
             }
@@ -1312,9 +1432,11 @@ impl GpuEngine {
                 let unit = u64::from(RED_WORKGROUP);
                 let by_cap = cap_units(st.kernel);
                 if by_cap.is_some_and(|c| c < unit) {
-                    return Err(CoreError::CapacityExceeded(
-                        "row op cannot be split under the dispatch cap",
-                    ));
+                    return Err(CoreError::CapacityExceeded(if st.kernel == Kernel::Add {
+                        "element-wise op cannot be split under the dispatch cap"
+                    } else {
+                        "row op cannot be split under the dispatch cap"
+                    }));
                 }
                 let cap = min_opt(slice.map(|s| u64::from(s.max_elementwise_elems)), by_cap);
                 pieces.clear();
@@ -1336,6 +1458,7 @@ impl GpuEngine {
                     st.tensors[0].stride as u32,
                     0,
                     st.ostride,
+                    None,
                     tiling,
                 )?;
             }
@@ -1374,6 +1497,7 @@ impl GpuEngine {
             cap_ns,
             k_split_ops,
             tiled_fallbacks,
+            fused_ops,
         })
     }
 
@@ -1425,8 +1549,8 @@ impl GpuEngine {
                 let uniform_off = uniform_base + u64::from(first_record + i as u32) * stride;
                 // Fits u32: checked in GpuRing::new. Window offsets are u32
                 // by construction (arena buffer <= u32::MAX bytes).
-                let [wa, wb, wc] = d.windows;
-                let offsets = [wa, wb, wc, uniform_off as u32];
+                let [wa, wb, wc, wd] = d.windows;
+                let offsets = [wa, wb, wc, uniform_off as u32, wd];
                 pass.set_pipeline(self.kernels.pipeline(d.kernel));
                 pass.set_bind_group(0, bind_group, &offsets);
                 let [x, y, z] = plan.groups[i];
@@ -2083,9 +2207,9 @@ impl GpuEngine {
             for (i, d) in job.list[start..end].iter().enumerate() {
                 let record = job.first_record + (start + i) as u32;
                 let uniform_off = uniform_base + u64::from(record) * stride;
-                let [wa, wb, wc] = d.windows;
+                let [wa, wb, wc, wd] = d.windows;
                 pass.set_pipeline(self.kernels.pipeline(d.kernel));
-                pass.set_bind_group(0, bind_group, &[wa, wb, wc, uniform_off as u32]);
+                pass.set_bind_group(0, bind_group, &[wa, wb, wc, uniform_off as u32, wd]);
                 let [x, y, z] = d.groups;
                 pass.dispatch_workgroups(x, y, z);
             }
@@ -2452,7 +2576,7 @@ mod cost_model_tests {
     fn d(kernel: Kernel, units: u64) -> TickDispatch {
         TickDispatch {
             kernel,
-            windows: [0; 3],
+            windows: [0; 4],
             groups: [1; 3],
             units,
         }
