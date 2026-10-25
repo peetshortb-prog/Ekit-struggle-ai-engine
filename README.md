@@ -387,7 +387,9 @@ action advance
   `uae_last_error_message`, for example `brain line 29: unknown feature 'mana'`.
   An unlabeled `weights = [...]` block and a binary blob on the file path are
   refused. A text brain compiles to one linear layer, so the same file builds
-  the GPU graph (`uae_brain_build_graph`).
+  the GPU graph (`uae_brain_build_graph`). The graph path takes only features
+  and a dense mask: it does not apply `target_features`, `target` weights or
+  `switch_cost`, so for those use the CPU thinker.
 - **Adapter.** `examples/sample_role.adapter` maps game fields onto features
   (`map health -> hp_ratio scale=0.01 bias=0.0 default=1.0`). Send `NaN` for a
   missing field and its default is used. A row of the wrong length, or one

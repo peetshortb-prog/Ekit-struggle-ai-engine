@@ -332,7 +332,7 @@ Also fixed from that pass:
 **Open, GPU path only.** The GPU graph still computes `softmax(logits) * mask` (`Brain::build_graph`). In the underflow case above, `select_actions` therefore sees all-zero legal scores and picks the lowest-index legal verb. The fix belongs in build-order step 5: apply the mask before the softmax in the graph, for example with a mask-bias input of `0` or `-inf`. Until then, keep the GPU path off strategy decisions, as already required.
 
 **Round 3 (Oct 25, 01:10): same file through `uae-remote` — built.**
-- **Protocol 2** (`proto.rs`, `PROTOCOL_VERSION = 2`):
+- **Protocol 2, now 3 after round 4** (`proto.rs`, `PROTOCOL_VERSION = 3`; the candidate and decision words grew and the mask region is gone):
   - `LOAD_BRAIN` (6) carries the brain text, the optional adapter text, `max_batch` and `max_trace`. The host parses and checks both at load and preallocates every buffer for that slot (16 slots).
   - `THINK` (7) carries the brain id, the rows and `state_version`. The rows, mask, candidates and decisions go through the data region as little-endian words, and decisions and traces come back the same way. The response is the 40-byte report.
   - `UNLOAD_BRAIN` (8).
