@@ -883,3 +883,202 @@ fn capped_plan_through_c_abi() {
         uae_engine_destroy(eng);
     }
 }
+
+#[test]
+fn brain_through_c_abi() {
+    let _serial = gpu_serial();
+    let w_len = (3 * 4 + 4) + (4 * 3 + 3);
+    let mut weights: Vec<f32> = (0..w_len)
+        .map(|i| (((i * 11 + 7) % 17) as f32 - 8.0) * 0.125)
+        .collect();
+    // Action 1 has +20.0 bias so raw score is ~1.0 before masking.
+    weights[w_len - 3] = 0.0;
+    weights[w_len - 2] = 20.0;
+    weights[w_len - 1] = 0.25;
+
+    let rust_brain = uae_core::Brain::new(
+        2,
+        1,
+        UAE_ABI_VERSION,
+        vec!["hp".into(), "ammo".into(), "threat".into()],
+        vec!["safe_hold".into(), "masked_ult".into(), "advance".into()],
+        &[4],
+        weights,
+        3,
+        0.55,
+        0,
+    )
+    .unwrap();
+    let bytes = rust_brain.to_bytes();
+
+    // SAFETY: driving C ABI with valid local pointers and intentional bad args.
+    unsafe {
+        uae_brain_destroy(ptr::null_mut());
+        let mut br: *mut UaeBrain = ptr::null_mut();
+        assert_eq!(
+            uae_brain_load(ptr::null(), 10, &mut br),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_brain_load(bytes.as_ptr(), bytes.len(), ptr::null_mut()),
+            UaeStatus::NullPointer
+        );
+        // Corrupt/truncated bytes must fail cleanly with InvalidArgument.
+        assert_eq!(
+            uae_brain_load(bytes.as_ptr(), bytes.len() - 3, &mut br),
+            UaeStatus::InvalidArgument
+        );
+        assert!(br.is_null());
+
+        assert_eq!(
+            uae_brain_load(bytes.as_ptr(), bytes.len(), &mut br),
+            UaeStatus::Ok
+        );
+        assert!(!br.is_null());
+
+        let (mut fc, mut ac, mut sc, mut safe_id) = (0u32, 0u32, 0u32, 99u32);
+        let mut thresh = 0.0f32;
+        assert_eq!(
+            uae_brain_info(br, &mut fc, &mut ac, &mut sc, &mut safe_id, &mut thresh),
+            UaeStatus::Ok
+        );
+        assert_eq!((fc, ac, sc, safe_id), (3, 3, 3, 0));
+        assert!((thresh - 0.55).abs() < 1e-6);
+
+        let ring = UaeRingConfig {
+            frames_in_flight: 2,
+            max_dispatches: 64,
+            arena_bytes: 8 * 1024,
+            upload_bytes: 4 * 1024,
+            readback_bytes: 2 * 1024,
+        };
+        let mut max_b = 0u32;
+        assert_eq!(uae_brain_max_batch(br, &ring, &mut max_b), UaeStatus::Ok);
+        assert!(max_b >= 4);
+
+        let mut eng = ptr::null_mut();
+        match uae_engine_create(&ring, &mut eng) {
+            UaeStatus::Ok => {}
+            UaeStatus::NoAdapter => {
+                if std::env::var("UAE_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("UAE_REQUIRE_GPU=1 but no adapter: {}", last_error());
+                }
+                uae_brain_destroy(br);
+                return;
+            }
+            s => panic!("engine create failed: {s:?} {}", last_error()),
+        }
+        let mut before_bufs = 0u64;
+        assert_eq!(
+            uae_engine_buffer_creations(eng, &mut before_bufs),
+            UaeStatus::Ok
+        );
+
+        // `max_b + 1` must fail with `UAE_STATUS_CAPACITY_EXCEEDED` and not grow ring.
+        let mut g_over = ptr::null_mut();
+        assert_eq!(
+            uae_brain_build_graph(br, max_b + 1, &mut g_over),
+            UaeStatus::Ok
+        );
+        let mut plan_over = ptr::null_mut();
+        assert_eq!(
+            uae_plan_create(eng, g_over, &mut plan_over),
+            UaeStatus::CapacityExceeded
+        );
+        assert!(plan_over.is_null());
+        uae_graph_destroy(g_over);
+
+        // `max_b` succeeds and runs via budgeted `uae_engine_tick`.
+        let mut g = ptr::null_mut();
+        assert_eq!(uae_brain_build_graph(br, max_b, &mut g), UaeStatus::Ok);
+        let mut plan = ptr::null_mut();
+        assert_eq!(uae_plan_create(eng, g, &mut plan), UaeStatus::Ok);
+        uae_graph_destroy(g);
+
+        let features: Vec<f32> = (0..max_b * fc)
+            .map(|i| (((i * 7 + 1) % 13) as f32 - 6.0) * 0.25)
+            .collect();
+        let mut mask = vec![1.0f32; (max_b * ac) as usize];
+        for r in 0..max_b as usize {
+            if r % 2 == 0 {
+                mask[r * 3 + 1] = 0.0; // mask out action 1 (+20.0 bias)
+            }
+            if r == 2 {
+                mask[r * 3] = 0.0; // also mask out safe action 0 on row 2
+            }
+        }
+
+        let mut views = [UaeTensorView {
+            data: ptr::null(),
+            len: 0,
+        }; UAE_MAX_BINDINGS];
+        let mut n_views = 0usize;
+        assert_eq!(
+            uae_brain_bind_inputs(
+                br,
+                max_b,
+                view(&features),
+                view(&mask),
+                views.as_mut_ptr(),
+                views.len(),
+                &mut n_views,
+            ),
+            UaeStatus::Ok
+        );
+        assert_eq!(n_views, 6);
+
+        let mut ticket = UaeTicket::default();
+        assert_eq!(
+            uae_plan_submit_budgeted(eng, plan, views.as_ptr(), n_views, &mut ticket),
+            UaeStatus::Ok
+        );
+        let mut ready = 0;
+        while ready == 0 {
+            assert_eq!(
+                uae_engine_tick(eng, UAE_DEFAULT_TICK_BUDGET_NS, ptr::null_mut()),
+                UaeStatus::Ok
+            );
+            assert_eq!(uae_ticket_poll(eng, ticket, &mut ready), UaeStatus::Ok);
+        }
+        let mut scores = vec![0.0f32; (max_b * ac) as usize];
+        let outs = [view_mut(&mut scores)];
+        assert_eq!(
+            uae_ticket_read(eng, plan, ticket, outs.as_ptr(), 1),
+            UaeStatus::Ok
+        );
+        let mut actions = vec![99u32; max_b as usize];
+        assert_eq!(
+            uae_brain_select_actions(
+                br,
+                max_b,
+                view(&mask),
+                view_mut(&mut scores),
+                actions.as_mut_ptr(),
+                actions.len(),
+            ),
+            UaeStatus::Ok
+        );
+
+        let mut cpu_scores = vec![0.0f32; (max_b * ac) as usize];
+        let mut cpu_actions = vec![0u32; max_b as usize];
+        rust_brain
+            .eval_cpu(&features, &mask, &mut cpu_scores, &mut cpu_actions, max_b)
+            .unwrap();
+        for (got, want) in scores.iter().zip(&cpu_scores) {
+            assert!((got - want).abs() <= 1e-5, "{got} vs {want}");
+        }
+        assert_eq!(actions, cpu_actions);
+        assert_eq!(actions[2], 2, "masked actions 0 and 1 must never win");
+
+        let mut after_bufs = 0u64;
+        assert_eq!(
+            uae_engine_buffer_creations(eng, &mut after_bufs),
+            UaeStatus::Ok
+        );
+        assert_eq!(before_bufs, after_bufs);
+
+        uae_plan_destroy(plan);
+        uae_engine_destroy(eng);
+        uae_brain_destroy(br);
+    }
+}

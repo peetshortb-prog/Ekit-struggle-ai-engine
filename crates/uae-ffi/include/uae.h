@@ -11,7 +11,7 @@
 #define UAE_MAX_BINDINGS 16
 
 // ABI version; bumped on any breaking change.
-#define UAE_ABI_VERSION 6
+#define UAE_ABI_VERSION 7
 
 // `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 #define UAE_WAIT_INFINITE 18446744073709551615ull
@@ -89,6 +89,9 @@ typedef enum UaeOp {
   // Maximum of all elements, `-> [1]` (unary; ABI 6).
   UAE_OP_MAX_ALL = 8,
 } UaeOp;
+
+// Opaque NPC role brain handle (ABI 7).
+typedef struct UaeBrain UaeBrain;
 
 // Opaque engine handle (device + fixed GPU ring + pipelines).
 typedef struct UaeEngine UaeEngine;
@@ -554,6 +557,91 @@ enum UaeStatus uae_plan_submit_budgeted(struct UaeEngine *engine,
 enum UaeStatus uae_engine_tick(struct UaeEngine *engine,
                                uint64_t budget_ns,
                                struct UaeTickReport *out_report);
+
+// Load and validate a binary brain file (`len` bytes at `bytes`) and write the
+// opaque handle to `*out`. On failure `*out` is set to NULL. (ABI 7)
+//
+// # Safety
+// `bytes` must be valid for `len` byte reads (NULL rejected); `out` must be
+// valid for a pointer write.
+enum UaeStatus uae_brain_load(const uint8_t *bytes, size_t len, struct UaeBrain **out);
+
+// Destroy a brain handle. NULL is a no-op. (ABI 7)
+//
+// # Safety
+// `brain` must be NULL or a live handle from `uae_brain_load` that is not
+// used again afterwards.
+void uae_brain_destroy(struct UaeBrain *brain);
+
+// Query a brain's dimensions and supervisor settings. Any output pointer may
+// be NULL if the caller does not need that field. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; any non-NULL output pointer must be valid
+// for a write.
+enum UaeStatus uae_brain_info(const struct UaeBrain *brain,
+                              uint32_t *out_feature_count,
+                              uint32_t *out_action_count,
+                              uint32_t *out_style_count,
+                              uint32_t *out_safe_action_id,
+                              float *out_confidence_threshold);
+
+// Compute the maximum NPC batch size (`batch_rows`) that fits inside `ring`
+// (or `RingConfig::default()` when `ring` is NULL) without resizing the ring.
+// Writes the result to `*out_max_batch`. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `ring` NULL or valid for a read;
+// `out_max_batch` valid for a write.
+enum UaeStatus uae_brain_max_batch(const struct UaeBrain *brain,
+                                   const struct UaeRingConfig *ring,
+                                   uint32_t *out_max_batch);
+
+// Build the batched compute graph for `batch_rows` NPC rows (`>= 1`) and write
+// the new `UaeGraph` handle to `*out_graph` (destroy with `uae_graph_destroy`).
+// The resulting graph can be compiled with `uae_plan_create`,
+// `uae_plan_create_sliced`, `uae_plan_create_capped`, or
+// `uae_remote_plan_create`. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `out_graph` valid for a pointer write.
+enum UaeStatus uae_brain_build_graph(const struct UaeBrain *brain,
+                                     uint32_t batch_rows,
+                                     struct UaeGraph **out_graph);
+
+// Populate `out_views` with `[features, mask, W_0, b_0, ..., W_{L-1}, b_{L-1}]`
+// for a batch of `batch_rows` NPC rows without heap allocation, and write the
+// number of populated views to `*out_n_views`. The weight views borrow
+// directly from `brain`, so `brain` must outlive the `uae_plan_run` /
+// `uae_plan_submit*` / `uae_remote_submit` call that consumes `out_views`. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `features.data` and `mask.data` valid for
+// their `len` float reads; `out_views` valid for `max_views` writes;
+// `out_n_views` valid for a write.
+enum UaeStatus uae_brain_bind_inputs(const struct UaeBrain *brain,
+                                     uint32_t batch_rows,
+                                     struct UaeTensorView features,
+                                     struct UaeTensorView mask,
+                                     struct UaeTensorView *out_views,
+                                     size_t max_views,
+                                     size_t *out_n_views);
+
+// Apply the action mask and confidence-threshold supervisor to `scores`
+// (`[batch_rows, action_count]`), writing one winning action ID per row into
+// `out_actions` (`n_actions_out == batch_rows`). Masked-out actions
+// (`mask <= 0.0`) have their score zeroed in `scores` and never win. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `mask.data` valid for `mask.len` float reads;
+// `scores.data` valid for `scores.len` float reads and writes; `out_actions`
+// valid for `n_actions_out` `u32` writes and must not overlap `scores`.
+enum UaeStatus uae_brain_select_actions(const struct UaeBrain *brain,
+                                        uint32_t batch_rows,
+                                        struct UaeTensorView mask,
+                                        struct UaeTensorViewMut scores,
+                                        uint32_t *out_actions,
+                                        size_t n_actions_out);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).

@@ -176,7 +176,7 @@ pub fn core_code(e: &CoreError) -> u32 {
         | CoreError::ShapeMismatch(_)
         | CoreError::LengthMismatch { .. } => code::SHAPE,
         CoreError::CapacityExceeded(_) => code::CAPACITY,
-        CoreError::InvalidId(_) => code::INVALID_ARGUMENT,
+        CoreError::InvalidId(_) | CoreError::InvalidBrain(_) => code::INVALID_ARGUMENT,
         CoreError::NoAdapter(_) => code::NO_ADAPTER,
         CoreError::DeviceRequest(_) | CoreError::Device(_) | CoreError::Map(_) => code::DEVICE,
         CoreError::Busy => code::BUSY,

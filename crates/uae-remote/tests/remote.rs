@@ -650,3 +650,140 @@ fn host_survives_malformed_requests() {
     r.check().expect("host still alive");
     check_job(&mut r, &case, good);
 }
+
+#[test]
+fn brain_same_results_in_process_tick_and_remote() {
+    let _s = serial();
+    let ring = RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: 32 * 1024,
+        upload_bytes: 16 * 1024,
+        readback_bytes: 8 * 1024,
+        max_dispatches: 64,
+    };
+    let Ok(mut inproc) = GpuEngine::new_headless(&ContextOptions::default(), ring) else {
+        return;
+    };
+    let Some(mut remote) = spawn(RemoteOptions {
+        ring,
+        data_bytes: 32 * 1024,
+        ..RemoteOptions::default()
+    }) else {
+        return;
+    };
+
+    // 3-layer brain: 4 -> 8 -> 6 -> 3
+    let w_len = (4 * 8 + 8) + (8 * 6 + 6) + (6 * 3 + 3);
+    let mut weights: Vec<f32> = (0..w_len)
+        .map(|i| (((i * 17 + 5) % 23) as f32 - 11.0) / 16.0)
+        .collect();
+    // Action 1 has a +20.0 bias so raw score is ~1.0 before masking.
+    weights[w_len - 3] = 0.0;
+    weights[w_len - 2] = 20.0;
+    weights[w_len - 1] = 0.5;
+
+    let brain = uae_core::Brain::new(
+        1,
+        1,
+        uae_core::brain::BRAIN_MAX_ABI_VERSION,
+        vec!["hp".into(), "ammo".into(), "cover".into(), "threat".into()],
+        vec!["hold".into(), "masked_ult".into(), "advance".into()],
+        &[8, 6],
+        weights,
+        2,
+        0.50,
+        0,
+    )
+    .unwrap();
+    let brain = uae_core::Brain::from_bytes(&brain.to_bytes()).unwrap();
+
+    let max_b = brain.max_batch_with_data(&ring, Some(32 * 1024));
+    assert!(max_b >= 16);
+    let b = 16u32;
+    let g = brain.build_graph(b).unwrap();
+
+    let inproc_plan = inproc.prepare(&g).unwrap();
+    assert_eq!(inproc_plan.fused_ops(), 2);
+    let remote_plan = remote
+        .prepare(
+            &g,
+            PrepareOpts {
+                matmul: MatmulKernel::Tiled,
+                slice: None,
+                cap_ns: 0,
+            },
+        )
+        .unwrap();
+
+    let features: Vec<f32> = (0..b * brain.feature_count())
+        .map(|i| (((i * 13 + 3) % 19) as f32 - 9.0) * 0.125)
+        .collect();
+    let mut mask = vec![1.0f32; (b * brain.action_count()) as usize];
+    for r in 0..b as usize {
+        if r % 2 == 0 {
+            mask[r * 3 + 1] = 0.0; // mask out action 1 (+20.0 bias)
+        }
+        if r == 4 {
+            mask[r * 3] = 0.0; // also mask out safe action 0 on row 4
+        }
+    }
+
+    let mut cpu_scores = vec![0.0f32; (b * brain.action_count()) as usize];
+    let mut cpu_actions = vec![0u32; b as usize];
+    brain
+        .eval_cpu(&features, &mask, &mut cpu_scores, &mut cpu_actions, b)
+        .unwrap();
+
+    let mut bound: [&[f32]; 16] = [&[]; 16];
+    let n_in = brain.bind_inputs(&features, &mask, b, &mut bound).unwrap();
+
+    // 1. In-process budgeted `tick`:
+    let mut inproc_scores = vec![0.0f32; (b * brain.action_count()) as usize];
+    let mut inproc_actions = vec![99u32; b as usize];
+    let t_in = inproc
+        .submit_budgeted(&inproc_plan, &bound[..n_in])
+        .unwrap();
+    while !inproc.poll_async(t_in).unwrap() {
+        inproc.tick(Duration::from_micros(200)).unwrap();
+    }
+    inproc
+        .read_async(&inproc_plan, t_in, &mut [&mut inproc_scores])
+        .unwrap();
+    brain
+        .select_actions(&mask, &mut inproc_scores, &mut inproc_actions, b)
+        .unwrap();
+
+    // 2. Out-of-process `uae-remote`:
+    let mut remote_scores = vec![0.0f32; (b * brain.action_count()) as usize];
+    let mut remote_actions = vec![99u32; b as usize];
+    let t_rem = remote.submit(remote_plan, &bound[..n_in]).unwrap();
+    let mut poll_ns = Vec::new();
+    wait(&mut remote, t_rem, &mut poll_ns);
+    remote
+        .read(remote_plan, t_rem, &mut [&mut remote_scores])
+        .unwrap();
+    brain
+        .select_actions(&mask, &mut remote_scores, &mut remote_actions, b)
+        .unwrap();
+
+    for i in 0..cpu_scores.len() {
+        assert!(
+            (inproc_scores[i] - cpu_scores[i]).abs() <= 1e-5,
+            "inproc vs cpu at {i}: {} != {}",
+            inproc_scores[i],
+            cpu_scores[i]
+        );
+        assert!(
+            (remote_scores[i] - inproc_scores[i]).abs() <= 1e-6,
+            "remote vs inproc at {i}: {} != {}",
+            remote_scores[i],
+            inproc_scores[i]
+        );
+    }
+    assert_eq!(inproc_actions, cpu_actions);
+    assert_eq!(remote_actions, inproc_actions);
+    assert_eq!(
+        remote_actions[4], 2,
+        "masked actions 0 and 1 must never win"
+    );
+}
