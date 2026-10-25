@@ -1,0 +1,26 @@
+# UAE Brain v1 — Sample NPC role brain (human-editable text format)
+brain_version = 1
+schema_version = 1
+min_abi = 7
+style_count = 3
+waypoint_slots = 8
+confidence_threshold = 0.30
+safe_action = hold_cover
+survive_action = flee
+features = hp_ratio, ammo_ratio, cover_dist, threat_level
+actions = hold_cover, advance, flank, flee
+hidden_dims = 4
+weights = [
+  # layer 0: W[4x4] + b[4]
+  1.0 0.0 0.0 0.0
+  0.0 1.0 0.0 0.0
+  0.0 0.0 1.0 0.0
+  0.0 0.0 0.0 1.0
+  0.0 0.0 0.0 0.0
+  # layer 1: W[4x4] + b[4]
+  0.2 0.1 0.0 0.0
+  0.0 2.0 0.1 0.0
+  0.1 0.0 1.5 0.0
+  0.0 0.0 0.0 1.5
+  0.0 0.0 0.0 0.0
+]

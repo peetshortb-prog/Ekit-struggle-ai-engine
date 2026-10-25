@@ -48,7 +48,13 @@ pub const MAX_NAME_BYTES: usize = 256;
 /// Maximum number of features or actions in one brain file.
 pub const MAX_BRAIN_IO: usize = 4096;
 
-/// One plug-and-play NPC role brain loaded from or saved to a binary brain file.
+/// Maximum candidate targets nominated per NPC row (`target_id` in `0..MAX_TARGETS`).
+pub const MAX_TARGETS: usize = 8;
+
+/// Maximum candidate waypoints nominated per NPC row (`waypoint_id` in `0..MAX_WAYPOINTS`).
+pub const MAX_WAYPOINTS: usize = 8;
+
+/// One plug-and-play NPC role brain loaded from or saved to a text or binary brain file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Brain {
     brain_version: u32,
@@ -63,8 +69,10 @@ pub struct Brain {
     /// Byte/element slice `(w_off, w_len, b_off, b_len)` of each layer inside `weights`.
     layer_slices: Vec<(usize, usize, usize, usize)>,
     style_count: u32,
+    waypoint_slots: u32,
     confidence_threshold: f32,
     safe_action_id: u32,
+    survive_action_id: u32,
 }
 
 impl Brain {
@@ -188,9 +196,30 @@ impl Brain {
             weights,
             layer_slices,
             style_count,
+            waypoint_slots: MAX_WAYPOINTS as u32,
             confidence_threshold,
             safe_action_id,
+            survive_action_id: safe_action_id,
         })
+    }
+
+    /// Configure `survive_action_id` (forced on interrupt) and `waypoint_slots` (`1..=8`).
+    pub fn with_survive_and_waypoints(
+        mut self,
+        survive_action_id: u32,
+        waypoint_slots: u32,
+    ) -> Result<Self> {
+        if survive_action_id >= self.action_count() {
+            return Err(CoreError::InvalidBrain(
+                "survive_action_id must be < action_count",
+            ));
+        }
+        if waypoint_slots == 0 || waypoint_slots as usize > MAX_WAYPOINTS {
+            return Err(CoreError::InvalidBrain("waypoint_slots must be in 1..=8"));
+        }
+        self.survive_action_id = survive_action_id;
+        self.waypoint_slots = waypoint_slots;
+        Ok(self)
     }
 
     /// Brain weights/model version (`>= 1`).
@@ -276,6 +305,264 @@ impl Brain {
         self.safe_action_id
     }
 
+    /// Interrupt fallback action index (`< action_count()`) forced when an interrupt is raised.
+    pub fn survive_action_id(&self) -> u32 {
+        self.survive_action_id
+    }
+
+    /// Number of candidate waypoint slots (`1..=8`) scored per NPC row.
+    pub fn waypoint_slots(&self) -> u32 {
+        self.waypoint_slots
+    }
+
+    /// Look up the action/verb ID (`0..action_count()`) for `name`.
+    pub fn verb_id(&self, name: &str) -> Option<u32> {
+        self.action_names
+            .iter()
+            .position(|a| a == name)
+            .map(|i| i as u32)
+    }
+
+    /// Look up the feature ID (`0..feature_count()`) for `name`.
+    pub fn feature_id(&self, name: &str) -> Option<u32> {
+        self.feature_names
+            .iter()
+            .position(|f| f == name)
+            .map(|i| i as u32)
+    }
+
+    /// Format this [`Brain`] as a human-editable plain-text brain file.
+    pub fn to_text(&self) -> String {
+        let mut s = String::with_capacity(512 + self.weights.len() * 12);
+        s.push_str("# UAE Brain v1\n");
+        s.push_str(&format!("brain_version = {}\n", self.brain_version));
+        s.push_str(&format!("schema_version = {}\n", self.schema_version));
+        s.push_str(&format!("min_abi = {}\n", self.min_abi));
+        s.push_str(&format!("style_count = {}\n", self.style_count));
+        s.push_str(&format!("waypoint_slots = {}\n", self.waypoint_slots));
+        s.push_str(&format!(
+            "confidence_threshold = {:?}\n",
+            self.confidence_threshold
+        ));
+        s.push_str(&format!(
+            "safe_action = {}\n",
+            self.action_names[self.safe_action_id as usize]
+        ));
+        s.push_str(&format!(
+            "survive_action = {}\n",
+            self.action_names[self.survive_action_id as usize]
+        ));
+        s.push_str(&format!("features = {}\n", self.feature_names.join(", ")));
+        s.push_str(&format!("actions = {}\n", self.action_names.join(", ")));
+        let hidden: Vec<String> = self.layer_out_dims[..self.num_layers() - 1]
+            .iter()
+            .map(u32::to_string)
+            .collect();
+        s.push_str(&format!("hidden_dims = {}\n", hidden.join(", ")));
+        s.push_str("weights = [\n");
+        for l in 0..self.num_layers() {
+            let (in_d, out_d) = self.layer_shape(l).unwrap();
+            let w = self.layer_weights(l).unwrap();
+            let b = self.layer_bias(l).unwrap();
+            s.push_str(&format!(
+                "  # layer {l}: W[{in_d}x{out_d}] + b[{out_d}]\n  "
+            ));
+            for (i, val) in w.iter().chain(b.iter()).enumerate() {
+                if i > 0 {
+                    s.push(' ');
+                }
+                s.push_str(&format!("{val:?}"));
+            }
+            s.push('\n');
+        }
+        s.push_str("]\n");
+        s
+    }
+
+    /// Parse and validate a [`Brain`] from a human-editable plain-text brain file.
+    pub fn from_text(text: &str) -> Result<Self> {
+        let mut brain_version: Option<u32> = None;
+        let mut schema_version: Option<u32> = None;
+        let mut min_abi: u32 = BRAIN_MAX_ABI_VERSION;
+        let mut style_count: u32 = 1;
+        let mut waypoint_slots: u32 = MAX_WAYPOINTS as u32;
+        let mut confidence_threshold: Option<f32> = None;
+        let mut safe_action_name: Option<String> = None;
+        let mut survive_action_name: Option<String> = None;
+        let mut feature_names: Option<Vec<String>> = None;
+        let mut action_names: Option<Vec<String>> = None;
+        let mut hidden_dims: Vec<u32> = Vec::new();
+        let mut weights: Vec<f32> = Vec::new();
+        let mut in_weights = false;
+
+        for raw_line in text.lines() {
+            let line = raw_line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if in_weights {
+                if let Some(before_close) = line.strip_suffix(']') {
+                    parse_weight_tokens(before_close, &mut weights)?;
+                    in_weights = false;
+                } else {
+                    parse_weight_tokens(line, &mut weights)?;
+                }
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                return Err(CoreError::InvalidBrain(
+                    "expected 'key = value' line in text brain file",
+                ));
+            };
+            let key = k.trim();
+            let val = v.trim();
+            match key {
+                "brain_version" => {
+                    brain_version = Some(
+                        val.parse::<u32>()
+                            .map_err(|_| CoreError::InvalidBrain("invalid brain_version"))?,
+                    );
+                }
+                "schema_version" => {
+                    schema_version = Some(
+                        val.parse::<u32>()
+                            .map_err(|_| CoreError::InvalidBrain("invalid schema_version"))?,
+                    );
+                }
+                "min_abi" => {
+                    min_abi = val
+                        .parse::<u32>()
+                        .map_err(|_| CoreError::InvalidBrain("invalid min_abi"))?;
+                }
+                "style_count" => {
+                    style_count = val
+                        .parse::<u32>()
+                        .map_err(|_| CoreError::InvalidBrain("invalid style_count"))?;
+                }
+                "waypoint_slots" => {
+                    waypoint_slots = val
+                        .parse::<u32>()
+                        .map_err(|_| CoreError::InvalidBrain("invalid waypoint_slots"))?;
+                }
+                "confidence_threshold" => {
+                    confidence_threshold =
+                        Some(val.parse::<f32>().map_err(|_| {
+                            CoreError::InvalidBrain("invalid confidence_threshold")
+                        })?);
+                }
+                "safe_action" => {
+                    safe_action_name = Some(val.to_owned());
+                }
+                "survive_action" => {
+                    survive_action_name = Some(val.to_owned());
+                }
+                "features" => {
+                    feature_names = Some(
+                        val.split(',')
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .collect(),
+                    );
+                }
+                "actions" => {
+                    action_names = Some(
+                        val.split(',')
+                            .map(|s| s.trim().to_owned())
+                            .filter(|s| !s.is_empty())
+                            .collect(),
+                    );
+                }
+                "hidden_dims" => {
+                    hidden_dims.clear();
+                    if !val.is_empty() {
+                        for part in val.split(',') {
+                            let p = part.trim();
+                            if !p.is_empty() {
+                                hidden_dims.push(p.parse::<u32>().map_err(|_| {
+                                    CoreError::InvalidBrain("invalid hidden_dims entry")
+                                })?);
+                            }
+                        }
+                    }
+                }
+                "weights" => {
+                    let rest = val
+                        .strip_prefix('[')
+                        .ok_or(CoreError::InvalidBrain("weights must start with '['"))?;
+                    if let Some(inner) = rest.strip_suffix(']') {
+                        parse_weight_tokens(inner, &mut weights)?;
+                    } else {
+                        parse_weight_tokens(rest, &mut weights)?;
+                        in_weights = true;
+                    }
+                }
+                _ => {
+                    return Err(CoreError::InvalidBrain("unknown key in text brain file"));
+                }
+            }
+        }
+        if in_weights {
+            return Err(CoreError::InvalidBrain("unclosed weights '[' block"));
+        }
+
+        let bv = brain_version.ok_or(CoreError::InvalidBrain("missing brain_version"))?;
+        let sv = schema_version.ok_or(CoreError::InvalidBrain("missing schema_version"))?;
+        let ct =
+            confidence_threshold.ok_or(CoreError::InvalidBrain("missing confidence_threshold"))?;
+        let feats = feature_names.ok_or(CoreError::InvalidBrain("missing features"))?;
+        let acts = action_names.ok_or(CoreError::InvalidBrain("missing actions"))?;
+        let safe_name = safe_action_name.ok_or(CoreError::InvalidBrain("missing safe_action"))?;
+        let safe_id = acts
+            .iter()
+            .position(|a| a == &safe_name)
+            .ok_or(CoreError::InvalidBrain("unknown safe_action"))? as u32;
+        let survive_id = match survive_action_name {
+            Some(ref name) => acts
+                .iter()
+                .position(|a| a == name)
+                .ok_or(CoreError::InvalidBrain("unknown survive_action"))?
+                as u32,
+            None => safe_id,
+        };
+
+        let brain = Self::new(
+            bv,
+            sv,
+            min_abi,
+            feats,
+            acts,
+            &hidden_dims,
+            weights,
+            style_count,
+            ct,
+            safe_id,
+        )?;
+        brain.with_survive_and_waypoints(survive_id, waypoint_slots)
+    }
+
+    /// Plain-error checker for a text brain buffer.
+    pub fn check_text(text: &str) -> Result<()> {
+        Self::from_text(text).map(|_| ())
+    }
+
+    /// Load a [`Brain`] from a file path (auto-detects binary `"UAEBRN01"` vs plain-text).
+    pub fn load_path(path: &std::path::Path) -> Result<Self> {
+        let bytes = std::fs::read(path)
+            .map_err(|_| CoreError::InvalidBrain("failed to read brain file from path"))?;
+        if bytes.len() >= 8 && u64::from_le_bytes(bytes[..8].try_into().unwrap()) == BRAIN_MAGIC {
+            Self::from_bytes(&bytes)
+        } else {
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| CoreError::InvalidBrain("brain file is not valid UTF-8 text"))?;
+            Self::from_text(text)
+        }
+    }
+
+    /// Validate a brain file on disk without replacing any live state.
+    pub fn check_path(path: &std::path::Path) -> Result<()> {
+        Self::load_path(path).map(|_| ())
+    }
+
     /// Serialize this [`Brain`] to the self-contained binary brain file format.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(128 + self.weights.len() * 4);
@@ -288,8 +575,10 @@ impl Brain {
         out.extend_from_slice(&(self.action_names.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.layer_out_dims.len() as u32).to_le_bytes());
         out.extend_from_slice(&self.style_count.to_le_bytes());
+        out.extend_from_slice(&self.waypoint_slots.to_le_bytes());
         out.extend_from_slice(&self.confidence_threshold.to_bits().to_le_bytes());
         out.extend_from_slice(&self.safe_action_id.to_le_bytes());
+        out.extend_from_slice(&self.survive_action_id.to_le_bytes());
 
         for name in &self.feature_names {
             let b = name.as_bytes();
@@ -330,8 +619,10 @@ impl Brain {
         let n_actions = r.read_u32()? as usize;
         let n_layers = r.read_u32()? as usize;
         let style_count = r.read_u32()?;
+        let waypoint_slots = r.read_u32()?;
         let confidence_threshold = f32::from_bits(r.read_u32()?);
         let safe_action_id = r.read_u32()?;
+        let survive_action_id = r.read_u32()?;
 
         if n_features == 0 || n_features > MAX_BRAIN_IO {
             return Err(CoreError::InvalidBrain("feature_count out of range"));
@@ -375,7 +666,7 @@ impl Brain {
         }
 
         let hidden_dims = &layer_out_dims[..n_layers - 1];
-        Self::new(
+        let brain = Self::new(
             brain_version,
             schema_version,
             min_abi,
@@ -386,7 +677,8 @@ impl Brain {
             style_count,
             confidence_threshold,
             safe_action_id,
-        )
+        )?;
+        brain.with_survive_and_waypoints(survive_action_id, waypoint_slots)
     }
 
     /// Compute the maximum NPC batch size (`batch_rows`) that fits inside `cfg`
@@ -779,11 +1071,29 @@ impl Brain {
 
 fn validate_names(names: &[String], err: &'static str) -> Result<()> {
     for (i, n) in names.iter().enumerate() {
-        if n.is_empty() || n.len() > MAX_NAME_BYTES {
+        if n.is_empty()
+            || n.len() > MAX_NAME_BYTES
+            || n.chars()
+                .any(|c| c.is_whitespace() || matches!(c, ',' | '=' | '[' | ']' | '#'))
+            || n.contains("->")
+        {
             return Err(CoreError::InvalidBrain(err));
         }
         if names[..i].iter().any(|prev| prev == n) {
             return Err(CoreError::InvalidBrain(err));
+        }
+    }
+    Ok(())
+}
+
+fn parse_weight_tokens(s: &str, out: &mut Vec<f32>) -> Result<()> {
+    for tok in s.split(|c: char| c.is_whitespace() || c == ',') {
+        let t = tok.trim();
+        if !t.is_empty() {
+            let v = t
+                .parse::<f32>()
+                .map_err(|_| CoreError::InvalidBrain("invalid float in weights block"))?;
+            out.push(v);
         }
     }
     Ok(())

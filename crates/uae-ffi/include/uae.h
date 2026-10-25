@@ -10,6 +10,12 @@
 // (bindings are kept in fixed stack arrays so the call never allocates).
 #define UAE_MAX_BINDINGS 16
 
+// Maximum candidate targets nominated per NPC row (ABI 7).
+#define UAE_MAX_TARGETS 8
+
+// Maximum candidate waypoints nominated per NPC row (ABI 7).
+#define UAE_MAX_WAYPOINTS 8
+
 // ABI version; bumped on any breaking change.
 #define UAE_ABI_VERSION 7
 
@@ -90,6 +96,25 @@ typedef enum UaeOp {
   UAE_OP_MAX_ALL = 8,
 } UaeOp;
 
+// Reason why a decision was selected or vetoed by the supervisor (ABI 7).
+typedef enum UaeTraceReason {
+  // Highest-scoring legal verb exceeded `confidence_threshold`.
+  UAE_TRACE_REASON_CHOSEN = 0,
+  // The raw top-scoring verb was masked out (`mask <= 0.0`).
+  UAE_TRACE_REASON_MASKED = 1,
+  // The winning legal score was below `confidence_threshold` (fell back to `safe_action`).
+  UAE_TRACE_REASON_LOW_CONFIDENCE = 2,
+  // An external interrupt preempted normal scoring and forced `survive_action`.
+  UAE_TRACE_REASON_INTERRUPT = 3,
+  // An interrupt cleared and the resident resumed its previous goal.
+  UAE_TRACE_REASON_RESUMED_GOAL = 4,
+  // The supervisor vetoed the brain's top choice.
+  UAE_TRACE_REASON_SUPERVISOR_VETO = 5,
+} UaeTraceReason;
+
+// Opaque observation-adapter handle (ABI 7).
+typedef struct UaeAdapter UaeAdapter;
+
 // Opaque NPC role brain handle (ABI 7).
 typedef struct UaeBrain UaeBrain;
 
@@ -104,6 +129,9 @@ typedef struct UaePlan UaePlan;
 
 // Opaque handle to a helper-process engine.
 typedef struct UaeRemote UaeRemote;
+
+// Opaque deterministic CPU thinker handle (ABI 7).
+typedef struct UaeThinker UaeThinker;
 
 // Fixed ring sizes (bytes are per ring slot).
 typedef struct UaeRingConfig {
@@ -207,6 +235,84 @@ typedef struct UaeTickReport {
   // `UAE_NO_GPU_TIME`. (ABI 4)
   uint64_t worst_dispatch_ns;
 } UaeTickReport;
+
+// Per-NPC candidate targets (up to 8), candidate waypoints (up to 8), and supervisor flags (ABI 7).
+typedef struct UaeNpcCandidates {
+  // Game-side NPC identifier.
+  uint32_t npc_id;
+  // Non-zero if an emergency interrupt forces `survive_action`.
+  uint32_t interrupt;
+  // Non-zero if this NPC's decision should be recorded into the fixed trace buffer.
+  uint32_t trace_sample;
+  // Active long-term goal ID (copied into trace).
+  uint32_t goal_id;
+  // Active plan step `0..4` (copied into trace).
+  uint32_t plan_step;
+  // Pulses spent on the active goal (copied into trace).
+  uint32_t goal_age_pulses;
+  // Nominated target IDs (`0..UAE_MAX_TARGETS`).
+  uint32_t target_ids[UAE_MAX_TARGETS];
+  // Game-nominated utility/affinity for each target candidate (`0..UAE_MAX_TARGETS`).
+  float target_scores[UAE_MAX_TARGETS];
+  // Bitmask of legal target slots (bit `t` == 1 means `target_ids[t]` is legal).
+  uint32_t target_mask;
+  // Nominated waypoint IDs (`0..UAE_MAX_WAYPOINTS`).
+  uint32_t waypoint_ids[UAE_MAX_WAYPOINTS];
+  // Game-computed movement cost for each waypoint (`0..UAE_MAX_WAYPOINTS`; lower cost wins).
+  float waypoint_costs[UAE_MAX_WAYPOINTS];
+  // Bitmask of legal waypoint slots (bit `w` == 1 means `waypoint_ids[w]` is legal).
+  uint32_t waypoint_mask;
+} UaeNpcCandidates;
+
+// Three-ID decision output for one NPC row (ABI 7).
+typedef struct UaeDecision {
+  // Chosen action/verb index (`0..action_count`).
+  uint32_t verb_id;
+  // Chosen target ID from the NPC's nominated `target_ids`.
+  uint32_t target_id;
+  // Chosen next-step waypoint ID from the NPC's nominated `waypoint_ids`.
+  uint32_t waypoint_id;
+  // Winning post-mask probability score (`0.0..=1.0`).
+  float score;
+} UaeDecision;
+
+// One sampled decision trace record stored in the fixed trace buffer (ABI 7).
+typedef struct UaeTraceEntry {
+  // Game-supplied NPC identifier.
+  uint32_t npc_id;
+  // Active long-term goal ID (`0` when unset).
+  uint32_t goal_id;
+  // Current step index (`0..4`) in the resident's 4-step plan.
+  uint32_t plan_step;
+  // Chosen action/verb index (`0..action_count`).
+  uint32_t verb_id;
+  // Chosen target ID.
+  uint32_t target_id;
+  // Chosen waypoint ID.
+  uint32_t waypoint_id;
+  // Winning score (`0.0..=1.0`).
+  float score;
+  // Index (`0..feature_count`) of the feature that most moved the winning score.
+  uint32_t top_feature_id;
+  // `UaeTraceReason` code (`0..=5`).
+  uint32_t reason;
+  // Number of pulses the current goal has been active.
+  uint32_t goal_age_pulses;
+} UaeTraceEntry;
+
+// Summary of one `uae_thinker_think_cpu` call, including self-timed CPU nanoseconds (ABI 7).
+typedef struct UaeThinkReport {
+  // Number of valid NPC rows evaluated in this batch.
+  uint32_t rows_processed;
+  // Number of rows skipped due to short/corrupt observation data (kept previous decision).
+  uint32_t rows_failed;
+  // Number of sampled `UaeTraceEntry` records written in this call.
+  uint32_t trace_count;
+  // `0` when executed on the deterministic CPU thinker, `1` if routed to GPU.
+  uint32_t used_gpu;
+  // Measured wall-clock CPU execution time of this batch in nanoseconds.
+  uint64_t measured_cpu_ns;
+} UaeThinkReport;
 
 // Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
 typedef struct UaeRemoteOptions {
@@ -642,6 +748,131 @@ enum UaeStatus uae_brain_select_actions(const struct UaeBrain *brain,
                                         struct UaeTensorViewMut scores,
                                         uint32_t *out_actions,
                                         size_t n_actions_out);
+
+// Load and validate a text or binary brain file from disk at `path`
+// (NUL-terminated UTF-8 path) and write the handle to `*out`. (ABI 7)
+//
+// # Safety
+// `path` must be a valid NUL-terminated string; `out` valid for a pointer write.
+enum UaeStatus uae_brain_load_file(const char *path, struct UaeBrain **out);
+
+// Check a brain file on disk without replacing any live state. On failure,
+// `uae_last_error_message` holds the plain validation error. (ABI 7)
+//
+// # Safety
+// `path` must be a valid NUL-terminated string.
+enum UaeStatus uae_brain_check_file(const char *path);
+
+// Look up the action/verb ID (`0..action_count`) by its NUL-terminated `name`
+// from the loaded brain file. Returns `UAE_STATUS_INVALID_ARGUMENT` if `name`
+// is not an action in `brain`. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `name` a valid NUL-terminated string;
+// `out_verb_id` valid for a write.
+enum UaeStatus uae_brain_verb_id(const struct UaeBrain *brain,
+                                 const char *name,
+                                 uint32_t *out_verb_id);
+
+// Look up the feature ID (`0..feature_count`) by its NUL-terminated `name`
+// from the loaded brain file. Returns `UAE_STATUS_INVALID_ARGUMENT` if `name`
+// is not a feature in `brain`. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `name` a valid NUL-terminated string;
+// `out_feature_id` valid for a write.
+enum UaeStatus uae_brain_feature_id(const struct UaeBrain *brain,
+                                    const char *name,
+                                    uint32_t *out_feature_id);
+
+// Copy the NUL-terminated name of `feature_id` (`0..feature_count`) into
+// `buf` (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
+// If `out_len` is non-NULL, writes the full name length in bytes (excluding NUL). (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `buf` valid for `buf_len` writes (NULL allowed
+// when `buf_len == 0`); `out_len` NULL or valid for a write.
+enum UaeStatus uae_brain_feature_name(const struct UaeBrain *brain,
+                                      uint32_t feature_id,
+                                      char *buf,
+                                      size_t buf_len,
+                                      size_t *out_len);
+
+// Load and validate a plain-text observation adapter file at `path` against
+// `brain` and write the handle to `*out`. (ABI 7)
+//
+// # Safety
+// `path` must be a valid NUL-terminated string; `brain` a live handle; `out`
+// valid for a pointer write.
+enum UaeStatus uae_adapter_load_file(const char *path,
+                                     const struct UaeBrain *brain,
+                                     struct UaeAdapter **out);
+
+// Load and validate a plain-text observation adapter buffer (`len` UTF-8 bytes
+// at `text`) against `brain` and write the handle to `*out`. (ABI 7)
+//
+// # Safety
+// `text` must be valid for `len` byte reads; `brain` a live handle; `out`
+// valid for a pointer write.
+enum UaeStatus uae_adapter_load_text(const uint8_t *text,
+                                     size_t len,
+                                     const struct UaeBrain *brain,
+                                     struct UaeAdapter **out);
+
+// Check an observation adapter file on disk against `brain` without replacing
+// any live state. (ABI 7)
+//
+// # Safety
+// `path` must be a valid NUL-terminated string; `brain` a live handle.
+enum UaeStatus uae_adapter_check_file(const char *path, const struct UaeBrain *brain);
+
+// Destroy an observation adapter handle. NULL is a no-op. (ABI 7)
+//
+// # Safety
+// `adapter` must be NULL or a live handle from `uae_adapter_load_*`.
+void uae_adapter_destroy(struct UaeAdapter *adapter);
+
+// Create a pre-allocated deterministic CPU thinker workspace for `brain`
+// supporting up to `max_batch` rows and `max_trace` sampled trace records per
+// call. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `out` valid for a pointer write.
+enum UaeStatus uae_thinker_create(const struct UaeBrain *brain,
+                                  uint32_t max_batch,
+                                  uint32_t max_trace,
+                                  struct UaeThinker **out);
+
+// Destroy a CPU thinker handle. NULL is a no-op. (ABI 7)
+//
+// # Safety
+// `thinker` must be NULL or a live handle from `uae_thinker_create`.
+void uae_thinker_destroy(struct UaeThinker *thinker);
+
+// Run a deterministic, zero-allocation CPU batch decision pass over `batch_rows`
+// NPCs, writing `(verb_id, target_id, waypoint_id, score)` into `out_decisions`,
+// sampled traces into `out_traces` (up to `max_traces_out`), and the self-timed
+// report (`measured_cpu_ns`) into `*out_report`. `adapter` may be NULL when
+// `raw_or_features` already holds `[batch_rows * feature_count]` features. (ABI 7)
+//
+// # Safety
+// `thinker` and `brain` must be live handles; `adapter` NULL or a live handle;
+// `raw_or_features` and `action_mask` valid for their `len` float reads;
+// `candidates` valid for `batch_rows` reads; `out_decisions` valid for
+// `batch_rows` writes; `out_traces` NULL (when `max_traces_out == 0`) or valid
+// for `max_traces_out` writes; `out_report` NULL or valid for a write.
+enum UaeStatus uae_thinker_think_cpu(struct UaeThinker *thinker,
+                                     const struct UaeBrain *brain,
+                                     const struct UaeAdapter *adapter,
+                                     struct UaeTensorView raw_or_features,
+                                     size_t row_stride,
+                                     struct UaeTensorView action_mask,
+                                     const struct UaeNpcCandidates *candidates,
+                                     uint32_t batch_rows,
+                                     struct UaeDecision *out_decisions,
+                                     struct UaeTraceEntry *out_traces,
+                                     size_t max_traces_out,
+                                     struct UaeThinkReport *out_report);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).
