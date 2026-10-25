@@ -2670,3 +2670,122 @@ fn fused_matmul_bias_relu_elides_intermediates_and_matches_cpu_and_unfused() {
         CoreError::CapacityExceeded("graph does not fit in one arena segment")
     );
 }
+
+#[test]
+fn brain_batch_and_max_batch_gpu() {
+    // 3-layer brain: 4 features -> 8 hidden -> 6 hidden -> 3 actions
+    let weights_len = (4 * 8 + 8) + (8 * 6 + 6) + (6 * 3 + 3);
+    let mut weights = data(weights_len, 3001);
+    // Give action 1 on the final layer a huge bias (+20.0) so its raw score is ~1.0
+    // before masking, proving `mask == 0` never wins on GPU even when raw score is highest.
+    let last_b_off = weights_len - 3;
+    weights[last_b_off] = 0.0;
+    weights[last_b_off + 1] = 20.0;
+    weights[last_b_off + 2] = 0.25;
+
+    let brain = uae_core::Brain::new(
+        1,
+        1,
+        uae_core::brain::BRAIN_MAX_ABI_VERSION,
+        vec!["hp".into(), "ammo".into(), "cover".into(), "threat".into()],
+        vec!["safe_hold".into(), "masked_ult".into(), "flank".into()],
+        &[8, 6],
+        weights,
+        3,
+        0.55,
+        0,
+    )
+    .unwrap();
+    let brain = uae_core::Brain::from_bytes(&brain.to_bytes()).unwrap();
+
+    let cfg = RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: 16 * 1024,
+        upload_bytes: 8 * 1024,
+        readback_bytes: 4 * 1024,
+        max_dispatches: 64,
+    };
+    let max_b = brain.max_batch(&cfg);
+    assert!(max_b >= 8, "expected reasonable max_batch, got {max_b}");
+
+    let Some(mut eng) = engine(cfg) else {
+        return;
+    };
+    let before_bufs = eng.buffer_creations();
+    let before_cfg = eng.ring_config();
+
+    // 1. `max_b + 1` must fail with `CapacityExceeded` and leave ring size & buffers unchanged.
+    let g_over = brain.build_graph(max_b + 1).unwrap();
+    assert!(matches!(
+        eng.prepare(&g_over),
+        Err(CoreError::CapacityExceeded(_))
+    ));
+    assert_eq!(eng.ring_config(), before_cfg);
+    assert_eq!(eng.buffer_creations(), before_bufs);
+
+    // 2. `max_b` must succeed in `prepare`, fuse both hidden layers, and run identically
+    // via `run` and via budgeted `tick` matching `Brain::eval_cpu`.
+    let g_ok = brain.build_graph(max_b).unwrap();
+    let plan = eng.prepare(&g_ok).unwrap();
+    assert_eq!(
+        plan.fused_ops(),
+        2,
+        "both hidden layers must fuse matmul+bias+relu"
+    );
+
+    let features = data((max_b * brain.feature_count()) as usize, 3002);
+    let mut mask = vec![1.0f32; (max_b * brain.action_count()) as usize];
+    for r in 0..max_b as usize {
+        // Mask out action 1 (which has the +20.0 bias) on every even row;
+        // on row 2, also mask out action 0 (safe) so only action 2 is legal.
+        if r % 2 == 0 {
+            mask[r * 3 + 1] = 0.0;
+        }
+        if r == 2 {
+            mask[r * 3] = 0.0;
+        }
+    }
+
+    let mut cpu_scores = vec![0.0f32; (max_b * brain.action_count()) as usize];
+    let mut cpu_actions = vec![0u32; max_b as usize];
+    brain
+        .eval_cpu(&features, &mask, &mut cpu_scores, &mut cpu_actions, max_b)
+        .unwrap();
+
+    let mut bound: [&[f32]; 16] = [&[]; 16];
+    let n_in = brain
+        .bind_inputs(&features, &mask, max_b, &mut bound)
+        .unwrap();
+
+    // Synchronous run:
+    let mut gpu_scores = vec![0.0f32; (max_b * brain.action_count()) as usize];
+    let mut gpu_actions = vec![99u32; max_b as usize];
+    eng.run(&plan, &bound[..n_in], &mut [&mut gpu_scores])
+        .unwrap();
+    brain
+        .select_actions(&mask, &mut gpu_scores, &mut gpu_actions, max_b)
+        .unwrap();
+    assert_close(&gpu_scores, &cpu_scores, 1e-5);
+    assert_eq!(gpu_actions, cpu_actions);
+
+    // Budgeted `tick` run:
+    let mut tick_scores = vec![0.0f32; (max_b * brain.action_count()) as usize];
+    let mut tick_actions = vec![99u32; max_b as usize];
+    let t = eng.submit_budgeted(&plan, &bound[..n_in]).unwrap();
+    tick_job(&mut eng, t, Duration::from_micros(200), 1000);
+    eng.read_async(&plan, t, &mut [&mut tick_scores]).unwrap();
+    brain
+        .select_actions(&mask, &mut tick_scores, &mut tick_actions, max_b)
+        .unwrap();
+    assert_close(&tick_scores, &cpu_scores, 1e-5);
+    assert_eq!(tick_actions, cpu_actions);
+
+    // Verify mask-0 never won on any even row (where action 1 was masked out),
+    // and row 2 picked action 2 (the only legal action).
+    for r in (0..max_b as usize).step_by(2) {
+        assert_eq!(tick_scores[r * 3 + 1], 0.0);
+        assert_ne!(tick_actions[r], 1, "masked action 1 must never win");
+    }
+    assert_eq!(tick_actions[2], 2);
+    assert_eq!(eng.buffer_creations(), before_bufs);
+}

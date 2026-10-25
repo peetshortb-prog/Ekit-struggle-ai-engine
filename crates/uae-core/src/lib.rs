@@ -18,12 +18,14 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![warn(missing_docs)]
 
+pub mod brain;
 pub mod cpu;
 pub mod error;
 pub mod gpu;
 pub mod graph;
 pub mod tensor;
 
+pub use brain::Brain;
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
