@@ -78,17 +78,18 @@ fn data(n: usize, seed: u32) -> Vec<f32> {
         .collect()
 }
 
-/// y = (a @ b) * c + c, plus the matmul as a second output.
+/// y = relu(a @ b + bias) * c + bias, plus q = relu(a @ b + bias) * c as a second output.
 fn graph(m: u32, k: u32, n: u32) -> Graph {
     let mut g = Graph::new();
     let a = g.input(Shape::matrix(m, k).unwrap()).unwrap();
     let b = g.input(Shape::matrix(k, n).unwrap()).unwrap();
     let c = g.input(Shape::matrix(m, n).unwrap()).unwrap();
-    let p = g.matmul(a, b).unwrap();
+    let bias = g.input(Shape::new(&[n]).unwrap()).unwrap();
+    let p = g.matmul_bias_relu(a, b, bias).unwrap();
     let q = g.mul(p, c).unwrap();
-    let y = g.add(q, c).unwrap();
+    let y = g.add_bias(q, bias).unwrap();
     g.mark_output(y).unwrap();
-    g.mark_output(p).unwrap();
+    g.mark_output(q).unwrap();
     g
 }
 
@@ -97,6 +98,7 @@ struct Case {
     a: Vec<f32>,
     b: Vec<f32>,
     c: Vec<f32>,
+    bias: Vec<f32>,
     mn: usize,
 }
 
@@ -108,11 +110,12 @@ impl Case {
             a: data(mu * ku, 1),
             b: data(ku * nu, 2),
             c: data(mu * nu, 3),
+            bias: data(nu, 4),
             mn: mu * nu,
         }
     }
-    fn inputs(&self) -> [&[f32]; 3] {
-        [&self.a, &self.b, &self.c]
+    fn inputs(&self) -> [&[f32]; 4] {
+        [&self.a, &self.b, &self.c, &self.bias]
     }
     fn cpu(&self) -> (Vec<f32>, Vec<f32>) {
         let (mut y, mut p) = (vec![0.0; self.mn], vec![0.0; self.mn]);
