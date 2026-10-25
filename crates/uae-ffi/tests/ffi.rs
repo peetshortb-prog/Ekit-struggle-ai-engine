@@ -1165,19 +1165,23 @@ fn cpu_thinker_and_text_files_through_c_abi() {
         assert_eq!(uae_thinker_create(br, 8, 8, &mut th), UaeStatus::Ok);
         assert!(!th.is_null());
 
+        // Fields: health, rounds, cover_m, danger, objective.
         let raw_obs = [
-            100.0f32,
+            20.0f32,
             20.0,
             2.0,
-            3.0, // Row 0: flee (verb 3) masked -> advance (verb 1) wins
-            80.0f32,
+            3.0,
+            0.0, // Row 0: flee scores highest but is masked -> flank
+            80.0,
             5.0,
             f32::NAN,
-            0.1, // Row 1: interrupt -> flee (verb 3) forced
+            0.1,
+            0.0, // Row 1: interrupt -> flee forced
             f32::INFINITY,
             1.0,
             1.0,
-            1.0, // Row 2: corrupt -> fails, keeps prior decision
+            1.0,
+            0.0, // Row 2: corrupt -> keeps prior decision
         ];
         let action_mask = [
             1.0f32, 1.0, 1.0, 0.0, // Row 0: verb 3 masked
@@ -1191,6 +1195,7 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             goal_id: 9,
             plan_step: 2,
             goal_age_pulses: 40,
+            last_verb_id: UAE_NO_ID,
             target_ids: [11, 22, 33, 0, 0, 0, 0, 0],
             target_scores: [0.1, 0.95, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0],
             target_mask: 0b111,
@@ -1211,7 +1216,9 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             waypoint_id: 93,
             score: 0.75,
         };
-        let mut decs = [UaeDecision::default(), UaeDecision::default(), prior];
+        let live_start = [prior; 3];
+        let mut live = live_start;
+        let mut decs = live; // fresh buffer seeded with the last decisions
         let mut traces = [UaeTraceEntry::default(); 4];
         let mut rep = UaeThinkReport::default();
 
@@ -1219,9 +1226,10 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             uae_thinker_think_cpu(
                 th,
                 br,
+                1234,
                 ad,
                 view(&raw_obs),
-                4,
+                5,
                 view(&action_mask),
                 cands.as_ptr(),
                 3,
@@ -1230,16 +1238,20 @@ fn cpu_thinker_and_text_files_through_c_abi() {
                 traces.len(),
                 &mut rep,
             ),
-            UaeStatus::Ok
+            UaeStatus::Ok,
+            "{}",
+            last_error()
         );
         assert_eq!(rep.rows_processed, 2);
         assert_eq!(rep.rows_failed, 1);
+        assert_eq!(rep.rows_no_legal, 0);
         assert_eq!(rep.trace_count, 2);
         assert_eq!(rep.used_gpu, 0);
+        assert_eq!(rep.state_version, 1234);
 
         assert_eq!(
             (decs[0].verb_id, decs[0].target_id, decs[0].waypoint_id),
-            (1, 22, 701)
+            (2, 22, 701)
         );
         assert_eq!(
             (decs[1].verb_id, decs[1].target_id, decs[1].waypoint_id),
@@ -1253,6 +1265,75 @@ fn cpu_thinker_and_text_files_through_c_abi() {
         assert_eq!(traces[0].reason, UaeTraceReason::Masked as u32);
         assert_eq!(traces[1].npc_id, 502);
         assert_eq!(traces[1].reason, UaeTraceReason::Interrupt as u32);
+
+        // The world moved on (state 1235): the result is not applied.
+        assert_eq!(
+            uae_decisions_apply(&rep, 1235, decs.as_ptr(), live.as_mut_ptr(), 3),
+            UaeStatus::StaleState
+        );
+        assert_eq!(live, live_start);
+        assert_eq!(
+            uae_decisions_apply(&rep, 1234, decs.as_ptr(), live.as_mut_ptr(), 3),
+            UaeStatus::Ok
+        );
+        assert_eq!(live, decs);
+
+        // A thinker created for one brain refuses a brain of another shape instead of panicking.
+        let wider = CString::new(
+            "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.3\n\
+             safe_action = a\nfeatures = x\n\naction a\n  feature x 1.0\n",
+        )
+        .unwrap();
+        let mut br2: *mut UaeBrain = ptr::null_mut();
+        assert_eq!(
+            uae_brain_load(wider.as_ptr().cast(), wider.as_bytes().len(), &mut br2),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let one = [0.0f32; 1];
+        let one_mask = [1.0f32; 1];
+        assert_eq!(
+            uae_thinker_think_cpu(
+                th,
+                br2,
+                0,
+                ptr::null(),
+                view(&one),
+                1,
+                view(&one_mask),
+                cands.as_ptr(),
+                1,
+                decs.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+            ),
+            UaeStatus::ShapeMismatch
+        );
+        uae_brain_destroy(br2);
+
+        // A bad edit gives a plain, line-numbered message through the C API.
+        let dir = std::env::temp_dir().join(format!("uae_ffi_bad_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.brain");
+        let text = std::fs::read_to_string(root.join("examples/sample_role.brain")).unwrap();
+        std::fs::write(
+            &bad,
+            text.replace("feature ammo_ratio 2.0", "feature mana 2.0"),
+        )
+        .unwrap();
+        let bad_c = CString::new(bad.to_str().unwrap()).unwrap();
+        assert_eq!(
+            uae_brain_check_file(bad_c.as_ptr()),
+            UaeStatus::InvalidArgument
+        );
+        let msg = last_error();
+        assert!(
+            msg.contains("brain line") && msg.contains("unknown feature 'mana'"),
+            "{msg}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
 
         uae_thinker_destroy(th);
         uae_adapter_destroy(ad);

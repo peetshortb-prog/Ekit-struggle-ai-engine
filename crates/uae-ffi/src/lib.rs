@@ -82,6 +82,10 @@ pub const UAE_MAX_WAYPOINTS: usize = 8;
 /// ABI version; bumped on any breaking change.
 pub const UAE_ABI_VERSION: u32 = 7;
 
+/// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
+/// that slot. Never one of the game's own ids. (ABI 7)
+pub const UAE_NO_ID: u32 = 0xFFFF_FFFFu32;
+
 /// `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 pub const UAE_WAIT_INFINITE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
@@ -135,6 +139,9 @@ pub enum UaeStatus {
     HostSpawnFailed = 12,
     /// The helper process sent a malformed or unexpected message. (ABI 5)
     ProtocolError = 13,
+    /// A result was computed for a `state_version` the game has moved past.
+    /// It was not applied; every NPC keeps its last decision. (ABI 7)
+    StaleState = 14,
 }
 
 /// Graph operation codes.
@@ -331,17 +338,20 @@ pub struct UaeThinker {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UaeTraceReason {
-    /// Highest-scoring legal verb exceeded `confidence_threshold`.
+    /// The brain's top verb was legal and confident; it won.
     Chosen = 0,
-    /// The raw top-scoring verb was masked out (`mask <= 0.0`).
+    /// The brain's top verb was masked (`mask <= 0.0`); the best legal verb won.
     Masked = 1,
-    /// The winning legal score was below `confidence_threshold` (fell back to `safe_action`).
+    /// The best legal verb was under `confidence_threshold` but already was
+    /// `safe_action`, so the supervisor changed nothing.
     LowConfidence = 2,
-    /// An external interrupt preempted normal scoring and forced `survive_action`.
+    /// The game raised an interrupt: `survive_action` was forced if it was legal
+    /// toward a legal target, otherwise the best legal verb was kept.
     Interrupt = 3,
     /// An interrupt cleared and the resident resumed its previous goal.
     ResumedGoal = 4,
-    /// The supervisor vetoed the brain's top choice.
+    /// The best legal verb was under `confidence_threshold`; the supervisor
+    /// replaced it with `safe_action`.
     SupervisorVeto = 5,
 }
 
@@ -349,13 +359,13 @@ pub enum UaeTraceReason {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UaeDecision {
-    /// Chosen action/verb index (`0..action_count`).
+    /// Index into this pulse's short legal list (mask > 0, ascending, at most 8).
     pub verb_id: u32,
-    /// Chosen target ID from the NPC's nominated `target_ids`.
+    /// Chosen target ID from the NPC's nominated `target_ids`, or `UAE_NO_ID`.
     pub target_id: u32,
-    /// Chosen next-step waypoint ID from the NPC's nominated `waypoint_ids`.
+    /// Chosen next-step waypoint ID from the NPC's nominated `waypoint_ids`, or `UAE_NO_ID`.
     pub waypoint_id: u32,
-    /// Winning post-mask probability score (`0.0..=1.0`).
+    /// Confidence of the chosen verb among the legal verbs (`0.0..=1.0`).
     pub score: f32,
 }
 
@@ -369,7 +379,7 @@ pub struct UaeTraceEntry {
     pub goal_id: u32,
     /// Current step index (`0..4`) in the resident's 4-step plan.
     pub plan_step: u32,
-    /// Chosen action/verb index (`0..action_count`).
+    /// Stable action id (`0..action_count`), not the legal-list index.
     pub verb_id: u32,
     /// Chosen target ID.
     pub target_id: u32,
@@ -377,7 +387,9 @@ pub struct UaeTraceEntry {
     pub waypoint_id: u32,
     /// Winning score (`0.0..=1.0`).
     pub score: f32,
-    /// Index (`0..feature_count`) of the feature that most moved the winning score.
+    /// Index (`0..feature_count`) of the feature that most moved the winning
+    /// score, or `UAE_NO_ID` when no feature pushed it ahead (its bias decided,
+    /// or the scores were not finite).
     pub top_feature_id: u32,
     /// `UaeTraceReason` code (`0..=5`).
     pub reason: u32,
@@ -401,6 +413,9 @@ pub struct UaeNpcCandidates {
     pub plan_step: u32,
     /// Pulses spent on the active goal (copied into trace).
     pub goal_age_pulses: u32,
+    /// Verb the NPC is doing now (`UAE_NO_ID` if none). Every other verb pays
+    /// the brain's `switch_cost`.
+    pub last_verb_id: u32,
     /// Nominated target IDs (`0..UAE_MAX_TARGETS`).
     pub target_ids: [u32; UAE_MAX_TARGETS],
     /// Game-nominated utility/affinity for each target candidate (`0..UAE_MAX_TARGETS`).
@@ -419,16 +434,22 @@ pub struct UaeNpcCandidates {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UaeThinkReport {
-    /// Number of valid NPC rows evaluated in this batch.
+    /// Rows that received a new decision.
     pub rows_processed: u32,
-    /// Number of rows skipped due to short/corrupt observation data (kept previous decision).
+    /// Rows skipped due to short/corrupt observation data (kept previous decision).
     pub rows_failed: u32,
+    /// Rows where no verb was legal (kept previous decision; a masked verb is never returned).
+    pub rows_no_legal: u32,
     /// Number of sampled `UaeTraceEntry` records written in this call.
     pub trace_count: u32,
     /// `0` when executed on the deterministic CPU thinker, `1` if routed to GPU.
     pub used_gpu: u32,
+    /// Reserved, always `0`.
+    pub reserved: u32,
     /// Measured wall-clock CPU execution time of this batch in nanoseconds.
     pub measured_cpu_ns: u64,
+    /// The game's `state_version` this batch was computed for (echoed).
+    pub state_version: u64,
 }
 
 thread_local! {
@@ -450,9 +471,11 @@ fn map_err(e: CoreError) -> UaeStatus {
         | CoreError::ShapeMismatch(_)
         | CoreError::LengthMismatch { .. } => UaeStatus::ShapeMismatch,
         CoreError::CapacityExceeded(_) => UaeStatus::CapacityExceeded,
-        CoreError::InvalidId(_) | CoreError::InvalidBrain(_) | CoreError::InvalidAdapter(_) => {
-            UaeStatus::InvalidArgument
-        }
+        CoreError::InvalidId(_)
+        | CoreError::InvalidBrain(_)
+        | CoreError::InvalidAdapter(_)
+        | CoreError::FileSyntax { .. } => UaeStatus::InvalidArgument,
+        CoreError::StaleState { .. } => UaeStatus::StaleState,
         CoreError::StaleTicket => UaeStatus::InvalidTicket,
         CoreError::Busy => UaeStatus::Busy,
         CoreError::NotReady => UaeStatus::NotReady,
@@ -527,6 +550,7 @@ pub extern "C" fn uae_status_str(status: i32) -> *const c_char {
         11 => b"helper process lost\0",
         12 => b"helper process could not be started\0",
         13 => b"helper process protocol error\0",
+        14 => b"stale state_version: result not applied\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()
@@ -1607,8 +1631,11 @@ const _: () = assert!(MAX_DISPATCH_CAP.as_nanos() == UAE_MAX_DISPATCH_CAP_NS as 
 
 // ------------------------------------------------------------------- brain
 
-/// Load and validate a binary brain file (`len` bytes at `bytes`) and write the
-/// opaque handle to `*out`. On failure `*out` is set to NULL. (ABI 7)
+/// Load and validate a brain from memory (`len` bytes at `bytes`) and write the
+/// opaque handle to `*out`. On failure `*out` is set to NULL. The bytes are a
+/// readable utility text brain, or a binary `UAEBRN01` brain (for example from
+/// an offline job). Files on disk go through `uae_brain_load_file`, which only
+/// accepts the text form. (ABI 7)
 ///
 /// # Safety
 /// `bytes` must be valid for `len` byte reads (NULL rejected); `out` must be
@@ -1898,8 +1925,9 @@ pub unsafe extern "C" fn uae_brain_select_actions(
     })
 }
 
-/// Load and validate a text or binary brain file from disk at `path`
-/// (NUL-terminated UTF-8 path) and write the handle to `*out`. (ABI 7)
+/// Load and check a readable utility text brain file from disk at `path`
+/// (NUL-terminated UTF-8 path) and write the handle to `*out`. A binary
+/// brain blob is refused here. (ABI 7)
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated string; `out` valid for a pointer write.
@@ -2237,7 +2265,12 @@ pub unsafe extern "C" fn uae_thinker_destroy(thinker: *mut UaeThinker) {
 /// NPCs, writing `(verb_id, target_id, waypoint_id, score)` into `out_decisions`,
 /// sampled traces into `out_traces` (up to `max_traces_out`), and the self-timed
 /// report (`measured_cpu_ns`) into `*out_report`. `adapter` may be NULL when
-/// `raw_or_features` already holds `[batch_rows * feature_count]` features. (ABI 7)
+/// `raw_or_features` already holds `[batch_rows * feature_count]` features.
+///
+/// `out_decisions` is in/out: on entry it holds each NPC's last decision, and a
+/// row that fails (bad observation row, or no legal verb) keeps it. `state_version`
+/// is the game's world version for this batch; it is echoed in
+/// `out_report->state_version` for `uae_decisions_apply`. (ABI 7)
 ///
 /// # Safety
 /// `thinker` and `brain` must be live handles; `adapter` NULL or a live handle;
@@ -2250,6 +2283,7 @@ pub unsafe extern "C" fn uae_thinker_destroy(thinker: *mut UaeThinker) {
 pub unsafe extern "C" fn uae_thinker_think_cpu(
     thinker: *mut UaeThinker,
     brain: *const UaeBrain,
+    state_version: u64,
     adapter: *const UaeAdapter,
     raw_or_features: UaeTensorView,
     row_stride: usize,
@@ -2263,7 +2297,10 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
 ) -> UaeStatus {
     guard(|| {
         if !out_report.is_null() {
-            // SAFETY: non-null and writable by contract.
+            if !out_report.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+            }
+            // SAFETY: non-null, aligned and writable by contract.
             unsafe { out_report.write(UaeThinkReport::default()) };
         }
         // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
@@ -2327,6 +2364,14 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
                 "out_decisions overlaps candidates",
             ));
         }
+        let raw_range = byte_range(ins[0].as_ptr() as usize, ins[0].len())?;
+        let mask_range = byte_range(ins[1].as_ptr() as usize, ins[1].len())?;
+        if overlaps(raw_range, dec_range) || overlaps(mask_range, dec_range) {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "out_decisions overlaps raw_or_features or action_mask",
+            ));
+        }
         if max_traces_out > 0 {
             let trace_range = byte_range(
                 out_traces as usize,
@@ -2352,7 +2397,15 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
         let rep = th
             .inner
             .think_batch(
-                &br.inner, ad, ins[0], row_stride, ins[1], cands, decs, batch_rows,
+                &br.inner,
+                state_version,
+                ad,
+                ins[0],
+                row_stride,
+                ins[1],
+                cands,
+                decs,
+                batch_rows,
             )
             .map_err(map_err)?;
 
@@ -2372,14 +2425,77 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
             let r = UaeThinkReport {
                 rows_processed: rep.rows_processed,
                 rows_failed: rep.rows_failed,
+                rows_no_legal: rep.rows_no_legal,
                 trace_count: n_copy as u32,
                 used_gpu: rep.used_gpu,
+                reserved: 0,
                 measured_cpu_ns: rep.measured_cpu_ns,
+                state_version: rep.state_version,
             };
             // SAFETY: non-null and writable by contract.
             unsafe { out_report.write(r) };
         }
         Ok(())
+    })
+}
+
+/// Copy `fresh` decisions into `live` only if the game is still at the
+/// `state_version` the batch in `report` was computed for.
+///
+/// Returns `UAE_STATUS_STALE_STATE` and copies nothing when the versions
+/// differ, so every NPC keeps its last decision. A report that does not
+/// cover `rows` (for example the zeroed report of a failed call) is refused
+/// with `UAE_STATUS_SHAPE_MISMATCH`. Use it when a batch is
+/// computed on another thread or in `uae-host` and the world may have moved
+/// on before the result is read. (ABI 7)
+///
+/// # Safety
+/// `report` valid for a read; `fresh` and `live` valid for `rows` reads /
+/// writes and not overlapping.
+#[no_mangle]
+pub unsafe extern "C" fn uae_decisions_apply(
+    report: *const UaeThinkReport,
+    current_state_version: u64,
+    fresh: *const UaeDecision,
+    live: *mut UaeDecision,
+    rows: u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; validity is caller contract.
+        let rep = unsafe { report.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "report is NULL"))?;
+        if fresh.is_null() || live.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "fresh or live is NULL"));
+        }
+        if !fresh.is_aligned() || !live.is_aligned() {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "decision buffer is misaligned",
+            ));
+        }
+        let n = rows as usize;
+        let words = n * (std::mem::size_of::<UaeDecision>() / 4);
+        if overlaps(
+            byte_range(fresh as usize, words)?,
+            byte_range(live as usize, words)?,
+        ) {
+            return Err(fail(UaeStatus::InvalidArgument, "fresh overlaps live"));
+        }
+        let core_rep = uae_core::ThinkReport {
+            rows_processed: rep.rows_processed,
+            rows_failed: rep.rows_failed,
+            rows_no_legal: rep.rows_no_legal,
+            trace_count: rep.trace_count,
+            used_gpu: rep.used_gpu,
+            reserved: 0,
+            measured_cpu_ns: rep.measured_cpu_ns,
+            state_version: rep.state_version,
+        };
+        // SAFETY: non-null, aligned, non-overlapping and valid for `n` elements by contract;
+        // `UaeDecision` and `Decision` have identical `#[repr(C)]` layout.
+        let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
+        let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
+        uae_core::thinker::apply_decisions(&core_rep, current_state_version, f, l).map_err(map_err)
     })
 }
 

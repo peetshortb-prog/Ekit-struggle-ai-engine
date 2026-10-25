@@ -1,4 +1,5 @@
-/* C game loop using the optional helper process (uae_remote_*, ABI 5).
+/* C game loop using the optional helper process (uae_remote_*, ABI 5;
+ * the text-brain CPU thinker through the helper is ABI 7).
  * The GPU engine runs in a separate uae-host process; the loop submits a
  * job, polls it once per frame (never blocking) and reads it when done.
  * Midway the host is hard-killed (uae_remote_kill_host, as a driver crash
@@ -148,6 +149,70 @@ static int run(UaeRemote *r) {
     return 0;
 }
 
+/* The same text brain on the in-process CPU thinker and in the host must
+ * give the same ids, bit for bit (same CPU code), and a stale result must
+ * not be applied. Run from the repository root (paths are relative). */
+#define TROWS 3u
+static int think_same(UaeRemote *r) {
+    const char *bp = "examples/sample_role.brain", *ap = "examples/sample_role.adapter";
+    const float fields[TROWS * 5u] = {20.0f, 20.0f, 2.0f, 3.0f, 0.0f,
+                                      80.0f, 5.0f,  2.0f, 0.1f, 0.0f,
+                                      100.0f, 10.0f, 5.0f, 0.0f, 0.5f};
+    float mask[TROWS * 4u];
+    UaeNpcCandidates c[TROWS];
+    UaeDecision local[TROWS], remote[TROWS], live[TROWS];
+    UaeTraceEntry tr[TROWS];
+    UaeThinkReport lrep, rrep;
+    UaeBrain *brain = NULL;
+    UaeAdapter *ad = NULL;
+    UaeThinker *th = NULL;
+    UaeTensorView fv, mv;
+    uint32_t rb = 0, i;
+    for (i = 0; i < TROWS * 4u; ++i) mask[i] = (i == 3u) ? 0.0f : 1.0f; /* row 0: flee masked */
+    memset(c, 0, sizeof c);
+    memset(local, 0, sizeof local);
+    for (i = 0; i < TROWS; ++i) {
+        c[i].npc_id = 10u + i;
+        c[i].last_verb_id = UAE_NO_ID;
+        c[i].trace_sample = 1;
+        c[i].target_ids[0] = 7;
+        c[i].target_mask = 1u;
+        c[i].waypoint_ids[0] = 50;
+        c[i].waypoint_mask = 1u;
+    }
+    c[1].interrupt = 1;
+    memcpy(remote, local, sizeof local);
+    memcpy(live, local, sizeof local);
+    fv.data = fields;
+    fv.len = TROWS * 5u;
+    mv.data = mask;
+    mv.len = TROWS * 4u;
+    CHECK(uae_brain_load_file(bp, &brain));
+    CHECK(uae_adapter_load_file(ap, brain, &ad));
+    CHECK(uae_thinker_create(brain, TROWS, TROWS, &th));
+    CHECK(uae_thinker_think_cpu(th, brain, 5, ad, fv, 5, mv, c, TROWS, local, tr, TROWS, &lrep));
+    CHECK(uae_remote_brain_load_file(r, bp, ap, TROWS, TROWS, &rb));
+    CHECK(uae_remote_think_cpu(r, rb, 5, fv, mv, c, TROWS, remote, tr, TROWS, &rrep));
+    if (memcmp(local, remote, sizeof local) != 0 || rrep.state_version != 5 ||
+        rrep.rows_processed != lrep.rows_processed) {
+        fprintf(stderr, "remote thinker differs from in-process\n");
+        return 1;
+    }
+    if (uae_decisions_apply(&rrep, 6, remote, live, TROWS) != UAE_STATUS_STALE_STATE) {
+        fprintf(stderr, "stale remote result was applied\n");
+        return 1;
+    }
+    CHECK(uae_decisions_apply(&rrep, 5, remote, live, TROWS));
+    CHECK(uae_remote_brain_unload(r, rb));
+    uae_thinker_destroy(th);
+    uae_adapter_destroy(ad);
+    uae_brain_destroy(brain);
+    printf("ok: remote think: %u NPCs, same ids in-process and in uae-host (verbs %u %u %u)\n",
+           (unsigned)TROWS, (unsigned)remote[0].verb_id, (unsigned)remote[1].verb_id,
+           (unsigned)remote[2].verb_id);
+    return 0;
+}
+
 int main(void) {
     UaeRemoteOptions o;
     UaeRemote *r = NULL;
@@ -172,6 +237,7 @@ int main(void) {
     o.heartbeat_timeout_ns = 2000000000u; /* 2 s */
     CHECK(uae_remote_create(&o, &r));
     rc = run(r);
+    if (rc == 0) rc = think_same(r);
     uae_remote_destroy(r);
     return rc;
 }
