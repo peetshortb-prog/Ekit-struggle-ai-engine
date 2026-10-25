@@ -54,6 +54,11 @@ pub(crate) struct Piece {
     /// Row ops: elements of tensor a readable from its offset (the placed
     /// span, clamped to the tensor). Others: 0.
     pub valid: u32,
+    /// Matmul: starting column `c0` of this block in `0..n`. Others: 0.
+    pub c0: u32,
+    /// Matmul: true when this block covers the final K slice (`k0 + kk == k`).
+    /// Fused `+ bias + ReLU` applies only on the final K slice. Others: false.
+    pub last_k: bool,
 }
 
 impl WindowGeom {
@@ -100,6 +105,8 @@ impl WindowGeom {
             depth: 0,
             accumulate: false,
             valid: 0,
+            c0: 0,
+            last_k: false,
         })
     }
 }
@@ -254,6 +261,8 @@ pub(crate) fn split_matmul(
         p.cols = cc as u32;
         p.depth = kk as u32;
         p.accumulate = k0 > 0;
+        p.c0 = c0 as u32;
+        p.last_k = k0 + kk == k64;
         Some(p)
     };
     if cols == n64 && rows_work >= m64 && depth == k64 {
@@ -373,6 +382,8 @@ pub(crate) fn split_rows(
             depth: 0,
             accumulate: c0 > 0,
             valid: u32::try_from(valid).ok()?,
+            c0: 0,
+            last_k: false,
         })
     };
     let fits_work = max_units.is_none_or(|u| rows.saturating_mul(padded) <= u);
@@ -714,6 +725,8 @@ mod tests {
             let c0 = b - k0 * n;
             assert_eq!(c, r0 * n + c0, "C block start matches A row and B column");
             assert_eq!(p.accumulate, k0 > 0, "first K slice stores");
+            assert_eq!(u64::from(p.c0), c0, "c0 matches B/C column start");
+            assert_eq!(p.last_k, k0 + kk == k, "last_k marks only final K slice");
             check(
                 g,
                 starts[0] + a * 4,
