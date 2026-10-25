@@ -509,12 +509,15 @@ impl Bindings {
 
 // ------------------------------------------------------------- thinker
 
-use uae_core::{Decision, NpcCandidates, ThinkReport, TraceEntry};
+use uae_core::{
+    Decision, NpcCandidates, ThinkReport, TraceEntry, MAX_LEGAL_VERBS, TARGET_FEATURE_SLOTS,
+};
 
 /// `u32` words of one [`NpcCandidates`] on the wire (field order of the struct).
-pub const CAND_WORDS: usize = 6 + 1 + 8 + 8 + 1 + 8 + 8 + 1;
+pub const CAND_WORDS: usize =
+    6 + 1 + 8 + 8 + 1 + 8 + 8 + 1 + 1 + MAX_LEGAL_VERBS + TARGET_FEATURE_SLOTS;
 /// `u32` words of one [`Decision`].
-pub const DECISION_WORDS: usize = 4;
+pub const DECISION_WORDS: usize = 5;
 /// `u32` words of one [`TraceEntry`].
 pub const TRACE_WORDS: usize = 10;
 /// Bytes of an encoded [`ThinkReport`] (the `THINK` response payload).
@@ -544,6 +547,9 @@ pub fn cand_to_words(c: &NpcCandidates, out: &mut [u32]) {
     c.waypoint_ids.iter().for_each(|&v| put(v));
     c.waypoint_costs.iter().for_each(|&v| put(v.to_bits()));
     put(c.waypoint_mask);
+    put(c.legal_count);
+    c.legal_verbs.iter().for_each(|&v| put(v));
+    c.target_features.iter().for_each(|&v| put(v.to_bits()));
 }
 
 /// Decode candidates from `w` (`CAND_WORDS` words). Any bit pattern is a valid value.
@@ -578,24 +584,37 @@ pub fn cand_from_words(w: &[u32]) -> NpcCandidates {
         i += 1;
     }
     c.waypoint_mask = w[i];
+    i += 1;
+    c.legal_count = w[i];
+    i += 1;
+    for v in c.legal_verbs.iter_mut() {
+        *v = w[i];
+        i += 1;
+    }
+    for v in c.target_features.iter_mut() {
+        *v = f32::from_bits(w[i]);
+        i += 1;
+    }
     c
 }
 
 /// Encode a decision into `out` (`DECISION_WORDS` words).
 pub fn decision_to_words(d: &Decision, out: &mut [u32]) {
     out[0] = d.verb_id;
-    out[1] = d.target_id;
-    out[2] = d.waypoint_id;
-    out[3] = d.score.to_bits();
+    out[1] = d.action_id;
+    out[2] = d.target_id;
+    out[3] = d.waypoint_id;
+    out[4] = d.score.to_bits();
 }
 
 /// Decode a decision from `w` (`DECISION_WORDS` words).
 pub fn decision_from_words(w: &[u32]) -> Decision {
     Decision {
         verb_id: w[0],
-        target_id: w[1],
-        waypoint_id: w[2],
-        score: f32::from_bits(w[3]),
+        action_id: w[1],
+        target_id: w[2],
+        waypoint_id: w[3],
+        score: f32::from_bits(w[4]),
     }
 }
 
@@ -605,7 +624,7 @@ pub fn trace_to_words(t: &TraceEntry, out: &mut [u32]) {
         t.npc_id,
         t.goal_id,
         t.plan_step,
-        t.verb_id,
+        t.action_id,
         t.target_id,
         t.waypoint_id,
         t.score.to_bits(),
@@ -621,7 +640,7 @@ pub fn trace_from_words(w: &[u32]) -> TraceEntry {
         npc_id: w[0],
         goal_id: w[1],
         plan_step: w[2],
-        verb_id: w[3],
+        action_id: w[3],
         target_id: w[4],
         waypoint_id: w[5],
         score: f32::from_bits(w[6]),
@@ -736,13 +755,11 @@ impl LoadBrainMsg {
 }
 
 /// Data-region layout of one `THINK` (all offsets in bytes, 4-byte aligned):
-/// raw rows, mask, candidates, decisions (in/out), traces (out).
+/// raw rows, candidates (with their legal lists), decisions (in/out), traces (out).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThinkLayout {
     pub raw_off: usize,
     pub raw_len: usize,
-    pub mask_off: usize,
-    pub mask_len: usize,
     pub cand_off: usize,
     pub dec_off: usize,
     pub trace_off: usize,
@@ -750,21 +767,17 @@ pub struct ThinkLayout {
 }
 
 impl ThinkLayout {
-    /// Layout for `rows` rows of `stride` raw floats, `actions` verbs and
-    /// `max_trace` trace slots. `None` on overflow.
-    pub fn of(rows: usize, stride: usize, actions: usize, max_trace: usize) -> Option<Self> {
+    /// Layout for `rows` rows of `stride` raw floats and `max_trace` trace
+    /// slots. `None` on overflow.
+    pub fn of(rows: usize, stride: usize, max_trace: usize) -> Option<Self> {
         let raw_len = rows.checked_mul(stride)?;
-        let mask_len = rows.checked_mul(actions)?;
-        let mask_off = raw_len.checked_mul(4)?;
-        let cand_off = mask_off.checked_add(mask_len.checked_mul(4)?)?;
+        let cand_off = raw_len.checked_mul(4)?;
         let dec_off = cand_off.checked_add(rows.checked_mul(CAND_WORDS * 4)?)?;
         let trace_off = dec_off.checked_add(rows.checked_mul(DECISION_WORDS * 4)?)?;
         let bytes = trace_off.checked_add(max_trace.checked_mul(TRACE_WORDS * 4)?)?;
         Some(Self {
             raw_off: 0,
             raw_len,
-            mask_off,
-            mask_len,
             cand_off,
             dec_off,
             trace_off,
@@ -795,6 +808,9 @@ mod tests {
         c.target_scores[2] = -1.5;
         c.waypoint_ids[1] = 55;
         c.waypoint_costs[1] = f32::NAN;
+        c.legal_count = 2;
+        c.legal_verbs[..2].copy_from_slice(&[3, 1]);
+        c.target_features[9] = -2.5;
         let mut w = [0u32; CAND_WORDS];
         cand_to_words(&c, &mut w);
         let d = cand_from_words(&w);
@@ -805,6 +821,11 @@ mod tests {
             (d.last_verb_id, d.target_mask, d.waypoint_mask),
             (u32::MAX, 0b101, 0b11)
         );
+        assert_eq!(
+            (d.legal_count, d.legal_verbs),
+            (c.legal_count, c.legal_verbs)
+        );
+        assert_eq!(d.target_features, c.target_features);
         assert_eq!(CAND_WORDS * 4, std::mem::size_of::<NpcCandidates>());
         assert_eq!(TRACE_WORDS * 4, std::mem::size_of::<TraceEntry>());
         assert_eq!(DECISION_WORDS * 4, std::mem::size_of::<Decision>());
@@ -838,7 +859,7 @@ mod tests {
         let mut bad = buf.clone();
         bad[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(LoadBrainMsg::decode(&bad).is_err());
-        assert!(ThinkLayout::of(usize::MAX, 2, 2, 1).is_none());
+        assert!(ThinkLayout::of(usize::MAX, 2, 1).is_none());
     }
 
     fn sample() -> Graph {

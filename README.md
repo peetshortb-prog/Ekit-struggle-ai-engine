@@ -393,9 +393,14 @@ action advance
   missing field and its default is used. A row of the wrong length, or one
   containing an infinite value, fails that row only.
 - **Decision.** `uae_thinker_think_cpu` returns `verb_id`, `target_id` and
-  `waypoint_id` per NPC. The game nominates up to 8 targets and 8 waypoints.
-  Verb ids come from names (`uae_brain_verb_id`).
-- **Supervisor (CPU rules).** A masked verb never wins. A winner under
+  `waypoint_id` per NPC. Each NPC's row carries its legal list
+  (`legal_verbs`, `legal_count`, brain ids from `uae_brain_verb_id`);
+  `verb_id` is the index into that list (`action_id` is the brain's id), so a
+  verb the game did not send cannot come back. The game nominates up to 8
+  targets (each with up to 4 `target_features`) and 8 waypoints. Every legal
+  verb is scored against every legal target (`target <feature> <weight>`
+  lines), and each verb aims at its own best target.
+- **Supervisor (CPU rules).** A verb that is not in the legal list never wins. A winner under
   `confidence_threshold` (measured among the legal verbs) becomes
   `safe_action` if that verb is legal. An interrupt forces `survive_action`.
   `switch_cost` is taken off every verb except `last_verb_id`.

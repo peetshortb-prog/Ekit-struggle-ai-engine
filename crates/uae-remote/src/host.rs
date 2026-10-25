@@ -54,7 +54,6 @@ struct HostBrain {
     stride: usize,
     max_trace: usize,
     raw: Vec<f32>,
-    mask: Vec<f32>,
     bytes: Vec<u8>,
     words: Vec<u32>,
     cands: Vec<NpcCandidates>,
@@ -403,8 +402,7 @@ impl Host {
         let stride = adapter
             .as_ref()
             .map_or(brain.feature_count() as usize, |a| a.num_fields() as usize);
-        let a = brain.action_count() as usize;
-        let lay = ThinkLayout::of(rows, stride, a, m.max_trace as usize)
+        let lay = ThinkLayout::of(rows, stride, m.max_trace as usize)
             .filter(|l| l.bytes <= self.shm.layout().data_bytes)
             .ok_or_else(|| {
                 (
@@ -424,7 +422,6 @@ impl Host {
         };
         let hb = HostBrain {
             raw: filled(lay.raw_len, 0.0f32).ok_or_else(oom)?,
-            mask: filled(lay.mask_len, 0.0f32).ok_or_else(oom)?,
             bytes: filled(word_cap * 4, 0u8).ok_or_else(oom)?,
             words: filled(word_cap, 0u32).ok_or_else(oom)?,
             cands: filled(rows, NpcCandidates::default()).ok_or_else(oom)?,
@@ -474,8 +471,7 @@ impl Host {
                 "rows must be between 1 and the brain's max_batch".into(),
             ));
         }
-        let a = b.brain.action_count() as usize;
-        let lay = ThinkLayout::of(rows, b.stride, a, b.max_trace)
+        let lay = ThinkLayout::of(rows, b.stride, b.max_trace)
             .ok_or_else(|| proto_err("layout overflow"))?;
         let shm = &self.shm;
         let read_words = |off: usize, n: usize, bytes: &mut [u8], words: &mut [u32]| -> bool {
@@ -489,7 +485,6 @@ impl Host {
             true
         };
         if !shm.read_f32(lay.raw_off, &mut b.raw[..lay.raw_len])
-            || !shm.read_f32(lay.mask_off, &mut b.mask[..lay.mask_len])
             || !read_words(lay.cand_off, rows * CAND_WORDS, &mut b.bytes, &mut b.words)
         {
             return Err(proto_err("think rows outside the data region"));
@@ -516,7 +511,6 @@ impl Host {
                 b.adapter.as_ref(),
                 &b.raw[..lay.raw_len],
                 b.stride,
-                &b.mask[..lay.mask_len],
                 &b.cands[..rows],
                 &mut b.decs[..rows],
                 rows as u32,
