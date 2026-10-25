@@ -1082,3 +1082,180 @@ fn brain_through_c_abi() {
         uae_brain_destroy(br);
     }
 }
+
+#[test]
+fn cpu_thinker_and_text_files_through_c_abi() {
+    use std::ffi::CString;
+
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent().unwrap().parent().unwrap();
+    let brain_path =
+        CString::new(root.join("examples/sample_role.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        CString::new(root.join("examples/sample_role.adapter").to_str().unwrap()).unwrap();
+
+    // SAFETY: driving C ABI with valid local pointers and intentional bad args.
+    unsafe {
+        assert_eq!(
+            uae_brain_check_file(brain_path.as_ptr()),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut br: *mut UaeBrain = ptr::null_mut();
+        assert_eq!(
+            uae_brain_load_file(brain_path.as_ptr(), &mut br),
+            UaeStatus::Ok
+        );
+        assert!(!br.is_null());
+
+        // Verb and feature lookup by name:
+        let mut vid = 99u32;
+        let c_advance = CString::new("advance").unwrap();
+        let c_flee = CString::new("flee").unwrap();
+        let c_unknown = CString::new("teleport").unwrap();
+        assert_eq!(
+            uae_brain_verb_id(br, c_advance.as_ptr(), &mut vid),
+            UaeStatus::Ok
+        );
+        assert_eq!(vid, 1);
+        assert_eq!(
+            uae_brain_verb_id(br, c_flee.as_ptr(), &mut vid),
+            UaeStatus::Ok
+        );
+        assert_eq!(vid, 3);
+        assert_eq!(
+            uae_brain_verb_id(br, c_unknown.as_ptr(), &mut vid),
+            UaeStatus::InvalidArgument
+        );
+
+        let mut fid = 99u32;
+        let c_ammo = CString::new("ammo_ratio").unwrap();
+        assert_eq!(
+            uae_brain_feature_id(br, c_ammo.as_ptr(), &mut fid),
+            UaeStatus::Ok
+        );
+        assert_eq!(fid, 1);
+
+        let mut name_buf = [0 as std::ffi::c_char; 64];
+        let mut name_len = 0usize;
+        assert_eq!(
+            uae_brain_feature_name(br, 1, name_buf.as_mut_ptr(), name_buf.len(), &mut name_len),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            CStr::from_ptr(name_buf.as_ptr()).to_str().unwrap(),
+            "ammo_ratio"
+        );
+        assert_eq!(name_len, "ammo_ratio".len());
+
+        // Observation adapter load & check by path:
+        assert_eq!(
+            uae_adapter_check_file(adapter_path.as_ptr(), br),
+            UaeStatus::Ok
+        );
+        let mut ad: *mut UaeAdapter = ptr::null_mut();
+        assert_eq!(
+            uae_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            UaeStatus::Ok
+        );
+        assert!(!ad.is_null());
+
+        let mut th: *mut UaeThinker = ptr::null_mut();
+        assert_eq!(uae_thinker_create(br, 8, 8, &mut th), UaeStatus::Ok);
+        assert!(!th.is_null());
+
+        let raw_obs = [
+            100.0f32,
+            20.0,
+            2.0,
+            3.0, // Row 0: flee (verb 3) masked -> advance (verb 1) wins
+            80.0f32,
+            5.0,
+            f32::NAN,
+            0.1, // Row 1: interrupt -> flee (verb 3) forced
+            f32::INFINITY,
+            1.0,
+            1.0,
+            1.0, // Row 2: corrupt -> fails, keeps prior decision
+        ];
+        let action_mask = [
+            1.0f32, 1.0, 1.0, 0.0, // Row 0: verb 3 masked
+            1.0f32, 1.0, 1.0, 1.0, // Row 1
+            1.0f32, 1.0, 1.0, 1.0, // Row 2
+        ];
+        let base_cand = UaeNpcCandidates {
+            npc_id: 501,
+            interrupt: 0,
+            trace_sample: 1,
+            goal_id: 9,
+            plan_step: 2,
+            goal_age_pulses: 40,
+            target_ids: [11, 22, 33, 0, 0, 0, 0, 0],
+            target_scores: [0.1, 0.95, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0],
+            target_mask: 0b111,
+            waypoint_ids: [700, 701, 702, 0, 0, 0, 0, 0],
+            waypoint_costs: [8.0, 1.5, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            waypoint_mask: 0b111,
+        };
+        let mut c1 = base_cand;
+        c1.npc_id = 502;
+        c1.interrupt = 1;
+        let mut c2 = base_cand;
+        c2.npc_id = 503;
+        let cands = [base_cand, c1, c2];
+
+        let prior = UaeDecision {
+            verb_id: 91,
+            target_id: 92,
+            waypoint_id: 93,
+            score: 0.75,
+        };
+        let mut decs = [UaeDecision::default(), UaeDecision::default(), prior];
+        let mut traces = [UaeTraceEntry::default(); 4];
+        let mut rep = UaeThinkReport::default();
+
+        assert_eq!(
+            uae_thinker_think_cpu(
+                th,
+                br,
+                ad,
+                view(&raw_obs),
+                4,
+                view(&action_mask),
+                cands.as_ptr(),
+                3,
+                decs.as_mut_ptr(),
+                traces.as_mut_ptr(),
+                traces.len(),
+                &mut rep,
+            ),
+            UaeStatus::Ok
+        );
+        assert_eq!(rep.rows_processed, 2);
+        assert_eq!(rep.rows_failed, 1);
+        assert_eq!(rep.trace_count, 2);
+        assert_eq!(rep.used_gpu, 0);
+
+        assert_eq!(
+            (decs[0].verb_id, decs[0].target_id, decs[0].waypoint_id),
+            (1, 22, 701)
+        );
+        assert_eq!(
+            (decs[1].verb_id, decs[1].target_id, decs[1].waypoint_id),
+            (3, 22, 701)
+        );
+        assert_eq!(decs[2], prior);
+
+        assert_eq!(traces[0].npc_id, 501);
+        assert_eq!(traces[0].goal_id, 9);
+        assert_eq!(traces[0].top_feature_id, 1); // ammo_ratio
+        assert_eq!(traces[0].reason, UaeTraceReason::Masked as u32);
+        assert_eq!(traces[1].npc_id, 502);
+        assert_eq!(traces[1].reason, UaeTraceReason::Interrupt as u32);
+
+        uae_thinker_destroy(th);
+        uae_adapter_destroy(ad);
+        uae_brain_destroy(br);
+    }
+}

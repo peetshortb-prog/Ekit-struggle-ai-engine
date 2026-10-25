@@ -52,9 +52,12 @@ pub enum CoreError {
     /// The async frame has not finished on the GPU yet.
     #[error("async frame not finished yet")]
     NotReady,
-    /// A binary brain file or brain specification is invalid, corrupt, or unsupported.
+    /// A brain file or brain specification is invalid, corrupt, or unsupported.
     #[error("invalid brain: {0}")]
     InvalidBrain(&'static str),
+    /// An observation adapter file or row is invalid or has a schema mismatch.
+    #[error("invalid adapter: {0}")]
+    InvalidAdapter(&'static str),
 }
 
 /// Convenience alias.

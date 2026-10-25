@@ -1,0 +1,6 @@
+# UAE Observation Adapter v1 — Sample field-to-feature mapping (human-editable text format)
+schema_version = 1
+map health -> hp_ratio scale=0.01 bias=0.0 default=1.0
+map rounds -> ammo_ratio scale=0.1 bias=0.0 default=0.5
+map cover_m -> cover_dist scale=0.2 bias=0.0 default=0.25
+map danger -> threat_level scale=1.0 bias=0.0 default=0.0
