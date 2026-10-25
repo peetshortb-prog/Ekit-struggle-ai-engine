@@ -844,11 +844,24 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
             c.target_scores = [0.1, (r % 3) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
             c.waypoint_ids = [50, 51, 0, 0, 0, 0, 0, 0];
             c.waypoint_costs = [(r % 2) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            // The legal list for this row (row 9: nothing legal), in reverse order
+            // so verb_id (index) differs from action_id; targets carry features.
+            let legal: Vec<u32> = (0..verbs)
+                .rev()
+                .filter(|&v| mask[r * verbs + v] > 0.0)
+                .map(|v| v as u32)
+                .collect();
+            c.legal_count = legal.len() as u32;
+            c.legal_verbs[..legal.len()].copy_from_slice(&legal);
+            for (k, f) in c.target_features.iter_mut().enumerate() {
+                *f = ((r + k) % 7) as f32 * 0.5;
+            }
             c
         })
         .collect();
     let prev = Decision {
         verb_id: 2,
+        action_id: 2,
         target_id: 3,
         waypoint_id: 4,
         score: 0.25,
@@ -864,7 +877,6 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
             Some(&adapter),
             &raw,
             fields,
-            &mask,
             &cands,
             &mut local,
             ROWS as u32,
@@ -892,7 +904,7 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
         let mut remote = vec![prev; ROWS];
         let mut traces = vec![TraceEntry::default(); ROWS];
         let (rep, n) = r
-            .think(rb, sv, &raw, &mask, &cands, &mut remote, &mut traces)
+            .think(rb, sv, &raw, &cands, &mut remote, &mut traces)
             .unwrap();
         assert_eq!(rep.state_version, sv);
         assert_eq!(
@@ -911,8 +923,8 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
         );
         for (a, b) in remote.iter().zip(&local) {
             assert_eq!(
-                (a.verb_id, a.target_id, a.waypoint_id),
-                (b.verb_id, b.target_id, b.waypoint_id)
+                (a.verb_id, a.action_id, a.target_id, a.waypoint_id),
+                (b.verb_id, b.action_id, b.target_id, b.waypoint_id)
             );
             assert_eq!(
                 a.score.to_bits(),
@@ -933,7 +945,7 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
     // Wrong lengths are refused locally.
     let mut d = vec![prev; ROWS - 1];
     assert!(matches!(
-        r.think(rb, 1, &raw, &mask, &cands, &mut d, &mut []),
+        r.think(rb, 1, &raw, &cands, &mut d, &mut []),
         Err(RemoteError::Shape(_))
     ));
 
@@ -942,7 +954,7 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
     let t = r.submit(plan, &_case.inputs()).unwrap();
     let mut dd = vec![prev; ROWS];
     assert!(matches!(
-        r.think(rb, 1, &raw, &mask, &cands, &mut dd, &mut []),
+        r.think(rb, 1, &raw, &cands, &mut dd, &mut []),
         Err(RemoteError::Busy)
     ));
     // The host refuses too (not only the client's own check).
@@ -1036,7 +1048,5 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
 
     r.unload_brain(rb).unwrap();
     let mut dd = vec![prev; ROWS];
-    assert!(r
-        .think(rb, 1, &raw, &mask, &cands, &mut dd, &mut [])
-        .is_err());
+    assert!(r.think(rb, 1, &raw, &cands, &mut dd, &mut []).is_err());
 }

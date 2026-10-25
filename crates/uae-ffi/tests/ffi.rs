@@ -1183,11 +1183,6 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             1.0,
             0.0, // Row 2: corrupt -> keeps prior decision
         ];
-        let action_mask = [
-            1.0f32, 1.0, 1.0, 0.0, // Row 0: verb 3 masked
-            1.0f32, 1.0, 1.0, 1.0, // Row 1
-            1.0f32, 1.0, 1.0, 1.0, // Row 2
-        ];
         let base_cand = UaeNpcCandidates {
             npc_id: 501,
             interrupt: 0,
@@ -1202,16 +1197,27 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             waypoint_ids: [700, 701, 702, 0, 0, 0, 0, 0],
             waypoint_costs: [8.0, 1.5, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             waypoint_mask: 0b111,
+            // Row 0: flee (3) is not in the list.
+            legal_count: 3,
+            legal_verbs: [
+                0, 1, 2, UAE_NO_ID, UAE_NO_ID, UAE_NO_ID, UAE_NO_ID, UAE_NO_ID, UAE_NO_ID,
+                UAE_NO_ID, UAE_NO_ID, UAE_NO_ID, UAE_NO_ID, UAE_NO_ID, UAE_NO_ID, UAE_NO_ID,
+            ],
+            target_features: [0.0; UAE_TARGET_FEATURE_SLOTS],
         };
         let mut c1 = base_cand;
+        c1.legal_count = 4;
+        c1.legal_verbs[3] = 3;
         c1.npc_id = 502;
         c1.interrupt = 1;
-        let mut c2 = base_cand;
+        let mut c2 = c1;
+        c2.interrupt = 0;
         c2.npc_id = 503;
         let cands = [base_cand, c1, c2];
 
         let prior = UaeDecision {
             verb_id: 91,
+            action_id: 91,
             target_id: 92,
             waypoint_id: 93,
             score: 0.75,
@@ -1230,7 +1236,6 @@ fn cpu_thinker_and_text_files_through_c_abi() {
                 ad,
                 view(&raw_obs),
                 5,
-                view(&action_mask),
                 cands.as_ptr(),
                 3,
                 decs.as_mut_ptr(),
@@ -1249,15 +1254,28 @@ fn cpu_thinker_and_text_files_through_c_abi() {
         assert_eq!(rep.used_gpu, 0);
         assert_eq!(rep.state_version, 1234);
 
+        // verb_id indexes each row's legal list; action_id is the brain's id.
         assert_eq!(
-            (decs[0].verb_id, decs[0].target_id, decs[0].waypoint_id),
-            (2, 22, 701)
+            (
+                decs[0].verb_id,
+                decs[0].action_id,
+                decs[0].target_id,
+                decs[0].waypoint_id
+            ),
+            (2, 2, 22, 701)
         );
         assert_eq!(
             (decs[1].verb_id, decs[1].target_id, decs[1].waypoint_id),
             (3, 22, 701)
         );
-        assert_eq!(decs[2], prior);
+        // Kept row: action 91 is not in this pulse's list, so verb_id is NO_ID.
+        assert_eq!(
+            decs[2],
+            UaeDecision {
+                verb_id: UAE_NO_ID,
+                ..prior
+            }
+        );
 
         assert_eq!(traces[0].npc_id, 501);
         assert_eq!(traces[0].goal_id, 9);
@@ -1292,7 +1310,6 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             last_error()
         );
         let one = [0.0f32; 1];
-        let one_mask = [1.0f32; 1];
         assert_eq!(
             uae_thinker_think_cpu(
                 th,
@@ -1301,7 +1318,6 @@ fn cpu_thinker_and_text_files_through_c_abi() {
                 ptr::null(),
                 view(&one),
                 1,
-                view(&one_mask),
                 cands.as_ptr(),
                 1,
                 decs.as_mut_ptr(),

@@ -30,7 +30,8 @@ use std::time::{Duration, Instant};
 
 use uae_core::gpu::{RingConfig, DEFAULT_TICK_BUDGET};
 use uae_core::{
-    Brain, Decision, Graph, NpcCandidates, ObservationAdapter, ThinkReport, TraceEntry, NO_ID,
+    legal_slot, Brain, Decision, Graph, NpcCandidates, ObservationAdapter, ThinkReport, TraceEntry,
+    NO_ID,
 };
 
 use crate::host::FAULT_ENV;
@@ -767,7 +768,7 @@ impl RemoteEngine {
         }
         let actions = brain.action_count() as usize;
         let (rows, traces) = (max_batch as usize, max_trace as usize);
-        let lay = ThinkLayout::of(rows, stride, actions, traces)
+        let lay = ThinkLayout::of(rows, stride, traces)
             .ok_or(RemoteError::InvalidArgument("max_batch too large"))?;
         if lay.bytes > self.shm().layout().data_bytes {
             return Err(RemoteError::InvalidArgument(
@@ -836,7 +837,6 @@ impl RemoteEngine {
         brain: RemoteBrain,
         state_version: u64,
         raw_or_features: &[f32],
-        action_mask: &[f32],
         candidates: &[NpcCandidates],
         decisions: &mut [Decision],
         traces: &mut [TraceEntry],
@@ -861,19 +861,15 @@ impl RemoteEngine {
                 message: "rows exceed the brain's max_batch".into(),
             });
         }
-        if decisions.len() != rows
-            || raw_or_features.len() != rows * rec.stride
-            || action_mask.len() != rows * rec.actions
-        {
+        if decisions.len() != rows || raw_or_features.len() != rows * rec.stride {
             return Err(RemoteError::Shape(
-                "raw, mask or decisions length does not match the rows",
+                "raw or decisions length does not match the rows",
             ));
         }
-        let lay = ThinkLayout::of(rows, rec.stride, rec.actions, rec.max_trace)
+        let lay = ThinkLayout::of(rows, rec.stride, rec.max_trace)
             .ok_or(RemoteError::InvalidArgument("layout overflow"))?;
         let file = self.file.shm.as_ref().expect("shared memory mapped");
-        let mut ok = file.write_f32(lay.raw_off, raw_or_features)
-            && file.write_f32(lay.mask_off, action_mask);
+        let mut ok = file.write_f32(lay.raw_off, raw_or_features);
         for (i, c) in candidates.iter().enumerate() {
             cand_to_words(c, &mut rec.words[i * CAND_WORDS..(i + 1) * CAND_WORDS]);
         }
@@ -945,37 +941,28 @@ impl RemoteEngine {
         ) {
             return Err(RemoteError::Protocol("decisions outside the data region"));
         }
-        // Do not trust the host: every row is either unchanged (kept) or a
+        // Do not trust the host: every row is either kept (old decision, verb_id
+        // re-indexed) or a
         // legal verb aimed at a nominated legal target and waypoint (or NO_ID).
         // All rows are checked before any is written, so a bad answer changes nothing.
         let actions = rec.actions;
         for (i, (d, c)) in decisions.iter().zip(candidates).enumerate() {
             let got = decision_from_words(&rec.words[i * DECISION_WORDS..(i + 1) * DECISION_WORDS]);
-            let kept = got.verb_id == d.verb_id
+            // A kept row carries its old decision with verb_id re-indexed
+            // into this pulse's legal list (NO_ID when no longer listed).
+            let kept = got.verb_id == legal_slot(c, d.action_id)
+                && got.action_id == d.action_id
                 && got.target_id == d.target_id
                 && got.waypoint_id == d.waypoint_id
                 && got.score.to_bits() == d.score.to_bits();
             if kept {
                 continue;
             }
-            // verb_id is an index into this row's short legal list (mask > 0,
-            // ascending, at most 8), not a stable action id.
-            let v = got.verb_id as usize;
-            let row = &action_mask[i * actions..(i + 1) * actions];
-            let mut seen = 0usize;
-            let mut in_list = false;
-            for &m in row {
-                if m.is_finite() && m > 0.0 {
-                    if seen == v && seen < 8 {
-                        in_list = true;
-                        break;
-                    }
-                    seen += 1;
-                    if seen == 8 {
-                        break;
-                    }
-                }
-            }
+            // verb_id indexes this row's legal list and must name action_id.
+            let lc = (c.legal_count as usize).min(c.legal_verbs.len());
+            let in_list = (got.verb_id as usize) < lc
+                && c.legal_verbs[got.verb_id as usize] == got.action_id
+                && (got.action_id as usize) < actions;
             let nominated = |id: u32, ids: &[u32], mask: u32| {
                 id == NO_ID
                     || ids

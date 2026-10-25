@@ -493,7 +493,6 @@ pub unsafe extern "C" fn uae_remote_think_cpu(
     brain: u32,
     state_version: u64,
     raw_or_features: UaeTensorView,
-    action_mask: UaeTensorView,
     candidates: *const UaeNpcCandidates,
     batch_rows: u32,
     out_decisions: *mut UaeDecision,
@@ -531,9 +530,9 @@ pub unsafe extern "C" fn uae_remote_think_cpu(
         if batch_rows == 0 {
             return Err(fail(UaeStatus::ShapeMismatch, "batch_rows must be >= 1"));
         }
-        let pair = [raw_or_features, action_mask];
-        // SAFETY: 2-element stack array; caller contract on the views.
-        let ins = unsafe { bind_inputs(pair.as_ptr(), 2)? };
+        let pair = [raw_or_features];
+        // SAFETY: 1-element stack array; caller contract on the views.
+        let ins = unsafe { bind_inputs(pair.as_ptr(), 1)? };
         let b = batch_rows as usize;
         let words = |n: usize, size: usize| n.checked_mul(size / 4);
         let cand_r = byte_range(
@@ -547,15 +546,14 @@ pub unsafe extern "C" fn uae_remote_think_cpu(
                 .ok_or_else(|| fail(UaeStatus::InvalidArgument, "batch_rows overflow"))?,
         )?;
         let raw_r = byte_range(ins[0].as_ptr() as usize, ins[0].len())?;
-        let mask_r = byte_range(ins[1].as_ptr() as usize, ins[1].len())?;
-        let mut outs = no_overlap(dec_r, &[cand_r, raw_r, mask_r]);
+        let mut outs = no_overlap(dec_r, &[cand_r, raw_r]);
         if max_traces_out > 0 {
             let tr = byte_range(
                 out_traces as usize,
                 words(max_traces_out, std::mem::size_of::<UaeTraceEntry>())
                     .ok_or_else(|| fail(UaeStatus::InvalidArgument, "max_traces_out overflow"))?,
             )?;
-            outs = outs && no_overlap(tr, &[cand_r, raw_r, mask_r, dec_r]);
+            outs = outs && no_overlap(tr, &[cand_r, raw_r, dec_r]);
         }
         if !outs {
             return Err(fail(
@@ -581,7 +579,6 @@ pub unsafe extern "C" fn uae_remote_think_cpu(
                 RemoteBrain::from_id(brain),
                 state_version,
                 ins[0],
-                ins[1],
                 cands,
                 decs,
                 traces,

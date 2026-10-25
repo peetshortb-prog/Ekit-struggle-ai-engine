@@ -16,6 +16,17 @@
 // Maximum candidate waypoints nominated per NPC row (ABI 7).
 #define UAE_MAX_WAYPOINTS 8
 
+// Maximum verbs in one NPC's legal list (`UaeNpcCandidates::legal_verbs`, ABI 7).
+#define UAE_MAX_LEGAL_VERBS 16
+
+// Maximum per-target features a brain may declare (ABI 7).
+#define UAE_MAX_TARGET_FEATURES 4
+
+// Floats in `UaeNpcCandidates::target_features`: `UAE_MAX_TARGETS *
+// UAE_MAX_TARGET_FEATURES`; feature `k` of target slot `t` is at
+// `t * UAE_MAX_TARGET_FEATURES + k` (ABI 7).
+#define UAE_TARGET_FEATURE_SLOTS 32
+
 // ABI version; bumped on any breaking change.
 #define UAE_ABI_VERSION 7
 
@@ -260,8 +271,9 @@ typedef struct UaeNpcCandidates {
   uint32_t plan_step;
   // Pulses spent on the active goal (copied into trace).
   uint32_t goal_age_pulses;
-  // Verb the NPC is doing now (`UAE_NO_ID` if none). Every other verb pays
-  // the brain's `switch_cost`.
+  // Verb the NPC is doing now, as a **brain action id** (the last decision's
+  // `action_id`, not its `verb_id` index), or `UAE_NO_ID` if none. Every
+  // other verb pays the brain's `switch_cost`.
   uint32_t last_verb_id;
   // Nominated target IDs (`0..UAE_MAX_TARGETS`).
   uint32_t target_ids[UAE_MAX_TARGETS];
@@ -275,12 +287,30 @@ typedef struct UaeNpcCandidates {
   float waypoint_costs[UAE_MAX_WAYPOINTS];
   // Bitmask of legal waypoint slots (bit `w` == 1 means `waypoint_ids[w]` is legal).
   uint32_t waypoint_mask;
+  // Number of entries in `legal_verbs` (`0..=UAE_MAX_LEGAL_VERBS`). `0` means
+  // no verb is legal this pulse: the row keeps its last decision.
+  uint32_t legal_count;
+  // The verbs the game allows this pulse, as brain action ids (from
+  // `uae_brain_verb_id`). The decision's `verb_id` is an index into this list.
+  uint32_t legal_verbs[UAE_MAX_LEGAL_VERBS];
+  // Per-target features: feature `k` (in the brain's `target_features`
+  // order) of target slot `t` is `target_features[t * UAE_MAX_TARGET_FEATURES + k]`.
+  // The brain scores every legal verb against every legal target with them.
+  float target_features[UAE_TARGET_FEATURE_SLOTS];
 } UaeNpcCandidates;
 
 // Three-ID decision output for one NPC row (ABI 7).
 typedef struct UaeDecision {
-  // Index into this pulse's short legal list (mask > 0, ascending, at most 8).
+  // Index into this row's legal list (`0..legal_count`): the verb is
+  // `legal_verbs[verb_id]` of the candidates sent with this batch. A fresh
+  // decision is always in that list. A kept decision (failed row, or no
+  // legal verb) keeps `action_id`, target, waypoint and score, and its
+  // `verb_id` is re-indexed into this batch's list: `UAE_NO_ID` when the
+  // kept verb is no longer listed.
   uint32_t verb_id;
+  // The brain's action id of the chosen verb (`legal_verbs[verb_id]`), for
+  // names and logs.
+  uint32_t action_id;
   // Chosen target ID from the NPC's nominated `target_ids`, or `UAE_NO_ID`.
   uint32_t target_id;
   // Chosen next-step waypoint ID from the NPC's nominated `waypoint_ids`, or `UAE_NO_ID`.
@@ -297,8 +327,8 @@ typedef struct UaeTraceEntry {
   uint32_t goal_id;
   // Current step index (`0..4`) in the resident's 4-step plan.
   uint32_t plan_step;
-  // Stable action id (`0..action_count`), not the legal-list index.
-  uint32_t verb_id;
+  // The brain's action id of the chosen verb (`0..action_count`).
+  uint32_t action_id;
   // Chosen target ID.
   uint32_t target_id;
   // Chosen waypoint ID.
@@ -307,7 +337,9 @@ typedef struct UaeTraceEntry {
   float score;
   // Index (`0..feature_count`) of the feature that most moved the winning
   // score, or `UAE_NO_ID` when no feature pushed it ahead (its bias decided,
-  // or the scores were not finite).
+  // or the scores were not finite). Target terms (`target_scores`,
+  // `target_features`) are not attributed: when a target decided the verb
+  // this names the largest NPC feature or is `UAE_NO_ID`.
   uint32_t top_feature_id;
   // `UaeTraceReason` code (`0..=5`).
   uint32_t reason;
@@ -319,7 +351,8 @@ typedef struct UaeTraceEntry {
 typedef struct UaeThinkReport {
   // Rows that received a new decision.
   uint32_t rows_processed;
-  // Rows skipped due to short/corrupt observation data (kept previous decision).
+  // Rows skipped due to short/corrupt observation data, or a `legal_count`
+  // over `UAE_MAX_LEGAL_VERBS` (kept previous decision).
   uint32_t rows_failed;
   // Rows where no verb was legal (kept previous decision; a masked verb is never returned).
   uint32_t rows_no_legal;
@@ -810,6 +843,18 @@ enum UaeStatus uae_brain_feature_id(const struct UaeBrain *brain,
                                     const char *name,
                                     uint32_t *out_feature_id);
 
+// Look up a per-target feature index (`0..target_feature_count`, the `k` in
+// `target_features[t * UAE_MAX_TARGET_FEATURES + k]`) by its NUL-terminated
+// `name` from the brain's `target_features = ...` line.
+// `UAE_STATUS_INVALID_ARGUMENT` if `name` is not one. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `name` a valid NUL-terminated string;
+// `out_index` valid for a write.
+enum UaeStatus uae_brain_target_feature_id(const struct UaeBrain *brain,
+                                           const char *name,
+                                           uint32_t *out_index);
+
 // Copy the NUL-terminated name of `feature_id` (`0..feature_count`) into
 // `buf` (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
 // If `out_len` is non-NULL, writes the full name length in bytes (excluding NUL). (ABI 7)
@@ -875,19 +920,27 @@ enum UaeStatus uae_thinker_create(const struct UaeBrain *brain,
 void uae_thinker_destroy(struct UaeThinker *thinker);
 
 // Run a deterministic, zero-allocation CPU batch decision pass over `batch_rows`
-// NPCs, writing `(verb_id, target_id, waypoint_id, score)` into `out_decisions`,
+// NPCs, writing `(verb_id, action_id, target_id, waypoint_id, score)` into `out_decisions`,
 // sampled traces into `out_traces` (up to `max_traces_out`), and the self-timed
 // report (`measured_cpu_ns`) into `*out_report`. `adapter` may be NULL when
 // `raw_or_features` already holds `[batch_rows * feature_count]` features.
 //
+// Each row's candidates carry its legal list (`legal_verbs`, `legal_count`):
+// only those verbs can win, and `verb_id` is the index into that list. Every
+// legal verb is scored against every legal target (game `target_scores` plus
+// the brain's `target` weights on `target_features`); the chosen verb returns
+// its own best target.
+//
 // `out_decisions` is in/out: on entry it holds each NPC's last decision, and a
-// row that fails (bad observation row, or no legal verb) keeps it. `state_version`
+// row that fails (bad observation row, or no legal verb) keeps it, with
+// `verb_id` re-indexed into this batch's list (`UAE_NO_ID` if the kept verb is
+// no longer listed). `state_version`
 // is the game's world version for this batch; it is echoed in
 // `out_report->state_version` for `uae_decisions_apply`. (ABI 7)
 //
 // # Safety
 // `thinker` and `brain` must be live handles; `adapter` NULL or a live handle;
-// `raw_or_features` and `action_mask` valid for their `len` float reads;
+// `raw_or_features` valid for its `len` float reads;
 // `candidates` valid for `batch_rows` reads; `out_decisions` valid for
 // `batch_rows` writes; `out_traces` NULL (when `max_traces_out == 0`) or valid
 // for `max_traces_out` writes; `out_report` NULL or valid for a write.
@@ -897,7 +950,6 @@ enum UaeStatus uae_thinker_think_cpu(struct UaeThinker *thinker,
                                      const struct UaeAdapter *adapter,
                                      struct UaeTensorView raw_or_features,
                                      size_t row_stride,
-                                     struct UaeTensorView action_mask,
                                      const struct UaeNpcCandidates *candidates,
                                      uint32_t batch_rows,
                                      struct UaeDecision *out_decisions,
@@ -1068,7 +1120,6 @@ enum UaeStatus uae_remote_think_cpu(struct UaeRemote *remote,
                                     uint32_t brain,
                                     uint64_t state_version,
                                     struct UaeTensorView raw_or_features,
-                                    struct UaeTensorView action_mask,
                                     const struct UaeNpcCandidates *candidates,
                                     uint32_t batch_rows,
                                     struct UaeDecision *out_decisions,

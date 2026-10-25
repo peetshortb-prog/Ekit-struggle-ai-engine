@@ -79,6 +79,17 @@ pub const UAE_MAX_TARGETS: usize = 8;
 /// Maximum candidate waypoints nominated per NPC row (ABI 7).
 pub const UAE_MAX_WAYPOINTS: usize = 8;
 
+/// Maximum verbs in one NPC's legal list (`UaeNpcCandidates::legal_verbs`, ABI 7).
+pub const UAE_MAX_LEGAL_VERBS: usize = 16;
+
+/// Maximum per-target features a brain may declare (ABI 7).
+pub const UAE_MAX_TARGET_FEATURES: usize = 4;
+
+/// Floats in `UaeNpcCandidates::target_features`: `UAE_MAX_TARGETS *
+/// UAE_MAX_TARGET_FEATURES`; feature `k` of target slot `t` is at
+/// `t * UAE_MAX_TARGET_FEATURES + k` (ABI 7).
+pub const UAE_TARGET_FEATURE_SLOTS: usize = 32;
+
 /// ABI version; bumped on any breaking change.
 pub const UAE_ABI_VERSION: u32 = 7;
 
@@ -359,8 +370,16 @@ pub enum UaeTraceReason {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct UaeDecision {
-    /// Index into this pulse's short legal list (mask > 0, ascending, at most 8).
+    /// Index into this row's legal list (`0..legal_count`): the verb is
+    /// `legal_verbs[verb_id]` of the candidates sent with this batch. A fresh
+    /// decision is always in that list. A kept decision (failed row, or no
+    /// legal verb) keeps `action_id`, target, waypoint and score, and its
+    /// `verb_id` is re-indexed into this batch's list: `UAE_NO_ID` when the
+    /// kept verb is no longer listed.
     pub verb_id: u32,
+    /// The brain's action id of the chosen verb (`legal_verbs[verb_id]`), for
+    /// names and logs.
+    pub action_id: u32,
     /// Chosen target ID from the NPC's nominated `target_ids`, or `UAE_NO_ID`.
     pub target_id: u32,
     /// Chosen next-step waypoint ID from the NPC's nominated `waypoint_ids`, or `UAE_NO_ID`.
@@ -379,8 +398,8 @@ pub struct UaeTraceEntry {
     pub goal_id: u32,
     /// Current step index (`0..4`) in the resident's 4-step plan.
     pub plan_step: u32,
-    /// Stable action id (`0..action_count`), not the legal-list index.
-    pub verb_id: u32,
+    /// The brain's action id of the chosen verb (`0..action_count`).
+    pub action_id: u32,
     /// Chosen target ID.
     pub target_id: u32,
     /// Chosen waypoint ID.
@@ -389,7 +408,9 @@ pub struct UaeTraceEntry {
     pub score: f32,
     /// Index (`0..feature_count`) of the feature that most moved the winning
     /// score, or `UAE_NO_ID` when no feature pushed it ahead (its bias decided,
-    /// or the scores were not finite).
+    /// or the scores were not finite). Target terms (`target_scores`,
+    /// `target_features`) are not attributed: when a target decided the verb
+    /// this names the largest NPC feature or is `UAE_NO_ID`.
     pub top_feature_id: u32,
     /// `UaeTraceReason` code (`0..=5`).
     pub reason: u32,
@@ -413,8 +434,9 @@ pub struct UaeNpcCandidates {
     pub plan_step: u32,
     /// Pulses spent on the active goal (copied into trace).
     pub goal_age_pulses: u32,
-    /// Verb the NPC is doing now (`UAE_NO_ID` if none). Every other verb pays
-    /// the brain's `switch_cost`.
+    /// Verb the NPC is doing now, as a **brain action id** (the last decision's
+    /// `action_id`, not its `verb_id` index), or `UAE_NO_ID` if none. Every
+    /// other verb pays the brain's `switch_cost`.
     pub last_verb_id: u32,
     /// Nominated target IDs (`0..UAE_MAX_TARGETS`).
     pub target_ids: [u32; UAE_MAX_TARGETS],
@@ -428,6 +450,16 @@ pub struct UaeNpcCandidates {
     pub waypoint_costs: [f32; UAE_MAX_WAYPOINTS],
     /// Bitmask of legal waypoint slots (bit `w` == 1 means `waypoint_ids[w]` is legal).
     pub waypoint_mask: u32,
+    /// Number of entries in `legal_verbs` (`0..=UAE_MAX_LEGAL_VERBS`). `0` means
+    /// no verb is legal this pulse: the row keeps its last decision.
+    pub legal_count: u32,
+    /// The verbs the game allows this pulse, as brain action ids (from
+    /// `uae_brain_verb_id`). The decision's `verb_id` is an index into this list.
+    pub legal_verbs: [u32; UAE_MAX_LEGAL_VERBS],
+    /// Per-target features: feature `k` (in the brain's `target_features`
+    /// order) of target slot `t` is `target_features[t * UAE_MAX_TARGET_FEATURES + k]`.
+    /// The brain scores every legal verb against every legal target with them.
+    pub target_features: [f32; UAE_TARGET_FEATURE_SLOTS],
 }
 
 /// Summary of one `uae_thinker_think_cpu` call, including self-timed CPU nanoseconds (ABI 7).
@@ -436,7 +468,8 @@ pub struct UaeNpcCandidates {
 pub struct UaeThinkReport {
     /// Rows that received a new decision.
     pub rows_processed: u32,
-    /// Rows skipped due to short/corrupt observation data (kept previous decision).
+    /// Rows skipped due to short/corrupt observation data, or a `legal_count`
+    /// over `UAE_MAX_LEGAL_VERBS` (kept previous decision).
     pub rows_failed: u32,
     /// Rows where no verb was legal (kept previous decision; a masked verb is never returned).
     pub rows_no_legal: u32,
@@ -2052,6 +2085,44 @@ pub unsafe extern "C" fn uae_brain_feature_id(
     })
 }
 
+/// Look up a per-target feature index (`0..target_feature_count`, the `k` in
+/// `target_features[t * UAE_MAX_TARGET_FEATURES + k]`) by its NUL-terminated
+/// `name` from the brain's `target_features = ...` line.
+/// `UAE_STATUS_INVALID_ARGUMENT` if `name` is not one. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `name` a valid NUL-terminated string;
+/// `out_index` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_target_feature_id(
+    brain: *const UaeBrain,
+    name: *const c_char,
+    out_index: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        if out_index.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_index is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        if name.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "name is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "name is not valid UTF-8"))?;
+        let id = b
+            .inner
+            .target_feature_id(s)
+            .ok_or_else(|| fail(UaeStatus::InvalidArgument, "unknown target feature name"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_index.write(id) };
+        Ok(())
+    })
+}
+
 /// Copy the NUL-terminated name of `feature_id` (`0..feature_count`) into
 /// `buf` (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
 /// If `out_len` is non-NULL, writes the full name length in bytes (excluding NUL). (ABI 7)
@@ -2262,19 +2333,27 @@ pub unsafe extern "C" fn uae_thinker_destroy(thinker: *mut UaeThinker) {
 }
 
 /// Run a deterministic, zero-allocation CPU batch decision pass over `batch_rows`
-/// NPCs, writing `(verb_id, target_id, waypoint_id, score)` into `out_decisions`,
+/// NPCs, writing `(verb_id, action_id, target_id, waypoint_id, score)` into `out_decisions`,
 /// sampled traces into `out_traces` (up to `max_traces_out`), and the self-timed
 /// report (`measured_cpu_ns`) into `*out_report`. `adapter` may be NULL when
 /// `raw_or_features` already holds `[batch_rows * feature_count]` features.
 ///
+/// Each row's candidates carry its legal list (`legal_verbs`, `legal_count`):
+/// only those verbs can win, and `verb_id` is the index into that list. Every
+/// legal verb is scored against every legal target (game `target_scores` plus
+/// the brain's `target` weights on `target_features`); the chosen verb returns
+/// its own best target.
+///
 /// `out_decisions` is in/out: on entry it holds each NPC's last decision, and a
-/// row that fails (bad observation row, or no legal verb) keeps it. `state_version`
+/// row that fails (bad observation row, or no legal verb) keeps it, with
+/// `verb_id` re-indexed into this batch's list (`UAE_NO_ID` if the kept verb is
+/// no longer listed). `state_version`
 /// is the game's world version for this batch; it is echoed in
 /// `out_report->state_version` for `uae_decisions_apply`. (ABI 7)
 ///
 /// # Safety
 /// `thinker` and `brain` must be live handles; `adapter` NULL or a live handle;
-/// `raw_or_features` and `action_mask` valid for their `len` float reads;
+/// `raw_or_features` valid for its `len` float reads;
 /// `candidates` valid for `batch_rows` reads; `out_decisions` valid for
 /// `batch_rows` writes; `out_traces` NULL (when `max_traces_out == 0`) or valid
 /// for `max_traces_out` writes; `out_report` NULL or valid for a write.
@@ -2287,7 +2366,6 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
     adapter: *const UaeAdapter,
     raw_or_features: UaeTensorView,
     row_stride: usize,
-    action_mask: UaeTensorView,
     candidates: *const UaeNpcCandidates,
     batch_rows: u32,
     out_decisions: *mut UaeDecision,
@@ -2346,9 +2424,9 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
                 "batch_rows exceeds CpuThinker::max_batch",
             ));
         }
-        let pair = [raw_or_features, action_mask];
-        // SAFETY: valid 2-element stack array; caller contract on input views.
-        let ins = unsafe { bind_inputs(pair.as_ptr(), 2) }?;
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
         let b = batch_rows as usize;
         let cand_range = byte_range(
             candidates as usize,
@@ -2365,11 +2443,10 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
             ));
         }
         let raw_range = byte_range(ins[0].as_ptr() as usize, ins[0].len())?;
-        let mask_range = byte_range(ins[1].as_ptr() as usize, ins[1].len())?;
-        if overlaps(raw_range, dec_range) || overlaps(mask_range, dec_range) {
+        if overlaps(raw_range, dec_range) {
             return Err(fail(
                 UaeStatus::InvalidArgument,
-                "out_decisions overlaps raw_or_features or action_mask",
+                "out_decisions overlaps raw_or_features",
             ));
         }
         if max_traces_out > 0 {
@@ -2402,7 +2479,6 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
                 ad,
                 ins[0],
                 row_stride,
-                ins[1],
                 cands,
                 decs,
                 batch_rows,
@@ -2504,6 +2580,11 @@ const _: () =
     assert!(std::mem::size_of::<UaeNpcCandidates>() == std::mem::size_of::<NpcCandidates>());
 const _: () =
     assert!(std::mem::size_of::<UaeTraceEntry>() == std::mem::size_of::<uae_core::TraceEntry>());
+const _: () = assert!(
+    UAE_MAX_LEGAL_VERBS == uae_core::MAX_LEGAL_VERBS
+        && UAE_MAX_TARGET_FEATURES == uae_core::MAX_TARGET_FEATURES
+        && UAE_TARGET_FEATURE_SLOTS == uae_core::TARGET_FEATURE_SLOTS
+);
 
 #[cfg(test)]
 mod tests {

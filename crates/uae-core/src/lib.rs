@@ -26,11 +26,11 @@ pub mod graph;
 pub mod tensor;
 pub mod thinker;
 
-pub use brain::{Brain, NO_ID};
+pub use brain::{Brain, MAX_LEGAL_VERBS, MAX_TARGET_FEATURES, NO_ID};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
-    apply_decisions, CpuThinker, Decision, FieldMapping, NpcCandidates, ObservationAdapter,
-    ThinkReport, TraceEntry, TraceReason,
+    apply_decisions, legal_slot, CpuThinker, Decision, FieldMapping, NpcCandidates,
+    ObservationAdapter, ThinkReport, TraceEntry, TraceReason, TARGET_FEATURE_SLOTS,
 };

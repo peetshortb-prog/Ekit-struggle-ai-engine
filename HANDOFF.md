@@ -100,7 +100,7 @@ examples/           sample_role.brain, sample_role.adapter (the shipped readable
 Do not skip ahead. The full order is in `PROMPT.md`.
 
 1. Commit the section 14 fixes on `brain-file-and-batch`, open the PR into `main`, and get all 5 CI jobs green (the header-sync job checks the hand-edited `uae.h`). The owner merges.
-2. Step 2's two questions are decided and in the tree (section 14). The `uae-remote` path is built (section 14, round 3). Commit that tree, open the PR into `main`, and get CI green. The owner merges.
+2. Owner decides the two open step-2 questions (section 14, "Still missing" 1 and 2). The `uae-remote` path is built (section 14, round 3).
 3. Step 3 (goal, 4-step plan, interrupt and resume) is delivered as `step3-goals.patch` (section 15). Open it as its own PR after step 2 merges.
 4. Measure on a real GPU only after the task under test exists. Report only numbers from that run.
 
@@ -369,12 +369,41 @@ Also fixed from that pass:
   - Host allocations on `THINK` are fixed by inspection only; `remote_alloc.rs` counts the client side only.
 - **Third llvmpipe flake seen:** `fused_matmul_bias_relu_elides_intermediates_and_matches_cpu_and_unfused` failed once in about 10 full runs, under parallel load. GPU code and that test are byte-identical to `3478056`.
 
-**Step 2 questions, decided and in this tree:**
-1. **Verb × candidate.** Each verb carries `target <weight>` in its action block (default 0). Pair score is the verb logit plus `weight * target_scores[slot]`, over the slots the game marked legal, at most 8. Weight 0 keeps the old tie-break: the highest `target_scores` slot. A positive weight prefers a high score; a negative weight prefers a low one, so charge and heal can pick different targets. The waypoint is still the cheapest legal waypoint. Binary brains are format 3 so the weight round-trips; a format-2 blob is refused.
-2. **Legal list.** `Decision.verb_id` is an index into this pulse's short list: verbs with `mask > 0`, ascending stable id, at most 8. Verbs past the first 8 are not selectable. The trace stores the stable action id. `last_verb_id` stays the stable id. The remote client checks the index against that list before it accepts a host answer.
+**Round 4 (Oct 25, owner decision): verb × candidate and a real legal list. Built as the second step-2 commit.**
+- **Legal list replaces the float mask** on the CPU thinker, in-process, in `uae-remote` and in C:
+  - `NpcCandidates` / `UaeNpcCandidates` carry `legal_count` and `legal_verbs[16]` (brain action ids, from `uae_brain_verb_id`).
+  - `Decision.verb_id` is now an **index into that row's list**, and the new `Decision.action_id` is the brain's id. A verb the game did not send cannot be represented.
+  - Ids outside the brain are ignored. An empty list, a list of unknown ids, or more than 16 entries means the row keeps its last decision.
+  - The `action_mask` argument is gone from `think_batch`, `RemoteEngine::think`, `uae_thinker_think_cpu` and `uae_remote_think_cpu`.
+  - `TraceEntry.verb_id` is renamed `action_id`.
+  - The GPU graph path (`build_graph` / `select_actions`) still takes a dense mask, because the graph needs one.
+- **Verb × candidate scoring:**
+  - The brain file gets `target_features = a, b` (up to 4) and per-action `target <feature> <weight>` lines.
+  - The game fills `target_features[t * 4 + k]` for each nominated target.
+  - Every verb is scored against every legal target as `score(v) + target_scores[t] + Σ_k w[v][k] * tf[t][k]`. Each verb carries its best target into the softmax and the supervisor, and the chosen verb returns its own best target.
+  - `uae_brain_target_feature_id` looks the features up by name.
+  - `target_scores` now enter each verb's logit, so they change the softmax and the confidence, not only the target. With no target features and all target scores 0 the result equals the old behaviour.
+  - The sample gives `advance` the line `target distance -0.5` and `flank` the line `target threat -1.0`.
+- **Tests:**
+  - All earlier thinker expectations are unchanged, with the old masks turned into legal lists.
+  - New `verb_id_indexes_the_legal_list_and_each_verb_scores_every_target`: advance aims at the near target, flank at the safe one, the index follows the list order, and bad lists keep the last decision.
+  - The remote test uses reversed legal lists and target features, bit for bit against in-process.
+  - 0 allocations (core and remote).
+  - Both C examples were updated.
+- **Environment note:** the workspace now has 2 CPUs, and `dispatch_cap_bounds_measured_dispatch_time` fails most runs there, on the untouched step-2 tree too. It is timing on llvmpipe, not this change.
 
-**Still missing for step 2:**
-1. **Plain-text checker program (optional).** Today the checker is `uae_brain_check_file` plus `uae_last_error_message`. A small CLI is optional.
+**Round 5 (Oct 25): validator fixes to round 4, in the same commit.**
+- **Kept rows re-index `verb_id`.** A failed row or a row with no legal verb keeps its `action_id`, target, waypoint and score, and its `verb_id` becomes the position of that action in *this* pulse's list, or `NO_ID` when it is no longer listed. Before this, a kept row returned last pulse's index. `uae_core::legal_slot` is the rule; `uae-remote`'s client uses it to check the host's kept rows.
+- **Binary brains keep target features.** `BRAIN_FORMAT_VERSION` is 3: target feature count, names, and `action_count * target_feature_count` weights are written and checked (finite, `<= MAX_UTILITY_WEIGHT`, unique plain names). A version-2 blob is refused, not misread.
+- **A bad target feature only touches verbs that weigh it.** A zero weight skips the feature, so a NaN on it changes nothing. A non-finite term ranks last but its slot stays selectable, and only a finite best term moves the verb's logit (as the old `select_target` did).
+- **Docs corrected:** target scores now move the softmax (no "uniform shift"); kept rows can carry `NO_ID`; `last_verb_id` is the brain action id, not the list index; the trace's `top_feature_id` does not attribute target terms; `legal_count > 16` is counted in `rows_failed`; the sample brain comment says legal list, not mask.
+- **Tests:** `kept_rows_reindex_verb_id_into_the_current_list`, `a_bad_target_feature_only_touches_verbs_that_weigh_it`, `binary_roundtrip_keeps_target_features`; earlier kept-row expectations now expect `verb_id = NO_ID` where the kept action is not listed.
+- **Gate here:** fmt, clippy `-D warnings`, all tests pass except `dispatch_cap_bounds_measured_dispatch_time` and `capped_plan_through_c_abi`, which fail the same way on the untouched step-2 tree in this 2-CPU llvmpipe sandbox. All five C examples build with `-Wall -Wextra -Werror` and run.
+
+**Still missing for step 2 (do these next, in this order):**
+1. **Verb × candidate scoring — done in round 4.** Kept here for history: The brain does not score verb × candidate. The target is the best game-nominated `target_scores` slot, the same for every verb. The spec says the brain scores verb × candidate (at most 8). This needs per-candidate features in the brain file. Design it before coding.
+2. **Legal list — done in round 4** (`verb_id` is an index into the batch's list). History: it was a float mask over all verbs. `verb_id` is always a verb with `mask > 0`, so nothing outside the list can be returned, but it is not an index into a short per-batch list. Decide whether the mask is enough; section 13 asks for an index.
+3. **Plain-text checker program (optional).** Today the checker is `uae_brain_check_file` plus `uae_last_error_message`. A small CLI is optional.
 
 **Owner decisions taken here (change them if you disagree):**
 - ABI 7's layout changed in place because ABI 7 has never been on `main`. Bump to 8 instead if anyone already built against the pushed branch.

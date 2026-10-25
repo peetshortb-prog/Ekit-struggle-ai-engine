@@ -32,6 +32,9 @@ use crate::tensor::Shape;
 pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 
 /// Current binary format version of [`Brain::to_bytes`] / [`Brain::from_bytes`].
+///
+/// Version 3 added the per-target features (`target_features` names and the
+/// `action_count * target_feature_count` target weights).
 pub const BRAIN_FORMAT_VERSION: u32 = 3;
 
 /// Highest C ABI version supported by this build of `uae-core`.
@@ -59,6 +62,12 @@ pub const MAX_WAYPOINTS: usize = 8;
 /// caller that checks for it cannot act on an id it did not send.
 pub const NO_ID: u32 = u32::MAX;
 
+/// Maximum per-target features a brain may declare (`target_features = ...`).
+pub const MAX_TARGET_FEATURES: usize = 4;
+
+/// Maximum verbs in one NPC's legal list.
+pub const MAX_LEGAL_VERBS: usize = 16;
+
 /// Largest `|weight|`, `|bias|` or `switch_cost` a text brain may use, so a
 /// sum of terms cannot overflow `f32` for sensible feature values.
 pub const MAX_UTILITY_WEIGHT: f32 = 1.0e6;
@@ -71,8 +80,8 @@ fn plain_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-/// One parsed `action` block: name, bias, feature terms, and the weight on a candidate target.
-type ActionBlock = (String, f32, Vec<(usize, f32)>, f32);
+/// One parsed `action` block: name, bias, and `(feature index, weight)` terms.
+type ActionBlock = (String, f32, Vec<(usize, f32)>);
 
 /// One plug-and-play NPC role brain loaded from or saved to a text or binary brain file.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,10 +104,10 @@ pub struct Brain {
     survive_action_id: u32,
     /// Utility subtracted from every action except the NPC's current one.
     switch_cost: f32,
-    /// Per-verb weight on a candidate's `target_scores` slot. `0` means the
-    /// verb does not care which candidate wins, and the highest game score is
-    /// the tie-break. A positive weight prefers a high score; a negative weight
-    /// prefers a low one, so heal and charge can pick different targets.
+    /// Names of the per-target features (`0..=MAX_TARGET_FEATURES`).
+    target_feature_names: Vec<String>,
+    /// `[action_count * target_feature_count]` weights: how much each target
+    /// feature adds to an action aimed at that target.
     target_weights: Vec<f32>,
 }
 
@@ -228,31 +237,9 @@ impl Brain {
             safe_action_id,
             survive_action_id: safe_action_id,
             switch_cost: 0.0,
-            target_weights: vec![0.0; action_count as usize],
+            target_feature_names: Vec::new(),
+            target_weights: Vec::new(),
         })
-    }
-
-    /// Set the per-verb candidate-target weights. Length must equal `action_count`.
-    pub fn with_target_weights(mut self, weights: &[f32]) -> Result<Self> {
-        if weights.len() != self.action_names.len() {
-            return Err(CoreError::InvalidBrain(
-                "target weight count must equal action_count",
-            ));
-        }
-        for &w in weights {
-            if !w.is_finite() || !(-1.0e6..=1.0e6).contains(&w) {
-                return Err(CoreError::InvalidBrain(
-                    "target weight must be finite and between -1000000 and 1000000",
-                ));
-            }
-        }
-        self.target_weights = weights.to_vec();
-        Ok(self)
-    }
-
-    /// Weight this verb applies to a candidate target score. `0` when unset.
-    pub fn target_weight(&self, verb: usize) -> f32 {
-        self.target_weights.get(verb).copied().unwrap_or(0.0)
     }
 
     /// Configure `survive_action_id` (forced on interrupt) and `waypoint_slots` (`1..=8`).
@@ -290,6 +277,33 @@ impl Brain {
     /// Utility subtracted from every action except the NPC's current one.
     pub fn switch_cost(&self) -> f32 {
         self.switch_cost
+    }
+
+    /// Names of the per-target features, in the order the game fills
+    /// `NpcCandidates::target_features[t * MAX_TARGET_FEATURES + k]`.
+    pub fn target_feature_names(&self) -> &[String] {
+        &self.target_feature_names
+    }
+
+    /// Weight of target feature `k` for `action` (`0.0` if none declared).
+    pub fn target_weight(&self, action: usize, k: usize) -> f32 {
+        let tf = self.target_feature_names.len();
+        if k < tf {
+            self.target_weights
+                .get(action * tf + k)
+                .copied()
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        }
+    }
+
+    /// Look up a target feature index by name.
+    pub fn target_feature_id(&self, name: &str) -> Option<u32> {
+        self.target_feature_names
+            .iter()
+            .position(|f| f == name)
+            .map(|i| i as u32)
     }
 
     /// Brain weights/model version (`>= 1`).
@@ -432,6 +446,12 @@ impl Brain {
             self.action_names[self.survive_action_id as usize]
         ));
         s.push_str(&format!("features = {}\n", self.feature_names.join(", ")));
+        if !self.target_feature_names.is_empty() {
+            s.push_str(&format!(
+                "target_features = {}\n",
+                self.target_feature_names.join(", ")
+            ));
+        }
         let a = self.action_count() as usize;
         let w = self.layer_weights(0).unwrap();
         let b = self.layer_bias(0).unwrap();
@@ -446,8 +466,11 @@ impl Brain {
                     s.push_str(&format!("  feature {feat} {wv:?}\n"));
                 }
             }
-            if self.target_weights[o] != 0.0 {
-                s.push_str(&format!("  target {:?}\n", self.target_weights[o]));
+            for (k, tname) in self.target_feature_names.iter().enumerate() {
+                let tw = self.target_weight(o, k);
+                if tw != 0.0 {
+                    s.push_str(&format!("  target {tname} {tw:?}\n"));
+                }
             }
         }
         Ok(s)
@@ -509,6 +532,9 @@ impl Brain {
         let mut feature_names: Option<Vec<String>> = None;
         let mut actions: Vec<ActionBlock> = Vec::new();
         let mut bias_seen = false;
+        let mut target_names: Vec<String> = Vec::new();
+        // (action index, target feature index, weight)
+        let mut target_terms: Vec<(usize, usize, f32)> = Vec::new();
         let mut seen_keys: Vec<String> = Vec::new();
         // Editors on Windows may save a UTF-8 byte-order mark.
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -537,10 +563,10 @@ impl Brain {
                             ),
                         ));
                     }
-                    if actions.iter().any(|(n, _, _, _)| n == name) {
+                    if actions.iter().any(|(n, _, _)| n == name) {
                         return Err(err(ln, format!("action '{name}' is declared twice")));
                     }
-                    actions.push((name.to_owned(), 0.0, Vec::new(), f32::NAN));
+                    actions.push((name.to_owned(), 0.0, Vec::new()));
                     bias_seen = false;
                     continue;
                 }
@@ -571,16 +597,32 @@ impl Brain {
                     continue;
                 }
                 "target" => {
-                    let Some(act) = actions.last_mut() else {
+                    if actions.is_empty() {
                         return Err(err(ln, "'target' line must be inside an 'action' block"));
-                    };
-                    let (Some(wtxt), None) = (words.next(), words.next()) else {
-                        return Err(err(ln, "expected 'target <weight>'"));
-                    };
-                    if act.3.is_finite() {
-                        return Err(err(ln, format!("action '{}' has two target lines", act.0)));
                     }
-                    act.3 = utility(ln, "target weight", num(ln, "target", wtxt)?)?;
+                    let (Some(tname), Some(wtxt), None) =
+                        (words.next(), words.next(), words.next())
+                    else {
+                        return Err(err(ln, "expected 'target <target feature> <weight>'"));
+                    };
+                    let k = target_names.iter().position(|t| t == tname).ok_or_else(|| {
+                        err(
+                            ln,
+                            format!("unknown target feature '{tname}' (declare it in 'target_features = ...')"),
+                        )
+                    })?;
+                    let wv = utility(ln, "weight", num(ln, tname, wtxt)?)?;
+                    let ai = actions.len() - 1;
+                    if target_terms.iter().any(|&(a, kk, _)| a == ai && kk == k) {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "target feature '{tname}' is listed twice in action '{}'",
+                                actions[ai].0
+                            ),
+                        ));
+                    }
+                    target_terms.push((ai, k, wv));
                     continue;
                 }
                 "bias" => {
@@ -603,7 +645,7 @@ impl Brain {
             let Some((k, v)) = line.split_once('=') else {
                 return Err(err(
                     ln,
-                    "expected 'key = value', 'action <name>', 'feature <name> <weight>', 'target <weight>' or 'bias <number>'",
+                    "expected 'key = value', 'action <name>', 'feature <name> <weight>' or 'bias <number>'",
                 ));
             };
             let key = k.trim();
@@ -672,6 +714,31 @@ impl Brain {
                 }
                 "safe_action" => safe_action_name = Some((ln, val.to_owned())),
                 "survive_action" => survive_action_name = Some((ln, val.to_owned())),
+                "target_features" => {
+                    let list: Vec<String> = val
+                        .split(',')
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if list.is_empty() || list.len() > MAX_TARGET_FEATURES {
+                        return Err(err(
+                            ln,
+                            format!("'target_features =' lists 1 to {MAX_TARGET_FEATURES} names"),
+                        ));
+                    }
+                    if let Some(bad) = list.iter().find(|f| !plain_name(f)) {
+                        return Err(err(
+                            ln,
+                            format!("target feature name '{bad}' may only use letters, digits, '_', '-' and '.'"),
+                        ));
+                    }
+                    for (i, f) in list.iter().enumerate() {
+                        if list[..i].contains(f) {
+                            return Err(err(ln, format!("target feature '{f}' is listed twice")));
+                        }
+                    }
+                    target_names = list;
+                }
                 "features" => {
                     let list: Vec<String> = val
                         .split(',')
@@ -734,7 +801,7 @@ impl Brain {
             safe_action_name.ok_or_else(|| err(last, "missing 'safe_action = <action>'"))?;
         let safe_id = actions
             .iter()
-            .position(|(n, _, _, _)| *n == safe_name)
+            .position(|(n, _, _)| *n == safe_name)
             .ok_or_else(|| {
                 err(
                     safe_ln,
@@ -744,7 +811,7 @@ impl Brain {
         let survive_id = match survive_action_name {
             Some((ln, ref name)) => actions
                 .iter()
-                .position(|(n, _, _, _)| n == name)
+                .position(|(n, _, _)| n == name)
                 .ok_or_else(|| err(ln, format!("survive_action '{name}' is not an action")))?
                 as u32,
             None => safe_id,
@@ -755,17 +822,13 @@ impl Brain {
         let f = feats.len();
         let a = actions.len();
         let mut weights = vec![0.0f32; f * a + a];
-        let target_weights: Vec<f32> = actions
-            .iter()
-            .map(|a| if a.3.is_finite() { a.3 } else { 0.0 })
-            .collect();
-        for (o, (_, bias, terms, _)) in actions.iter().enumerate() {
+        for (o, (_, bias, terms)) in actions.iter().enumerate() {
             for &(k, wv) in terms {
                 weights[k * a + o] = wv;
             }
             weights[f * a + o] = *bias;
         }
-        let action_names: Vec<String> = actions.into_iter().map(|(n, _, _, _)| n).collect();
+        let action_names: Vec<String> = actions.into_iter().map(|(n, _, _)| n).collect();
 
         let brain = Self::new(
             bv,
@@ -779,9 +842,16 @@ impl Brain {
             ct,
             safe_id,
         )?
-        .with_switch_cost(switch_cost)?
-        .with_target_weights(&target_weights)?;
-        brain.with_survive_and_waypoints(survive_id, waypoint_slots.1)
+        .with_switch_cost(switch_cost)?;
+        let mut brain = brain.with_survive_and_waypoints(survive_id, waypoint_slots.1)?;
+        let tf = target_names.len();
+        let mut tw = vec![0.0f32; a * tf];
+        for (ai, k, w) in target_terms {
+            tw[ai * tf + k] = w;
+        }
+        brain.target_feature_names = target_names;
+        brain.target_weights = tw;
+        Ok(brain)
     }
 
     /// Plain-error checker for a text brain buffer.
@@ -830,9 +900,7 @@ impl Brain {
         out.extend_from_slice(&self.safe_action_id.to_le_bytes());
         out.extend_from_slice(&self.survive_action_id.to_le_bytes());
         out.extend_from_slice(&self.switch_cost.to_bits().to_le_bytes());
-        for &w in &self.target_weights {
-            out.extend_from_slice(&w.to_bits().to_le_bytes());
-        }
+        out.extend_from_slice(&(self.target_feature_names.len() as u32).to_le_bytes());
 
         for name in &self.feature_names {
             let b = name.as_bytes();
@@ -844,8 +912,16 @@ impl Brain {
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
             out.extend_from_slice(b);
         }
+        for name in &self.target_feature_names {
+            let b = name.as_bytes();
+            out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            out.extend_from_slice(b);
+        }
         for &dim in &self.layer_out_dims {
             out.extend_from_slice(&dim.to_le_bytes());
+        }
+        for &w in &self.target_weights {
+            out.extend_from_slice(&w.to_bits().to_le_bytes());
         }
         for &w in &self.weights {
             out.extend_from_slice(&w.to_bits().to_le_bytes());
@@ -878,16 +954,16 @@ impl Brain {
         let safe_action_id = r.read_u32()?;
         let survive_action_id = r.read_u32()?;
         let switch_cost = f32::from_bits(r.read_u32()?);
-        if n_actions == 0 || n_actions > MAX_BRAIN_IO {
-            return Err(CoreError::InvalidBrain("action_count out of range"));
-        }
-        let mut target_weights = Vec::with_capacity(n_actions);
-        for _ in 0..n_actions {
-            target_weights.push(f32::from_bits(r.read_u32()?));
-        }
+        let n_target = r.read_u32()? as usize;
 
+        if n_target > MAX_TARGET_FEATURES {
+            return Err(CoreError::InvalidBrain("target_feature_count out of range"));
+        }
         if n_features == 0 || n_features > MAX_BRAIN_IO {
             return Err(CoreError::InvalidBrain("feature_count out of range"));
+        }
+        if n_actions == 0 || n_actions > MAX_BRAIN_IO {
+            return Err(CoreError::InvalidBrain("action_count out of range"));
         }
         if n_layers == 0 || n_layers > MAX_BRAIN_LAYERS {
             return Err(CoreError::InvalidBrain("num_layers out of range"));
@@ -901,6 +977,16 @@ impl Brain {
         for _ in 0..n_actions {
             action_names.push(r.read_name()?);
         }
+        let mut target_names: Vec<String> = Vec::with_capacity(n_target);
+        for _ in 0..n_target {
+            let name = r.read_name()?;
+            if !plain_name(&name) || target_names.contains(&name) {
+                return Err(CoreError::InvalidBrain(
+                    "invalid or repeated target feature name",
+                ));
+            }
+            target_names.push(name);
+        }
 
         let mut layer_out_dims = Vec::with_capacity(n_layers);
         for _ in 0..n_layers {
@@ -910,6 +996,15 @@ impl Brain {
             return Err(CoreError::InvalidBrain(
                 "final layer output dim must equal action_count",
             ));
+        }
+
+        let mut target_weights = Vec::with_capacity(n_actions * n_target);
+        for _ in 0..n_actions * n_target {
+            let w = f32::from_bits(r.read_u32()?);
+            if !w.is_finite() || w.abs() > MAX_UTILITY_WEIGHT {
+                return Err(CoreError::InvalidBrain("target weight out of range"));
+            }
+            target_weights.push(w);
         }
 
         let rem_bytes = r.remaining();
@@ -937,9 +1032,11 @@ impl Brain {
             confidence_threshold,
             safe_action_id,
         )?
-        .with_switch_cost(switch_cost)?
-        .with_target_weights(&target_weights)?;
-        brain.with_survive_and_waypoints(survive_action_id, waypoint_slots)
+        .with_switch_cost(switch_cost)?;
+        let mut brain = brain.with_survive_and_waypoints(survive_action_id, waypoint_slots)?;
+        brain.target_feature_names = target_names;
+        brain.target_weights = target_weights;
+        Ok(brain)
     }
 
     /// Compute the maximum NPC batch size (`batch_rows`) that fits inside `cfg`
@@ -1445,6 +1542,30 @@ mod tests {
             0,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn binary_roundtrip_keeps_target_features() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/sample_role.brain"
+        ))
+        .unwrap();
+        let text = text.as_str();
+        let brain = Brain::from_text(text).unwrap();
+        assert_eq!(brain.target_feature_names().len(), 2);
+        let bytes = brain.to_bytes();
+        let decoded = Brain::from_bytes(&bytes).unwrap();
+        assert_eq!(brain, decoded);
+        assert!((0..brain.action_count() as usize)
+            .any(|v| (0..2).any(|k| decoded.target_weight(v, k) != 0.0)));
+        for cut in 0..bytes.len() {
+            assert!(Brain::from_bytes(&bytes[..cut]).is_err());
+        }
+        // A version-2 blob (no target features) is refused, not misread.
+        let mut v2 = bytes.clone();
+        v2[8..12].copy_from_slice(&2u32.to_le_bytes());
+        assert!(Brain::from_bytes(&v2).is_err());
     }
 
     #[test]

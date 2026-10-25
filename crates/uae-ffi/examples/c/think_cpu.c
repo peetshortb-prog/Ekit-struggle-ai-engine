@@ -36,7 +36,7 @@ int main(int argc, char **argv) {
     UaeBrain *brain = NULL;
     UaeAdapter *adapter = NULL;
     UaeThinker *thinker = NULL;
-    uint32_t flank = 0, flee = 0, hold = 0;
+    uint32_t flank = 0, flee = 0, hold = 0, advance = 0, dist_k = 0, threat_k = 0;
     uint32_t r;
 
     if (uae_abi_version() != UAE_ABI_VERSION) {
@@ -52,10 +52,14 @@ int main(int argc, char **argv) {
     CHECK(uae_brain_verb_id(brain, "flank", &flank));
     CHECK(uae_brain_verb_id(brain, "flee", &flee));
     CHECK(uae_brain_verb_id(brain, "hold_cover", &hold));
+    CHECK(uae_brain_verb_id(brain, "advance", &advance));
+    /* Per-target features, also by name. */
+    CHECK(uae_brain_target_feature_id(brain, "distance", &dist_k));
+    CHECK(uae_brain_target_feature_id(brain, "threat", &threat_k));
 
     {
         const float nan = (float)NAN;
-        /* Row 0: flee scores highest but the game masks it.
+        /* Row 0: flee scores highest but is not in the row's legal list.
          * Row 1: under attack (interrupt).
          * Row 2: a field the game lacks this frame (NaN -> adapter default). */
         const float fields[ROWS * FIELDS] = {
@@ -63,18 +67,15 @@ int main(int argc, char **argv) {
             80.0f, 5.0f,  2.0f, 0.1f, 0.0f,
             0.0f,  0.0f,  0.0f, 0.0f, nan,
         };
-        float mask[ROWS * VERBS];
         UaeNpcCandidates cand[ROWS];
         UaeDecision live[ROWS], fresh[ROWS];
         UaeTraceEntry trace[ROWS];
         UaeThinkReport rep;
         const uint64_t state_version = 100;
-        UaeTensorView fv, mv;
+        UaeTensorView fv;
         char fname[64];
         size_t flen = 0;
 
-        for (r = 0; r < ROWS * VERBS; ++r) mask[r] = 1.0f;
-        mask[0 * VERBS + flee] = 0.0f;
         memset(cand, 0, sizeof cand);
         for (r = 0; r < ROWS; ++r) {
             cand[r].npc_id = 1000u + r;
@@ -90,21 +91,35 @@ int main(int argc, char **argv) {
             cand[r].waypoint_costs[0] = 3.0f;
             cand[r].waypoint_costs[1] = 1.0f;
             cand[r].waypoint_mask = 0x3u;
-            live[r].verb_id = hold;
+            /* Target 7 is near but dangerous, target 8 far but safe. */
+            cand[r].target_features[0 * UAE_MAX_TARGET_FEATURES + dist_k] = 1.0f;
+            cand[r].target_features[0 * UAE_MAX_TARGET_FEATURES + threat_k] = 3.0f;
+            cand[r].target_features[1 * UAE_MAX_TARGET_FEATURES + dist_k] = 8.0f;
+            cand[r].target_features[1 * UAE_MAX_TARGET_FEATURES + threat_k] = 0.0f;
+            /* Every verb is legal ... */
+            cand[r].legal_count = 4;
+            cand[r].legal_verbs[0] = hold;
+            cand[r].legal_verbs[1] = advance;
+            cand[r].legal_verbs[2] = flank;
+            cand[r].legal_verbs[3] = flee;
+            live[r].verb_id = 0;
+            live[r].action_id = hold;
             live[r].target_id = UAE_NO_ID;
             live[r].waypoint_id = UAE_NO_ID;
             live[r].score = 0.0f;
         }
+        /* ... except on row 0, where the game sends only these three, in this order. */
+        cand[0].legal_count = 3;
+        cand[0].legal_verbs[0] = flank;
+        cand[0].legal_verbs[1] = hold;
+        cand[0].legal_verbs[2] = advance;
         cand[1].interrupt = 1;
         memcpy(fresh, live, sizeof fresh);
 
         fv.data = fields;
         fv.len = ROWS * FIELDS;
-        mv.data = mask;
-        mv.len = ROWS * VERBS;
         CHECK(uae_thinker_think_cpu(thinker, brain, state_version, adapter, fv,
-                                    FIELDS, mv, cand, ROWS, fresh, trace, ROWS,
-                                    &rep));
+                                    FIELDS, cand, ROWS, fresh, trace, ROWS, &rep));
         printf("rows %u decided, %u failed, %u no legal verb; %llu ns CPU\n",
                (unsigned)rep.rows_processed, (unsigned)rep.rows_failed,
                (unsigned)rep.rows_no_legal,
@@ -118,11 +133,14 @@ int main(int argc, char **argv) {
             }
             printf("npc %u: verb %u target %u waypoint %u score %.3f reason %u "
                    "(moved most by %s)\n",
-                   (unsigned)trace[r].npc_id, (unsigned)trace[r].verb_id,
+                   (unsigned)trace[r].npc_id, (unsigned)trace[r].action_id,
                    (unsigned)trace[r].target_id, (unsigned)trace[r].waypoint_id,
                    (double)trace[r].score, (unsigned)trace[r].reason, fname);
         }
-        if (fresh[0].verb_id != flank || fresh[1].verb_id != flee ||
+        /* verb_id is an index into the row's legal list; action_id is the brain's id. */
+        if (fresh[0].action_id != flank ||
+            cand[0].legal_verbs[fresh[0].verb_id] != fresh[0].action_id ||
+            fresh[1].action_id != flee ||
             fresh[0].target_id != 8 || fresh[0].waypoint_id != 51 ||
             trace[0].reason != UAE_TRACE_REASON_MASKED) {
             fprintf(stderr, "unexpected decisions\n");
@@ -131,7 +149,7 @@ int main(int argc, char **argv) {
         /* The world moved on before we read the result: it is not applied. */
         if (uae_decisions_apply(&rep, state_version + 1, fresh, live, ROWS) !=
                 UAE_STATUS_STALE_STATE ||
-            live[0].verb_id != hold) {
+            live[0].action_id != hold) {
             fprintf(stderr, "stale result was applied\n");
             return 1;
         }

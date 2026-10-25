@@ -4,7 +4,12 @@
 
 use std::time::Instant;
 
-use crate::brain::{Brain, MAX_NAME_BYTES, MAX_TARGETS, MAX_WAYPOINTS, NO_ID};
+use crate::brain::{
+    Brain, MAX_LEGAL_VERBS, MAX_NAME_BYTES, MAX_TARGETS, MAX_TARGET_FEATURES, MAX_WAYPOINTS, NO_ID,
+};
+
+/// Floats in `NpcCandidates::target_features` (`MAX_TARGETS * MAX_TARGET_FEATURES`).
+pub const TARGET_FEATURE_SLOTS: usize = MAX_TARGETS * MAX_TARGET_FEATURES;
 use crate::cpu;
 use crate::error::{CoreError, Result};
 
@@ -276,10 +281,16 @@ impl ObservationAdapter {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Decision {
-    /// Index into this pulse's short legal list: verbs with `mask > 0`,
-    /// ascending stable action id, at most 8. The trace stores the stable id.
-    /// `last_verb_id` stays the stable id, not this index.
+    /// Index into this row's legal list (`0..legal_count`): the verb is
+    /// `legal_verbs[verb_id]` of the candidates sent with this batch. A fresh
+    /// decision is always in that list. A kept decision (failed row, or no legal
+    /// verb) keeps its `action_id`, target, waypoint and score, and its
+    /// `verb_id` is re-indexed into this batch's list: [`NO_ID`] when the kept
+    /// verb is no longer listed (see [`legal_slot`]).
     pub verb_id: u32,
+    /// The brain's own action id of the chosen verb (`legal_verbs[verb_id]`),
+    /// for names (`Brain::action_names`) and logs.
+    pub action_id: u32,
     /// Chosen target ID from the NPC's nominated `target_ids`, or [`NO_ID`] when
     /// no target slot was legal.
     pub target_id: u32,
@@ -322,8 +333,8 @@ pub struct TraceEntry {
     pub goal_id: u32,
     /// Current step index (`0..4`) in the resident's 4-step plan.
     pub plan_step: u32,
-    /// Stable action id (`0..brain.action_count()`), not the legal-list index.
-    pub verb_id: u32,
+    /// The brain's action id of the chosen verb (`0..brain.action_count()`).
+    pub action_id: u32,
     /// Chosen target ID.
     pub target_id: u32,
     /// Chosen waypoint ID.
@@ -332,7 +343,10 @@ pub struct TraceEntry {
     pub score: f32,
     /// Index (`0..brain.feature_count()`) of the feature that most moved the winning
     /// score, or [`NO_ID`] when no feature pushed it ahead (its bias decided, or
-    /// the scores were not finite).
+    /// the scores were not finite). It looks at the NPC's own features only:
+    /// target terms (`target_scores` and `target_features`) are not attributed,
+    /// so when a target decided the verb this names the largest NPC feature or
+    /// is [`NO_ID`].
     pub top_feature_id: u32,
     /// [`TraceReason`] code (`0..=5`).
     pub reason: u32,
@@ -356,8 +370,10 @@ pub struct NpcCandidates {
     pub plan_step: u32,
     /// Pulses spent on the active goal (copied into trace).
     pub goal_age_pulses: u32,
-    /// Verb the NPC is doing now ([`NO_ID`] if none). Every other verb pays the
-    /// brain's `switch_cost`, so a small score lead does not flip the decision.
+    /// Verb the NPC is doing now, as a **brain action id** (the last decision's
+    /// `action_id`, not its `verb_id` index), or [`NO_ID`] if none. Every other
+    /// verb pays the brain's `switch_cost`, so a small score lead does not flip
+    /// the decision.
     pub last_verb_id: u32,
     /// Nominated target IDs (`0..MAX_TARGETS`).
     pub target_ids: [u32; MAX_TARGETS],
@@ -371,6 +387,17 @@ pub struct NpcCandidates {
     pub waypoint_costs: [f32; MAX_WAYPOINTS],
     /// Bitmask of legal waypoint slots (bit `w` == 1 means `waypoint_ids[w]` is legal).
     pub waypoint_mask: u32,
+    /// Number of entries in `legal_verbs` (`0..=MAX_LEGAL_VERBS`). `0` means no
+    /// verb is legal this pulse: the row keeps its last decision.
+    pub legal_count: u32,
+    /// The verbs the game allows this pulse, as brain action ids (look them up
+    /// by name with `Brain::verb_id`). The decision's `verb_id` is an index into
+    /// this list.
+    pub legal_verbs: [u32; MAX_LEGAL_VERBS],
+    /// Per-target features, `target_features[t * MAX_TARGET_FEATURES + k]` is
+    /// feature `k` (in the brain's `target_features` order) of target slot `t`.
+    /// The brain scores every legal verb against every legal target with them.
+    pub target_features: [f32; TARGET_FEATURE_SLOTS],
 }
 
 impl Default for NpcCandidates {
@@ -389,6 +416,9 @@ impl Default for NpcCandidates {
             waypoint_ids: [0; MAX_WAYPOINTS],
             waypoint_costs: [0.0; MAX_WAYPOINTS],
             waypoint_mask: 0, // nothing nominated
+            legal_count: 0,
+            legal_verbs: [NO_ID; MAX_LEGAL_VERBS],
+            target_features: [0.0; TARGET_FEATURE_SLOTS],
         }
     }
 }
@@ -399,7 +429,8 @@ impl Default for NpcCandidates {
 pub struct ThinkReport {
     /// Rows that received a new decision.
     pub rows_processed: u32,
-    /// Rows skipped due to short/corrupt observation data (kept previous decision).
+    /// Rows skipped due to short/corrupt observation data, or a `legal_count`
+    /// over [`MAX_LEGAL_VERBS`] (kept previous decision).
     pub rows_failed: u32,
     /// Rows where no verb was legal (kept previous decision; a masked verb is never returned).
     pub rows_no_legal: u32,
@@ -468,6 +499,10 @@ pub struct CpuThinker {
     logits: Vec<f32>,
     probs: Vec<f32>,
     row_valid: Vec<bool>,
+    /// Dense legal mask built from each row's legal list (`[max_batch * A]`).
+    mask_buf: Vec<f32>,
+    /// Best target slot per (row, verb), `u8::MAX` = no legal target.
+    best_t: Vec<u8>,
     /// Per row: the verb the brain scored highest before the mask (for the trace).
     raw_top: Vec<u32>,
     /// Pre-allocated single-row hidden activations `[MAX_BRAIN_LAYERS * max_dim]` for trace attribution.
@@ -522,6 +557,8 @@ impl CpuThinker {
             logits: try_filled(mul(b, a)?, 0.0f32)?,
             probs: try_filled(mul(b, a)?, 0.0f32)?,
             row_valid: try_filled(b, true)?,
+            mask_buf: try_filled(mul(b, a)?, 0.0f32)?,
+            best_t: try_filled(mul(b, a)?, u8::MAX)?,
             raw_top: try_filled(b, 0u32)?,
             attr_acts: try_filled(mul(crate::brain::MAX_BRAIN_LAYERS, max_dim)?, 0.0f32)?,
             attr_grad: try_filled(mul(2, max_dim)?, 0.0f32)?,
@@ -583,7 +620,6 @@ impl CpuThinker {
         adapter: Option<&ObservationAdapter>,
         raw_or_features: &[f32],
         row_stride: usize,
-        action_mask: &[f32],
         candidates: &[NpcCandidates],
         out_decisions: &mut [Decision],
         batch_rows: u32,
@@ -609,12 +645,6 @@ impl CpuThinker {
             ));
         }
 
-        if action_mask.len() != b * a {
-            return Err(CoreError::LengthMismatch {
-                expected: b * a,
-                got: action_mask.len(),
-            });
-        }
         if candidates.len() != b {
             return Err(CoreError::LengthMismatch {
                 expected: b,
@@ -650,6 +680,7 @@ impl CpuThinker {
         let mut rows_no_legal = 0u32;
 
         // 1. Adapt or validate input feature rows into `self.feat_buf[..b * f]`.
+        #[allow(clippy::needless_range_loop)] // r also indexes raw rows, buffers and candidates
         for r in 0..b {
             let dst = &mut self.feat_buf[r * f..(r + 1) * f];
             let ok = match adapter {
@@ -674,6 +705,18 @@ impl CpuThinker {
                     }
                 }
             };
+            let lc = candidates[r].legal_count as usize;
+            let ok = ok && lc <= MAX_LEGAL_VERBS;
+            // Build the dense mask from the legal list (ids outside the brain are ignored).
+            let mrow = &mut self.mask_buf[r * a..(r + 1) * a];
+            mrow.fill(0.0);
+            if ok {
+                for &v in &candidates[r].legal_verbs[..lc] {
+                    if let Some(m) = mrow.get_mut(v as usize) {
+                        *m = 1.0;
+                    }
+                }
+            }
             self.row_valid[r] = ok;
             if !ok {
                 rows_failed += 1;
@@ -733,17 +776,6 @@ impl CpuThinker {
         // Add bias in-place via `probs` as temporary before `softmax_rows`.
         cpu::add_bias(&self.logits[..out_len], b_last, &mut self.probs[..out_len])?;
         self.logits[..out_len].copy_from_slice(&self.probs[..out_len]);
-        // Verb × candidate: each verb adds its own weight times the candidate
-        // it would pick. A weight of 0 leaves the logit alone and the target
-        // tie-break stays the game's highest score.
-        for (r, cand) in candidates.iter().enumerate() {
-            for col in 0..a {
-                let w = brain.target_weight(col);
-                if w != 0.0 {
-                    self.logits[r * a + col] += target_term(cand, w);
-                }
-            }
-        }
         // Switch cost: every verb except the one the NPC is doing pays it.
         let switch_cost = brain.switch_cost();
         if switch_cost > 0.0 {
@@ -759,6 +791,44 @@ impl CpuThinker {
                 }
             }
         }
+        // Verb x candidate: each verb is scored against every legal target
+        // (game affinity + the brain's target-feature weights) and keeps its best.
+        let tf = brain.target_feature_names().len().min(MAX_TARGET_FEATURES);
+        for (r, cand) in candidates.iter().enumerate() {
+            let row = &mut self.logits[r * a..(r + 1) * a];
+            let bt = &mut self.best_t[r * a..(r + 1) * a];
+            for (v, (l, slot)) in row.iter_mut().zip(bt.iter_mut()).enumerate() {
+                *slot = u8::MAX;
+                let mut best = f32::NEG_INFINITY;
+                for t in 0..MAX_TARGETS {
+                    if cand.target_mask & (1 << t) == 0 {
+                        continue;
+                    }
+                    let mut term = cand.target_scores[t];
+                    for k in 0..tf {
+                        // A zero weight ignores the feature, even a NaN one.
+                        let wk = brain.target_weight(v, k);
+                        if wk != 0.0 {
+                            term += wk * cand.target_features[t * MAX_TARGET_FEATURES + k];
+                        }
+                    }
+                    // A non-finite term ranks last but the slot stays selectable.
+                    let term = if term.is_finite() {
+                        term
+                    } else {
+                        f32::NEG_INFINITY
+                    };
+                    if *slot == u8::MAX || term > best {
+                        best = term;
+                        *slot = t as u8;
+                    }
+                }
+                // Only a finite best term moves the verb's logit.
+                if best.is_finite() {
+                    *l += best;
+                }
+            }
+        }
         // Remember the brain's own favourite, then take masked verbs out of the
         // softmax entirely (logit -inf), so a masked verb far ahead cannot
         // underflow every legal probability to zero.
@@ -771,7 +841,7 @@ impl CpuThinker {
                 }
             }
             self.raw_top[r] = top as u32;
-            for (l, &m) in row.iter_mut().zip(&action_mask[r * a..(r + 1) * a]) {
+            for (l, &m) in row.iter_mut().zip(&self.mask_buf[r * a..(r + 1) * a]) {
                 if !(m.is_finite() && m > 0.0) {
                     *l = f32::NEG_INFINITY;
                 }
@@ -788,14 +858,14 @@ impl CpuThinker {
 
         for r in 0..b {
             if !self.row_valid[r] {
-                // Failed observation row: preserve the NPC's previous decision!
+                // Failed observation row: preserve the NPC's previous decision,
+                // with verb_id re-indexed into this pulse's legal list.
+                remap_kept(&mut out_decisions[r], &candidates[r]);
                 continue;
             }
-            let row_mask = &action_mask[r * a..(r + 1) * a];
+            let row_mask = &self.mask_buf[r * a..(r + 1) * a];
             let row_probs = &self.probs[r * a..(r + 1) * a];
             let cand = &candidates[r];
-            let mut legal = [0u32; MAX_LEGAL];
-            let n_legal = legal_list(row_mask, &mut legal);
 
             // Raw highest verb (before mask) to detect when mask-0 vetoed the raw top verb.
             let raw_best_verb = self.raw_top[r] as usize;
@@ -803,17 +873,19 @@ impl CpuThinker {
             let mut legal_best_prob = f32::NEG_INFINITY;
             let mut legal_sum = 0.0f32;
 
-            for &col_u in &legal[..n_legal] {
-                let col = col_u as usize;
+            for col in 0..a {
                 let p = if row_probs[col].is_finite() {
                     row_probs[col]
                 } else {
                     0.0
                 };
-                legal_sum += p;
-                if legal_best_verb.is_none() || p > legal_best_prob {
-                    legal_best_prob = p;
-                    legal_best_verb = Some(col);
+                let m = row_mask[col];
+                if m.is_finite() && m > 0.0 {
+                    legal_sum += p;
+                    if legal_best_verb.is_none() || p > legal_best_prob {
+                        legal_best_prob = p;
+                        legal_best_verb = Some(col);
+                    }
                 }
             }
             // Confidence is measured among the legal verbs only, so masking the
@@ -823,11 +895,13 @@ impl CpuThinker {
 
             let waypoint_id = select_waypoint(cand, wp_slots);
             let has_legal_target = (cand.target_mask & 0xFF) != 0;
-            let listed = |verb: usize| legal[..n_legal].iter().any(|&v| v as usize == verb);
 
-            let safe_legal = listed(safe_id) && has_legal_target;
+            let safe_legal =
+                row_mask[safe_id].is_finite() && row_mask[safe_id] > 0.0 && has_legal_target;
             let decided = if cand.interrupt != 0 {
-                let surv_legal = listed(survive_id) && has_legal_target;
+                let surv_legal = row_mask[survive_id].is_finite()
+                    && row_mask[survive_id] > 0.0
+                    && has_legal_target;
                 if surv_legal {
                     Some((
                         survive_id as u32,
@@ -861,21 +935,31 @@ impl CpuThinker {
             // No legal verb: never return a masked one. The NPC keeps its last decision.
             let Some((chosen_verb, chosen_score, reason)) = decided else {
                 rows_no_legal += 1;
+                remap_kept(&mut out_decisions[r], cand);
                 continue;
             };
-            let Some(list_index) = legal[..n_legal]
+            rows_processed += 1;
+            // The chosen verb's own best target, and its index in the legal list.
+            let target_id = match self.best_t[r * a + chosen_verb as usize] {
+                u8::MAX => NO_ID,
+                t => cand.target_ids[t as usize],
+            };
+            let lc = cand.legal_count as usize;
+            // Always found: the mask was built from this list. Never panic anyway.
+            let Some(verb_slot) = cand.legal_verbs[..lc]
                 .iter()
                 .position(|&v| v == chosen_verb)
-                .map(|i| i as u32)
             else {
+                rows_processed -= 1;
                 rows_no_legal += 1;
+                remap_kept(&mut out_decisions[r], cand);
                 continue;
             };
-            let target_id = target_for_verb(cand, brain.target_weight(chosen_verb as usize));
-            rows_processed += 1;
+            let verb_slot = verb_slot as u32;
 
             out_decisions[r] = Decision {
-                verb_id: list_index,
+                verb_id: verb_slot,
+                action_id: chosen_verb,
                 target_id,
                 waypoint_id,
                 score: chosen_score,
@@ -899,7 +983,7 @@ impl CpuThinker {
                     npc_id: cand.npc_id,
                     goal_id: cand.goal_id,
                     plan_step: cand.plan_step,
-                    verb_id: chosen_verb,
+                    action_id: chosen_verb,
                     target_id,
                     waypoint_id,
                     score: chosen_score,
@@ -924,6 +1008,27 @@ impl CpuThinker {
     }
 }
 
+/// A kept decision's `verb_id` must index *this* pulse's legal list: the
+/// position of its `action_id` there, or [`NO_ID`] when it is not listed (or the
+/// list is over-long). Everything else in the decision is left as it was.
+fn remap_kept(d: &mut Decision, cand: &NpcCandidates) {
+    d.verb_id = legal_slot(cand, d.action_id);
+}
+
+/// Position of brain action `action_id` in `cand`'s legal list, or [`NO_ID`]
+/// when it is not listed, is [`NO_ID`] itself, or the list is over-long.
+/// This is the `verb_id` a kept decision carries.
+pub fn legal_slot(cand: &NpcCandidates, action_id: u32) -> u32 {
+    let lc = cand.legal_count as usize;
+    if action_id == NO_ID || lc > MAX_LEGAL_VERBS {
+        return NO_ID;
+    }
+    cand.legal_verbs[..lc]
+        .iter()
+        .position(|&v| v == action_id)
+        .map_or(NO_ID, |i| i as u32)
+}
+
 /// A `Vec` of `n` copies of `v`, or `CapacityExceeded` if the memory is not there.
 fn try_filled<T: Clone>(n: usize, v: T) -> Result<Vec<T>> {
     let mut out = Vec::new();
@@ -931,54 +1036,6 @@ fn try_filled<T: Clone>(n: usize, v: T) -> Result<Vec<T>> {
         .map_err(|_| CoreError::CapacityExceeded("not enough memory for max_batch"))?;
     out.resize(n, v);
     Ok(out)
-}
-
-const MAX_LEGAL: usize = 8;
-
-/// Verbs with `mask > 0`, ascending stable id, at most [`MAX_LEGAL`].
-fn legal_list(row_mask: &[f32], out: &mut [u32; MAX_LEGAL]) -> usize {
-    let mut n = 0;
-    for (i, &m) in row_mask.iter().enumerate() {
-        if m.is_finite() && m > 0.0 {
-            if n == MAX_LEGAL {
-                break;
-            }
-            out[n] = i as u32;
-            n += 1;
-        }
-    }
-    n
-}
-
-/// Target this verb picks, and the raw `target_scores` value behind it.
-/// A zero weight ties every candidate, so the highest game score wins.
-fn target_choice(cand: &NpcCandidates, weight: f32) -> Option<(u32, f32)> {
-    let mut best_slot: Option<usize> = None;
-    let mut best = f32::NEG_INFINITY;
-    for t in 0..MAX_TARGETS {
-        if (cand.target_mask & (1 << t)) == 0 {
-            continue;
-        }
-        let raw = if cand.target_scores[t].is_finite() {
-            cand.target_scores[t]
-        } else {
-            continue;
-        };
-        let s = if weight == 0.0 { raw } else { weight * raw };
-        if best_slot.is_none() || s > best {
-            best = s;
-            best_slot = Some(t);
-        }
-    }
-    best_slot.map(|t| (cand.target_ids[t], cand.target_scores[t]))
-}
-
-fn target_for_verb(cand: &NpcCandidates, weight: f32) -> u32 {
-    target_choice(cand, weight).map_or(NO_ID, |(id, _)| id)
-}
-
-fn target_term(cand: &NpcCandidates, weight: f32) -> f32 {
-    target_choice(cand, weight).map_or(0.0, |(_, raw)| weight * raw)
 }
 
 fn select_waypoint(cand: &NpcCandidates, max_slots: usize) -> u32 {
@@ -1157,7 +1214,32 @@ mod tests {
         c.waypoint_ids = [500, 501, 502, 0, 0, 0, 0, 0];
         c.waypoint_costs = [9.0, 2.5, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0];
         c.waypoint_mask = 0b111; // slot 1 (waypoint 501) is cheapest
+        legal(&mut c, &[HOLD, ADVANCE, FLANK, FLEE]);
         c
+    }
+
+    /// Set a row's legal list.
+    fn legal(c: &mut NpcCandidates, verbs: &[u32]) {
+        c.legal_count = verbs.len() as u32;
+        c.legal_verbs = [NO_ID; MAX_LEGAL_VERBS];
+        c.legal_verbs[..verbs.len()].copy_from_slice(verbs);
+    }
+
+    /// The old per-row 0/1 mask, as each row's legal list.
+    fn with_mask(cands: &[NpcCandidates], mask: &[f32], a: usize) -> Vec<NpcCandidates> {
+        cands
+            .iter()
+            .enumerate()
+            .map(|(r, c)| {
+                let mut c = *c;
+                let verbs: Vec<u32> = (0..a)
+                    .filter(|&v| mask[r * a + v] > 0.0)
+                    .map(|v| v as u32)
+                    .collect();
+                legal(&mut c, &verbs);
+                c
+            })
+            .collect()
     }
 
     struct Run {
@@ -1178,6 +1260,7 @@ mod tests {
         let rows = cands.len() as u32;
         let mut thinker = CpuThinker::new(brain, rows, rows).unwrap();
         let mut decisions = prev.to_vec();
+        let cands = with_mask(cands, mask, brain.action_count() as usize);
         let report = thinker
             .think_batch(
                 brain,
@@ -1185,8 +1268,7 @@ mod tests {
                 Some(&adapter),
                 raw,
                 adapter.num_fields() as usize,
-                mask,
-                cands,
+                &cands,
                 &mut decisions,
                 rows,
             )
@@ -1322,6 +1404,7 @@ mod tests {
         let cands = [cand(101), c1, cand(103), cand(104)];
         let prev = Decision {
             verb_id: 77,
+            action_id: 77,
             target_id: 88,
             waypoint_id: 99,
             score: 0.42,
@@ -1342,7 +1425,7 @@ mod tests {
         assert_eq!(r.report.state_version, 41);
 
         // 0: flee (raw top) is masked and never wins; flank wins with 0.643 among legal verbs.
-        assert_eq!(r.decisions[0].verb_id, FLANK);
+        assert_eq!(r.decisions[0].action_id, FLANK);
         assert!(
             (r.decisions[0].score - 0.643).abs() < 1e-3,
             "{}",
@@ -1353,11 +1436,16 @@ mod tests {
             (20, 501)
         );
         // 1: interrupt forces survive_action.
-        assert_eq!(r.decisions[1].verb_id, FLEE);
-        // 2: corrupt row keeps its last decision.
-        assert_eq!(r.decisions[2], prev);
+        assert_eq!(r.decisions[1].action_id, FLEE);
+        // 2: corrupt row keeps its last decision (action 77 is not in this
+        // pulse's list, so its verb_id becomes NO_ID).
+        let kept = Decision {
+            verb_id: NO_ID,
+            ..prev
+        };
+        assert_eq!(r.decisions[2], kept);
         // 3: no legal verb: nothing masked is returned; last decision kept.
-        assert_eq!(r.decisions[3], prev);
+        assert_eq!(r.decisions[3], kept);
 
         assert_eq!(r.traces.len(), 2);
         assert_eq!(r.traces[0].npc_id, 101);
@@ -1387,9 +1475,9 @@ mod tests {
         no_target.target_mask = 0;
         let cands = [cand(1), cand(2)];
         let r = run(&brain, &raw, &mask, &cands, &[Decision::default(); 2], 0);
-        assert_eq!(r.decisions[0].verb_id, HOLD);
+        assert_eq!(r.decisions[0].action_id, HOLD);
         assert_eq!(r.traces[0].reason, TraceReason::SupervisorVeto as u32);
-        assert_eq!(r.decisions[1].verb_id, HOLD);
+        assert_eq!(r.decisions[1].action_id, HOLD);
         assert_eq!(r.traces[1].reason, TraceReason::LowConfidence as u32);
         // All features are zero: hold_cover won on its bias, so no feature is named.
         assert_eq!(r.traces[1].top_feature_id, NO_ID);
@@ -1403,7 +1491,7 @@ mod tests {
             &[Decision::default()],
             0,
         );
-        assert_eq!(r.decisions[0].verb_id, ADVANCE);
+        assert_eq!(r.decisions[0].action_id, ADVANCE);
         assert_eq!(r.decisions[0].target_id, NO_ID);
         assert_eq!(r.decisions[0].waypoint_id, 501);
     }
@@ -1414,20 +1502,20 @@ mod tests {
         let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
         let mask = [1.0; 4];
         let fresh = run(&brain, &raw, &mask, &[cand(1)], &[Decision::default()], 0);
-        assert_eq!(fresh.decisions[0].verb_id, ADVANCE);
+        assert_eq!(fresh.decisions[0].action_id, ADVANCE);
 
         // Already flanking: advance leads by 1.0 but switching costs 1.5, so it keeps flanking.
         let mut flanking = cand(1);
         flanking.last_verb_id = FLANK;
         let kept = run(&brain, &raw, &mask, &[flanking], &[Decision::default()], 0);
-        assert_eq!(kept.decisions[0].verb_id, FLANK);
+        assert_eq!(kept.decisions[0].action_id, FLANK);
 
         // A stranger edits one number in the text file and the decision changes.
         let edited =
             Brain::from_text(&BRAIN.replace("feature ammo_ratio 2.0", "feature ammo_ratio 0.5"))
                 .unwrap();
         let after = run(&edited, &raw, &mask, &[cand(1)], &[Decision::default()], 0);
-        assert_eq!(after.decisions[0].verb_id, FLANK);
+        assert_eq!(after.decisions[0].action_id, FLANK);
     }
 
     #[test]
@@ -1443,6 +1531,7 @@ mod tests {
         let b = run(&brain, &raw, &mask, &cands, &[Decision::default(); 2], 7);
         for (x, y) in a.decisions.iter().zip(&b.decisions) {
             assert_eq!(x.verb_id, y.verb_id);
+            assert_eq!(x.action_id, y.action_id);
             assert_eq!(x.target_id, y.target_id);
             assert_eq!(x.waypoint_id, y.waypoint_id);
             assert_eq!(x.score.to_bits(), y.score.to_bits());
@@ -1450,6 +1539,7 @@ mod tests {
 
         let mut live = [Decision {
             verb_id: 9,
+            action_id: 9,
             target_id: 9,
             waypoint_id: 9,
             score: 0.0,
@@ -1475,17 +1565,7 @@ mod tests {
             Brain::from_text(&BRAIN.replace("goal_progress\n", "goal_progress, extra\n")).unwrap();
         let mut dec = [Decision::default()];
         assert!(matches!(
-            th.think_batch(
-                &wider,
-                0,
-                None,
-                &[0.0; 6],
-                6,
-                &[1.0; 4],
-                &[cand(1)],
-                &mut dec,
-                1
-            ),
+            th.think_batch(&wider, 0, None, &[0.0; 6], 6, &[cand(1)], &mut dec, 1),
             Err(CoreError::ShapeMismatch(_))
         ));
         // An adapter checked against one brain is refused with a brain that renamed a feature.
@@ -1498,7 +1578,6 @@ mod tests {
                 Some(&adapter),
                 &[0.0; 5],
                 5,
-                &[1.0; 4],
                 &[cand(1)],
                 &mut dec,
                 1
@@ -1520,10 +1599,7 @@ mod tests {
             &[Decision::default()],
             0,
         );
-        // hold_cover is masked, so the legal list is [advance, flank].
-        // flank wins, and the id the game applies is its index in that list.
-        assert_eq!(r.decisions[0].verb_id, 1);
-        assert_eq!(r.traces[0].verb_id, FLANK);
+        assert_eq!(r.decisions[0].action_id, FLANK);
         assert!(r.decisions[0].score > 0.99, "{}", r.decisions[0].score);
 
         // Absurd sizes from C return CapacityExceeded instead of aborting the process.
@@ -1597,6 +1673,166 @@ mod tests {
     }
 
     #[test]
+    fn verb_id_indexes_the_legal_list_and_each_verb_scores_every_target() {
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let dist = brain.target_feature_id("distance").unwrap() as usize;
+        let threat = brain.target_feature_id("threat").unwrap() as usize;
+        // Two targets: slot 0 is near but dangerous, slot 1 far but safe.
+        let mut c = cand(1);
+        c.target_ids = [100, 200, 0, 0, 0, 0, 0, 0];
+        c.target_scores = [0.0; 8];
+        c.target_mask = 0b11;
+        c.target_features[dist] = 1.0;
+        c.target_features[threat] = 3.0;
+        c.target_features[MAX_TARGET_FEATURES + dist] = 8.0;
+        c.target_features[MAX_TARGET_FEATURES + threat] = 0.0;
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
+        let adapter = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
+        let mut th = CpuThinker::new(&brain, 1, 1).unwrap();
+        let mut go = |c: NpcCandidates| {
+            let mut d = [Decision::default()];
+            th.think_batch(&brain, 0, Some(&adapter), &raw, 5, &[c], &mut d, 1)
+                .unwrap();
+            d[0]
+        };
+
+        // advance wins and aims at the near target (distance weight -0.5).
+        let d = go(c);
+        assert_eq!((d.action_id, d.target_id), (ADVANCE, 100));
+        assert_eq!(
+            d.verb_id, 1,
+            "index of ADVANCE in [HOLD, ADVANCE, FLANK, FLEE]"
+        );
+
+        // Only flank and hold_cover legal, in that order: flank wins, aims at the
+        // safe target (threat weight -1.0), and verb_id is 0 = first in the list.
+        let mut c2 = c;
+        legal(&mut c2, &[FLANK, HOLD]);
+        let d = go(c2);
+        assert_eq!((d.verb_id, d.action_id, d.target_id), (0, FLANK, 200));
+        // Same list, other order: the index follows the list.
+        legal(&mut c2, &[HOLD, FLANK]);
+        let d = go(c2);
+        assert_eq!((d.verb_id, d.action_id), (1, FLANK));
+
+        // A list with only unknown ids, an empty list, or one too long: no verb is
+        // returned and the last decision stays.
+        let prev = Decision {
+            verb_id: 5,
+            action_id: 6,
+            target_id: 7,
+            waypoint_id: 8,
+            score: 0.5,
+        };
+        for bad in [
+            {
+                let mut x = c;
+                legal(&mut x, &[42, 99]);
+                x
+            },
+            {
+                let mut x = c;
+                legal(&mut x, &[]);
+                x
+            },
+            {
+                let mut x = c;
+                x.legal_count = MAX_LEGAL_VERBS as u32 + 1;
+                x
+            },
+        ] {
+            let mut d = [prev];
+            th.think_batch(&brain, 0, Some(&adapter), &raw, 5, &[bad], &mut d, 1)
+                .unwrap();
+            // Kept, but verb_id no longer indexes anything: action 6 is not listed.
+            assert_eq!(
+                d[0],
+                Decision {
+                    verb_id: NO_ID,
+                    ..prev
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn kept_rows_reindex_verb_id_into_the_current_list() {
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let adapter = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
+        let mut th = CpuThinker::new(&brain, 1, 1).unwrap();
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
+        // Last pulse: FLANK at index 0 of [FLANK, HOLD].
+        let prev = Decision {
+            verb_id: 0,
+            action_id: FLANK,
+            target_id: 7,
+            waypoint_id: 8,
+            score: 0.5,
+        };
+        let think = |th: &mut CpuThinker, c: NpcCandidates, raw: &[f32]| {
+            let mut d = [prev];
+            th.think_batch(&brain, 0, Some(&adapter), raw, 5, &[c], &mut d, 1)
+                .unwrap();
+            d[0]
+        };
+        // A short (failed) row keeps FLANK, now at index 2 of [HOLD, FLEE, FLANK].
+        let mut c = cand(1);
+        legal(&mut c, &[HOLD, FLEE, FLANK]);
+        let d = think(&mut th, c, &raw[..3]);
+        assert_eq!(d, Decision { verb_id: 2, ..prev }, "failed row, re-indexed");
+        // The same list with a good row decides afresh, so its verb_id is the new choice's.
+        let d = think(&mut th, c, &raw);
+        assert_eq!(
+            c.legal_verbs[d.verb_id as usize], d.action_id,
+            "fresh decision indexes its own list"
+        );
+        assert_eq!(legal_slot(&c, FLANK), 2);
+        assert_eq!(legal_slot(&c, ADVANCE), NO_ID);
+        assert_eq!(legal_slot(&c, NO_ID), NO_ID);
+    }
+
+    #[test]
+    fn a_bad_target_feature_only_touches_verbs_that_weigh_it() {
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let dist = brain.target_feature_id("distance").unwrap() as usize;
+        let threat = brain.target_feature_id("threat").unwrap() as usize;
+        let adapter = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
+        let mut th = CpuThinker::new(&brain, 1, 1).unwrap();
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
+        let mut go = |c: NpcCandidates| {
+            let mut d = [Decision::default()];
+            th.think_batch(&brain, 0, Some(&adapter), &raw, 5, &[c], &mut d, 1)
+                .unwrap();
+            d[0]
+        };
+        let mut c = cand(1);
+        c.target_ids = [100, 200, 0, 0, 0, 0, 0, 0];
+        c.target_scores = [0.0; 8];
+        c.target_mask = 0b11;
+        // Equal distances: the first slot wins the tie.
+        c.target_features[dist] = 1.0;
+        c.target_features[MAX_TARGET_FEATURES + dist] = 1.0;
+        let clean = go(c);
+        assert_eq!((clean.action_id, clean.target_id), (ADVANCE, 100));
+        // advance does not weigh threat: a NaN threat on every target changes nothing.
+        let mut bad = c;
+        bad.target_features[threat] = f32::NAN;
+        bad.target_features[MAX_TARGET_FEATURES + threat] = f32::NAN;
+        assert_eq!(go(bad), clean);
+        // A NaN distance on slot 0: advance aims at slot 1 instead, with the same score.
+        let mut bad = c;
+        bad.target_features[dist] = f32::NAN;
+        let d = go(bad);
+        assert_eq!((d.action_id, d.target_id), (ADVANCE, 200));
+        assert_eq!(d.score.to_bits(), clean.score.to_bits());
+        // NaN distance on both: advance keeps a legal target (the first) and
+        // its logit is not moved by the bad terms.
+        bad.target_features[MAX_TARGET_FEATURES + dist] = f32::NAN;
+        let d = go(bad);
+        assert_ne!(d.target_id, NO_ID);
+    }
+
+    #[test]
     fn short_rows_fail_without_touching_other_rows() {
         let brain = Brain::from_text(BRAIN).unwrap();
         let adapter = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
@@ -1614,6 +1850,7 @@ mod tests {
         let mut th = CpuThinker::new(&brain, 2, 0).unwrap();
         let prev = Decision {
             verb_id: 3,
+            action_id: 3,
             target_id: 4,
             waypoint_id: 5,
             score: 0.0,
@@ -1626,7 +1863,6 @@ mod tests {
                 Some(&adapter),
                 &raw,
                 5,
-                &[1.0; 8],
                 &[cand(1), cand(2)],
                 &mut dec,
                 2,
@@ -1642,7 +1878,6 @@ mod tests {
                 Some(&adapter),
                 &raw,
                 4,
-                &[1.0; 8],
                 &[cand(1), cand(2)],
                 &mut dec,
                 2
@@ -1652,81 +1887,5 @@ mod tests {
                 got: 4
             })
         ));
-    }
-
-    #[test]
-    fn verb_index_is_not_the_stable_id_and_targets_differ_per_verb() {
-        let text = r#"
-brain_version = 1
-schema_version = 1
-min_abi = 7
-waypoint_slots = 8
-confidence_threshold = 0.0
-switch_cost = 0
-safe_action = charge
-survive_action = heal
-features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
-
-action charge
-  bias 0
-  target 10
-
-action heal
-  bias 0
-  target -10
-"#;
-        let brain = Brain::from_text(text).unwrap();
-        assert_eq!(brain.target_weight(0), 10.0);
-        assert_eq!(brain.target_weight(1), -10.0);
-        let again = Brain::from_text(&brain.to_text().unwrap()).unwrap();
-        assert_eq!(again, brain);
-
-        let mut low = cand(1);
-        low.target_ids = [7, 90, 0, 0, 0, 0, 0, 0];
-        low.target_scores = [0.1, 0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        low.target_mask = 0b11;
-        let mut high = low;
-        high.npc_id = 2;
-
-        // Only heal is legal. Its index is 0, not the stable id 1, and it
-        // wants the low-scored candidate.
-        let heal_only = run(
-            &brain,
-            &[0.0; 5],
-            &[0.0, 1.0],
-            &[low],
-            &[Decision::default()],
-            1,
-        );
-        assert_eq!(heal_only.decisions[0].verb_id, 0);
-        assert_eq!(heal_only.traces[0].verb_id, 1);
-        assert_eq!(heal_only.decisions[0].target_id, 7);
-
-        // Only charge is legal. Same features, opposite target.
-        let charge_only = run(
-            &brain,
-            &[0.0; 5],
-            &[1.0, 0.0],
-            &[high],
-            &[Decision::default()],
-            1,
-        );
-        assert_eq!(charge_only.decisions[0].verb_id, 0);
-        assert_eq!(charge_only.traces[0].verb_id, 0);
-        assert_eq!(charge_only.decisions[0].target_id, 90);
-
-        // Both legal: charge's bonus on 0.9 beats heal's bonus on 0.1,
-        // and the winning pair keeps charge's target.
-        let both = run(
-            &brain,
-            &[0.0; 5],
-            &[1.0, 1.0],
-            &[high],
-            &[Decision::default()],
-            1,
-        );
-        assert_eq!(both.decisions[0].verb_id, 0);
-        assert_eq!(both.traces[0].verb_id, 0);
-        assert_eq!(both.decisions[0].target_id, 90);
     }
 }

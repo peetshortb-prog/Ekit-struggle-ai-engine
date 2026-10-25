@@ -58,17 +58,24 @@ fn think_batch_allocates_nothing() {
             }
         })
         .collect();
-    let mut mask = vec![1.0f32; ROWS * verbs];
-    mask[3] = 0.0;
     let cands: Vec<NpcCandidates> = (0..ROWS)
-        .map(|r| NpcCandidates {
-            npc_id: r as u32,
-            interrupt: (r % 9 == 0) as u32,
-            trace_sample: 1,
-            last_verb_id: (r % verbs) as u32,
-            target_mask: 0b11,
-            waypoint_mask: 0b11,
-            ..NpcCandidates::default()
+        .map(|r| {
+            let mut c = NpcCandidates {
+                npc_id: r as u32,
+                interrupt: (r % 9 == 0) as u32,
+                trace_sample: 1,
+                last_verb_id: (r % verbs) as u32,
+                target_mask: 0b11,
+                waypoint_mask: 0b11,
+                ..NpcCandidates::default()
+            };
+            // Row 0 may not flee; every row scores every verb against both targets.
+            let legal: &[u32] = if r == 0 { &[0, 1, 2] } else { &[0, 1, 2, 3] };
+            c.legal_count = legal.len() as u32;
+            c.legal_verbs[..legal.len()].copy_from_slice(legal);
+            c.target_features[0] = (r % 5) as f32;
+            c.target_features[5] = 1.0;
+            c
         })
         .collect();
     let mut fresh = vec![Decision::default(); ROWS];
@@ -83,7 +90,6 @@ fn think_batch_allocates_nothing() {
                 Some(&adapter),
                 &raw,
                 fields,
-                &mask,
                 &cands,
                 &mut fresh,
                 ROWS as u32,

@@ -160,24 +160,26 @@ fn client_frame_calls_allocate_nothing() {
         .load_brain(brain_txt, Some(adapter_txt), ROWS as u32, ROWS as u32)
         .unwrap();
     let raw: Vec<f32> = (0..ROWS * 5).map(|i| (i % 9) as f32).collect();
-    let mask = vec![1.0f32; ROWS * 4];
     let cands: Vec<NpcCandidates> = (0..ROWS)
-        .map(|i| NpcCandidates {
-            npc_id: i as u32,
-            trace_sample: 1,
-            target_mask: 1,
-            waypoint_mask: 1,
-            ..NpcCandidates::default()
+        .map(|i| {
+            let mut c = NpcCandidates {
+                npc_id: i as u32,
+                trace_sample: 1,
+                target_mask: 0b11,
+                waypoint_mask: 1,
+                legal_count: 4,
+                ..NpcCandidates::default()
+            };
+            c.legal_verbs[..4].copy_from_slice(&[3, 2, 1, 0]);
+            c.target_features[1] = i as f32;
+            c
         })
         .collect();
     let mut dec = vec![Decision::default(); ROWS];
     let mut tr = vec![TraceEntry::default(); ROWS];
     let mut think_allocs = 0u64;
     for pulse in 0..50u64 {
-        let ((rep, n), a) = count(|| {
-            r.think(rb, pulse, &raw, &mask, &cands, &mut dec, &mut tr)
-                .unwrap()
-        });
+        let ((rep, n), a) = count(|| r.think(rb, pulse, &raw, &cands, &mut dec, &mut tr).unwrap());
         assert_eq!((rep.state_version, n), (pulse, ROWS));
         think_allocs += a;
     }

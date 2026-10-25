@@ -158,7 +158,6 @@ static int think_same(UaeRemote *r) {
     const float fields[TROWS * 5u] = {20.0f, 20.0f, 2.0f, 3.0f, 0.0f,
                                       80.0f, 5.0f,  2.0f, 0.1f, 0.0f,
                                       100.0f, 10.0f, 5.0f, 0.0f, 0.5f};
-    float mask[TROWS * 4u];
     UaeNpcCandidates c[TROWS];
     UaeDecision local[TROWS], remote[TROWS], live[TROWS];
     UaeTraceEntry tr[TROWS];
@@ -166,9 +165,8 @@ static int think_same(UaeRemote *r) {
     UaeBrain *brain = NULL;
     UaeAdapter *ad = NULL;
     UaeThinker *th = NULL;
-    UaeTensorView fv, mv;
-    uint32_t rb = 0, i;
-    for (i = 0; i < TROWS * 4u; ++i) mask[i] = (i == 3u) ? 0.0f : 1.0f; /* row 0: flee masked */
+    UaeTensorView fv;
+    uint32_t rb = 0, i, v;
     memset(c, 0, sizeof c);
     memset(local, 0, sizeof local);
     for (i = 0; i < TROWS; ++i) {
@@ -179,20 +177,25 @@ static int think_same(UaeRemote *r) {
         c[i].target_mask = 1u;
         c[i].waypoint_ids[0] = 50;
         c[i].waypoint_mask = 1u;
+        /* Legal list: every verb, listed in reverse; row 0 may not flee (id 3). */
+        c[i].legal_count = 0;
+        for (v = 4u; v-- > 0u;) {
+            if (i == 0u && v == 3u) continue;
+            c[i].legal_verbs[c[i].legal_count++] = v;
+        }
+        c[i].target_features[0] = (float)i;
     }
     c[1].interrupt = 1;
     memcpy(remote, local, sizeof local);
     memcpy(live, local, sizeof local);
     fv.data = fields;
     fv.len = TROWS * 5u;
-    mv.data = mask;
-    mv.len = TROWS * 4u;
     CHECK(uae_brain_load_file(bp, &brain));
     CHECK(uae_adapter_load_file(ap, brain, &ad));
     CHECK(uae_thinker_create(brain, TROWS, TROWS, &th));
-    CHECK(uae_thinker_think_cpu(th, brain, 5, ad, fv, 5, mv, c, TROWS, local, tr, TROWS, &lrep));
+    CHECK(uae_thinker_think_cpu(th, brain, 5, ad, fv, 5, c, TROWS, local, tr, TROWS, &lrep));
     CHECK(uae_remote_brain_load_file(r, bp, ap, TROWS, TROWS, &rb));
-    CHECK(uae_remote_think_cpu(r, rb, 5, fv, mv, c, TROWS, remote, tr, TROWS, &rrep));
+    CHECK(uae_remote_think_cpu(r, rb, 5, fv, c, TROWS, remote, tr, TROWS, &rrep));
     if (memcmp(local, remote, sizeof local) != 0 || rrep.state_version != 5 ||
         rrep.rows_processed != lrep.rows_processed) {
         fprintf(stderr, "remote thinker differs from in-process\n");
@@ -208,8 +211,8 @@ static int think_same(UaeRemote *r) {
     uae_adapter_destroy(ad);
     uae_brain_destroy(brain);
     printf("ok: remote think: %u NPCs, same ids in-process and in uae-host (verbs %u %u %u)\n",
-           (unsigned)TROWS, (unsigned)remote[0].verb_id, (unsigned)remote[1].verb_id,
-           (unsigned)remote[2].verb_id);
+           (unsigned)TROWS, (unsigned)remote[0].action_id, (unsigned)remote[1].action_id,
+           (unsigned)remote[2].action_id);
     return 0;
 }
 
