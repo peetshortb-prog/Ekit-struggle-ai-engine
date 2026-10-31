@@ -24,6 +24,7 @@ pub mod error;
 pub mod gpu;
 pub mod graph;
 pub mod life;
+mod pool;
 pub mod swap;
 pub mod tensor;
 pub mod thinker;
@@ -37,5 +38,5 @@ pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
     apply_decisions, legal_slot, CpuThinker, Decision, FieldMapping, NpcCandidates,
     ObservationAdapter, ThinkReport, TraceEntry, TraceReason, MAX_THINKER_BATCH,
-    TARGET_FEATURE_SLOTS,
+    MAX_THINKER_THREADS, MIN_ROWS_PER_THREAD, TARGET_FEATURE_SLOTS,
 };
