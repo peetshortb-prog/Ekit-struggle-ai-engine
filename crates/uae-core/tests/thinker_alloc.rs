@@ -40,7 +40,7 @@ static A: Counting = Counting;
 
 fn main() {
     think_batch_allocates_nothing();
-    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget, squads.apply and replay record allocate nothing");
+    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget, squads.apply, replay record and training record allocate nothing");
 }
 
 fn think_batch_allocates_nothing() {
@@ -304,6 +304,32 @@ fn think_batch_allocates_nothing() {
         after - before,
         0,
         "replay record allocated {} times",
+        after - before
+    );
+
+    // Training log: recording rows with rewards (adapting each row, wrapping
+    // the ring) allocates nothing.
+    let mut tlog = uae_core::TrainLog::new(&brain, 300_000).unwrap();
+    let rewards = vec![0.5f32; BIG];
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for pulse in 0..20u64 {
+        tlog.record_batch(
+            pulse,
+            Some(&adapter),
+            &raw_big,
+            fields,
+            &cands_big,
+            &out_big,
+            &rewards,
+        )
+        .unwrap();
+    }
+    let after = ALLOCS.load(Ordering::Relaxed);
+    assert!(tlog.dropped() > 0, "the ring wrapped");
+    assert_eq!(
+        after - before,
+        0,
+        "training record allocated {} times",
         after - before
     );
 }
