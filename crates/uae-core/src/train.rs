@@ -32,14 +32,17 @@ pub const TRAIN_FORMAT_VERSION: u32 = 1;
 pub const MAX_TRAIN_BYTES: usize = 1 << 30;
 
 /// Header words of one row: npc_id, state_version (2), action_id, target_id,
-/// waypoint_id, style_id, legal_mask, reward.
-const ROW_HEAD_WORDS: usize = 9;
+/// waypoint_id, style_id, legal_count, reward, then the legal list
+/// (`MAX_LEGAL_VERBS` words, unused slots `NO_ID`).
+const ROW_HEAD_WORDS: usize = 9 + MAX_LEGAL_VERBS;
 
 /// Fixed ring of training rows for one brain.
 #[derive(Clone, Debug)]
 pub struct TrainLog {
     brain: Vec<u8>,
     feature_count: usize,
+    /// The brain's `interrupt_style`: a row under interrupt was scored with it.
+    interrupt_style: u32,
     ring: Vec<u32>,
     head: usize,
     len: usize,
@@ -122,6 +125,7 @@ impl TrainLog {
         Ok(Self {
             brain: brain.to_bytes(),
             feature_count: f,
+            interrupt_style: brain.interrupt_style(),
             ring,
             head: 0,
             len: 0,
@@ -193,21 +197,18 @@ impl TrainLog {
             if !ok || self.feat.iter().any(|v| !v.is_finite()) {
                 continue;
             }
-            let lc = (c.legal_count as usize).min(MAX_LEGAL_VERBS);
-            let mut legal_mask = 0u32;
-            for &v in &c.legal_verbs[..lc] {
-                if (v as usize) < 32 {
-                    legal_mask |= 1 << v;
-                }
+            if c.legal_count as usize > MAX_LEGAL_VERBS {
+                // The thinker fails such a row; it decided nothing to learn from.
+                continue;
             }
-            self.push_row(
-                c.npc_id,
-                state_version,
-                d,
-                c.style_id,
-                legal_mask,
-                rewards[r],
-            );
+            // The style that scored the row: under interrupt the brain's
+            // interrupt style, exactly as the thinker resolves it.
+            let style = if c.interrupt != 0 && self.interrupt_style != NO_ID {
+                self.interrupt_style
+            } else {
+                c.style_id
+            };
+            self.push_row(c.npc_id, state_version, d, style, c, rewards[r]);
             recorded += 1;
         }
         Ok(recorded)
@@ -219,7 +220,7 @@ impl TrainLog {
         state_version: u64,
         d: &Decision,
         style_id: u32,
-        legal_mask: u32,
+        c: &NpcCandidates,
         reward: f32,
     ) {
         let need = ROW_HEAD_WORDS + self.feature_count;
@@ -242,8 +243,12 @@ impl TrainLog {
         put(d.target_id);
         put(d.waypoint_id);
         put(style_id);
-        put(legal_mask);
+        put(c.legal_count);
         put(reward.to_bits());
+        let lc = c.legal_count as usize;
+        for i in 0..MAX_LEGAL_VERBS {
+            put(if i < lc { c.legal_verbs[i] } else { NO_ID });
+        }
         for &x in &self.feat {
             put(x.to_bits());
         }
@@ -288,10 +293,11 @@ pub struct TrainRow {
     pub target_id: u32,
     /// Waypoint chosen.
     pub waypoint_id: u32,
-    /// Style the row was scored with.
+    /// Style the row was scored with (the brain's interrupt style when the
+    /// row was under interrupt).
     pub style_id: u32,
-    /// Bit `a` set = brain action `a` was legal (actions `0..32`).
-    pub legal_mask: u32,
+    /// The verbs the game allowed that pulse, as brain action ids.
+    pub legal: Vec<u32>,
     /// The reward the game assigned (NaN = unknown).
     pub reward: f32,
     /// The adapted features the NPC saw.
@@ -357,7 +363,7 @@ impl TrainFile {
                 target_id: r[4],
                 waypoint_id: r[5],
                 style_id: r[6],
-                legal_mask: r[7],
+                legal: r[9..9 + (r[7] as usize).min(MAX_LEGAL_VERBS)].to_vec(),
                 reward: f32::from_bits(r[8]),
                 features: r[ROW_HEAD_WORDS..]
                     .iter()
@@ -394,7 +400,8 @@ pub fn train(brain: &Brain, file: &TrainFile, opts: TrainOptions) -> Result<(Bra
     }
     let f = brain.feature_count() as usize;
     let a = brain.action_count() as usize;
-    if file.brain.feature_count() as usize != f || file.brain.action_names() != brain.action_names()
+    if file.brain.feature_names() != brain.feature_names()
+        || file.brain.action_names() != brain.action_names()
     {
         return Err(CoreError::ShapeMismatch(
             "the log was recorded with a brain of another shape",
@@ -420,7 +427,7 @@ pub fn train(brain: &Brain, file: &TrainFile, opts: TrainOptions) -> Result<(Bra
         .filter(|r| {
             r.reward.is_finite()
                 && (r.action_id as usize) < a
-                && r.legal_mask & (1u32 << r.action_id.min(31)) != 0
+                && r.legal.contains(&r.action_id)
                 && (r.style_id as usize) < styles
                 && r.features.len() == f
                 && r.features.iter().all(|x| x.is_finite())
