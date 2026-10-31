@@ -79,6 +79,7 @@ jobs:
         shell: bash
         run: |
           UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --example measure -- --rows 8192 2>&1 | tee measure.md
+          cargo run --release -q -p uae-core --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build uae-ffi and the uae-host helper
         run: cargo build -p uae-ffi -p uae-remote
@@ -189,6 +190,7 @@ jobs:
         shell: bash
         run: |
           UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --example measure -- --rows 8192 2>&1 | tee measure.md
+          cargo run --release -q -p uae-core --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build uae-ffi (cdylib + staticlib) and query native libs
         run: |
