@@ -85,7 +85,7 @@ Facts you must not "solve" by pretending
 - Default ring: arena 8 MB, upload 4 MB, readback 4 MB, max_dispatches 256, frames_in_flight 2. If a graph does not fit, prepare returns CapacityExceeded. The ring never grows.
 - UAE_MAX_BINDINGS is 16. A crowd is one input view of count * feature_count floats, not one pointer per NPC.
 - Nothing has been tested on real GPU hardware. Only lavapipe, DX12 WARP, the macOS CI virtual GPU, and (Oct 25 review) llvmpipe over OpenGL.
-- CI runs again since Oct 30 (it was blocked by GitHub billing from Oct 24). When a test or the MSVC build fails, CI posts the failing tests or cl errors as an annotation on the checks page; read them there (or through the check-runs annotations API) when the log host is unreachable. In a 2-CPU llvmpipe/GL sandbox, dispatch_cap_bounds_measured_dispatch_time can fail on prepare_capped capacity; it passes on the CI backends.
+- CI runs again since Oct 30 (it was blocked by GitHub billing from Oct 24). When a test or the MSVC build fails, CI posts the failing tests or cl errors as an annotation on the checks page; read them there (or through the check-runs annotations API) when the log host is unreachable. dispatch_cap_bounds_measured_dispatch_time raises its cap on a software adapter when the calibrated model says the graph cannot be split under it (seen on llvmpipe and WARP); that is the machine's answer, not a bug.
 - WARP (GitHub's Windows runners) crashes with an access violation on an early return before workgroupBarrier(); no kernel may do that (a unit test enforces it).
 - uae.h is edited by hand in cbindgen 0.29.4 format when cbindgen cannot be built offline. CI's header-sync job regenerates it and must stay green.
 
