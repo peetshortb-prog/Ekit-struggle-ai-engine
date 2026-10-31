@@ -631,7 +631,8 @@ impl CpuThinker {
             n => n,
         }
         .min(MAX_THINKER_THREADS);
-        if n > 1 {
+        // A thinker that can never get a batch big enough to split starts no thread.
+        if n > 1 && max_batch >= 2 * MIN_ROWS_PER_THREAD {
             let chunk = max_batch
                 .div_ceil(n)
                 .max(2 * MIN_ROWS_PER_THREAD)
@@ -843,9 +844,9 @@ impl CpuThinker {
         let traces = &mut self.traces;
         let nonfinite = &mut self.nonfinite_rows;
         job.wait(|_, w| {
-            *nonfinite += w.nonfinite_rows;
             match w.result.take() {
                 Some(Ok(r)) => {
+                    *nonfinite += w.nonfinite_rows;
                     rep.rows_processed += r.rows_processed;
                     rep.rows_failed += r.rows_failed;
                     rep.rows_no_legal += r.rows_no_legal;
