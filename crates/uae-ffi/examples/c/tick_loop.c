@@ -119,6 +119,44 @@ int main(void) {
            (unsigned)wr.dispatches, (double)wr.wall_ns / 1e6, (double)wr.first_run_ns[3] / 1e6,
            (double)wr.second_run_ns[3] / 1e6);
 
+    /* Still at load: measure where one GPU pass of the sample brain beats the
+     * CPU thinker on this machine, and give the thinker that cutoff. Until a
+     * measurement says otherwise, the cutoff is "never": no tiny batch goes to
+     * the GPU. On a software adapter the GPU never wins, and that is right. */
+    {
+        UaeBrain *brain = NULL;
+        UaeThinker *thinker = NULL;
+        UaeCutoffReport cr;
+        uint32_t k;
+        memset(&cr, 0, sizeof cr);
+        CHECK(uae_brain_load_file("examples/sample_role.brain", &brain));
+        CHECK(uae_thinker_create(brain, 4096, 0, &thinker));
+        if (uae_thinker_gpu_cutoff_rows(thinker) != UINT32_MAX) {
+            fprintf(stderr, "cutoff: a fresh thinker must never use the GPU\n");
+            return 1;
+        }
+        CHECK(uae_engine_measure_cutoff(eng, brain, thinker, 2048, 3, &cr));
+        if (cr.sizes_measured == 0 || cr.cutoff_rows != uae_thinker_gpu_cutoff_rows(thinker)) {
+            fprintf(stderr, "cutoff: %u sizes, report %u, thinker %u\n",
+                    (unsigned)cr.sizes_measured, (unsigned)cr.cutoff_rows,
+                    (unsigned)uae_thinker_gpu_cutoff_rows(thinker));
+            return 1;
+        }
+        printf("cutoff: GPU from %s rows (ring fits %u);",
+               cr.cutoff_rows == UINT32_MAX ? "never" : "measured", (unsigned)cr.gpu_max_batch);
+        for (k = 0; k < cr.sizes_measured; ++k) {
+            printf(" %u: cpu %.0f us gpu %.0f us%s", (unsigned)cr.rows[k],
+                   (double)cr.cpu_ns[k] / 1e3, (double)cr.gpu_ns[k] / 1e3,
+                   k + 1 < cr.sizes_measured ? "," : "");
+        }
+        if (cr.cutoff_rows != UINT32_MAX) {
+            printf(" -> cutoff %u", (unsigned)cr.cutoff_rows);
+        }
+        printf("\n");
+        uae_thinker_destroy(thinker);
+        uae_brain_destroy(brain);
+    }
+
     CHECK(uae_graph_create(&g));
     CHECK(uae_graph_input(g, da, 2, &a));
     CHECK(uae_graph_input(g, db, 2, &b));

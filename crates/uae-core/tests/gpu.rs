@@ -2875,3 +2875,52 @@ fn warmup_runs_every_kernel_once_and_creates_nothing() {
     assert_eq!(rep2.dispatches, rep.dispatches);
     assert_eq!(eng.buffer_creations(), buffers0);
 }
+
+#[test]
+fn measured_cutoff_is_consistent_and_set_on_the_thinker() {
+    let Some(mut eng) = engine(RingConfig::default()) else {
+        return;
+    };
+    let brain =
+        uae_core::Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();
+    let mut th = uae_core::CpuThinker::new(&brain, 4096, 0).unwrap();
+    assert_eq!(th.gpu_cutoff_rows(), u32::MAX);
+    let rep = eng.measure_cutoff(&brain, &mut th, 2048, 3).unwrap();
+    assert_eq!(rep.runs, 3);
+    assert!(rep.gpu_max_batch >= 2048, "{rep:?}");
+    // 64, 128, ..., 2048 = 6 sizes.
+    assert_eq!(rep.sizes_measured, 6, "{rep:?}");
+    let n = rep.sizes_measured as usize;
+    for i in 0..n {
+        assert_eq!(rep.rows[i], 64 << i);
+        assert!(rep.cpu_ns[i] > 0 && rep.gpu_ns[i] > 0, "{rep:?}");
+    }
+    assert_eq!(&rep.rows[n..], &[0; uae_core::gpu::CUTOFF_SIZES - 6]);
+    // The cutoff is a measured size (or never), the GPU wins from it on, and
+    // the thinker has it.
+    assert_eq!(th.gpu_cutoff_rows(), rep.cutoff_rows);
+    if rep.cutoff_rows != u32::MAX {
+        let i = rep.rows[..n]
+            .iter()
+            .position(|&r| r == rep.cutoff_rows)
+            .expect("the cutoff is one of the measured sizes");
+        assert!((i..n).all(|j| rep.gpu_ns[j] < rep.cpu_ns[j]), "{rep:?}");
+        assert!(i == 0 || rep.gpu_ns[i - 1] >= rep.cpu_ns[i - 1], "{rep:?}");
+        assert!(th.should_use_gpu(rep.cutoff_rows));
+        assert!(!th.should_use_gpu(rep.cutoff_rows - 1));
+    } else {
+        assert!(!th.should_use_gpu(4096));
+    }
+    println!(
+        "cutoff: {} (rows {:?} cpu {:?} gpu {:?})",
+        rep.cutoff_rows,
+        &rep.rows[..n],
+        &rep.cpu_ns[..n],
+        &rep.gpu_ns[..n]
+    );
+    // A thinker too small for 64 rows, or a ring too small: nothing measured.
+    let mut tiny = uae_core::CpuThinker::new(&brain, 32, 0).unwrap();
+    let rep = eng.measure_cutoff(&brain, &mut tiny, 4096, 1).unwrap();
+    assert_eq!((rep.sizes_measured, rep.cutoff_rows), (0, u32::MAX));
+    assert_eq!(tiny.gpu_cutoff_rows(), u32::MAX);
+}
