@@ -391,3 +391,56 @@ fn a_smaller_batch_after_a_bigger_one_reports_only_its_own_rows() {
     let small = CpuThinker::with_threads(&brain, 2 * MIN_ROWS_PER_THREAD - 1, 8, 8).unwrap();
     assert_eq!(small.threads(), 1);
 }
+
+#[test]
+fn mixed_styles_are_bit_identical_on_threads() {
+    let (bt, at) = role(12, 6);
+    // Three styles; the second and third override a few weights.
+    let bt = bt.replace(
+        "target_features = d0, d1, d2, d3\n",
+        "target_features = d0, d1, d2, d3\nstyles = s0, s1, s2\ninterrupt_style = s2\n",
+    ) + "\nstyle s1\n  act0 feature f1 0.9\n  act3 bias -0.4\n  act2 target d1 0.7\n\nstyle s2\n  act1 feature f5 -0.9\n  act4 bias 0.6\n";
+    let brain = Brain::from_text(&bt).unwrap();
+    assert_eq!(brain.style_count(), 3);
+    let adapter = ObservationAdapter::from_text(&at, &brain).unwrap();
+    let f = adapter.num_fields() as usize;
+    let mut rng = Lcg(31);
+    let rows = 3000usize;
+    let mut cs = cands(rows, 6, &mut rng);
+    for c in cs.iter_mut() {
+        // Mostly valid styles, now and then one the brain lacks.
+        c.style_id = rng.next() % 4;
+    }
+    let raw: Vec<f32> = (0..rows * f)
+        .map(|_| (rng.next() % 50) as f32 * 2.0)
+        .collect();
+    let prev = vec![Decision::default(); rows];
+    let mut one = CpuThinker::new(&brain, rows as u32, 500).unwrap();
+    let mut many = CpuThinker::with_threads(&brain, rows as u32, 500, 4).unwrap();
+    let want = run(
+        &mut one,
+        &brain,
+        Some(&adapter),
+        &raw,
+        f,
+        &cs,
+        rows as u32,
+        &prev,
+    );
+    let got = run(
+        &mut many,
+        &brain,
+        Some(&adapter),
+        &raw,
+        f,
+        &cs,
+        rows as u32,
+        &prev,
+    );
+    assert_eq!(got, want);
+    assert!(
+        want.result.contains("rows_failed: ") && !want.result.contains("rows_failed: 0,"),
+        "{}",
+        want.result
+    );
+}

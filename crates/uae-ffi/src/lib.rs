@@ -91,7 +91,7 @@ pub const UAE_MAX_TARGET_FEATURES: usize = 4;
 pub const UAE_TARGET_FEATURE_SLOTS: usize = 32;
 
 /// ABI version; bumped on any breaking change.
-pub const UAE_ABI_VERSION: u32 = 7;
+pub const UAE_ABI_VERSION: u32 = 8;
 
 /// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 /// that slot. Never one of the game's own ids. (ABI 7)
@@ -541,6 +541,9 @@ pub struct UaeTraceEntry {
     pub reason: u32,
     /// Number of pulses the current goal has been active.
     pub goal_age_pulses: u32,
+    /// The playstyle that scored this row: the row's `style_id`, or the
+    /// brain's `interrupt_style` while the row's interrupt flag was up. (ABI 8)
+    pub style_id: u32,
 }
 
 /// Per-NPC candidate targets (up to 8), candidate waypoints (up to 8), and supervisor flags (ABI 7).
@@ -559,6 +562,12 @@ pub struct UaeNpcCandidates {
     pub plan_step: u32,
     /// Pulses spent on the active goal (copied into trace).
     pub goal_age_pulses: u32,
+    /// Playstyle slice this row is scored with (`0..style_count`, from
+    /// `uae_brain_style_id`; `0` is the default). While `interrupt` is up and
+    /// the brain names an `interrupt_style`, that style is used instead, and
+    /// this one returns when the flag clears. A style the brain lacks fails
+    /// the row (it keeps its last decision). (ABI 8)
+    pub style_id: u32,
     /// Verb the NPC is doing now, as a **brain action id** (the last decision's
     /// `action_id`, not its `verb_id` index), or `UAE_NO_ID` if none. Every
     /// other verb pays the brain's `switch_cost`.
@@ -2030,6 +2039,66 @@ pub unsafe extern "C" fn uae_brain_bind_inputs(
     })
 }
 
+/// `uae_brain_bind_inputs` with playstyle `style`'s weight slice (step 7):
+/// the same graph scores a batch of rows that share one style with that
+/// style's weights. Group the rows by style (the brain's `interrupt_style`
+/// for rows whose interrupt flag is up) and run one pass per group.
+/// `UAE_STATUS_INVALID_ARGUMENT` for a style the brain lacks. (ABI 8)
+///
+/// # Safety
+/// As `uae_brain_bind_inputs`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_bind_inputs_styled(
+    brain: *const UaeBrain,
+    style: u32,
+    batch_rows: u32,
+    features: UaeTensorView,
+    mask: UaeTensorView,
+    out_views: *mut UaeTensorView,
+    max_views: usize,
+    out_n_views: *mut usize,
+) -> UaeStatus {
+    guard(|| {
+        if out_n_views.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_n_views is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_n_views.write(0) };
+        if out_views.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_views is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let pair = [features, mask];
+        // SAFETY: `pair` is a valid 2-element stack array; caller guarantees `features` and `mask`.
+        let bound_pair = unsafe { bind_inputs(pair.as_ptr(), 2) }?;
+        let mut slices: [&[f32]; UAE_MAX_BINDINGS] = [&[]; UAE_MAX_BINDINGS];
+        let n = b
+            .inner
+            .bind_inputs_styled(style, bound_pair[0], bound_pair[1], batch_rows, &mut slices)
+            .map_err(map_err)?;
+        if max_views < n {
+            return Err(fail(
+                UaeStatus::CapacityExceeded,
+                "max_views is smaller than brain input count",
+            ));
+        }
+        for (i, sl) in slices[..n].iter().enumerate() {
+            // SAFETY: `out_views` is valid for `max_views >= n` writes by contract.
+            unsafe {
+                out_views.add(i).write(UaeTensorView {
+                    data: sl.as_ptr(),
+                    len: sl.len(),
+                });
+            }
+        }
+        // SAFETY: as above.
+        unsafe { out_n_views.write(n) };
+        Ok(())
+    })
+}
+
 /// Apply the action mask and confidence-threshold supervisor to `scores`
 /// (`[batch_rows, action_count]`), writing one winning action ID per row into
 /// `out_actions` (`n_actions_out == batch_rows`). Masked-out actions
@@ -2169,6 +2238,44 @@ pub unsafe extern "C" fn uae_brain_verb_id(
             .ok_or_else(|| fail(UaeStatus::InvalidArgument, "unknown verb name"))?;
         // SAFETY: non-null and writable by contract.
         unsafe { out_verb_id.write(id) };
+        Ok(())
+    })
+}
+
+/// Look up a playstyle id (`0..style_count`) by its NUL-terminated `name`
+/// (`styles = ...` in the brain file; a brain without that line has one
+/// style, `default`). Returns `UAE_STATUS_INVALID_ARGUMENT` if `name` is not
+/// a style in `brain`. Put the id in `UaeNpcCandidates::style_id`. (ABI 8)
+///
+/// # Safety
+/// `brain` must be a live handle; `name` a valid NUL-terminated string;
+/// `out_style_id` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_style_id(
+    brain: *const UaeBrain,
+    name: *const c_char,
+    out_style_id: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        if out_style_id.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_style_id is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        if name.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "name is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "name is not valid UTF-8"))?;
+        let id = b
+            .inner
+            .style_id(s)
+            .ok_or_else(|| fail(UaeStatus::InvalidArgument, "unknown style name"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_style_id.write(id) };
         Ok(())
     })
 }
