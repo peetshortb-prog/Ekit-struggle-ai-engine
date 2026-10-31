@@ -1678,3 +1678,122 @@ fn warmup_through_c_abi() {
         uae_engine_destroy(eng);
     }
 }
+
+#[test]
+fn budgeted_crowd_through_the_c_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let brain_path =
+        std::ffi::CString::new(root.join("examples/sample_role.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        std::ffi::CString::new(root.join("examples/sample_role.adapter").to_str().unwrap())
+            .unwrap();
+    unsafe {
+        let mut br: *mut UaeBrain = ptr::null_mut();
+        assert_eq!(
+            uae_brain_load_file(brain_path.as_ptr(), &mut br),
+            UaeStatus::Ok
+        );
+        let mut ad: *mut UaeAdapter = ptr::null_mut();
+        assert_eq!(
+            uae_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            UaeStatus::Ok
+        );
+        let mut th: *mut UaeThinker = ptr::null_mut();
+        assert_eq!(uae_thinker_create(br, 8, 8, &mut th), UaeStatus::Ok);
+        let mut crowd: *mut UaeCrowd = ptr::null_mut();
+        assert_eq!(uae_crowd_create(0, &mut crowd), UaeStatus::ShapeMismatch);
+        assert!(crowd.is_null());
+        assert_eq!(uae_crowd_create(8, &mut crowd), UaeStatus::Ok);
+        assert_eq!(uae_crowd_set_fixed_rows(crowd, 8), UaeStatus::Ok);
+
+        let raw = [10.0f32; 8 * 5];
+        // SAFETY: `UaeNpcCandidates` is plain `#[repr(C)]` integers and floats.
+        let mut cands: [UaeNpcCandidates; 8] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = i as u32;
+            c.trace_sample = 1;
+            c.last_verb_id = UAE_NO_ID;
+            c.legal_count = 4;
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+        }
+        let mut decs = [UaeDecision::default(); 8];
+        let mut traces = [UaeTraceEntry::default(); 2];
+        let mut rep = UaeBudgetReport::default();
+        assert_eq!(
+            uae_thinker_think_budget(
+                th,
+                br,
+                crowd,
+                0,
+                7,
+                ad,
+                view(&raw),
+                5,
+                cands.as_ptr(),
+                decs.as_mut_ptr(),
+                traces.as_mut_ptr(),
+                traces.len(),
+                &mut rep,
+            ),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(rep.rows_decided, 8);
+        assert_eq!(rep.state_version, 7);
+        // Review finding: the count is what was written to `out_traces`, as
+        // in `uae_thinker_think_cpu` (8 sampled rows, room for 2).
+        assert_eq!(rep.trace_count, 2);
+        assert_eq!((traces[0].npc_id, traces[1].npc_id), (0, 1));
+
+        let mut live = [UaeDecision::default(); 8];
+        assert_eq!(
+            uae_budget_apply(&rep, 8, decs.as_ptr(), live.as_mut_ptr(), 8),
+            UaeStatus::StaleState
+        );
+        assert_eq!(
+            uae_budget_apply(&rep, 7, decs.as_ptr(), live.as_mut_ptr(), 8),
+            UaeStatus::Ok
+        );
+        assert_eq!(live, decs);
+        // A zeroed report (a failed call) is refused.
+        let zero = UaeBudgetReport::default();
+        assert_eq!(
+            uae_budget_apply(&zero, 0, decs.as_ptr(), live.as_mut_ptr(), 8),
+            UaeStatus::ShapeMismatch
+        );
+        // A budgeted cursor with no budget is refused, and the report is zeroed.
+        assert_eq!(uae_crowd_set_fixed_rows(crowd, 0), UaeStatus::Ok);
+        rep.rows_decided = 99;
+        assert_eq!(
+            uae_thinker_think_budget(
+                th,
+                br,
+                crowd,
+                0,
+                7,
+                ad,
+                view(&raw),
+                5,
+                cands.as_ptr(),
+                decs.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep,
+            ),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(rep, UaeBudgetReport::default());
+        let (mut next, mut cap, mut ns, mut over) = (0u32, 0u32, 0f64, 0u64);
+        assert_eq!(
+            uae_crowd_state(crowd, &mut next, &mut cap, &mut ns, &mut over),
+            UaeStatus::Ok
+        );
+        assert_eq!(next, 0, "8 fixed rows over 8 NPCs wrap to the start");
+        uae_crowd_destroy(crowd);
+        uae_crowd_destroy(ptr::null_mut());
+        uae_thinker_destroy(th);
+        uae_adapter_destroy(ad);
+        uae_brain_destroy(br);
+    }
+}

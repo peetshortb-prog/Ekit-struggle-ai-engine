@@ -437,6 +437,25 @@ action advance
   thread is started. On this 2-core test machine 2 threads cut ns/row by about
   40-45% at 8192 rows (`cargo run --release -p uae-core --example think_bench`).
 
+- **Frame budget (step 6).** `uae_crowd_create(population, &crowd)` makes a
+  round-robin cursor over a population of any size (no cap: the population is
+  whatever the game sized its arrays for). Each frame
+  `uae_thinker_think_budget(thinker, brain, crowd, budget_ns, ...)` decides as
+  many NPCs as fit in `budget_ns`, starting where the last frame stopped, and
+  returns; NPCs it did not reach keep their last decision. The row cap adapts
+  from measured time: an overrun shrinks the next frame's cap, an early finish
+  raises it, and within a frame the filler stops before a chunk that would not
+  fit. A frame always moves at least one NPC and splits its rows into thinker
+  calls of at most `max_batch` (so worker threads apply).
+  `uae_budget_apply` copies only the frame's rows into the live table, and only
+  at the frame's `state_version`. Several roles share one frame budget by
+  subtracting each report's `spent_ns` before the next role's call.
+  `uae_crowd_set_fixed_rows(crowd, n)` decides exactly `n` NPCs per frame and
+  ignores time, so a strategy game's daily pulse is repeatable (which NPCs a
+  budgeted frame reaches depends on timing). No allocation per frame
+  (`crates/uae-core/tests/thinker_alloc.rs`); `crates/uae-core/tests/crowd.rs`
+  shows a round-robin walk deciding exactly what one big batch decides.
+
 - **Helper process.** `uae_remote_brain_load_file` loads the same files into
   `uae-host`; `uae_remote_think_cpu` runs the same thinker there and returns
   the same ids bit for bit (`crates/uae-remote/tests/remote.rs`). Brains are

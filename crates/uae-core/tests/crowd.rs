@@ -1,0 +1,332 @@
+//! Step 6: a time-budget filler over a population of any size. Each frame
+//! decides as many NPCs as fit, round-robin; the rest keep their decision.
+
+use uae_core::{
+    apply_budget, Brain, CpuThinker, CrowdCursor, Decision, NpcCandidates, ObservationAdapter,
+    FIRST_FRAME_ROWS,
+};
+
+fn load() -> (Brain, ObservationAdapter) {
+    let brain = Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();
+    let ad = ObservationAdapter::from_text(
+        include_str!("../../../examples/sample_role.adapter"),
+        &brain,
+    )
+    .unwrap();
+    (brain, ad)
+}
+
+fn population(n: usize, fields: usize, verbs: usize) -> (Vec<f32>, Vec<NpcCandidates>) {
+    let raw: Vec<f32> = (0..n * fields).map(|i| (i % 97) as f32).collect();
+    let cands = (0..n)
+        .map(|r| {
+            let mut c = NpcCandidates {
+                npc_id: r as u32,
+                trace_sample: u32::from(r % 4 == 0),
+                last_verb_id: (r % verbs) as u32,
+                target_mask: 1,
+                waypoint_mask: 1,
+                ..NpcCandidates::default()
+            };
+            c.target_scores[0] = 0.5;
+            c.legal_count = verbs as u32;
+            for v in 0..verbs {
+                c.legal_verbs[v] = v as u32;
+            }
+            c
+        })
+        .collect();
+    (raw, cands)
+}
+
+#[test]
+fn a_fixed_cursor_walks_the_whole_population_round_robin_and_matches_one_batch() {
+    let (brain, ad) = load();
+    let f = ad.num_fields() as usize;
+    let verbs = brain.action_count() as usize;
+    const POP: usize = 1000;
+    let (raw, cands) = population(POP, f, verbs);
+
+    // Reference: the whole population in one batch.
+    let mut big = CpuThinker::new(&brain, POP as u32, POP as u32).unwrap();
+    let mut want = vec![Decision::default(); POP];
+    big.think_batch(&brain, 1, Some(&ad), &raw, f, &cands, &mut want, POP as u32)
+        .unwrap();
+    let want_traces = big.traces().to_vec();
+
+    // 7 frames of 150 rows (max_batch 64, so each frame is several chunks)
+    // walk 1050 rows: every NPC once, the first 50 twice.
+    let mut th = CpuThinker::new(&brain, 64, 64).unwrap();
+    let mut cur = CrowdCursor::new(POP as u32).unwrap();
+    cur.set_fixed_rows(150);
+    let mut got = vec![Decision::default(); POP];
+    let mut traces = Vec::new();
+    for frame in 0..7u64 {
+        let r = th
+            .think_budget(&brain, &mut cur, 0, 1, Some(&ad), &raw, f, &cands, &mut got)
+            .unwrap();
+        assert_eq!(r.rows_decided, 150, "frame {frame}");
+        assert_eq!(r.first_row as u64, frame * 150 % POP as u64);
+        assert_eq!(r.next_row as u64, (frame + 1) * 150 % POP as u64);
+        assert_eq!(r.budget_ns, 0);
+        assert_eq!(r.overrun, 0);
+        assert!(
+            r.chunks >= 3,
+            "150 rows on max_batch 64 is at least 3 calls"
+        );
+        assert_eq!(r.rows_processed + r.rows_failed + r.rows_no_legal, 150);
+        assert_eq!(r.trace_count as usize, th.traces().len());
+        if frame < 6 {
+            traces.extend_from_slice(th.traces());
+        }
+        // The frame's rows apply into the live table only at its state version.
+        let mut live = vec![Decision::default(); POP];
+        assert!(apply_budget(&r, 2, &got, &mut live).is_err());
+        apply_budget(&r, 1, &got, &mut live).unwrap();
+        for i in 0..POP {
+            let in_frame = (i + POP - r.first_row as usize) % POP < r.rows_decided as usize;
+            if in_frame {
+                assert_eq!(live[i], got[i]);
+            } else {
+                assert_eq!(
+                    live[i],
+                    Decision::default(),
+                    "row {i} outside frame {frame}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        got, want,
+        "a round-robin walk decides what one batch decides"
+    );
+    assert_eq!(cur.frames(), 7);
+    // Traces of the first 900 rows, in row order, equal the batch's traces.
+    assert_eq!(traces.len(), want_traces.len() * 900 / POP);
+    assert_eq!(traces[..], want_traces[..traces.len()]);
+
+    // Fixed mode is repeatable: a second thinker and cursor give the same walk.
+    let mut th2 = CpuThinker::with_threads(&brain, 150, 64, 3).unwrap();
+    let mut cur2 = CrowdCursor::new(POP as u32).unwrap();
+    cur2.set_fixed_rows(150);
+    let mut got2 = vec![Decision::default(); POP];
+    for _ in 0..7 {
+        th2.think_budget(
+            &brain,
+            &mut cur2,
+            0,
+            1,
+            Some(&ad),
+            &raw,
+            f,
+            &cands,
+            &mut got2,
+        )
+        .unwrap();
+    }
+    assert_eq!(got2, got);
+    assert_eq!(cur2.next_row(), cur.next_row());
+}
+
+#[test]
+fn a_budgeted_frame_stops_in_time_and_the_cap_adapts() {
+    let (brain, ad) = load();
+    let f = ad.num_fields() as usize;
+    let verbs = brain.action_count() as usize;
+    const POP: usize = 200_000;
+    let (raw, cands) = population(POP, f, verbs);
+    let mut th = CpuThinker::new(&brain, 4096, 256).unwrap();
+    let mut cur = CrowdCursor::new(POP as u32).unwrap();
+    let mut dec = vec![Decision::default(); POP];
+    let untouched = Decision::default();
+
+    // First frame: the first-frame cap, whatever the budget.
+    let r = th
+        .think_budget(
+            &brain,
+            &mut cur,
+            50_000_000,
+            1,
+            Some(&ad),
+            &raw,
+            f,
+            &cands,
+            &mut dec,
+        )
+        .unwrap();
+    assert_eq!(r.rows_decided, FIRST_FRAME_ROWS);
+    assert_eq!(r.first_row, 0);
+    assert_eq!(r.next_row, FIRST_FRAME_ROWS);
+    assert!(
+        r.next_row_cap > FIRST_FRAME_ROWS,
+        "a 50 ms budget grows the cap"
+    );
+    assert!(cur.ns_per_row() > 0.0);
+    assert_eq!(
+        dec[FIRST_FRAME_ROWS as usize], untouched,
+        "unreached NPCs keep theirs"
+    );
+
+    // A generous budget: the cap doubles each frame until the population or
+    // the budget's worth of rows.
+    let mut caps = vec![r.next_row_cap];
+    for _ in 0..6 {
+        let r = th
+            .think_budget(
+                &brain,
+                &mut cur,
+                50_000_000,
+                1,
+                Some(&ad),
+                &raw,
+                f,
+                &cands,
+                &mut dec,
+            )
+            .unwrap();
+        assert!(r.rows_decided >= 1);
+        assert!(r.spent_ns <= 50_000_000 || r.overrun == 1);
+        caps.push(r.next_row_cap);
+    }
+    assert!(
+        caps.windows(2).all(|w| w[1] >= w[0] || w[1] <= POP as u32),
+        "{caps:?}"
+    );
+    assert!(
+        cur.row_cap() > 4 * FIRST_FRAME_ROWS,
+        "cap after 7 frames: {}",
+        cur.row_cap()
+    );
+
+    // A tiny budget: the cap shrinks hard, and a frame still moves one NPC.
+    // (Timing: the budget is far below one row, so each frame overruns.)
+    let before = cur.next_row();
+    let r = th
+        .think_budget(&brain, &mut cur, 1, 1, Some(&ad), &raw, f, &cands, &mut dec)
+        .unwrap();
+    assert!(r.rows_decided >= 1);
+    assert_ne!(cur.next_row(), before);
+    for _ in 0..3 {
+        th.think_budget(&brain, &mut cur, 1, 1, Some(&ad), &raw, f, &cands, &mut dec)
+            .unwrap();
+    }
+    assert_eq!(cur.row_cap(), 1, "a 1 ns budget ends at one NPC per frame");
+    assert!(cur.overruns() >= 1);
+    let r = th
+        .think_budget(&brain, &mut cur, 1, 1, Some(&ad), &raw, f, &cands, &mut dec)
+        .unwrap();
+    assert_eq!(r.rows_decided, 1);
+    assert_eq!(r.overrun, 1);
+
+    // Errors: wrong population, and a budgeted cursor with no budget.
+    assert!(th
+        .think_budget(
+            &brain,
+            &mut cur,
+            1000,
+            1,
+            Some(&ad),
+            &raw,
+            f,
+            &cands[..10],
+            &mut dec
+        )
+        .is_err());
+    assert!(th
+        .think_budget(&brain, &mut cur, 0, 1, Some(&ad), &raw, f, &cands, &mut dec)
+        .is_err());
+}
+
+#[test]
+fn several_brains_share_one_frame_budget() {
+    // Two roles, one 2 ms frame: the second role gets what the first left.
+    let (brain, ad) = load();
+    let f = ad.num_fields() as usize;
+    let verbs = brain.action_count() as usize;
+    let (raw_a, cands_a) = population(50_000, f, verbs);
+    let (raw_b, cands_b) = population(30_000, f, verbs);
+    let mut th = CpuThinker::new(&brain, 2048, 16).unwrap();
+    let mut ca = CrowdCursor::new(50_000).unwrap();
+    let mut cb = CrowdCursor::new(30_000).unwrap();
+    let mut da = vec![Decision::default(); 50_000];
+    let mut db = vec![Decision::default(); 30_000];
+    let mut total_b = 0u32;
+    for _ in 0..20 {
+        let frame = 2_000_000u64;
+        let ra = th
+            .think_budget(
+                &brain,
+                &mut ca,
+                frame,
+                1,
+                Some(&ad),
+                &raw_a,
+                f,
+                &cands_a,
+                &mut da,
+            )
+            .unwrap();
+        let left = frame.saturating_sub(ra.spent_ns).max(1);
+        let rb = th
+            .think_budget(
+                &brain,
+                &mut cb,
+                left,
+                1,
+                Some(&ad),
+                &raw_b,
+                f,
+                &cands_b,
+                &mut db,
+            )
+            .unwrap();
+        total_b += rb.rows_decided;
+        assert_eq!(rb.budget_ns, left);
+    }
+    assert!(
+        total_b >= 20,
+        "the second role always gets at least one NPC a frame"
+    );
+    assert!(ca.frames() == 20 && cb.frames() == 20);
+}
+
+#[test]
+fn review_regressions() {
+    let (brain, ad) = load();
+    let f = ad.num_fields() as usize;
+    let verbs = brain.action_count() as usize;
+    let (raw, cands) = population(8, f, verbs);
+    let mut th = CpuThinker::new(&brain, 8, 8).unwrap();
+    let mut cur = CrowdCursor::new(8).unwrap();
+    cur.set_fixed_rows(1);
+    cur.seek(3);
+    let mut dec = vec![Decision::default(); 8];
+    // An absurd row stride is a length error, not a panic.
+    let e = th
+        .think_budget(
+            &brain,
+            &mut cur,
+            0,
+            1,
+            Some(&ad),
+            &raw,
+            1 << 62,
+            &cands,
+            &mut dec,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, uae_core::CoreError::LengthMismatch { .. }),
+        "{e:?}"
+    );
+    assert_eq!(
+        cur.next_row(),
+        3,
+        "a refused frame does not move the cursor"
+    );
+    // A zeroed report (what a failed call leaves) applies nothing, at any version.
+    let mut live = vec![Decision::default(); 8];
+    for v in [0, 1] {
+        assert!(apply_budget(&uae_core::BudgetReport::default(), v, &dec, &mut live).is_err());
+    }
+}

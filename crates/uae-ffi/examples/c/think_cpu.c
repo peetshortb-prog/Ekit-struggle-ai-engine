@@ -334,6 +334,64 @@ int main(int argc, char **argv) {
                (unsigned)CROWD, (unsigned)threads, (unsigned long long)rn.measured_cpu_ns,
                (unsigned long long)r1.measured_cpu_ns);
         uae_thinker_destroy(threaded);
+
+        /* Step 6: a frame budget over the same crowd. Each frame decides as
+         * many NPCs as fit in the budget, round-robin, and the rest keep their
+         * last action. The row cap adapts from the measured time. */
+        {
+            UaeCrowd *crowd = NULL;
+            UaeBudgetReport br;
+            uint32_t frame, visited = 0, row_cap = 0;
+            uint64_t overruns = 0;
+            double ns_per_row = 0.0;
+
+            CHECK(uae_crowd_create(CROWD, &crowd));
+            memset(many, 0, sizeof many);
+            for (frame = 0; frame < 64 && visited < CROWD; ++frame) {
+                /* 200 us of this frame for this role. */
+                CHECK(uae_thinker_think_budget(single, brain, crowd, 200000u, 1, adapter, fv,
+                                               FIELDS, cand, many, NULL, 0, &br));
+                if (br.rows_decided == 0 || br.rows_decided > CROWD) {
+                    fprintf(stderr, "budget: frame %u decided %u rows\n", frame,
+                            (unsigned)br.rows_decided);
+                    return 1;
+                }
+                visited += br.rows_decided;
+                /* Copy only this frame's rows into the live table; a stale
+                 * state_version copies nothing. */
+                if (uae_budget_apply(&br, 2, many, one, CROWD) != UAE_STATUS_STALE_STATE) {
+                    fprintf(stderr, "budget: a stale frame was applied\n");
+                    return 1;
+                }
+            }
+            CHECK(uae_crowd_state(crowd, NULL, &row_cap, &ns_per_row, &overruns));
+            if (visited < CROWD) {
+                fprintf(stderr, "budget: only %u of %u NPCs visited in %u frames\n",
+                        (unsigned)visited, (unsigned)CROWD, frame);
+                return 1;
+            }
+            /* The budgeted walk has now decided every NPC at least once with the
+             * same brain: it must agree with the single batch above. */
+            if (memcmp(one, many, sizeof one) != 0) {
+                fprintf(stderr, "budget: a budgeted walk decided differently\n");
+                return 1;
+            }
+            printf("budget: %u NPCs visited in %u frames of 200 us; row cap now %u, "
+                   "%.0f ns/row, %llu overruns\n",
+                   (unsigned)visited, frame, (unsigned)row_cap, ns_per_row,
+                   (unsigned long long)overruns);
+            /* A strategy game's daily pulse: a fixed row count, no timing. */
+            CHECK(uae_crowd_set_fixed_rows(crowd, 500));
+            CHECK(uae_crowd_seek(crowd, 0));
+            CHECK(uae_thinker_think_budget(single, brain, crowd, 0, 1, adapter, fv, FIELDS,
+                                           cand, many, NULL, 0, &br));
+            if (br.rows_decided != 500 || br.first_row != 0 || br.next_row != 500) {
+                fprintf(stderr, "budget: fixed rows gave %u rows from %u\n",
+                        (unsigned)br.rows_decided, (unsigned)br.first_row);
+                return 1;
+            }
+            uae_crowd_destroy(crowd);
+        }
         uae_thinker_destroy(single);
 #undef CROWD
     }
@@ -342,7 +400,8 @@ int main(int argc, char **argv) {
     uae_adapter_destroy(adapter);
     uae_brain_destroy(brain);
     printf("ok: CPU thinker decided %u NPCs from the text brain; a goal resumed after an "
-           "interrupt; a brain was hot-swapped\n",
+           "interrupt; a brain was hot-swapped; a crowd was decided on threads and in a "
+           "frame budget\n",
            (unsigned)ROWS);
     return 0;
 }
