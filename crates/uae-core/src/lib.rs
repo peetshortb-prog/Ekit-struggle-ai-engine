@@ -31,6 +31,7 @@ pub mod squad;
 pub mod swap;
 pub mod tensor;
 pub mod thinker;
+pub mod train;
 
 pub use brain::{Brain, GoalDef, MAX_LEGAL_VERBS, MAX_TARGET_FEATURES, NO_ID, PLAN_LEN};
 pub use crowd::{apply_budget, BudgetReport, CrowdCursor, FIRST_FRAME_ROWS};
@@ -46,3 +47,4 @@ pub use thinker::{
     ObservationAdapter, ThinkReport, TraceEntry, TraceReason, MAX_THINKER_BATCH,
     MAX_THINKER_THREADS, MIN_ROWS_PER_THREAD, TARGET_FEATURE_SLOTS,
 };
+pub use train::{train, train_file, TrainFile, TrainLog, TrainOptions, TrainReport, TrainRow};

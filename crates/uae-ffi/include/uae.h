@@ -181,6 +181,10 @@ typedef struct UaeSquads UaeSquads;
 // Opaque deterministic CPU thinker handle (ABI 7).
 typedef struct UaeThinker UaeThinker;
 
+// Opaque training log: a fixed ring of decided rows with their rewards, for
+// the out-of-band training job (ABI 8).
+typedef struct UaeTrain UaeTrain;
+
 // Fixed ring sizes (bytes are per ring slot).
 typedef struct UaeRingConfig {
   // Ring slots / frames in flight (>= 1).
@@ -548,6 +552,26 @@ typedef struct UaeReplayReport {
   // Wall-clock nanoseconds of the replay.
   uint64_t wall_ns;
 } UaeReplayReport;
+
+// What `uae_train_file` did (ABI 8).
+typedef struct UaeTrainReport {
+  // Rows in the file.
+  uint32_t rows;
+  // Rows used: finite reward, a legal chosen verb, a style the brain has.
+  uint32_t rows_used;
+  // Rows skipped.
+  uint32_t rows_skipped;
+  // Passes over the rows.
+  uint32_t passes;
+  // Weights (features and biases, all styles) that changed.
+  uint32_t weights_changed;
+  // Rows the log dropped before the file was written (ring full).
+  uint32_t dropped_before;
+  // Mean reward of the rows used.
+  float mean_reward;
+  // Largest absolute change of one weight.
+  float max_abs_change;
+} UaeTrainReport;
 
 // Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
 typedef struct UaeRemoteOptions {
@@ -1654,6 +1678,85 @@ enum UaeStatus uae_replay_write(const struct UaeReplay *replay, const char *path
 // # Safety
 // `path` a valid NUL-terminated string; `out_report` valid for a write.
 enum UaeStatus uae_replay_check_file(const char *path, struct UaeReplayReport *out_report);
+
+// Create a training log for `brain` (build-order step 8, on request): a ring
+// of `capacity_bytes` (at most 1 GiB) of decided rows with their rewards.
+// Recording allocates nothing; when the ring is full the oldest rows go.
+// Learning never happens here: `uae_train_write` saves the log, the offline
+// `uae_train_file` turns it into a new brain file, and that file goes in
+// only through `uae_slots_stage_*`, which replays a held-out batch first.
+// (ABI 8)
+//
+// # Safety
+// `brain` must be a live handle; `out` valid for a pointer write.
+enum UaeStatus uae_train_create(const struct UaeBrain *brain,
+                                size_t capacity_bytes,
+                                struct UaeTrain **out);
+
+// Destroy a training log. NULL is a no-op. (ABI 8)
+//
+// # Safety
+// `train` must be NULL or a live handle from `uae_train_create`.
+void uae_train_destroy(struct UaeTrain *train);
+
+// Record one decided batch with the reward the game later assigned to each
+// row (`rewards[r]`; NaN = unknown, the row is kept but skipped by
+// training). `raw_or_features` and `row_stride` are as the think call got
+// them (`adapter` NULL = features); `candidates`, `decisions` and `rewards`
+// are `batch_rows` long. A row with short data or no verb is not recorded.
+// Writes the rows recorded to `*out_recorded` (may be NULL). Allocates
+// nothing. (ABI 8)
+//
+// # Safety
+// `train` must be a live handle; `adapter` NULL or live; `raw_or_features`
+// valid for its `len` reads; the row arrays valid for `batch_rows` reads;
+// `out_recorded` NULL or valid for a write.
+enum UaeStatus uae_train_record(struct UaeTrain *train,
+                                uint64_t state_version,
+                                const struct UaeAdapter *adapter,
+                                struct UaeTensorView raw_or_features,
+                                size_t row_stride,
+                                const struct UaeNpcCandidates *candidates,
+                                uint32_t batch_rows,
+                                const struct UaeDecision *decisions,
+                                const float *rewards,
+                                uint32_t *out_recorded);
+
+// Rows held, and rows dropped because the ring was full. Either output may
+// be NULL. (ABI 8)
+//
+// # Safety
+// `train` must be a live handle; each non-NULL output valid for a write.
+enum UaeStatus uae_train_state(const struct UaeTrain *train,
+                               uint64_t *out_rows,
+                               uint64_t *out_dropped);
+
+// Write the log to `path` as one file: the brain and the rows, oldest
+// first. Call it off the pulse (it allocates the file image). (ABI 8)
+//
+// # Safety
+// `train` must be a live handle; `path` a valid NUL-terminated string.
+enum UaeStatus uae_train_write(const struct UaeTrain *train, const char *path);
+
+// The offline training job: read the training log at `log_path` and the
+// readable one-layer brain at `brain_path`, move each verb's score toward
+// the reward the rows paid for it (least squares, `learning_rate` in
+// `(0, 1]`, `passes` in `1..=1000`, no weight moving more than `max_change`
+// in total), and write the new brain as text to `out_path`. Run it outside
+// the game; install the result only through `uae_slots_stage_files`. The
+// same log and settings give the same file. `out_report` may be NULL.
+// (ABI 8)
+//
+// # Safety
+// The paths are valid NUL-terminated strings; `out_report` NULL or valid for
+// a write.
+enum UaeStatus uae_train_file(const char *log_path,
+                              const char *brain_path,
+                              const char *out_path,
+                              float learning_rate,
+                              uint32_t passes,
+                              float max_change,
+                              struct UaeTrainReport *out_report);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).

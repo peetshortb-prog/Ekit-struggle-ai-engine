@@ -523,6 +523,30 @@ action advance
   a training log is a separate, out-of-band job, built only if asked
   (`crates/uae-core/tests/replay.rs`).
 
+- **Training log (step 8, built on request).** Learning stays off the pulse.
+  `uae_train_create(brain, capacity_bytes, &log)` makes a fixed ring; after a
+  decision call, once the game knows what each decision earned,
+  `uae_train_record(log, state_version, adapter, raw, stride, candidates,
+  rows, decisions, rewards, &n)` records each row's features, legal verbs,
+  chosen verb/target/waypoint, style and reward (no allocation; the oldest
+  rows go when full; a NaN reward keeps the row but training skips it).
+  `uae_train_write(log, path)` saves one file. Outside the game,
+  `uae_train_file(log, in.brain, out.brain, learning_rate, passes,
+  max_change, &report)` (or `cargo run -p uae-core --example train_brain`)
+  moves each verb's score toward the reward the rows paid for it, one row at
+  a time (least squares), so a verb's score means "what this verb earned in
+  situations like this"; no weight moves more than `max_change`, and when a
+  style's slice would, its whole change is scaled down together. The output
+  is a readable text brain: diff it against the input and every change is one
+  weight on one line. It goes in only through `uae_slots_stage_files`, which
+  replays a held-out batch and keeps the old brain on failure. Deterministic:
+  the same log and settings give the same file. In
+  `crates/uae-core/tests/train.rs` NPCs explore three verbs in a world with a
+  hidden reward rule, and the trained brain recovers the rule
+  (`charge = hp - threat`, `hide = threat - 0.5`) and earns more on held-out
+  situations. This is how NPCs that play against each other can improve: log
+  the fights, train offline, hot-swap the result.
+
 - **Helper process.** `uae_remote_brain_load_file` loads the same files into
   `uae-host`; `uae_remote_think_cpu` runs the same thinker there and returns
   the same ids bit for bit (`crates/uae-remote/tests/remote.rs`). Brains are
@@ -553,7 +577,7 @@ action advance
   handles to think with. Decisions, legal lists and `UaeLife` goals, plans
   and memory survive a swap (`crates/uae-core/tests/swap.rs`). CPU only.
 
-Not built yet: the out-of-band training log (step 8, only if asked) and the published measurement (step 9). See
+Not built yet: the published measurement (step 9), which needs a real GPU machine and a game. See
 `HANDOFF.md`.
 
 ## Build and test
