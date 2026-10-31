@@ -2305,3 +2305,199 @@ impl ReplayProbe {
         last_after
     }
 }
+
+/// Step 8 (asked for): the training log through the C ABI. Record rows with
+/// rewards, write, train offline, and the trained text brain stages through
+/// the hot-swap.
+#[test]
+fn training_log_through_c_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let brain_path =
+        std::ffi::CString::new(root.join("examples/sample_role.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        std::ffi::CString::new(root.join("examples/sample_role.adapter").to_str().unwrap())
+            .unwrap();
+    let dir = std::env::temp_dir().join(format!("uae_ffi_train_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let log_file = std::ffi::CString::new(dir.join("rows.uaetrain").to_str().unwrap()).unwrap();
+    let out_file = std::ffi::CString::new(dir.join("trained.brain").to_str().unwrap()).unwrap();
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        let mut br: *mut UaeBrain = ptr::null_mut();
+        assert_eq!(
+            uae_brain_load_file(brain_path.as_ptr(), &mut br),
+            UaeStatus::Ok
+        );
+        let mut ad: *mut UaeAdapter = ptr::null_mut();
+        assert_eq!(
+            uae_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            UaeStatus::Ok
+        );
+        let mut log: *mut UaeTrain = ptr::null_mut();
+        assert_eq!(
+            uae_train_create(br, 8, &mut log),
+            UaeStatus::CapacityExceeded
+        );
+        assert_eq!(
+            uae_train_create(ptr::null(), 1 << 16, &mut log),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(uae_train_create(br, 1 << 16, &mut log), UaeStatus::Ok);
+
+        // SAFETY: plain `#[repr(C)]` integers and floats.
+        let mut cands: [UaeNpcCandidates; 8] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = i as u32;
+            c.last_verb_id = UAE_NO_ID;
+            c.legal_count = 4;
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+        }
+        let mut decs = [UaeDecision::default(); 8];
+        for (i, d) in decs.iter_mut().enumerate() {
+            d.action_id = (i % 4) as u32; // the game explored every verb
+        }
+        decs[7].action_id = UAE_NO_ID; // no verb: not recorded
+        let raw: Vec<f32> = (0..40).map(|i| (i % 17) as f32 * 5.0).collect();
+        // advance (1) paid, flee (3) cost.
+        let rewards: Vec<f32> = decs
+            .iter()
+            .map(|d| match d.action_id {
+                1 => 1.0,
+                3 => -1.0,
+                _ => 0.0,
+            })
+            .collect();
+        let mut recorded = 0u32;
+        for pulse in 0..30u64 {
+            assert_eq!(
+                uae_train_record(
+                    log,
+                    pulse,
+                    ad,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    8,
+                    decs.as_ptr(),
+                    rewards.as_ptr(),
+                    &mut recorded
+                ),
+                UaeStatus::Ok,
+                "{}",
+                last_error()
+            );
+            assert_eq!(recorded, 7);
+        }
+        assert_eq!(
+            uae_train_record(
+                log,
+                1,
+                ad,
+                view(&raw),
+                4,
+                cands.as_ptr(),
+                8,
+                decs.as_ptr(),
+                rewards.as_ptr(),
+                ptr::null_mut()
+            ),
+            UaeStatus::ShapeMismatch,
+            "stride must match the adapter"
+        );
+        let (mut rows, mut dropped) = (0u64, 0u64);
+        assert_eq!(uae_train_state(log, &mut rows, &mut dropped), UaeStatus::Ok);
+        assert_eq!((rows, dropped), (210, 0));
+        assert_eq!(
+            uae_train_write(log, log_file.as_ptr()),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        uae_train_destroy(log);
+        uae_train_destroy(ptr::null_mut());
+
+        let mut rep = UaeTrainReport::default();
+        assert_eq!(
+            uae_train_file(
+                log_file.as_ptr(),
+                brain_path.as_ptr(),
+                out_file.as_ptr(),
+                0.1,
+                2,
+                1.0,
+                &mut rep
+            ),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!((rep.rows, rep.rows_used, rep.passes), (210, 210, 2));
+        assert!(
+            rep.weights_changed > 0 && rep.max_abs_change <= 1.0,
+            "{rep:?}"
+        );
+        // The trained file is a readable brain that stages through the hot-swap.
+        let text = std::fs::read_to_string(dir.join("trained.brain")).unwrap();
+        assert!(text.contains("action advance\n"), "{text}");
+        let mut slots: *mut UaeSlots = ptr::null_mut();
+        let held = [80.0f32, 10.0, 2.0, 0.5, 0.0];
+        let mut hc: [UaeNpcCandidates; 1] = std::mem::zeroed();
+        hc[0] = cands[0];
+        assert_eq!(
+            uae_slots_create(br, ad, view(&held), 5, hc.as_ptr(), 1, &mut slots),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut sr = UaeStageReport::default();
+        assert_eq!(
+            uae_slots_stage_files(slots, out_file.as_ptr(), adapter_path.as_ptr(), &mut sr),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        uae_slots_destroy(slots);
+        // Bad options and a missing log are plain errors; the report is zeroed.
+        assert_eq!(
+            uae_train_file(
+                log_file.as_ptr(),
+                brain_path.as_ptr(),
+                out_file.as_ptr(),
+                0.0,
+                1,
+                1.0,
+                &mut rep
+            ),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(rep, UaeTrainReport::default());
+        let missing = std::ffi::CString::new(dir.join("none").to_str().unwrap()).unwrap();
+        assert_eq!(
+            uae_train_file(
+                missing.as_ptr(),
+                brain_path.as_ptr(),
+                out_file.as_ptr(),
+                0.1,
+                1,
+                1.0,
+                &mut rep
+            ),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(
+            uae_train_file(
+                ptr::null(),
+                brain_path.as_ptr(),
+                out_file.as_ptr(),
+                0.1,
+                1,
+                1.0,
+                ptr::null_mut()
+            ),
+            UaeStatus::NullPointer
+        );
+        uae_adapter_destroy(ad);
+        uae_brain_destroy(br);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

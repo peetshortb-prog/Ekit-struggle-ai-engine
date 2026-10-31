@@ -66,7 +66,8 @@ use uae_core::gpu::{
 };
 use uae_core::{
     Brain, BrainSlots, CoreError, CpuThinker, CrowdCursor, Decision, Graph, LifeTable,
-    NpcCandidates, ObservationAdapter, ReplayLog, Shape, Squads, StageReport, ValueId, MAX_RANK,
+    NpcCandidates, ObservationAdapter, ReplayLog, Shape, Squads, StageReport, TrainLog,
+    TrainOptions, ValueId, MAX_RANK,
 };
 
 /// Maximum number of inputs or outputs `uae_plan_run` accepts per call
@@ -360,6 +361,12 @@ pub struct UaeSquads {
     inner: Squads,
 }
 
+/// Opaque training log: a fixed ring of decided rows with their rewards, for
+/// the out-of-band training job (ABI 8).
+pub struct UaeTrain {
+    inner: TrainLog,
+}
+
 /// Opaque deterministic CPU thinker handle (ABI 7).
 pub struct UaeThinker {
     inner: CpuThinker,
@@ -541,6 +548,28 @@ pub struct UaeReplayReport {
     pub dropped_before: u32,
     /// Wall-clock nanoseconds of the replay.
     pub wall_ns: u64,
+}
+
+/// What `uae_train_file` did (ABI 8).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UaeTrainReport {
+    /// Rows in the file.
+    pub rows: u32,
+    /// Rows used: finite reward, a legal chosen verb, a style the brain has.
+    pub rows_used: u32,
+    /// Rows skipped.
+    pub rows_skipped: u32,
+    /// Passes over the rows.
+    pub passes: u32,
+    /// Weights (features and biases, all styles) that changed.
+    pub weights_changed: u32,
+    /// Rows the log dropped before the file was written (ring full).
+    pub dropped_before: u32,
+    /// Mean reward of the rows used.
+    pub mean_reward: f32,
+    /// Largest absolute change of one weight.
+    pub max_abs_change: f32,
 }
 
 /// Reason why a decision was selected or vetoed by the supervisor (ABI 7).
@@ -4328,7 +4357,246 @@ pub unsafe extern "C" fn uae_replay_check_file(
     })
 }
 
+/// Create a training log for `brain` (build-order step 8, on request): a ring
+/// of `capacity_bytes` (at most 1 GiB) of decided rows with their rewards.
+/// Recording allocates nothing; when the ring is full the oldest rows go.
+/// Learning never happens here: `uae_train_write` saves the log, the offline
+/// `uae_train_file` turns it into a new brain file, and that file goes in
+/// only through `uae_slots_stage_*`, which replays a held-out batch first.
+/// (ABI 8)
+///
+/// # Safety
+/// `brain` must be a live handle; `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_train_create(
+    brain: *const UaeBrain,
+    capacity_bytes: usize,
+    out: *mut *mut UaeTrain,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let log = TrainLog::new(&b.inner, capacity_bytes).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeTrain { inner: log }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Destroy a training log. NULL is a no-op. (ABI 8)
+///
+/// # Safety
+/// `train` must be NULL or a live handle from `uae_train_create`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_train_destroy(train: *mut UaeTrain) {
+    if train.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw; ownership returned once.
+        drop(unsafe { Box::from_raw(train) });
+    }));
+}
+
+/// Record one decided batch with the reward the game later assigned to each
+/// row (`rewards[r]`; NaN = unknown, the row is kept but skipped by
+/// training). `raw_or_features` and `row_stride` are as the think call got
+/// them (`adapter` NULL = features); `candidates`, `decisions` and `rewards`
+/// are `batch_rows` long. A row with short data or no verb is not recorded.
+/// Writes the rows recorded to `*out_recorded` (may be NULL). Allocates
+/// nothing. (ABI 8)
+///
+/// # Safety
+/// `train` must be a live handle; `adapter` NULL or live; `raw_or_features`
+/// valid for its `len` reads; the row arrays valid for `batch_rows` reads;
+/// `out_recorded` NULL or valid for a write.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_train_record(
+    train: *mut UaeTrain,
+    state_version: u64,
+    adapter: *const UaeAdapter,
+    raw_or_features: UaeTensorView,
+    row_stride: usize,
+    candidates: *const UaeNpcCandidates,
+    batch_rows: u32,
+    decisions: *const UaeDecision,
+    rewards: *const f32,
+    out_recorded: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        if !out_recorded.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_recorded.write(0) };
+        }
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let t = unsafe { train.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "train is NULL"))?;
+        let ad = if adapter.is_null() {
+            None
+        } else {
+            // SAFETY: non-null and live by contract.
+            Some(&unsafe { &*adapter }.inner)
+        };
+        if candidates.is_null() || decisions.is_null() || rewards.is_null() {
+            return Err(fail(
+                UaeStatus::NullPointer,
+                "candidates, decisions or rewards is NULL",
+            ));
+        }
+        if !candidates.is_aligned() || !decisions.is_aligned() || !rewards.is_aligned() {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "a row array is misaligned",
+            ));
+        }
+        if batch_rows == 0 {
+            return Err(fail(UaeStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let n = batch_rows as usize;
+        // SAFETY: non-null, aligned, valid for `n` reads by contract; the C and
+        // core structs share their `#[repr(C)]` layout.
+        let (cands, decs, rew) = unsafe {
+            (
+                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
+                std::slice::from_raw_parts(decisions.cast::<Decision>(), n),
+                std::slice::from_raw_parts(rewards, n),
+            )
+        };
+        let recorded = t
+            .inner
+            .record_batch(state_version, ad, ins[0], row_stride, cands, decs, rew)
+            .map_err(map_err)?;
+        if !out_recorded.is_null() {
+            // SAFETY: as above.
+            unsafe { out_recorded.write(recorded) };
+        }
+        Ok(())
+    })
+}
+
+/// Rows held, and rows dropped because the ring was full. Either output may
+/// be NULL. (ABI 8)
+///
+/// # Safety
+/// `train` must be a live handle; each non-NULL output valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_train_state(
+    train: *const UaeTrain,
+    out_rows: *mut u64,
+    out_dropped: *mut u64,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { train.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "train is NULL"))?;
+        // SAFETY: each non-null output is valid for a write by contract.
+        unsafe {
+            if !out_rows.is_null() {
+                out_rows.write(t.inner.rows());
+            }
+            if !out_dropped.is_null() {
+                out_dropped.write(t.inner.dropped());
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Write the log to `path` as one file: the brain and the rows, oldest
+/// first. Call it off the pulse (it allocates the file image). (ABI 8)
+///
+/// # Safety
+/// `train` must be a live handle; `path` a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn uae_train_write(train: *const UaeTrain, path: *const c_char) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { train.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "train is NULL"))?;
+        if path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "path is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "path is not valid UTF-8"))?;
+        t.inner.write(Path::new(s)).map_err(map_err)
+    })
+}
+
+/// The offline training job: read the training log at `log_path` and the
+/// readable one-layer brain at `brain_path`, move each verb's score toward
+/// the reward the rows paid for it (least squares, `learning_rate` in
+/// `(0, 1]`, `passes` in `1..=1000`, no weight moving more than `max_change`
+/// in total), and write the new brain as text to `out_path`. Run it outside
+/// the game; install the result only through `uae_slots_stage_files`. The
+/// same log and settings give the same file. `out_report` may be NULL.
+/// (ABI 8)
+///
+/// # Safety
+/// The paths are valid NUL-terminated strings; `out_report` NULL or valid for
+/// a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_train_file(
+    log_path: *const c_char,
+    brain_path: *const c_char,
+    out_path: *const c_char,
+    learning_rate: f32,
+    passes: u32,
+    max_change: f32,
+    out_report: *mut UaeTrainReport,
+) -> UaeStatus {
+    guard(|| {
+        if !out_report.is_null() {
+            if !out_report.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+            }
+            // SAFETY: non-null, aligned and writable by contract.
+            unsafe { out_report.write(UaeTrainReport::default()) };
+        }
+        if log_path.is_null() || brain_path.is_null() || out_path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "a path is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated strings by contract.
+        let path = |p: *const c_char| {
+            unsafe { CStr::from_ptr(p) }
+                .to_str()
+                .map_err(|_| fail(UaeStatus::InvalidArgument, "path is not valid UTF-8"))
+        };
+        let (lp, bp, op) = (path(log_path)?, path(brain_path)?, path(out_path)?);
+        let rep = uae_core::train_file(
+            Path::new(lp),
+            Path::new(bp),
+            Path::new(op),
+            TrainOptions {
+                learning_rate,
+                passes,
+                max_change,
+            },
+        )
+        .map_err(map_err)?;
+        if !out_report.is_null() {
+            // SAFETY: as above; same `#[repr(C)]` layout.
+            unsafe { out_report.cast::<uae_core::TrainReport>().write(rep) };
+        }
+        Ok(())
+    })
+}
+
 const _: () = assert!(std::mem::size_of::<UaeDecision>() == std::mem::size_of::<Decision>());
+const _: () =
+    assert!(std::mem::size_of::<UaeTrainReport>() == std::mem::size_of::<uae_core::TrainReport>());
 const _: () = assert!(
     std::mem::size_of::<UaeReplayReport>() == std::mem::size_of::<uae_core::ReplayReport>()
 );
