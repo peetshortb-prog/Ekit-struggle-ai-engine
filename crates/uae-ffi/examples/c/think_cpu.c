@@ -171,6 +171,10 @@ int main(int argc, char **argv) {
         uint32_t take_hill = 0, stay_alive = 0;
         uint64_t pulse;
 
+        /* Set inside the loop; zeroed so MSVC /W4 (C4701) sees them initialized. */
+        memset(&before, 0, sizeof before);
+        memset(&during, 0, sizeof during);
+        memset(&after, 0, sizeof after);
         CHECK(uae_brain_goal_id(brain, "take_hill", &take_hill));
         CHECK(uae_brain_goal_id(brain, "stay_alive", &stay_alive));
         CHECK(uae_life_create(16, &life));
