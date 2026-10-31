@@ -64,7 +64,7 @@ jobs:
         if: failure()
         run: |
           [ -f test.log ] || exit 0
-          { tr -d '\r' < test.log | grep -E "^test .* FAILED|panicked at|^---- |STATUS_|failed:" | grep -v "panics_are_caught_at_the_boundary\|host.rs:" || true; } | head -40 > failed.txt
+          { tr -d '\r' < test.log | grep -E "^test .* FAILED|panicked at|^---- |STATUS_|failed:|signal|exit successfully|^ *Running " | grep -v "panics_are_caught_at_the_boundary\|host.rs:" || true; } | head -40 > failed.txt
           if [ -s failed.txt ]; then
             echo "::error title=failing tests::$(sed 's/%/%25/g' failed.txt | awk '{printf "%s%%0A", $0}')"
           fi
@@ -98,6 +98,13 @@ jobs:
           ./target/uae_tick_loop 2>&1 | tee tick_loop.log
           # Exits 0 without an adapter too, so require its success line.
           grep -q '^ok: ' tick_loop.log
+      - name: Build and run C CPU-thinker example (text brain, no GPU needed)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
+            crates/uae-ffi/examples/c/think_cpu.c target/debug/libuae_ffi.a \
+            -lpthread -ldl -lm -o target/uae_think_cpu
+          ./target/uae_think_cpu 2>&1 | tee think_cpu.log
+          grep -q '^ok: ' think_cpu.log
       - name: Build and run C remote-loop example (helper process, host kill)
         env:
           UAE_HOST_PATH: target/debug/uae-host
@@ -159,7 +166,7 @@ jobs:
         if: failure()
         run: |
           [ -f test.log ] || exit 0
-          { tr -d '\r' < test.log | grep -E "^test .* FAILED|panicked at|^---- |STATUS_|failed:" | grep -v "panics_are_caught_at_the_boundary\|host.rs:" || true; } | head -40 > failed.txt
+          { tr -d '\r' < test.log | grep -E "^test .* FAILED|panicked at|^---- |STATUS_|failed:|signal|exit successfully|^ *Running " | grep -v "panics_are_caught_at_the_boundary\|host.rs:" || true; } | head -40 > failed.txt
           if [ -s failed.txt ]; then
             echo "::error title=failing tests::$(sed 's/%/%25/g' failed.txt | awk '{printf "%s%%0A", $0}')"
           fi
@@ -184,7 +191,7 @@ jobs:
           UAE_HOST_PATH: target/debug/uae-host
         run: |
           read -r -a libs <<< "$UAE_NATIVE_LIBS"
-          for ex in smoke async_smoke tick_loop remote_loop; do
+          for ex in smoke async_smoke tick_loop remote_loop think_cpu; do
             clang -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
               "crates/uae-ffi/examples/c/$ex.c" target/debug/libuae_ffi.a "${libs[@]}" \
               -o "target/uae_$ex"
@@ -227,7 +234,7 @@ jobs:
         if: failure()
         run: |
           [ -f test.log ] || exit 0
-          { tr -d '\r' < test.log | grep -E "^test .* FAILED|panicked at|^---- |STATUS_|failed:" | grep -v "panics_are_caught_at_the_boundary\|host.rs:" || true; } | head -40 > failed.txt
+          { tr -d '\r' < test.log | grep -E "^test .* FAILED|panicked at|^---- |STATUS_|failed:|signal|exit successfully|^ *Running " | grep -v "panics_are_caught_at_the_boundary\|host.rs:" || true; } | head -40 > failed.txt
           if [ -s failed.txt ]; then
             echo "::error title=failing tests::$(sed 's/%/%25/g' failed.txt | awk '{printf "%s%%0A", $0}')"
           fi
@@ -253,12 +260,18 @@ jobs:
           UAE_HOST_PATH: target\debug\uae-host.exe
         run: |
           $libs = $env:UAE_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
-          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop') {
+          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu') {
             # /MD matches the dynamic CRT the Rust staticlib is built against.
-            cl /nologo /std:c11 /W4 /WX /MD /I crates\uae-ffi\include `
+            $cl = cl /nologo /std:c11 /W4 /WX /MD /I crates\uae-ffi\include `
               "crates\uae-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\uae_$ex.exe" `
-              /link target\debug\uae_ffi.lib @libs
-            if ($LASTEXITCODE -ne 0) { throw "cl failed for $ex.c" }
+              /link target\debug\uae_ffi.lib @libs 2>&1
+            $cl | Write-Output
+            if ($LASTEXITCODE -ne 0) {
+              # Put the compiler's complaint on the checks page.
+              $msg = ($cl | Select-String -Pattern 'error|warning' | Select-Object -First 20) -join '%0A'
+              Write-Output "::error title=cl failed for $ex.c::$msg"
+              throw "cl failed for $ex.c"
+            }
             & "target\uae_$ex.exe" 2>&1 | Tee-Object -FilePath "$ex.log"
             if ($LASTEXITCODE -ne 0) { throw "uae_$ex.exe exited with $LASTEXITCODE" }
             if ($env:UAE_REQUIRE_GPU -eq '1' -and -not (Select-String -Path "$ex.log" -Pattern '^ok: ' -Quiet)) {

@@ -1,0 +1,4 @@
+# Tests edit the sample brain text by matching "\n"; GitHub's Windows runners check
+# files out as CRLF unless told otherwise.
+*.brain text eol=lf
+*.adapter text eol=lf

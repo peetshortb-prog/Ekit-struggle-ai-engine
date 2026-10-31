@@ -150,4 +150,39 @@ fn client_frame_calls_allocate_nothing() {
         .run(&g, &ins, &mut [&mut want])
         .unwrap();
     assert_eq!(out, want, "small integers: exact on any adapter");
+
+    // The remote CPU thinker: `think` allocates nothing on success either.
+    use uae_core::{Decision, NpcCandidates, TraceEntry};
+    let brain_txt = include_str!("../../../examples/sample_role.brain");
+    let adapter_txt = include_str!("../../../examples/sample_role.adapter");
+    const ROWS: usize = 32;
+    let rb = r
+        .load_brain(brain_txt, Some(adapter_txt), ROWS as u32, ROWS as u32)
+        .unwrap();
+    let raw: Vec<f32> = (0..ROWS * 5).map(|i| (i % 9) as f32).collect();
+    let cands: Vec<NpcCandidates> = (0..ROWS)
+        .map(|i| {
+            let mut c = NpcCandidates {
+                npc_id: i as u32,
+                trace_sample: 1,
+                target_mask: 0b11,
+                waypoint_mask: 1,
+                legal_count: 4,
+                ..NpcCandidates::default()
+            };
+            c.legal_verbs[..4].copy_from_slice(&[3, 2, 1, 0]);
+            c.target_features[1] = i as f32;
+            c
+        })
+        .collect();
+    let mut dec = vec![Decision::default(); ROWS];
+    let mut tr = vec![TraceEntry::default(); ROWS];
+    let mut think_allocs = 0u64;
+    for pulse in 0..50u64 {
+        let ((rep, n), a) = count(|| r.think(rb, pulse, &raw, &cands, &mut dec, &mut tr).unwrap());
+        assert_eq!((rep.state_version, n), (pulse, ROWS));
+        think_allocs += a;
+    }
+    println!("remote think: 50 batches of {ROWS} rows, {think_allocs} heap allocations");
+    assert_eq!(think_allocs, 0, "remote think allocated");
 }
