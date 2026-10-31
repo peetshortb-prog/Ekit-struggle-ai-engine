@@ -1797,3 +1797,82 @@ fn budgeted_crowd_through_the_c_abi() {
         uae_brain_destroy(br);
     }
 }
+
+/// Step 6: the GPU cutoff is measured at load and set on the thinker; a
+/// fresh thinker never sends work to the GPU.
+#[test]
+fn measured_cutoff_through_c_abi() {
+    let _serial = gpu_serial();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let brain_path =
+        std::ffi::CString::new(root.join("examples/sample_role.brain").to_str().unwrap()).unwrap();
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        let mut br: *mut UaeBrain = ptr::null_mut();
+        assert_eq!(
+            uae_brain_load_file(brain_path.as_ptr(), &mut br),
+            UaeStatus::Ok
+        );
+        let mut th: *mut UaeThinker = ptr::null_mut();
+        assert_eq!(uae_thinker_create(br, 1024, 0, &mut th), UaeStatus::Ok);
+        assert_eq!(uae_thinker_gpu_cutoff_rows(th), u32::MAX);
+        assert_eq!(uae_thinker_gpu_cutoff_rows(ptr::null()), u32::MAX);
+        assert_eq!(uae_thinker_set_gpu_cutoff_rows(th, 300), UaeStatus::Ok);
+        assert_eq!(uae_thinker_gpu_cutoff_rows(th), 300);
+        assert_eq!(
+            uae_thinker_set_gpu_cutoff_rows(ptr::null_mut(), 1),
+            UaeStatus::NullPointer
+        );
+        let mut r = UaeCutoffReport::default();
+        assert_eq!(
+            uae_engine_measure_cutoff(ptr::null_mut(), br, th, 1024, 3, &mut r),
+            UaeStatus::NullPointer
+        );
+        let mut eng = ptr::null_mut();
+        match uae_engine_create(ptr::null(), &mut eng) {
+            UaeStatus::Ok => {}
+            UaeStatus::NoAdapter => {
+                if std::env::var("UAE_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("UAE_REQUIRE_GPU=1 but no adapter: {}", last_error());
+                }
+                eprintln!("SKIP: no GPU adapter ({})", last_error());
+                uae_thinker_destroy(th);
+                uae_brain_destroy(br);
+                return;
+            }
+            s => panic!("engine create failed: {s:?} {}", last_error()),
+        }
+        assert_eq!(
+            uae_engine_measure_cutoff(eng, ptr::null(), th, 1024, 3, &mut r),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_thinker_gpu_cutoff_rows(th),
+            300,
+            "a failed call changes nothing"
+        );
+        assert_eq!(
+            uae_engine_measure_cutoff(eng, br, th, 1024, 3, &mut r),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        // 64 .. 1024: 5 sizes, each timed on both paths.
+        assert_eq!(r.sizes_measured, 5, "{r:?}");
+        assert_eq!(r.runs, 3);
+        assert_eq!(&r.rows[..5], &[64, 128, 256, 512, 1024]);
+        assert!(r.cpu_ns[..5].iter().all(|&t| t > 0), "{r:?}");
+        assert!(r.gpu_ns[..5].iter().all(|&t| t > 0), "{r:?}");
+        assert_eq!(r.rows[5], 0);
+        assert_eq!(uae_thinker_gpu_cutoff_rows(th), r.cutoff_rows);
+        assert!(r.cutoff_rows == u32::MAX || r.rows[..5].contains(&r.cutoff_rows));
+        // NULL report is fine.
+        assert_eq!(
+            uae_engine_measure_cutoff(eng, br, th, 64, 1, ptr::null_mut()),
+            UaeStatus::Ok
+        );
+        uae_engine_destroy(eng);
+        uae_thinker_destroy(th);
+        uae_brain_destroy(br);
+    }
+}

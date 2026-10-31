@@ -133,6 +133,36 @@ pub struct WarmupReport {
     pub second_run_ns: [u64; 8],
 }
 
+/// Batch sizes [`GpuEngine::measure_cutoff`] times, at most.
+pub const CUTOFF_SIZES: usize = 8;
+
+/// What [`GpuEngine::measure_cutoff`] measured on this machine, at load.
+/// Index `i < sizes_measured` of the arrays is one batch size.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CutoffReport {
+    /// Batch sizes timed (`0..=CUTOFF_SIZES`).
+    pub sizes_measured: u32,
+    /// The smallest measured batch size from which the GPU path was faster
+    /// at every larger measured size too; `u32::MAX` if the GPU never won.
+    /// Also set on the thinker (`CpuThinker::set_gpu_cutoff_rows`).
+    pub cutoff_rows: u32,
+    /// Largest batch size the ring fits for this brain (`Brain::max_batch`).
+    pub gpu_max_batch: u32,
+    /// Timed runs per size per path (the median is kept).
+    pub runs: u32,
+    /// Wall-clock nanoseconds of the whole measurement.
+    pub wall_ns: u64,
+    /// The batch sizes timed, ascending.
+    pub rows: [u32; CUTOFF_SIZES],
+    /// Median nanoseconds of one CPU `think_batch` of `rows[i]` rows.
+    pub cpu_ns: [u64; CUTOFF_SIZES],
+    /// Median nanoseconds of one synchronous GPU run of the brain graph for
+    /// `rows[i]` rows (upload, dispatches, readback) plus the CPU
+    /// `select_actions` on its scores.
+    pub gpu_ns: [u64; CUTOFF_SIZES],
+}
+
 /// The tick cost model's current estimates (see [`GpuEngine::tick`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TickCostModel {
@@ -2371,6 +2401,108 @@ impl GpuEngine {
                 rep.dispatches += plan.dispatch_count() as u32;
             }
         }
+        rep.wall_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        Ok(rep)
+    }
+
+    /// Measure, on this machine, the batch size from which one GPU pass of
+    /// `brain`'s graph beats `thinker`'s CPU `think_batch`, and set it as the
+    /// thinker's GPU cutoff ([`crate::CpuThinker::set_gpu_cutoff_rows`]).
+    /// Call it at load, after [`Self::warmup`], before play; it blocks.
+    ///
+    /// Batch sizes are 64, 128, ... doubling up to `max_rows`, the thinker's
+    /// `max_batch` and what the ring fits (`Brain::max_batch`), at most
+    /// [`CUTOFF_SIZES`] of them. Each size is timed `runs` times per path
+    /// (at least 3, odd) on the same generated rows with every verb legal,
+    /// and the median kept. The GPU time is a synchronous run (upload,
+    /// dispatches, readback) plus the CPU `select_actions` on its scores,
+    /// since that is what the game would pay for a GPU decision. The cutoff
+    /// is the smallest measured size from which the GPU was faster at every
+    /// larger measured size as well; if it never was, the cutoff is
+    /// `u32::MAX`: every batch stays on the CPU. A ring too small for even 64
+    /// rows gives `sizes_measured == 0` and `u32::MAX`.
+    ///
+    /// Allocates host memory (plans, rows), so it is for load time only. A
+    /// software adapter (lavapipe, WARP) normally never wins; that is the
+    /// right answer there.
+    pub fn measure_cutoff(
+        &mut self,
+        brain: &crate::Brain,
+        thinker: &mut crate::CpuThinker,
+        max_rows: u32,
+        runs: u32,
+    ) -> Result<CutoffReport> {
+        use crate::thinker::{Decision, NpcCandidates};
+        let t0 = Instant::now();
+        let runs = runs.max(3) | 1;
+        let gpu_max = brain.max_batch(&self.ring_config());
+        let mut rep = CutoffReport {
+            cutoff_rows: u32::MAX,
+            gpu_max_batch: gpu_max,
+            runs,
+            ..CutoffReport::default()
+        };
+        let limit = max_rows.min(thinker.max_batch()).min(gpu_max);
+        let f = brain.feature_count() as usize;
+        let a = brain.action_count() as usize;
+        let mut rows = 64u32;
+        let mut n_sizes = 0usize;
+        while rows <= limit && n_sizes < CUTOFF_SIZES {
+            let b = rows as usize;
+            let features: Vec<f32> = (0..b * f).map(|i| (i % 13) as f32 * 0.125 - 0.75).collect();
+            let mask = vec![1.0f32; b * a];
+            let mut cands = vec![NpcCandidates::default(); b];
+            for (r, c) in cands.iter_mut().enumerate() {
+                c.npc_id = r as u32;
+                c.last_verb_id = (r % a) as u32;
+                c.target_mask = 1;
+                c.target_scores[0] = 0.5;
+                let lc = a.min(crate::MAX_LEGAL_VERBS);
+                c.legal_count = lc as u32;
+                for v in 0..lc {
+                    c.legal_verbs[v] = v as u32;
+                }
+            }
+            let mut decisions = vec![Decision::default(); b];
+            let mut cpu_t = Vec::with_capacity(runs as usize);
+            for _ in 0..runs {
+                let t = Instant::now();
+                thinker.think_batch(brain, 0, None, &features, 0, &cands, &mut decisions, rows)?;
+                cpu_t.push(t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            }
+            let graph = brain.build_graph(rows)?;
+            let plan = self.prepare(&graph)?;
+            let mut bound: [&[f32]; 16] = [&[]; 16];
+            let n_in = brain.bind_inputs(&features, &mask, rows, &mut bound)?;
+            let mut scores = vec![0.0f32; b * a];
+            let mut actions = vec![0u32; b];
+            let mut gpu_t = Vec::with_capacity(runs as usize);
+            for _ in 0..runs {
+                let t = Instant::now();
+                self.run(&plan, &bound[..n_in], &mut [&mut scores])?;
+                brain.select_actions(&mask, &mut scores, &mut actions, rows)?;
+                gpu_t.push(t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
+            }
+            cpu_t.sort_unstable();
+            gpu_t.sort_unstable();
+            rep.rows[n_sizes] = rows;
+            rep.cpu_ns[n_sizes] = cpu_t[cpu_t.len() / 2];
+            rep.gpu_ns[n_sizes] = gpu_t[gpu_t.len() / 2];
+            n_sizes += 1;
+            rows = rows.saturating_mul(2);
+        }
+        rep.sizes_measured = n_sizes as u32;
+        // The smallest size from which the GPU stays ahead.
+        let mut cutoff = u32::MAX;
+        for i in (0..n_sizes).rev() {
+            if rep.gpu_ns[i] < rep.cpu_ns[i] {
+                cutoff = rep.rows[i];
+            } else {
+                break;
+            }
+        }
+        rep.cutoff_rows = cutoff;
+        thinker.set_gpu_cutoff_rows(cutoff);
         rep.wall_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         Ok(rep)
     }

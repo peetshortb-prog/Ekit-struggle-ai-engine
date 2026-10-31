@@ -444,6 +444,31 @@ typedef struct UaeWarmupReport {
   uint64_t second_run_ns[8];
 } UaeWarmupReport;
 
+// What `uae_engine_measure_cutoff` measured on this machine (ABI 7). Index
+// `i < sizes_measured` of the arrays is one batch size.
+typedef struct UaeCutoffReport {
+  // Batch sizes timed (`0..=8`).
+  uint32_t sizes_measured;
+  // The smallest measured batch size from which the GPU path was faster at
+  // every larger measured size too; `UINT32_MAX` if the GPU never won.
+  // Also set on the thinker (`uae_thinker_gpu_cutoff_rows`).
+  uint32_t cutoff_rows;
+  // Largest batch size the engine's ring fits for this brain.
+  uint32_t gpu_max_batch;
+  // Timed runs per size per path (the median is kept).
+  uint32_t runs;
+  // Wall-clock nanoseconds of the whole measurement.
+  uint64_t wall_ns;
+  // The batch sizes timed, ascending (64, 128, ...).
+  uint32_t rows[8];
+  // Median nanoseconds of one CPU `uae_thinker_think_cpu` of `rows[i]` rows.
+  uint64_t cpu_ns[8];
+  // Median nanoseconds of one synchronous GPU run of the brain graph for
+  // `rows[i]` rows (upload, dispatches, readback) plus the CPU action
+  // selection on its scores.
+  uint64_t gpu_ns[8];
+} UaeCutoffReport;
+
 // What one `uae_thinker_think_budget` frame did (ABI 7).
 typedef struct UaeBudgetReport {
   // NPCs considered this frame (`rows_processed + rows_failed + rows_no_legal`).
@@ -1049,6 +1074,24 @@ enum UaeStatus uae_thinker_create_threaded(const struct UaeBrain *brain,
 // `thinker` must be NULL or a live handle.
 uint32_t uae_thinker_threads(const struct UaeThinker *thinker);
 
+// The batch size from which `uae_thinker_think_cpu` callers should send a
+// batch to the GPU instead: `batch_rows >= cutoff`. `UINT32_MAX` (the
+// default, and for a NULL handle) means never. Set by
+// `uae_engine_measure_cutoff`, or by `uae_thinker_set_gpu_cutoff_rows`.
+// The thinker itself never submits GPU work; this is the measured advice.
+// (ABI 7)
+//
+// # Safety
+// `thinker` must be NULL or a live handle.
+uint32_t uae_thinker_gpu_cutoff_rows(const struct UaeThinker *thinker);
+
+// Set the GPU cutoff by hand (for example from a value a previous run of
+// `uae_engine_measure_cutoff` saved to disk). `UINT32_MAX` = never. (ABI 7)
+//
+// # Safety
+// `thinker` must be a live handle.
+enum UaeStatus uae_thinker_set_gpu_cutoff_rows(struct UaeThinker *thinker, uint32_t cutoff);
+
 // Destroy a CPU thinker handle. NULL is a no-op. (ABI 7)
 //
 // # Safety
@@ -1284,6 +1327,32 @@ enum UaeStatus uae_slots_live(const struct UaeSlots *slots,
 // `engine` must be a live handle used by one thread; `out_report` NULL or
 // valid for a write.
 enum UaeStatus uae_engine_warmup(struct UaeEngine *engine, struct UaeWarmupReport *out_report);
+
+// Measure, on this machine, the batch size from which one GPU pass of
+// `brain`'s graph beats `thinker`'s CPU `uae_thinker_think_cpu`, and set it
+// as the thinker's GPU cutoff (`uae_thinker_gpu_cutoff_rows`). Call it at
+// load, after `uae_engine_warmup`, before play; it blocks.
+//
+// Batch sizes 64, 128, ... doubling up to `max_rows`, the thinker's
+// `max_batch` and what the ring fits, at most 8 sizes; each timed `runs`
+// times per path (at least 3, odd) on generated rows with every verb legal,
+// median kept. The GPU time is a synchronous run (upload, dispatches,
+// readback) plus the CPU action selection on its scores: what the game
+// would pay for a GPU decision. The cutoff is the smallest measured size
+// from which the GPU stays faster at every larger measured size; if it never
+// is, the cutoff is `UINT32_MAX` and every batch stays on the CPU (the right
+// answer on a software adapter). Allocates host memory: load time only.
+// `out_report` may be NULL. (ABI 7)
+//
+// # Safety
+// `engine`, `brain` and `thinker` must be live handles used by one thread;
+// `out_report` NULL or valid for a write.
+enum UaeStatus uae_engine_measure_cutoff(struct UaeEngine *engine,
+                                         const struct UaeBrain *brain,
+                                         struct UaeThinker *thinker,
+                                         uint32_t max_rows,
+                                         uint32_t runs,
+                                         struct UaeCutoffReport *out_report);
 
 // Create a crowd cursor over `population` NPCs (at least 1) for
 // `uae_thinker_think_budget`: the round-robin position (starting at NPC 0)
