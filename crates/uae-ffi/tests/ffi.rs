@@ -2123,3 +2123,185 @@ fn styles_through_c_abi() {
         uae_brain_destroy(br);
     }
 }
+
+/// Step 8: the replay log through the C ABI: record, write, check; a
+/// tampered file is caught; NULL and bad paths are reported.
+#[test]
+fn replay_log_through_c_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let brain_path =
+        std::ffi::CString::new(root.join("examples/sample_role.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        std::ffi::CString::new(root.join("examples/sample_role.adapter").to_str().unwrap())
+            .unwrap();
+    let dir = std::env::temp_dir().join(format!("uae_ffi_replay_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("log.uaereplay");
+    let cpath = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        let mut br: *mut UaeBrain = ptr::null_mut();
+        assert_eq!(
+            uae_brain_load_file(brain_path.as_ptr(), &mut br),
+            UaeStatus::Ok
+        );
+        let mut ad: *mut UaeAdapter = ptr::null_mut();
+        assert_eq!(
+            uae_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            UaeStatus::Ok
+        );
+        let mut th: *mut UaeThinker = ptr::null_mut();
+        assert_eq!(uae_thinker_create(br, 8, 0, &mut th), UaeStatus::Ok);
+        let mut log: *mut UaeReplay = ptr::null_mut();
+        assert_eq!(
+            uae_replay_create(br, ad, 16, 8, &mut log),
+            UaeStatus::CapacityExceeded,
+            "a ring too small for one record"
+        );
+        assert!(log.is_null());
+        assert_eq!(
+            uae_replay_create(br, ptr::null(), 1 << 16, 8, &mut log),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_replay_create(br, ad, 1 << 16, 8, &mut log),
+            UaeStatus::Ok
+        );
+
+        // SAFETY: plain `#[repr(C)]` integers and floats.
+        let mut cands: [UaeNpcCandidates; 8] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = i as u32;
+            c.last_verb_id = UAE_NO_ID;
+            c.target_mask = 1;
+            c.target_scores[0] = 0.5;
+            c.legal_count = 4;
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+        }
+        let mut live = [UaeDecision::default(); 8];
+        for call in 0..6u64 {
+            let raw: Vec<f32> = (0..40)
+                .map(|i| ((i * 7 + call as usize * 13) % 50) as f32)
+                .collect();
+            let mut fresh = live;
+            let mut rep = UaeThinkReport::default();
+            assert_eq!(
+                uae_thinker_think_cpu(
+                    th,
+                    br,
+                    900 + call,
+                    ad,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    8,
+                    fresh.as_mut_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut rep
+                ),
+                UaeStatus::Ok
+            );
+            assert_eq!(
+                uae_replay_record(
+                    log,
+                    900 + call,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    8,
+                    live.as_ptr(),
+                    fresh.as_ptr(),
+                    &rep
+                ),
+                UaeStatus::Ok,
+                "{}",
+                last_error()
+            );
+            live = fresh;
+        }
+        let (mut n, mut dropped) = (0u64, 0u64);
+        assert_eq!(uae_replay_state(log, &mut n, &mut dropped), UaeStatus::Ok);
+        assert_eq!((n, dropped), (6, 0));
+        assert_eq!(uae_replay_write(log, ptr::null()), UaeStatus::NullPointer);
+        assert_eq!(
+            uae_replay_write(log, cpath.as_ptr()),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        uae_replay_destroy(log);
+        uae_replay_destroy(ptr::null_mut());
+
+        let mut rr = UaeReplayReport::default();
+        assert_eq!(
+            uae_replay_check_file(cpath.as_ptr(), &mut rr),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!((rr.records, rr.rows, rr.mismatched_records), (6, 48, 0));
+        assert_eq!(rr.first_mismatch_record, u32::MAX);
+
+        // Flip one recorded decision word in the file: the check names it.
+        let mut bytes = std::fs::read(&file).unwrap();
+        let orig = ReplayProbe::find_after_decision(&bytes);
+        bytes[orig] ^= 1;
+        let bad = dir.join("bad.uaereplay");
+        std::fs::write(&bad, &bytes).unwrap();
+        let cbad = std::ffi::CString::new(bad.to_str().unwrap()).unwrap();
+        assert_eq!(uae_replay_check_file(cbad.as_ptr(), &mut rr), UaeStatus::Ok);
+        assert_eq!(rr.mismatched_records, 1, "{rr:?}");
+
+        // Missing file, truncated file, NULL report.
+        let missing = std::ffi::CString::new(dir.join("none").to_str().unwrap()).unwrap();
+        assert_eq!(
+            uae_replay_check_file(missing.as_ptr(), &mut rr),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(
+            rr,
+            UaeReplayReport::default(),
+            "a failed check zeroes the report"
+        );
+        std::fs::write(&bad, &std::fs::read(&file).unwrap()[..100]).unwrap();
+        assert_eq!(
+            uae_replay_check_file(cbad.as_ptr(), &mut rr),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(
+            uae_replay_check_file(cpath.as_ptr(), ptr::null_mut()),
+            UaeStatus::NullPointer
+        );
+        uae_thinker_destroy(th);
+        uae_adapter_destroy(ad);
+        uae_brain_destroy(br);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Locates a byte of the last record's `after` decisions in a replay file
+/// (the file's own decoder places them; this only finds an offset to flip).
+struct ReplayProbe;
+impl ReplayProbe {
+    fn find_after_decision(bytes: &[u8]) -> usize {
+        // Header: magic 8, version 4, brain_len 4, ad_len 4, records 4, dropped 4, words 4.
+        let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
+        let brain_len = u32_at(12);
+        let ad_len = u32_at(16);
+        let words_off = 32 + brain_len + ad_len;
+        // Last record: walk the records (marker, rows, stride, raw_len, sv lo, sv hi).
+        let cand_words = std::mem::size_of::<UaeNpcCandidates>() / 4;
+        let mut p = words_off;
+        let end = bytes.len();
+        let mut last_after = 0;
+        while p < end {
+            let rows = u32_at(p + 4);
+            let raw_len = u32_at(p + 12);
+            let after_off = p + 4 * (6 + raw_len + rows * cand_words + rows * 5);
+            last_after = after_off + 4; // action_id of row 0
+            p = after_off + 4 * (rows * 5 + 10);
+        }
+        last_after
+    }
+}

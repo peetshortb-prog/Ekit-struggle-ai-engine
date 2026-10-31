@@ -508,6 +508,21 @@ action advance
   **C ABI 8**: recompile against the new header; every function and status
   code of ABI 7 is unchanged.
 
+- **Replay log (step 8).** The bug-report path. `uae_replay_create(brain,
+  adapter, capacity_bytes, max_rows, &log)` makes a fixed ring; after each
+  `uae_thinker_think_cpu` call, `uae_replay_record(log, state_version, raw,
+  stride, candidates, rows, before, after, &report)` copies the call's inputs
+  and outputs into it (no allocation; the oldest calls go when it is full).
+  Off the pulse, `uae_replay_write(log, path)` saves one self-contained file:
+  the brain, the adapter and the calls. `uae_replay_check_file(path,
+  &report)` re-decides every call anywhere on the deterministic CPU thinker
+  and compares bit for bit; a mismatch names the record and the row. A
+  reporter sends the file, a developer replays it without the game; a changed
+  weight shows up as the first differing row. The log is bound to one pair:
+  after a hot-swap, write it and create a new one. There is no training here;
+  a training log is a separate, out-of-band job, built only if asked
+  (`crates/uae-core/tests/replay.rs`).
+
 - **Helper process.** `uae_remote_brain_load_file` loads the same files into
   `uae-host`; `uae_remote_think_cpu` runs the same thinker there and returns
   the same ids bit for bit (`crates/uae-remote/tests/remote.rs`). Brains are
@@ -538,7 +553,7 @@ action advance
   handles to think with. Decisions, legal lists and `UaeLife` goals, plans
   and memory survive a swap (`crates/uae-core/tests/swap.rs`). CPU only.
 
-Not built yet: the replay log (step 8) and the published measurement (step 9). See
+Not built yet: the out-of-band training log (step 8, only if asked) and the published measurement (step 9). See
 `HANDOFF.md`.
 
 ## Build and test

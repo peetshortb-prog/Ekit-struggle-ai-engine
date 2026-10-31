@@ -66,7 +66,7 @@ use uae_core::gpu::{
 };
 use uae_core::{
     Brain, BrainSlots, CoreError, CpuThinker, CrowdCursor, Decision, Graph, LifeTable,
-    NpcCandidates, ObservationAdapter, Shape, Squads, StageReport, ValueId, MAX_RANK,
+    NpcCandidates, ObservationAdapter, ReplayLog, Shape, Squads, StageReport, ValueId, MAX_RANK,
 };
 
 /// Maximum number of inputs or outputs `uae_plan_run` accepts per call
@@ -349,6 +349,12 @@ pub struct UaeAdapter {
     inner: ObservationAdapter,
 }
 
+/// Opaque replay log: a fixed ring of recorded CPU decision calls for one
+/// brain + adapter pair (ABI 8).
+pub struct UaeReplay {
+    inner: ReplayLog,
+}
+
 /// Opaque squad table: who follows whom in one population (ABI 7).
 pub struct UaeSquads {
     inner: Squads,
@@ -514,6 +520,27 @@ pub struct UaeFollowReport {
     pub kept: u32,
     /// Reserved, `0`.
     pub reserved: u32,
+}
+
+/// What `uae_replay_check_file` found (ABI 8).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UaeReplayReport {
+    /// Records in the file.
+    pub records: u32,
+    /// Rows re-decided in total.
+    pub rows: u32,
+    /// Records whose decisions or report differ from the file.
+    pub mismatched_records: u32,
+    /// First differing record (`UINT32_MAX` if none).
+    pub first_mismatch_record: u32,
+    /// First differing row of that record (`UINT32_MAX` if none, or if the
+    /// report differed).
+    pub first_mismatch_row: u32,
+    /// Records the log dropped before the file was written (ring full).
+    pub dropped_before: u32,
+    /// Wall-clock nanoseconds of the replay.
+    pub wall_ns: u64,
 }
 
 /// Reason why a decision was selected or vetoed by the supervisor (ABI 7).
@@ -688,7 +715,8 @@ fn map_err(e: CoreError) -> UaeStatus {
         CoreError::InvalidId(_)
         | CoreError::InvalidBrain(_)
         | CoreError::InvalidAdapter(_)
-        | CoreError::FileSyntax { .. } => UaeStatus::InvalidArgument,
+        | CoreError::FileSyntax { .. }
+        | CoreError::Replay(_) => UaeStatus::InvalidArgument,
         CoreError::StaleState { .. } => UaeStatus::StaleState,
         CoreError::StaleTicket => UaeStatus::InvalidTicket,
         CoreError::Busy => UaeStatus::Busy,
@@ -4091,7 +4119,221 @@ pub unsafe extern "C" fn uae_squads_apply(
     })
 }
 
+/// Create a replay log for `brain` + `adapter` (build-order step 8): a ring
+/// of `capacity_bytes` (at most 1 GiB) that must fit one record of
+/// `max_rows` rows. Recording copies plain data and allocates nothing; when
+/// the ring is full the oldest records go, so the log holds the latest calls.
+/// The log is bound to this pair: after a hot-swap, write it and create a
+/// new one. (ABI 8)
+///
+/// # Safety
+/// `brain` and `adapter` must be live handles; `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_replay_create(
+    brain: *const UaeBrain,
+    adapter: *const UaeAdapter,
+    capacity_bytes: usize,
+    max_rows: u32,
+    out: *mut *mut UaeReplay,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let a = unsafe { adapter.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "adapter is NULL"))?;
+        let log = ReplayLog::new(&b.inner, &a.inner, capacity_bytes, max_rows).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeReplay { inner: log }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Destroy a replay log. NULL is a no-op. (ABI 8)
+///
+/// # Safety
+/// `replay` must be NULL or a live handle from `uae_replay_create`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_replay_destroy(replay: *mut UaeReplay) {
+    if replay.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw; ownership returned once.
+        drop(unsafe { Box::from_raw(replay) });
+    }));
+}
+
+/// Record one `uae_thinker_think_cpu` call: the arguments it was given
+/// (`state_version`, `raw_or_features` with `row_stride` floats per row,
+/// `candidates`, and `before`, the decisions it started from) and what it
+/// returned (`after`, `report`); all row arrays are `batch_rows` long. Drops
+/// the oldest records to make room; a call larger than the whole ring is
+/// refused with `UAE_STATUS_CAPACITY_EXCEEDED`. Allocates nothing. (ABI 8)
+///
+/// # Safety
+/// `replay` must be a live handle; `raw_or_features` valid for its `len`
+/// reads; `candidates`, `before` and `after` valid for `batch_rows` reads;
+/// `report` valid for a read.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_replay_record(
+    replay: *mut UaeReplay,
+    state_version: u64,
+    raw_or_features: UaeTensorView,
+    row_stride: usize,
+    candidates: *const UaeNpcCandidates,
+    batch_rows: u32,
+    before: *const UaeDecision,
+    after: *const UaeDecision,
+    report: *const UaeThinkReport,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "replay is NULL"))?;
+        if candidates.is_null() || before.is_null() || after.is_null() || report.is_null() {
+            return Err(fail(
+                UaeStatus::NullPointer,
+                "candidates, before, after or report is NULL",
+            ));
+        }
+        if !candidates.is_aligned()
+            || !before.is_aligned()
+            || !after.is_aligned()
+            || !report.is_aligned()
+        {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "a row array is misaligned",
+            ));
+        }
+        if batch_rows == 0 {
+            return Err(fail(UaeStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let n = batch_rows as usize;
+        // SAFETY: non-null, aligned, valid for `n` reads by contract; the C and
+        // core structs share their `#[repr(C)]` layout.
+        let (cands, bef, aft, rep) = unsafe {
+            (
+                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
+                std::slice::from_raw_parts(before.cast::<Decision>(), n),
+                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                ptr::read(report.cast::<uae_core::ThinkReport>()),
+            )
+        };
+        r.inner
+            .record(state_version, ins[0], row_stride, cands, bef, aft, &rep)
+            .map_err(map_err)
+    })
+}
+
+/// Records held, and records dropped because the ring was full. Either
+/// output may be NULL. (ABI 8)
+///
+/// # Safety
+/// `replay` must be a live handle; each non-NULL output valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_replay_state(
+    replay: *const UaeReplay,
+    out_records: *mut u64,
+    out_dropped: *mut u64,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let r = unsafe { replay.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "replay is NULL"))?;
+        // SAFETY: each non-null output is valid for a write by contract.
+        unsafe {
+            if !out_records.is_null() {
+                out_records.write(r.inner.records());
+            }
+            if !out_dropped.is_null() {
+                out_dropped.write(r.inner.dropped());
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Write the log to `path` as one self-contained file: the brain, the
+/// adapter and the recorded calls, oldest first. Call it off the pulse (it
+/// allocates the file image). This file is the bug report: `uae_replay_check_file`
+/// re-decides it anywhere. (ABI 8)
+///
+/// # Safety
+/// `replay` must be a live handle; `path` a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn uae_replay_write(
+    replay: *const UaeReplay,
+    path: *const c_char,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let r = unsafe { replay.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "replay is NULL"))?;
+        if path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "path is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "path is not valid UTF-8"))?;
+        r.inner.write(Path::new(s)).map_err(map_err)
+    })
+}
+
+/// Open a replay file, re-decide every record with the brain and adapter it
+/// carries on the deterministic CPU thinker, and compare bit for bit
+/// (decisions; the report's counts and `state_version`). The first mismatch
+/// is named in `*out_report`. A file that cannot be read or decoded returns
+/// `UAE_STATUS_INVALID_ARGUMENT` with a plain message. (ABI 8)
+///
+/// # Safety
+/// `path` a valid NUL-terminated string; `out_report` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_replay_check_file(
+    path: *const c_char,
+    out_report: *mut UaeReplayReport,
+) -> UaeStatus {
+    guard(|| {
+        if out_report.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_report is NULL"));
+        }
+        if !out_report.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out_report.write(UaeReplayReport::default()) };
+        if path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "path is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "path is not valid UTF-8"))?;
+        let rep = uae_core::replay_file(Path::new(s)).map_err(map_err)?;
+        // SAFETY: as above; same `#[repr(C)]` layout.
+        unsafe { out_report.cast::<uae_core::ReplayReport>().write(rep) };
+        Ok(())
+    })
+}
+
 const _: () = assert!(std::mem::size_of::<UaeDecision>() == std::mem::size_of::<Decision>());
+const _: () = assert!(
+    std::mem::size_of::<UaeReplayReport>() == std::mem::size_of::<uae_core::ReplayReport>()
+);
+const _: () =
+    assert!(std::mem::size_of::<UaeThinkReport>() == std::mem::size_of::<uae_core::ThinkReport>());
 const _: () = assert!(
     std::mem::size_of::<UaeFollowReport>() == std::mem::size_of::<uae_core::FollowReport>()
 );
