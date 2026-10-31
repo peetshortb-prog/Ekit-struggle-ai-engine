@@ -265,8 +265,14 @@ fn relu_main(
 // stored the row max there). Max uses WGSL max(), whose result for a NaN
 // operand is backend-defined.
 //
-// The loop bound and every barrier depend only on the workgroup id and the
-// uniform params, so all barriers are in uniform control flow.
+// Every invocation reaches every barrier: a workgroup past the last row
+// (`row >= m`) skips the loads and the store instead of returning early. An
+// early `return` followed by `workgroupBarrier()` is valid WGSL when the whole
+// workgroup returns together, but it crashes WARP (the D3D12 software
+// adapter, e.g. on GitHub's Windows runners) with an access violation at the
+// first dispatch. The loop bound depends only on the workgroup id and the
+// uniform params, and the barriers sit outside every branch, so all barriers
+// are in uniform control flow.
 const RED_WG: u32 = 64u;
 var<workgroup> red_buf: array<f32, 64>;
 
@@ -276,35 +282,36 @@ fn reduce_main(
     @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
     let row = wid.y * p.groups_x + wid.x;
-    if (row >= p.m) {
-        return;
-    }
-    let base = row * p.ka;
-    var cols = 0u;
-    if (base < p.len) {
-        cols = min(p.n, p.len - base);
-    }
-    let a0 = p.a_off + base;
-    let o = p.out_off + row * p.ostride;
-    var stat = 0.0;
-    if (p.mode == 2u) {
-        stat = tout[o];
-    }
+    let live = row < p.m;
+    var o = 0u;
     var acc = 0.0;
-    if (p.mode == 1u) {
-        acc = ta[a0];
-    }
-    let iters = (cols + RED_WG - 1u) / RED_WG;
-    for (var t = 0u; t < iters; t = t + 1u) {
-        let j = t * RED_WG + lid.x;
-        if (j < cols) {
-            let x = ta[a0 + j];
-            if (p.mode == 0u) {
-                acc = acc + x;
-            } else if (p.mode == 1u) {
-                acc = max(acc, x);
-            } else {
-                acc = acc + exp(x - stat);
+    if (live) {
+        let base = row * p.ka;
+        var cols = 0u;
+        if (base < p.len) {
+            cols = min(p.n, p.len - base);
+        }
+        let a0 = p.a_off + base;
+        o = p.out_off + row * p.ostride;
+        var stat = 0.0;
+        if (p.mode == 2u) {
+            stat = tout[o];
+        }
+        if (p.mode == 1u) {
+            acc = ta[a0];
+        }
+        let iters = (cols + RED_WG - 1u) / RED_WG;
+        for (var t = 0u; t < iters; t = t + 1u) {
+            let j = t * RED_WG + lid.x;
+            if (j < cols) {
+                let x = ta[a0 + j];
+                if (p.mode == 0u) {
+                    acc = acc + x;
+                } else if (p.mode == 1u) {
+                    acc = max(acc, x);
+                } else {
+                    acc = acc + exp(x - stat);
+                }
             }
         }
     }
@@ -321,7 +328,7 @@ fn reduce_main(
         }
         workgroupBarrier();
     }
-    if (lid.x == 0u) {
+    if (live && lid.x == 0u) {
         var r = red_buf[0];
         var dst = o;
         if (p.mode == 2u) {
