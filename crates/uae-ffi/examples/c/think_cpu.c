@@ -279,6 +279,65 @@ int main(int argc, char **argv) {
         uae_slots_destroy(slots);
     }
 
+    {
+        /* A crowd on worker threads. The threads start here, at creation,
+         * and park between calls; a think call never starts one. Pass 1 (or
+         * use uae_thinker_create) if the game forbids a library's threads.
+         * The decisions match one thread exactly. */
+#define CROWD 2048u
+        static float raw[CROWD * FIELDS];
+        static UaeNpcCandidates cand[CROWD];
+        static UaeDecision one[CROWD], many[CROWD];
+        UaeThinker *single = NULL, *threaded = NULL;
+        UaeThinkReport r1, rn;
+        UaeTensorView fv;
+        uint32_t threads;
+
+        memset(cand, 0, sizeof cand);
+        for (r = 0; r < CROWD; ++r) {
+            raw[r * FIELDS + 0] = (float)(r % 100);
+            raw[r * FIELDS + 1] = (float)(r % 30);
+            raw[r * FIELDS + 2] = (float)(r % 7);
+            raw[r * FIELDS + 3] = (float)(r % 5) * 0.5f;
+            raw[r * FIELDS + 4] = (float)(r % 2);
+            cand[r].npc_id = r;
+            cand[r].last_verb_id = UAE_NO_ID;
+            cand[r].target_ids[0] = 7;
+            cand[r].target_scores[0] = 0.5f;
+            cand[r].target_mask = 0x1u;
+            cand[r].legal_count = 4;
+            cand[r].legal_verbs[0] = hold;
+            cand[r].legal_verbs[1] = advance;
+            cand[r].legal_verbs[2] = flank;
+            cand[r].legal_verbs[3] = flee;
+        }
+        memset(one, 0, sizeof one);
+        memset(many, 0, sizeof many);
+        fv.data = raw;
+        fv.len = CROWD * FIELDS;
+        CHECK(uae_thinker_create(brain, CROWD, 0, &single));
+        CHECK(uae_thinker_create_threaded(brain, CROWD, 0, 4, &threaded));
+        threads = uae_thinker_threads(threaded);
+        CHECK(uae_thinker_think_cpu(single, brain, 1, adapter, fv, FIELDS, cand, CROWD, one,
+                                    NULL, 0, &r1));
+        CHECK(uae_thinker_think_cpu(threaded, brain, 1, adapter, fv, FIELDS, cand, CROWD, many,
+                                    NULL, 0, &rn));
+        if (threads != 4 || uae_thinker_threads(single) != 1 ||
+            memcmp(one, many, sizeof one) != 0 || rn.rows_processed != CROWD ||
+            r1.rows_processed != rn.rows_processed) {
+            fprintf(stderr, "threads: %u threads, %u rows, decisions %s\n", (unsigned)threads,
+                    (unsigned)rn.rows_processed,
+                    memcmp(one, many, sizeof one) ? "differ" : "match");
+            return 1;
+        }
+        printf("crowd: %u NPCs on %u threads in %llu ns (one thread: %llu ns), same decisions\n",
+               (unsigned)CROWD, (unsigned)threads, (unsigned long long)rn.measured_cpu_ns,
+               (unsigned long long)r1.measured_cpu_ns);
+        uae_thinker_destroy(threaded);
+        uae_thinker_destroy(single);
+#undef CROWD
+    }
+
     uae_thinker_destroy(thinker);
     uae_adapter_destroy(adapter);
     uae_brain_destroy(brain);

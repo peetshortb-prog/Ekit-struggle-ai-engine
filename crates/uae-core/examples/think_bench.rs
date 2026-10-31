@@ -4,6 +4,9 @@
 //! decision at a time. Build with `--release`; a debug build is ~10x slower.
 //!
 //! `cargo run --release -p uae-core --example think_bench`
+//!
+//! The last block repeats the larger batches on 1, 2, 4 and one-per-core
+//! threads; the speed-up is only as good as the cores the machine gives.
 
 use std::time::Instant;
 
@@ -47,7 +50,14 @@ fn role(f: usize, a: usize) -> (String, String) {
     (b, ad)
 }
 
-fn bench(label: &str, brain: &Brain, adapter: &ObservationAdapter, rows: usize, trace_every: u32) {
+fn bench(
+    label: &str,
+    brain: &Brain,
+    adapter: &ObservationAdapter,
+    rows: usize,
+    trace_every: u32,
+    threads: u32,
+) {
     let f = adapter.num_fields() as usize;
     let a = brain.action_count() as usize;
     let raw: Vec<f32> = (0..rows * f).map(|i| (i * 37 % 101) as f32).collect();
@@ -78,7 +88,7 @@ fn bench(label: &str, brain: &Brain, adapter: &ObservationAdapter, rows: usize, 
             c
         })
         .collect();
-    let mut th = CpuThinker::new(brain, rows as u32, rows as u32).unwrap();
+    let mut th = CpuThinker::with_threads(brain, rows as u32, rows as u32, threads).unwrap();
     let mut dec = vec![Decision::default(); rows];
     // Warm up, then time.
     for _ in 0..3 {
@@ -115,7 +125,8 @@ fn bench(label: &str, brain: &Brain, adapter: &ObservationAdapter, rows: usize, 
     }
     let ns_row = t0.elapsed().as_nanos() as f64 / (iters * rows) as f64;
     println!(
-        "{label:<28} rows {rows:>5}  trace 1/{trace_every:<3}  {ns_row:7.1} ns/row  {:>8.0} rows/ms  (decision 0: verb {} score {:.3})",
+        "{label:<28} rows {rows:>6}  threads {:>2}  trace 1/{trace_every:<3}  {ns_row:7.1} ns/row  {:>8.0} rows/ms  (decision 0: verb {} score {:.3})",
+        th.threads(),
         1e6 / ns_row,
         dec[0].action_id,
         dec[0].score
@@ -141,9 +152,24 @@ fn main() {
         }
     );
     for rows in [64usize, 1024, 8192] {
-        bench("sample role 5f x 4a", &sample, &sample_ad, rows, 0);
-        bench("sample role 5f x 4a", &sample, &sample_ad, rows, 16);
-        bench("role 32f x 16a, 4 target f", &big, &big_ad, rows, 0);
-        bench("role 32f x 16a, 4 target f", &big, &big_ad, rows, 16);
+        bench("sample role 5f x 4a", &sample, &sample_ad, rows, 0, 1);
+        bench("sample role 5f x 4a", &sample, &sample_ad, rows, 16, 1);
+        bench("role 32f x 16a, 4 target f", &big, &big_ad, rows, 0, 1);
+        bench("role 32f x 16a, 4 target f", &big, &big_ad, rows, 16, 1);
+    }
+    // Worker threads (`CpuThinker::with_threads`; 0 = one per core). Below
+    // 2 * MIN_ROWS_PER_THREAD rows a call stays on the caller's thread.
+    for rows in [1024usize, 8192, 65536] {
+        for threads in [1, 2, 4, 0] {
+            bench("sample role 5f x 4a", &sample, &sample_ad, rows, 0, threads);
+            bench(
+                "role 32f x 16a, 4 target f",
+                &big,
+                &big_ad,
+                rows,
+                0,
+                threads,
+            );
+        }
     }
 }
