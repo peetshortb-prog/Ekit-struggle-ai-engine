@@ -521,6 +521,9 @@ pub struct CpuThinker {
     layer_sig: [(u32, u32); crate::brain::MAX_BRAIN_LAYERS],
     num_layers: usize,
     traces: Vec<TraceEntry>,
+    /// Rows of the last call whose legal verbs had a non-finite score (see
+    /// [`CpuThinker::nonfinite_rows`]).
+    nonfinite_rows: u32,
 }
 
 /// Largest `max_batch` and `max_trace` a [`CpuThinker`] accepts (16 777 216).
@@ -590,6 +593,7 @@ impl CpuThinker {
             layer_sig,
             num_layers: brain.num_layers(),
             traces,
+            nonfinite_rows: 0,
         })
     }
 
@@ -616,6 +620,15 @@ impl CpuThinker {
     /// Returns `true` only if `batch_rows >= gpu_cutoff_rows()`.
     pub fn should_use_gpu(&self, batch_rows: u32) -> bool {
         batch_rows >= self.gpu_cutoff_rows
+    }
+
+    /// Rows of the most recent call where a legal verb's score was not finite
+    /// (for example features that are each finite but whose weighted sum
+    /// overflows, so the softmax is NaN). Such a row still gets a decision,
+    /// the supervisor's fallback with score `0.0`, so callers that must know,
+    /// like the hot-swap replay, check this count.
+    pub fn nonfinite_rows(&self) -> u32 {
+        self.nonfinite_rows
     }
 
     /// Sampled trace entries recorded during the most recent [`Self::think_batch`] call.
@@ -786,6 +799,7 @@ impl CpuThinker {
         let mut rows_processed = 0u32;
         let mut rows_failed = 0u32;
         let mut rows_no_legal = 0u32;
+        self.nonfinite_rows = 0;
 
         // 1. Adapt or validate input feature rows into `self.feat_buf[..b * f]`.
         #[allow(clippy::needless_range_loop)] // r also indexes raw rows, buffers and candidates
@@ -1066,6 +1080,7 @@ impl CpuThinker {
             let mut legal_best_verb: Option<usize> = None;
             let mut legal_best_prob = f32::NEG_INFINITY;
             let mut legal_sum = 0.0f32;
+            let mut nonfinite = false;
 
             for col in 0..a {
                 let p = if row_probs[col].is_finite() {
@@ -1075,12 +1090,16 @@ impl CpuThinker {
                 };
                 let m = row_mask[col];
                 if m.is_finite() && m > 0.0 {
+                    nonfinite |= !row_probs[col].is_finite();
                     legal_sum += p;
                     if legal_best_verb.is_none() || p > legal_best_prob {
                         legal_best_prob = p;
                         legal_best_verb = Some(col);
                     }
                 }
+            }
+            if nonfinite {
+                self.nonfinite_rows += 1;
             }
             // Confidence is measured among the legal verbs only, so masking the
             // brain's favourite does not make every legal choice look weak.
