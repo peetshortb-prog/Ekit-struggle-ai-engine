@@ -163,6 +163,10 @@ typedef struct UaePlan UaePlan;
 // Opaque handle to a helper-process engine.
 typedef struct UaeRemote UaeRemote;
 
+// Opaque hot-swap slots: two brain + adapter pairs with a checked flip at a
+// pulse boundary (ABI 7).
+typedef struct UaeSlots UaeSlots;
+
 // Opaque deterministic CPU thinker handle (ABI 7).
 typedef struct UaeThinker UaeThinker;
 
@@ -406,6 +410,18 @@ typedef struct UaeResidentInfo {
   // Reserved, `0`.
   uint32_t reserved;
 } UaeResidentInfo;
+
+// What a successful `uae_slots_stage_*` checked (ABI 7).
+typedef struct UaeStageReport {
+  // Held-out rows replayed through the live and the staged pair.
+  uint32_t replay_rows;
+  // Rows whose verb or target differ between the two pairs.
+  uint32_t changed_rows;
+  // `brain_version` of the staged brain.
+  uint32_t brain_version;
+  // Reserved, `0`.
+  uint32_t reserved;
+} UaeStageReport;
 
 // Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
 typedef struct UaeRemoteOptions {
@@ -1096,6 +1112,85 @@ enum UaeStatus uae_life_clear(struct UaeLife *life, uint32_t resident);
 enum UaeStatus uae_life_info(const struct UaeLife *life,
                              uint32_t resident,
                              struct UaeResidentInfo *out);
+
+// Create hot-swap slots from the live `brain` + `adapter` (both are copied;
+// the caller keeps and frees its handles) and the held-out replay rows:
+// `replay_raw` holds `replay_rows * row_stride` raw game fields and
+// `replay` the rows' candidates (`1..=16777216` rows). The live pair must
+// decide every row. A new pair is checked against these rows before it can
+// go live. (ABI 7)
+//
+// # Safety
+// `brain` and `adapter` must be live handles; `replay_raw` valid for its
+// `len` float reads; `replay` valid for `replay_rows` reads; `out` valid
+// for a pointer write.
+enum UaeStatus uae_slots_create(const struct UaeBrain *brain,
+                                const struct UaeAdapter *adapter,
+                                struct UaeTensorView replay_raw,
+                                size_t row_stride,
+                                const struct UaeNpcCandidates *replay,
+                                uint32_t replay_rows,
+                                struct UaeSlots **out);
+
+// Destroy hot-swap slots. NULL is a no-op. Handles from `uae_slots_live`
+// become invalid. (ABI 7)
+//
+// # Safety
+// `slots` must be NULL or a live handle from `uae_slots_create`.
+void uae_slots_destroy(struct UaeSlots *slots);
+
+// Stage a new brain file + adapter file (NUL-terminated UTF-8 paths) for the
+// next `uae_slots_flip`. Call it off the tick and off the daily pulse: it
+// parses both files, checks them against the live pair (same
+// `schema_version`, feature count, action and goal names, target features,
+// layer shapes and adapter fields) and replays the held-out rows. On any
+// error the live pair is untouched, nothing is staged, and
+// `uae_last_error_message` says why. Handles from `uae_slots_live` stay
+// valid until this call. `out_report` may be NULL. (ABI 7)
+//
+// # Safety
+// `slots` must be a live handle used by one thread; the paths valid
+// NUL-terminated strings; `out_report` NULL or valid for a write.
+enum UaeStatus uae_slots_stage_files(struct UaeSlots *slots,
+                                     const char *brain_path,
+                                     const char *adapter_path,
+                                     struct UaeStageReport *out_report);
+
+// `uae_slots_stage_files` from text buffers (`brain_len` and `adapter_len`
+// UTF-8 bytes). (ABI 7)
+//
+// # Safety
+// `slots` must be a live handle used by one thread; each text valid for
+// its length in byte reads; `out_report` NULL or valid for a write.
+enum UaeStatus uae_slots_stage_text(struct UaeSlots *slots,
+                                    const uint8_t *brain_text,
+                                    size_t brain_len,
+                                    const uint8_t *adapter_text,
+                                    size_t adapter_len,
+                                    struct UaeStageReport *out_report);
+
+// At a pulse boundary: make the staged pair live. `*out_flipped` (may be
+// NULL) is 1 if it flipped, 0 if nothing was staged. Allocates nothing;
+// decisions, legal lists and `UaeLife` tables stay valid. Fetch the new
+// handles with `uae_slots_live` afterwards. (ABI 7)
+//
+// # Safety
+// `slots` must be a live handle used by one thread; `out_flipped` NULL or
+// valid for a write.
+enum UaeStatus uae_slots_flip(struct UaeSlots *slots, uint32_t *out_flipped);
+
+// The live brain and adapter handles (pass them to `uae_thinker_think_*`)
+// and, if `out_generation` is not NULL, the number of flips so far. The
+// handles stay valid until the next `uae_slots_stage_*` call or
+// `uae_slots_destroy`; do not free them. (ABI 7)
+//
+// # Safety
+// `slots` must be a live handle; `out_brain` and `out_adapter` valid for a
+// pointer write; `out_generation` NULL or valid for a write.
+enum UaeStatus uae_slots_live(const struct UaeSlots *slots,
+                              const struct UaeBrain **out_brain,
+                              const struct UaeAdapter **out_adapter,
+                              uint64_t *out_generation);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).
