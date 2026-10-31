@@ -249,6 +249,7 @@ fn report_words(r: &ThinkReport) -> &[u32] {
 }
 
 fn cand_from_words(w: &[u32]) -> NpcCandidates {
+    let w = &w[..CAND_WORDS];
     let mut c = NpcCandidates::default();
     // SAFETY: as `cand_words`, writing every byte of the struct from `w`
     // (`CAND_WORDS` words); any bit pattern is a valid value.
@@ -337,13 +338,15 @@ impl ReplayFile {
         let n_records = u32_at(20) as usize;
         let dropped_before = u32_at(24);
         let words = u32_at(28) as usize;
-        let mut off = 32;
-        let brain_bytes = buf
-            .get(off..off + brain_len)
+        let mut off = 32usize;
+        let brain_bytes = off
+            .checked_add(brain_len)
+            .and_then(|e| buf.get(off..e))
             .ok_or_else(|| bad("brain bytes cut short"))?;
         off += brain_len;
-        let ad_bytes = buf
-            .get(off..off + ad_len)
+        let ad_bytes = off
+            .checked_add(ad_len)
+            .and_then(|e| buf.get(off..e))
             .ok_or_else(|| bad("adapter text cut short"))?;
         off += ad_len;
         let brain = Brain::from_bytes(brain_bytes)?;
@@ -375,8 +378,15 @@ impl ReplayFile {
             if rows == 0 {
                 return Err(bad("record of 0 rows"));
             }
-            let total = record_words(rows, 0) + raw_len;
-            let rec = w.get(p..p + total).ok_or_else(|| bad("record cut short"))?;
+            let total = rows
+                .checked_mul(CAND_WORDS + 2 * DEC_WORDS)
+                .and_then(|n| n.checked_add(HEAD_WORDS + REPORT_WORDS))
+                .and_then(|n| n.checked_add(raw_len))
+                .ok_or_else(|| bad("record cut short"))?;
+            let rec = p
+                .checked_add(total)
+                .and_then(|e| w.get(p..e))
+                .ok_or_else(|| bad("record cut short"))?;
             let mut q = HEAD_WORDS;
             let raw: Vec<f32> = rec[q..q + raw_len]
                 .iter()
