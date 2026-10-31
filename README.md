@@ -456,6 +456,19 @@ action advance
   (`crates/uae-core/tests/thinker_alloc.rs`); `crates/uae-core/tests/crowd.rs`
   shows a round-robin walk deciding exactly what one big batch decides.
 
+- **Measured GPU cutoff (step 6).** A fresh thinker's cutoff is "never":
+  `uae_thinker_gpu_cutoff_rows` returns `UINT32_MAX`, and no batch should go
+  to the GPU until a measurement says so. At load, after `uae_engine_warmup`,
+  `uae_engine_measure_cutoff(engine, brain, thinker, max_rows, runs,
+  &report)` times batches of 64, 128, ... rows on both paths on this machine
+  (CPU `think_cpu` against one synchronous GPU pass of the brain graph plus
+  the CPU action pick on its scores; median of `runs`) and sets the thinker's
+  cutoff to the smallest size from which the GPU stays ahead. The game then
+  routes a batch of `n` rows to the GPU only when `n >=
+  uae_thinker_gpu_cutoff_rows(thinker)`. On a software adapter (lavapipe,
+  WARP) the GPU never wins and the cutoff stays "never"; that is the right
+  answer there. `uae_thinker_set_gpu_cutoff_rows` restores a saved value.
+  `tick_loop.c` prints the measurement.
 - **Playstyles (step 7).** `styles = steady, aggressive` names the styles
   (the first is the default and is what the action blocks say) and
   `interrupt_style = aggressive` picks the one used while a row's interrupt
