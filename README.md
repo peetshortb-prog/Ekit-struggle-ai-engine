@@ -577,8 +577,14 @@ action advance
   handles to think with. Decisions, legal lists and `UaeLife` goals, plans
   and memory survive a swap (`crates/uae-core/tests/swap.rs`). CPU only.
 
-Not built yet: the published measurement (step 9), which needs a real GPU machine and a game. See
-`HANDOFF.md`.
+Step 9 (measurement): see `MEASUREMENTS.md`. `cargo run --release -p uae-core --example measure`
+prints a Markdown report of this machine's CPU thinker (ns per decision, 1
+thread and one per core), GPU warmup and measured CPU/GPU cutoff, with the
+adapter named; CI posts the same report from its Linux (lavapipe) and macOS
+(Apple GPU) runners as a notice annotation on every run. Only numbers from
+that run are printed. Not done: the same measurement beside a real-time game
+with a real crowd, which needs the game (the owner runs `measure` there and
+pastes the report). See `HANDOFF.md`.
 
 ## Build and test
 

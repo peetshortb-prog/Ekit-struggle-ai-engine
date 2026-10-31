@@ -130,6 +130,7 @@ Build order. Do not skip ahead.
 8. Replay log and, only if asked, the out-of-band training log.
    Status: replay log on branch replay-log (PR #30; `ReplayLog` / `uae_replay_*`: a fixed ring of recorded CPU calls, one self-contained file with brain + adapter + calls, `uae_replay_check_file` re-decides it bit for bit and names the first differing record and row). Training log built on branch training-log at the owner's request (Oct 31): `TrainLog` / `uae_train_*` record rows with rewards off the pulse; `uae_train_file` / example `train_brain` fit each verb's score to its reward offline (least squares, capped change, deterministic) and write a readable text brain; install only through hot-swap.
 9. Measure the CPU thinker on a CK3-style daily batch and the GPU profile beside a real-time game. Report only numbers from that run.
+   Status: the tool is built (branch measure): `cargo run --release -p uae-core --example measure` prints the machine-stamped report (CPU ns/decision at 1 thread and one per core, GPU warmup, measured cutoff); CI posts it from the lavapipe and Apple-GPU runners as a notice annotation. Not done: the run beside a real-time game with a real crowd, which needs the owner's machine and game.
 10. Optional, only after the C ABI has stopped breaking, and not inside this workspace: a Godot or Unreal example that only calls the C API. No wgpu in that example. The product does not wait on it. Any engine that can call C is already supported once step 2 loads a text file by path.
 
 Done means all of these are true for the task you touched

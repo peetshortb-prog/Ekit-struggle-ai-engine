@@ -1688,19 +1688,24 @@ fn try_filled<T: Clone>(n: usize, v: T) -> Result<Vec<T>> {
 }
 
 fn select_waypoint(cand: &NpcCandidates, max_slots: usize) -> u32 {
+    // Only the legal slots are visited (set bits, lowest first), so the result
+    // is the same as walking every slot: the first legal slot wins ties and a
+    // non-finite cost ranks last.
+    let slots = max_slots.min(MAX_WAYPOINTS);
+    let mut bits = cand.waypoint_mask & ((1u32 << slots) - 1);
     let mut best_slot: Option<usize> = None;
     let mut best_cost = f32::INFINITY;
-    for w in 0..max_slots.min(MAX_WAYPOINTS) {
-        if (cand.waypoint_mask & (1 << w)) != 0 {
-            let c = if cand.waypoint_costs[w].is_finite() {
-                cand.waypoint_costs[w]
-            } else {
-                f32::INFINITY
-            };
-            if best_slot.is_none() || c < best_cost {
-                best_cost = c;
-                best_slot = Some(w);
-            }
+    while bits != 0 {
+        let w = bits.trailing_zeros() as usize;
+        bits &= bits - 1;
+        let c = if cand.waypoint_costs[w].is_finite() {
+            cand.waypoint_costs[w]
+        } else {
+            f32::INFINITY
+        };
+        if best_slot.is_none() || c < best_cost {
+            best_cost = c;
+            best_slot = Some(w);
         }
     }
     best_slot.map_or(NO_ID, |w| cand.waypoint_ids[w])
