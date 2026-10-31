@@ -164,6 +164,13 @@ impl ThinkPool {
                 st = shared.done.wait(st).unwrap_or_else(|p| p.into_inner());
             }
         }
+        // Lock each result slot once. On Apple targets std's Mutex boxes its
+        // pthread mutex on first lock, which would otherwise be one heap
+        // allocation per worker in the first decision call (macOS CI saw
+        // "threaded think_batch allocated 3 times" with 3 workers).
+        for m in &shared.outs {
+            drop(lock(m));
+        }
         Ok(pool)
     }
 
