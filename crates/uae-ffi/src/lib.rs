@@ -2739,6 +2739,60 @@ pub unsafe extern "C" fn uae_thinker_set_gpu_cutoff_rows(
     })
 }
 
+/// Every verb's score for `row` of the most recent `uae_thinker_think_cpu` /
+/// `uae_thinker_think_budget` call on this thinker: the softmax probability of
+/// each brain action, `action_count` floats by action id, written to `out`
+/// (`max_out` must hold them all). The decision's `score` is the chosen
+/// verb's value divided by the sum over the legal verbs: this is what a trace
+/// viewer draws as score bars. `UAE_STATUS_INVALID_ARGUMENT` for a row the
+/// call did not score here: past the batch, a failed row (kept decision), or
+/// any row of a thinker with more than one thread (inspect with a one-thread
+/// thinker). Writes `*out_count` (may be NULL). (ABI 8)
+///
+/// # Safety
+/// `thinker` must be a live handle; `out` valid for `max_out` writes;
+/// `out_count` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_thinker_row_scores(
+    thinker: *const UaeThinker,
+    row: u32,
+    out: *mut f32,
+    max_out: usize,
+    out_count: *mut usize,
+) -> UaeStatus {
+    guard(|| {
+        if !out_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_count.write(0) };
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "thinker is NULL"))?;
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        let p = t.inner.row_scores(row).ok_or_else(|| {
+            fail(
+                UaeStatus::InvalidArgument,
+                "row was not scored by the last call on this thinker",
+            )
+        })?;
+        if max_out < p.len() {
+            return Err(fail(
+                UaeStatus::CapacityExceeded,
+                "max_out is smaller than action_count",
+            ));
+        }
+        // SAFETY: non-null, valid for `max_out >= p.len()` writes by contract.
+        unsafe { ptr::copy_nonoverlapping(p.as_ptr(), out, p.len()) };
+        if !out_count.is_null() {
+            // SAFETY: as above.
+            unsafe { out_count.write(p.len()) };
+        }
+        Ok(())
+    })
+}
+
 /// Destroy a CPU thinker handle. NULL is a no-op. (ABI 7)
 ///
 /// # Safety
