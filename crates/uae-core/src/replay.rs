@@ -1,0 +1,506 @@
+//! Replay log (build-order step 8): the bug-report path.
+//!
+//! A [`ReplayLog`] records every CPU decision call of one brain + adapter
+//! pair (the game's `state_version`, raw rows, candidates, the decisions
+//! before and after, and the report) into a ring of bytes sized at creation.
+//! Recording copies plain data and allocates nothing; when the ring is full
+//! the oldest records go, so the log always holds the latest calls. Off the
+//! pulse, [`ReplayLog::write`] saves the ring with the brain and the adapter
+//! into one self-contained file.
+//!
+//! [`replay_file`] opens such a file anywhere, re-decides every record with
+//! the embedded pair on the deterministic CPU thinker, and compares bit for
+//! bit. A mismatch names the record and the row. Same file, same ids: that is
+//! what makes a bug report reproducible without the game. Learning never
+//! happens here; a training log is a separate, out-of-band job.
+
+use std::path::Path;
+
+use crate::brain::Brain;
+use crate::error::{CoreError, Result};
+use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
+
+/// File magic: `UAEREPL1`.
+pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
+/// Format version of the replay file.
+pub const REPLAY_FORMAT_VERSION: u32 = 1;
+/// Largest ring a log may be given (1 GiB).
+pub const MAX_REPLAY_BYTES: usize = 1 << 30;
+
+/// `u32` words of one [`NpcCandidates`] / [`Decision`] / [`ThinkReport`].
+const CAND_WORDS: usize = std::mem::size_of::<NpcCandidates>() / 4;
+const DEC_WORDS: usize = std::mem::size_of::<Decision>() / 4;
+const REPORT_WORDS: usize = std::mem::size_of::<ThinkReport>() / 4;
+/// Record header words: marker, rows, row_stride, raw_len, state_version (2).
+const HEAD_WORDS: usize = 6;
+const RECORD_MARKER: u32 = 0x5245_4344; // "RECD"
+
+/// Fixed ring of recorded decision calls for one brain + adapter pair.
+#[derive(Clone, Debug)]
+pub struct ReplayLog {
+    brain: Vec<u8>,
+    adapter: String,
+    /// Ring storage, `capacity` words, allocated once.
+    ring: Vec<u32>,
+    /// Index of the oldest word.
+    head: usize,
+    /// Words in use.
+    len: usize,
+    records: u64,
+    dropped: u64,
+}
+
+/// What [`replay_file`] found.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplayReport {
+    /// Records in the file.
+    pub records: u32,
+    /// Rows re-decided in total.
+    pub rows: u32,
+    /// Records whose decisions or report differ from the file.
+    pub mismatched_records: u32,
+    /// First differing record (`u32::MAX` if none).
+    pub first_mismatch_record: u32,
+    /// First differing row of that record (`u32::MAX` if none, or if the
+    /// report differed).
+    pub first_mismatch_row: u32,
+    /// Records the log dropped before the file was written (ring full).
+    pub dropped_before: u32,
+    /// Wall-clock nanoseconds of the replay.
+    pub wall_ns: u64,
+}
+
+impl ReplayLog {
+    /// A log for `brain` + `adapter` with a ring of `capacity_bytes`
+    /// (at least one record of `max_rows` rows must fit).
+    pub fn new(
+        brain: &Brain,
+        adapter: &ObservationAdapter,
+        capacity_bytes: usize,
+        max_rows: u32,
+    ) -> Result<Self> {
+        if capacity_bytes > MAX_REPLAY_BYTES {
+            return Err(CoreError::CapacityExceeded("replay ring over 1 GiB"));
+        }
+        let words = capacity_bytes / 4;
+        let need = record_words(max_rows as usize, adapter.num_fields() as usize);
+        if words < need {
+            return Err(CoreError::CapacityExceeded(
+                "replay ring too small for one record of max_rows rows",
+            ));
+        }
+        let mut ring = Vec::new();
+        ring.try_reserve_exact(words)
+            .map_err(|_| CoreError::CapacityExceeded("not enough memory for the replay ring"))?;
+        ring.resize(words, 0);
+        Ok(Self {
+            brain: brain.to_bytes(),
+            adapter: adapter.to_text(brain),
+            ring,
+            head: 0,
+            len: 0,
+            records: 0,
+            dropped: 0,
+        })
+    }
+
+    /// Records held now.
+    pub fn records(&self) -> u64 {
+        self.records
+    }
+
+    /// Records dropped because the ring was full.
+    pub fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
+    /// Bytes in use.
+    pub fn bytes_used(&self) -> usize {
+        self.len * 4
+    }
+
+    /// Record one CPU decision call: its inputs (`raw` of `row_stride` floats
+    /// per row, `candidates`, the `before` decisions the call started from)
+    /// and its outputs (`after`, `report`). Drops the oldest records to make
+    /// room; a call larger than the whole ring is refused. Allocates nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record(
+        &mut self,
+        state_version: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        report: &ThinkReport,
+    ) -> Result<()> {
+        let rows = candidates.len();
+        if before.len() != rows || after.len() != rows {
+            return Err(CoreError::LengthMismatch {
+                expected: rows,
+                got: before.len().min(after.len()),
+            });
+        }
+        if rows == 0 || rows > u32::MAX as usize || row_stride > u32::MAX as usize {
+            return Err(CoreError::InvalidShape("replay record of 0 rows"));
+        }
+        let need = HEAD_WORDS + raw.len() + rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS;
+        let cap = self.ring.len();
+        if need > cap {
+            return Err(CoreError::CapacityExceeded(
+                "one decision call is larger than the replay ring",
+            ));
+        }
+        while cap - self.len < need {
+            self.drop_oldest();
+        }
+        let mut pos = (self.head + self.len) % cap;
+        let mut put = |v: u32| {
+            self.ring[pos] = v;
+            pos = (pos + 1) % cap;
+        };
+        put(RECORD_MARKER);
+        put(rows as u32);
+        put(row_stride as u32);
+        put(raw.len() as u32);
+        put(state_version as u32);
+        put((state_version >> 32) as u32);
+        for &f in raw {
+            put(f.to_bits());
+        }
+        for c in candidates {
+            for &w in cand_words(c) {
+                put(w);
+            }
+        }
+        for d in before.iter().chain(after) {
+            for &w in dec_words(d) {
+                put(w);
+            }
+        }
+        for &w in report_words(report) {
+            put(w);
+        }
+        self.len += need;
+        self.records += 1;
+        Ok(())
+    }
+
+    fn drop_oldest(&mut self) {
+        let cap = self.ring.len();
+        let rows = self.ring[(self.head + 1) % cap] as usize;
+        let raw_len = self.ring[(self.head + 3) % cap] as usize;
+        let n = HEAD_WORDS + raw_len + rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS;
+        self.head = (self.head + n) % cap;
+        self.len -= n;
+        self.records -= 1;
+        self.dropped += 1;
+    }
+
+    /// The whole log as one file: brain bytes, adapter text, then the records
+    /// oldest first. Call it off the pulse; it allocates the file image.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(64 + self.brain.len() + self.adapter.len() + self.len * 4);
+        out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
+        out.extend_from_slice(&REPLAY_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&(self.brain.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(self.adapter.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(self.records as u32).to_le_bytes());
+        out.extend_from_slice(&(self.dropped.min(u64::from(u32::MAX)) as u32).to_le_bytes());
+        out.extend_from_slice(&(self.len as u32).to_le_bytes());
+        out.extend_from_slice(&self.brain);
+        out.extend_from_slice(self.adapter.as_bytes());
+        let cap = self.ring.len();
+        for i in 0..self.len {
+            out.extend_from_slice(&self.ring[(self.head + i) % cap].to_le_bytes());
+        }
+        out
+    }
+
+    /// Write [`Self::to_bytes`] to `path`.
+    pub fn write(&self, path: &Path) -> Result<()> {
+        std::fs::write(path, self.to_bytes())
+            .map_err(|e| CoreError::Replay(format!("replay write {}: {e}", path.display())))
+    }
+}
+
+/// Words one record of `rows` rows with `stride` raw floats per row takes.
+fn record_words(rows: usize, stride: usize) -> usize {
+    HEAD_WORDS + rows * stride + rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS
+}
+
+fn cand_words(c: &NpcCandidates) -> &[u32] {
+    // SAFETY: `NpcCandidates` is `#[repr(C)]` of `u32`/`f32` fields and
+    // arrays only (no padding: every field is 4 bytes wide), so its bytes are
+    // valid `u32`s and the reference is 4-aligned.
+    unsafe { std::slice::from_raw_parts((c as *const NpcCandidates).cast::<u32>(), CAND_WORDS) }
+}
+
+fn dec_words(d: &Decision) -> &[u32] {
+    // SAFETY: as `cand_words`; `Decision` is four `u32` and one `f32`.
+    unsafe { std::slice::from_raw_parts((d as *const Decision).cast::<u32>(), DEC_WORDS) }
+}
+
+fn report_words(r: &ThinkReport) -> &[u32] {
+    // SAFETY: `ThinkReport` is `#[repr(C)]`: six `u32` then two `u64` at an
+    // 8-aligned offset, no padding; reading it as `u32` words is sound.
+    unsafe { std::slice::from_raw_parts((r as *const ThinkReport).cast::<u32>(), REPORT_WORDS) }
+}
+
+fn cand_from_words(w: &[u32]) -> NpcCandidates {
+    let w = &w[..CAND_WORDS];
+    let mut c = NpcCandidates::default();
+    // SAFETY: as `cand_words`, writing every byte of the struct from `w`
+    // (`CAND_WORDS` words); any bit pattern is a valid value.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            w.as_ptr(),
+            (&mut c as *mut NpcCandidates).cast::<u32>(),
+            CAND_WORDS,
+        );
+    }
+    c
+}
+
+fn dec_from_words(w: &[u32]) -> Decision {
+    Decision {
+        verb_id: w[0],
+        action_id: w[1],
+        target_id: w[2],
+        waypoint_id: w[3],
+        score: f32::from_bits(w[4]),
+    }
+}
+
+fn report_from_words(w: &[u32]) -> ThinkReport {
+    ThinkReport {
+        rows_processed: w[0],
+        rows_failed: w[1],
+        rows_no_legal: w[2],
+        trace_count: w[3],
+        used_gpu: w[4],
+        reserved: w[5],
+        measured_cpu_ns: u64::from(w[6]) | (u64::from(w[7]) << 32),
+        state_version: u64::from(w[8]) | (u64::from(w[9]) << 32),
+    }
+}
+
+/// One recorded call, decoded.
+#[derive(Clone, Debug)]
+pub struct ReplayRecord {
+    /// The game's `state_version` of the call.
+    pub state_version: u64,
+    /// Raw rows as given (`row_stride` floats each).
+    pub raw: Vec<f32>,
+    /// Floats per raw row.
+    pub row_stride: usize,
+    /// One per row.
+    pub candidates: Vec<NpcCandidates>,
+    /// The decisions the call started from.
+    pub before: Vec<Decision>,
+    /// The decisions the call produced.
+    pub after: Vec<Decision>,
+    /// The call's report.
+    pub report: ThinkReport,
+}
+
+/// A replay file, decoded: the pair and the records, oldest first.
+#[derive(Clone, Debug)]
+pub struct ReplayFile {
+    /// The brain the calls were decided with.
+    pub brain: Brain,
+    /// Its adapter.
+    pub adapter: ObservationAdapter,
+    /// The recorded calls, oldest first.
+    pub records: Vec<ReplayRecord>,
+    /// Records the log dropped before the file was written (ring full).
+    pub dropped_before: u32,
+}
+
+impl ReplayFile {
+    /// Decode a replay file. Truncated, trailing or malformed bytes are
+    /// refused with a plain error, never a panic.
+    pub fn from_bytes(buf: &[u8]) -> Result<Self> {
+        let bad = |m: &'static str| CoreError::Replay(format!("replay file: {m}"));
+        if buf.len() < 32 {
+            return Err(bad("too short"));
+        }
+        let u32_at = |o: usize| u32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
+        if u64::from_le_bytes(buf[..8].try_into().unwrap()) != REPLAY_MAGIC {
+            return Err(bad("bad magic"));
+        }
+        if u32_at(8) != REPLAY_FORMAT_VERSION {
+            return Err(bad("unsupported format version"));
+        }
+        let brain_len = u32_at(12) as usize;
+        let ad_len = u32_at(16) as usize;
+        let n_records = u32_at(20) as usize;
+        let dropped_before = u32_at(24);
+        let words = u32_at(28) as usize;
+        let mut off = 32usize;
+        let brain_bytes = off
+            .checked_add(brain_len)
+            .and_then(|e| buf.get(off..e))
+            .ok_or_else(|| bad("brain bytes cut short"))?;
+        off += brain_len;
+        let ad_bytes = off
+            .checked_add(ad_len)
+            .and_then(|e| buf.get(off..e))
+            .ok_or_else(|| bad("adapter text cut short"))?;
+        off += ad_len;
+        let brain = Brain::from_bytes(brain_bytes)?;
+        let adapter = ObservationAdapter::from_text(
+            std::str::from_utf8(ad_bytes).map_err(|_| bad("adapter text is not UTF-8"))?,
+            &brain,
+        )?;
+        let body = buf.get(off..).ok_or_else(|| bad("records cut short"))?;
+        if body.len() != words * 4 {
+            return Err(bad("record bytes do not match the header"));
+        }
+        let w: Vec<u32> = body
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect();
+        let mut records = Vec::with_capacity(n_records.min(1 << 20));
+        let mut p = 0usize;
+        while p < w.len() {
+            let head = w
+                .get(p..p + HEAD_WORDS)
+                .ok_or_else(|| bad("record header cut short"))?;
+            if head[0] != RECORD_MARKER {
+                return Err(bad("record marker missing"));
+            }
+            let rows = head[1] as usize;
+            let row_stride = head[2] as usize;
+            let raw_len = head[3] as usize;
+            let state_version = u64::from(head[4]) | (u64::from(head[5]) << 32);
+            if rows == 0 {
+                return Err(bad("record of 0 rows"));
+            }
+            let total = rows
+                .checked_mul(CAND_WORDS + 2 * DEC_WORDS)
+                .and_then(|n| n.checked_add(HEAD_WORDS + REPORT_WORDS))
+                .and_then(|n| n.checked_add(raw_len))
+                .ok_or_else(|| bad("record cut short"))?;
+            let rec = p
+                .checked_add(total)
+                .and_then(|e| w.get(p..e))
+                .ok_or_else(|| bad("record cut short"))?;
+            let mut q = HEAD_WORDS;
+            let raw: Vec<f32> = rec[q..q + raw_len]
+                .iter()
+                .map(|&b| f32::from_bits(b))
+                .collect();
+            q += raw_len;
+            let candidates: Vec<NpcCandidates> = (0..rows)
+                .map(|i| cand_from_words(&rec[q + i * CAND_WORDS..]))
+                .collect();
+            q += rows * CAND_WORDS;
+            let before: Vec<Decision> = (0..rows)
+                .map(|i| dec_from_words(&rec[q + i * DEC_WORDS..]))
+                .collect();
+            q += rows * DEC_WORDS;
+            let after: Vec<Decision> = (0..rows)
+                .map(|i| dec_from_words(&rec[q + i * DEC_WORDS..]))
+                .collect();
+            q += rows * DEC_WORDS;
+            let report = report_from_words(&rec[q..q + REPORT_WORDS]);
+            records.push(ReplayRecord {
+                state_version,
+                raw,
+                row_stride,
+                candidates,
+                before,
+                after,
+                report,
+            });
+            p += total;
+        }
+        if records.len() != n_records {
+            return Err(bad("record count does not match the header"));
+        }
+        Ok(Self {
+            brain,
+            adapter,
+            records,
+            dropped_before,
+        })
+    }
+
+    /// Re-decide every record with the embedded pair and compare bit for bit
+    /// (decisions, and the report's counts and `state_version`; the measured
+    /// time is not compared). The first mismatch is named in the report.
+    pub fn replay(&self) -> Result<ReplayReport> {
+        let t0 = std::time::Instant::now();
+        let mut rep = ReplayReport {
+            records: self.records.len() as u32,
+            first_mismatch_record: u32::MAX,
+            first_mismatch_row: u32::MAX,
+            dropped_before: self.dropped_before,
+            ..ReplayReport::default()
+        };
+        let max_rows = self
+            .records
+            .iter()
+            .map(|r| r.candidates.len())
+            .max()
+            .unwrap_or(1) as u32;
+        let mut th = CpuThinker::new(&self.brain, max_rows, 0)?;
+        for (i, r) in self.records.iter().enumerate() {
+            let rows = r.candidates.len() as u32;
+            rep.rows += rows;
+            let mut dec = r.before.clone();
+            let got = th.think_batch(
+                &self.brain,
+                r.state_version,
+                Some(&self.adapter),
+                &r.raw,
+                r.row_stride,
+                &r.candidates,
+                &mut dec,
+                rows,
+            );
+            let same_report = match got {
+                Ok(g) => {
+                    g.rows_processed == r.report.rows_processed
+                        && g.rows_failed == r.report.rows_failed
+                        && g.rows_no_legal == r.report.rows_no_legal
+                        && g.state_version == r.report.state_version
+                }
+                Err(_) => false,
+            };
+            let first_row = dec.iter().zip(&r.after).position(|(a, b)| !same_bits(a, b));
+            if !same_report || first_row.is_some() {
+                rep.mismatched_records += 1;
+                if rep.first_mismatch_record == u32::MAX {
+                    rep.first_mismatch_record = i as u32;
+                    rep.first_mismatch_row = if same_report {
+                        first_row.map_or(u32::MAX, |r| r as u32)
+                    } else {
+                        u32::MAX
+                    };
+                }
+            }
+        }
+        rep.wall_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        Ok(rep)
+    }
+}
+
+fn same_bits(a: &Decision, b: &Decision) -> bool {
+    a.verb_id == b.verb_id
+        && a.action_id == b.action_id
+        && a.target_id == b.target_id
+        && a.waypoint_id == b.waypoint_id
+        && a.score.to_bits() == b.score.to_bits()
+}
+
+/// Open a replay file and [`ReplayFile::replay`] it.
+pub fn replay_file(path: &Path) -> Result<ReplayReport> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| CoreError::Replay(format!("replay read {}: {e}", path.display())))?;
+    ReplayFile::from_bytes(&bytes)?.replay()
+}

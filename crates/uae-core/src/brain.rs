@@ -383,6 +383,27 @@ impl Brain {
         Ok(self)
     }
 
+    /// The same brain with new weights (build-order step 8, the offline
+    /// training job): `weights` replaces the default style's
+    /// `[W_0, b_0, ...]` and `style_weights` the further styles' slices, both
+    /// in the brain's own layout and lengths. Every value must be finite and
+    /// within `MAX_UTILITY_WEIGHT`. Nothing else changes, so the result is
+    /// hot-swap compatible with the original.
+    pub fn with_new_weights(mut self, weights: Vec<f32>, style_weights: Vec<f32>) -> Result<Self> {
+        if weights.len() != self.weights.len() || style_weights.len() != self.style_weights.len() {
+            return Err(CoreError::InvalidBrain(
+                "new weights do not match the brain's shape",
+            ));
+        }
+        let ok = |w: &f32| w.is_finite() && w.abs() <= MAX_UTILITY_WEIGHT;
+        if !weights.iter().all(ok) || !style_weights.iter().all(ok) {
+            return Err(CoreError::InvalidBrain("new weights out of range"));
+        }
+        self.weights = weights;
+        self.style_weights = style_weights;
+        Ok(self)
+    }
+
     /// Playstyle names, by style id (style 0 is the default).
     pub fn style_names(&self) -> &[String] {
         &self.style_names

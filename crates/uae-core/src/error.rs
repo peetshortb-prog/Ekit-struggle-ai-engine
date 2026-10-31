@@ -70,6 +70,10 @@ pub enum CoreError {
         /// Plain-language reason.
         msg: String,
     },
+    /// A replay file cannot be read, written or decoded (the message says
+    /// which file and why).
+    #[error("replay: {0}")]
+    Replay(String),
     /// A result was computed for a `state_version` the game has since moved
     /// past. It was not applied; the NPCs keep their last decision.
     #[error("stale state_version: result was for {result}, game is at {current}")]

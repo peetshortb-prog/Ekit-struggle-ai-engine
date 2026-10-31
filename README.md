@@ -508,6 +508,45 @@ action advance
   **C ABI 8**: recompile against the new header; every function and status
   code of ABI 7 is unchanged.
 
+- **Replay log (step 8).** The bug-report path. `uae_replay_create(brain,
+  adapter, capacity_bytes, max_rows, &log)` makes a fixed ring; after each
+  `uae_thinker_think_cpu` call, `uae_replay_record(log, state_version, raw,
+  stride, candidates, rows, before, after, &report)` copies the call's inputs
+  and outputs into it (no allocation; the oldest calls go when it is full).
+  Off the pulse, `uae_replay_write(log, path)` saves one self-contained file:
+  the brain, the adapter and the calls. `uae_replay_check_file(path,
+  &report)` re-decides every call anywhere on the deterministic CPU thinker
+  and compares bit for bit; a mismatch names the record and the row. A
+  reporter sends the file, a developer replays it without the game; a changed
+  weight shows up as the first differing row. The log is bound to one pair:
+  after a hot-swap, write it and create a new one. There is no training here;
+  a training log is a separate, out-of-band job, built only if asked
+  (`crates/uae-core/tests/replay.rs`).
+
+- **Training log (step 8, built on request).** Learning stays off the pulse.
+  `uae_train_create(brain, capacity_bytes, &log)` makes a fixed ring; after a
+  decision call, once the game knows what each decision earned,
+  `uae_train_record(log, state_version, adapter, raw, stride, candidates,
+  rows, decisions, rewards, &n)` records each row's features, legal verbs,
+  chosen verb/target/waypoint, style and reward (no allocation; the oldest
+  rows go when full; a NaN reward keeps the row but training skips it).
+  `uae_train_write(log, path)` saves one file. Outside the game,
+  `uae_train_file(log, in.brain, out.brain, learning_rate, passes,
+  max_change, &report)` (or `cargo run -p uae-core --example train_brain`)
+  moves each verb's score toward the reward the rows paid for it, one row at
+  a time (least squares), so a verb's score means "what this verb earned in
+  situations like this"; no weight moves more than `max_change`, and when a
+  style's slice would, its whole change is scaled down together. The output
+  is a readable text brain: diff it against the input and every change is one
+  weight on one line. It goes in only through `uae_slots_stage_files`, which
+  replays a held-out batch and keeps the old brain on failure. Deterministic:
+  the same log and settings give the same file. In
+  `crates/uae-core/tests/train.rs` NPCs explore three verbs in a world with a
+  hidden reward rule, and the trained brain recovers the rule
+  (`charge = hp - threat`, `hide = threat - 0.5`) and earns more on held-out
+  situations. This is how NPCs that play against each other can improve: log
+  the fights, train offline, hot-swap the result.
+
 - **Helper process.** `uae_remote_brain_load_file` loads the same files into
   `uae-host`; `uae_remote_think_cpu` runs the same thinker there and returns
   the same ids bit for bit (`crates/uae-remote/tests/remote.rs`). Brains are
