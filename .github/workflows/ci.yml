@@ -262,10 +262,16 @@ jobs:
           $libs = $env:UAE_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
           foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu') {
             # /MD matches the dynamic CRT the Rust staticlib is built against.
-            cl /nologo /std:c11 /W4 /WX /MD /I crates\uae-ffi\include `
+            $cl = cl /nologo /std:c11 /W4 /WX /MD /I crates\uae-ffi\include `
               "crates\uae-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\uae_$ex.exe" `
-              /link target\debug\uae_ffi.lib @libs
-            if ($LASTEXITCODE -ne 0) { throw "cl failed for $ex.c" }
+              /link target\debug\uae_ffi.lib @libs 2>&1
+            $cl | Write-Output
+            if ($LASTEXITCODE -ne 0) {
+              # Put the compiler's complaint on the checks page.
+              $msg = ($cl | Select-String -Pattern 'error|warning' | Select-Object -First 20) -join '%0A'
+              Write-Output "::error title=cl failed for $ex.c::$msg"
+              throw "cl failed for $ex.c"
+            }
             & "target\uae_$ex.exe" 2>&1 | Tee-Object -FilePath "$ex.log"
             if ($LASTEXITCODE -ne 0) { throw "uae_$ex.exe exited with $LASTEXITCODE" }
             if ($env:UAE_REQUIRE_GPU -eq '1' -and -not (Select-String -Path "$ex.log" -Pattern '^ok: ' -Quiet)) {

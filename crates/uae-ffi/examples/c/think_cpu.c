@@ -126,7 +126,7 @@ int main(int argc, char **argv) {
                (unsigned long long)rep.measured_cpu_ns);
         for (r = 0; r < rep.trace_count; ++r) {
             if (trace[r].top_feature_id == UAE_NO_ID) {
-                strcpy(fname, "its bias");
+                snprintf(fname, sizeof fname, "%s", "its bias");
             } else {
                 CHECK(uae_brain_feature_name(brain, trace[r].top_feature_id,
                                              fname, sizeof fname, &flen));

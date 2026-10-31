@@ -32,5 +32,6 @@ pub use graph::{Graph, Op, ValueId};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
     apply_decisions, legal_slot, CpuThinker, Decision, FieldMapping, NpcCandidates,
-    ObservationAdapter, ThinkReport, TraceEntry, TraceReason, TARGET_FEATURE_SLOTS,
+    ObservationAdapter, ThinkReport, TraceEntry, TraceReason, MAX_THINKER_BATCH,
+    TARGET_FEATURE_SLOTS,
 };
