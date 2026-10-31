@@ -491,7 +491,7 @@ Branch `hot-swap`.
 
 Weights, biases, goal definitions, `switch_cost`, thresholds and the adapter's scale / bias / default may all change. An incompatible pair returns `UAE_STATUS_SHAPE_MISMATCH` with the reason.
 
-**The replay passes** when the new pair decides every row the live pair decides, and every decision is legal (`legal_verbs[verb_id] == action_id`, score finite in `0..=1`). Changed decisions are expected; the report counts them (`UaeStageReport.changed_rows`).
+**The replay passes** when the new pair decides every held-out row (the live pair must decide all of them, with finite scores, at creation), no legal verb gets a non-finite score (`CpuThinker::nonfinite_rows`: features that are each finite but whose weighted sum overflows make the softmax NaN, and the thinker would otherwise quietly fall back to the safe verb with score 0), and every decision is legal (`legal_verbs[verb_id] == action_id`, score finite in `0..=1`). Changed decisions are expected; the report counts them (`UaeStageReport.changed_rows`).
 
 **Tests.**
 - `crates/uae-core/tests/swap.rs`, 5 tests: a good pair goes live only at the flip (one weight changes the decision); a syntax error, schema mismatch, renamed action, renamed goal, changed target features or changed adapter fields keep the live pair; an adapter that overflows (`scale=3e38`) fails the replay; an interrupted resident's saved goal resumes with its progress and memory after a good swap, and a refused swap leaves its table untouched; files load and a binary blob is refused.

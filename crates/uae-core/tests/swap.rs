@@ -208,6 +208,27 @@ fn a_failed_replay_keeps_the_live_pair() {
     assert!(!s.has_staged());
     assert!(!s.flip());
 
+    // Finite features whose weighted sum overflows: the softmax is NaN and the
+    // thinker would quietly fall back to the safe verb with score 0. Refused.
+    let nan_ad = ADAPTER
+        .replacen(
+            "map health    -> hp_ratio      scale=0.01 bias=0.0",
+            "map health    -> hp_ratio      scale=0.0 bias=3e38",
+            1,
+        )
+        .replacen(
+            "map objective -> goal_progress scale=1.0  bias=0.0",
+            "map objective -> goal_progress scale=0.0 bias=3e38",
+            1,
+        );
+    assert_eq!(nan_ad.matches("bias=3e38").count(), 2);
+    let e = s.stage_text(BRAIN, &nan_ad).unwrap_err();
+    assert!(
+        matches!(e, CoreError::InvalidBrain(m) if m.contains("non-finite")),
+        "{e}"
+    );
+    assert!(!s.has_staged());
+
     // A replay set the live pair cannot read is refused at creation.
     let brain = Brain::from_text(BRAIN).unwrap();
     let adapter = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
@@ -222,6 +243,29 @@ fn a_failed_replay_keeps_the_live_pair() {
     )
     .is_err());
     assert!(BrainSlots::new(brain.clone(), adapter.clone(), &REPLAY_RAW, FIELDS, &[]).is_err());
+    // Rows without a legal verb check nothing: the live pair must decide every row.
+    let mut undecided = replay_cands();
+    for c in &mut undecided {
+        c.legal_count = 0;
+    }
+    assert!(BrainSlots::new(
+        brain.clone(),
+        adapter.clone(),
+        &REPLAY_RAW,
+        FIELDS,
+        &undecided
+    )
+    .is_err());
+    undecided = replay_cands();
+    undecided[2].legal_count = 0;
+    assert!(BrainSlots::new(
+        brain.clone(),
+        adapter.clone(),
+        &REPLAY_RAW,
+        FIELDS,
+        &undecided
+    )
+    .is_err());
     assert!(matches!(
         BrainSlots::new(brain, adapter, &REPLAY_RAW[..7], FIELDS, &replay_cands()),
         Err(CoreError::LengthMismatch { .. })

@@ -24,10 +24,12 @@
 //! `switch_cost`, thresholds and the adapter's scale / bias / default may all
 //! change.
 //!
-//! **The replay passes** when the new pair decides every held-out row the
-//! live pair decides (no new failed or no-legal rows) and every decision is
-//! legal: `verb_id` indexes the row's list, `legal_verbs[verb_id] ==
-//! action_id`, and the score is finite in `0..=1`. Changed decisions are
+//! **The replay passes** when the new pair decides every held-out row (the
+//! live pair must decide all of them at creation), no legal verb gets a
+//! non-finite score ([`CpuThinker::nonfinite_rows`]: finite features whose
+//! weighted sum overflows), and every decision is legal: `verb_id` indexes
+//! the row's list, `legal_verbs[verb_id] == action_id`, and the score is
+//! finite in `0..=1`. Changed decisions are
 //! expected (that is the point of a new brain) and are counted in the report.
 
 use crate::brain::{Brain, NO_ID};
@@ -81,9 +83,9 @@ impl BrainSlots {
     /// Create the two slots from the live pair and the held-out replay rows:
     /// `replay_raw` is `rows * row_stride` raw game fields (as the adapter
     /// reads them) and `replay` the rows' candidates (`rows = replay.len()`,
-    /// `1..=MAX_THINKER_BATCH`). The live pair must decide every row without
-    /// a failed row, or creation fails: a replay set the live brain cannot
-    /// read checks nothing.
+    /// `1..=MAX_THINKER_BATCH`). The live pair must decide every row (no
+    /// failed row, no row without a legal verb, no non-finite score), or
+    /// creation fails: a row the live pair does not decide checks nothing.
     pub fn new(
         brain: Brain,
         adapter: ObservationAdapter,
@@ -131,9 +133,9 @@ impl BrainSlots {
             replay_new: vec![UNDECIDED; rows],
         };
         let rep = slots.replay(slots.live, true)?;
-        if rep.rows_failed != 0 {
+        if rep.rows_processed as usize != rows || slots.replay_thinker.nonfinite_rows() != 0 {
             return Err(CoreError::InvalidShape(
-                "the live pair cannot read every replay row (rows failed)",
+                "the live pair must decide every replay row (no failed or no-legal row, finite scores)",
             ));
         }
         Ok(slots)
@@ -204,6 +206,11 @@ impl BrainSlots {
         // Live first: its decisions are what the new pair is compared with.
         self.replay(self.live, true)?;
         self.replay(idle, false)?;
+        if self.replay_thinker.nonfinite_rows() != 0 {
+            return Err(CoreError::InvalidBrain(
+                "replay: the new pair gives non-finite scores (a weighted sum overflows)",
+            ));
+        }
         let mut changed = 0u32;
         for (r, (new, old)) in self.replay_new.iter().zip(&self.replay_live).enumerate() {
             let c = &self.replay_cands[r];
