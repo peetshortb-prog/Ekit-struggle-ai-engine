@@ -4332,6 +4332,8 @@ const _: () = assert!(std::mem::size_of::<UaeDecision>() == std::mem::size_of::<
 const _: () = assert!(
     std::mem::size_of::<UaeReplayReport>() == std::mem::size_of::<uae_core::ReplayReport>()
 );
+const _: () =
+    assert!(std::mem::size_of::<UaeThinkReport>() == std::mem::size_of::<uae_core::ThinkReport>());
 const _: () = assert!(
     std::mem::size_of::<UaeFollowReport>() == std::mem::size_of::<uae_core::FollowReport>()
 );
