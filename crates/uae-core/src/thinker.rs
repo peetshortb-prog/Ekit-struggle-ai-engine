@@ -11,6 +11,7 @@ use crate::brain::{
 /// Floats in `NpcCandidates::target_features` (`MAX_TARGETS * MAX_TARGET_FEATURES`).
 pub const TARGET_FEATURE_SLOTS: usize = MAX_TARGETS * MAX_TARGET_FEATURES;
 use crate::cpu;
+use crate::crowd::{BudgetReport, CrowdCursor};
 use crate::error::{CoreError, Result};
 use crate::life::LifeTable;
 
@@ -521,6 +522,9 @@ pub struct CpuThinker {
     layer_sig: [(u32, u32); crate::brain::MAX_BRAIN_LAYERS],
     num_layers: usize,
     traces: Vec<TraceEntry>,
+    /// Second trace buffer (capacity `max_trace`): a budgeted frame gathers
+    /// the traces of its chunks here, then swaps it with `traces`.
+    trace_acc: Vec<TraceEntry>,
     /// Rows of the last call whose legal verbs had a non-finite score (see
     /// [`CpuThinker::nonfinite_rows`]).
     nonfinite_rows: u32,
@@ -581,6 +585,10 @@ impl CpuThinker {
         traces
             .try_reserve_exact(max_trace as usize)
             .map_err(|_| CoreError::CapacityExceeded("not enough memory for max_trace"))?;
+        let mut trace_acc = Vec::new();
+        trace_acc
+            .try_reserve_exact(max_trace as usize)
+            .map_err(|_| CoreError::CapacityExceeded("not enough memory for max_trace"))?;
         Ok(Self {
             max_batch,
             max_trace,
@@ -602,6 +610,7 @@ impl CpuThinker {
             layer_sig,
             num_layers: brain.num_layers(),
             traces,
+            trace_acc,
             nonfinite_rows: 0,
             pool: None,
         })
@@ -749,6 +758,127 @@ impl CpuThinker {
             batch_rows,
             None,
         )
+    }
+
+    /// Decide as many of a population's NPCs as fit in `budget_ns`, starting
+    /// where `cursor`'s last frame stopped, and return (build-order step 6).
+    ///
+    /// `raw_or_features`, `candidates` and `decisions` hold the whole
+    /// population (`cursor.population()` rows, laid out as for
+    /// [`Self::think_batch`]); `decisions` is in/out, and NPCs not reached
+    /// this frame keep their entry. The walk wraps at the end of the
+    /// population. A frame always decides at least one NPC, splits its rows
+    /// into calls of at most `max_batch` (each one a [`Self::think_batch`],
+    /// so worker threads apply), and before each call stops if the measured
+    /// rate says the next rows would not fit. A frame that overruns shrinks
+    /// the cursor's next row cap; one that finishes its rows early raises it.
+    /// [`Self::traces`] holds the frame's sampled traces (first `max_trace`).
+    ///
+    /// With [`CrowdCursor::set_fixed_rows`] the frame ignores time
+    /// (`budget_ns` may be `0`) and decides exactly that many NPCs:
+    /// repeatable. A budgeted cursor needs `budget_ns > 0`. Allocates nothing.
+    ///
+    /// Several brains share one frame budget by subtracting each report's
+    /// `spent_ns` before the next brain's call.
+    #[allow(clippy::too_many_arguments)]
+    pub fn think_budget(
+        &mut self,
+        brain: &Brain,
+        cursor: &mut CrowdCursor,
+        budget_ns: u64,
+        state_version: u64,
+        adapter: Option<&ObservationAdapter>,
+        raw_or_features: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        decisions: &mut [Decision],
+    ) -> Result<BudgetReport> {
+        let t0 = Instant::now();
+        let pop = cursor.population() as usize;
+        if candidates.len() != pop {
+            return Err(CoreError::LengthMismatch {
+                expected: pop,
+                got: candidates.len(),
+            });
+        }
+        if decisions.len() != pop {
+            return Err(CoreError::LengthMismatch {
+                expected: pop,
+                got: decisions.len(),
+            });
+        }
+        let fixed = cursor.fixed_rows() > 0;
+        if !fixed && budget_ns == 0 {
+            return Err(CoreError::InvalidShape(
+                "budget_ns must be > 0 (or give the cursor fixed rows)",
+            ));
+        }
+        let per_row = match adapter {
+            Some(_) => row_stride,
+            None => brain.feature_count() as usize,
+        };
+        let planned = cursor.plan_rows() as usize;
+        let mut rep = BudgetReport {
+            first_row: cursor.next_row(),
+            budget_ns: if fixed { 0 } else { budget_ns },
+            state_version,
+            ..BudgetReport::default()
+        };
+        self.trace_acc.clear();
+        let mut nonfinite = 0u32;
+        let mut done = 0usize;
+        let mut pos = cursor.next_row() as usize;
+        while done < planned {
+            let mut n = (planned - done).min(pop - pos).min(self.max_batch as usize);
+            if !fixed {
+                let left = budget_ns as f64 - t0.elapsed().as_nanos() as f64;
+                n = n.min(cursor.rows_fitting(left) as usize);
+                if done == 0 {
+                    // Every frame moves the crowd by at least one NPC.
+                    n = n.max(1);
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let lo = (pos * per_row).min(raw_or_features.len());
+            let hi = ((pos + n) * per_row).min(raw_or_features.len());
+            let tc = Instant::now();
+            let r = self.think_batch(
+                brain,
+                state_version,
+                adapter,
+                &raw_or_features[lo..hi],
+                row_stride,
+                &candidates[pos..pos + n],
+                &mut decisions[pos..pos + n],
+                n as u32,
+            )?;
+            cursor.measure(
+                n as u32,
+                tc.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            );
+            rep.rows_processed += r.rows_processed;
+            rep.rows_failed += r.rows_failed;
+            rep.rows_no_legal += r.rows_no_legal;
+            rep.chunks += 1;
+            nonfinite += self.nonfinite_rows;
+            let room = self.max_trace as usize - self.trace_acc.len();
+            let take = self.traces.len().min(room);
+            self.trace_acc.extend_from_slice(&self.traces[..take]);
+            done += n;
+            pos = (pos + n) % pop;
+        }
+        std::mem::swap(&mut self.traces, &mut self.trace_acc);
+        self.nonfinite_rows = nonfinite;
+        let spent = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        rep.overrun = u32::from(cursor.finish(done as u32, planned as u32, budget_ns, spent));
+        rep.rows_decided = done as u32;
+        rep.trace_count = self.traces.len() as u32;
+        rep.next_row = cursor.next_row();
+        rep.next_row_cap = cursor.row_cap();
+        rep.spent_ns = spent;
+        Ok(rep)
     }
 
     /// The call-level checks of [`Self::think_impl`]. A batch that fails one

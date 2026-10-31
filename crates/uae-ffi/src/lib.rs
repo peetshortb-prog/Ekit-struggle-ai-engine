@@ -65,8 +65,8 @@ use uae_core::gpu::{
     RingConfig, SliceOptions, DEFAULT_DISPATCH_CAP, DEFAULT_TICK_BUDGET, MAX_DISPATCH_CAP,
 };
 use uae_core::{
-    Brain, BrainSlots, CoreError, CpuThinker, Decision, Graph, LifeTable, NpcCandidates,
-    ObservationAdapter, Shape, StageReport, ValueId, MAX_RANK,
+    Brain, BrainSlots, CoreError, CpuThinker, CrowdCursor, Decision, Graph, LifeTable,
+    NpcCandidates, ObservationAdapter, Shape, StageReport, ValueId, MAX_RANK,
 };
 
 /// Maximum number of inputs or outputs `uae_plan_run` accepts per call
@@ -354,6 +354,12 @@ pub struct UaeThinker {
     inner: CpuThinker,
 }
 
+/// Opaque crowd cursor: round-robin position and adaptive row cap over one
+/// population for `uae_thinker_think_budget` (ABI 7).
+pub struct UaeCrowd {
+    inner: CrowdCursor,
+}
+
 /// Opaque resident table for long-term life (ABI 7).
 pub struct UaeLife {
     inner: LifeTable,
@@ -427,6 +433,40 @@ pub struct UaeWarmupReport {
     pub first_run_ns: [u64; 8],
     /// The same graphs run a second time (the steady-state cost).
     pub second_run_ns: [u64; 8],
+}
+
+/// What one `uae_thinker_think_budget` frame did (ABI 7).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UaeBudgetReport {
+    /// NPCs considered this frame (`rows_processed + rows_failed + rows_no_legal`).
+    pub rows_decided: u32,
+    /// Rows that received a new decision.
+    pub rows_processed: u32,
+    /// Rows with bad observation data (kept their decision).
+    pub rows_failed: u32,
+    /// Rows with no legal verb (kept their decision).
+    pub rows_no_legal: u32,
+    /// Sampled trace entries recorded this frame (row order from `first_row`).
+    pub trace_count: u32,
+    /// Index of the first NPC decided this frame (the walk wraps at the population).
+    pub first_row: u32,
+    /// Index the next frame starts at.
+    pub next_row: u32,
+    /// Row cap the next budgeted frame plans with.
+    pub next_row_cap: u32,
+    /// Thinker calls this frame (more than one when the walk wraps or the
+    /// frame is split to fit the budget or `max_batch`).
+    pub chunks: u32,
+    /// `1` if this frame took longer than its budget, else `0`.
+    pub overrun: u32,
+    /// The budget this frame was given (`0` in fixed-rows mode).
+    pub budget_ns: u64,
+    /// Measured time this frame took. Subtract it from a shared frame budget
+    /// before the next brain's call.
+    pub spent_ns: u64,
+    /// The game's `state_version`, echoed for `uae_budget_apply`.
+    pub state_version: u64,
 }
 
 /// Reason why a decision was selected or vetoed by the supervisor (ABI 7).
@@ -3327,7 +3367,328 @@ pub unsafe extern "C" fn uae_engine_warmup(
     })
 }
 
+/// Create a crowd cursor over `population` NPCs (at least 1) for
+/// `uae_thinker_think_budget`: the round-robin position (starting at NPC 0)
+/// and the adaptive row cap. There is no population cap: the population is
+/// whatever the game sized its arrays for. (ABI 7)
+///
+/// # Safety
+/// `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_create(population: u32, out: *mut *mut UaeCrowd) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        let c = CrowdCursor::new(population).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeCrowd { inner: c }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Destroy a crowd cursor. NULL is a no-op. (ABI 7)
+///
+/// # Safety
+/// `crowd` must be NULL or a live handle from `uae_crowd_create`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_destroy(crowd: *mut UaeCrowd) {
+    if crowd.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw; ownership returned once.
+        drop(unsafe { Box::from_raw(crowd) });
+    }));
+}
+
+/// `rows = 0` (the default): budgeted frames. `rows > 0`: every frame decides
+/// exactly `min(rows, population)` NPCs round-robin and ignores time, so a
+/// strategy game's daily pulse is repeatable. (ABI 7)
+///
+/// # Safety
+/// `crowd` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_set_fixed_rows(crowd: *mut UaeCrowd, rows: u32) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let c = unsafe { crowd.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "crowd is NULL"))?;
+        c.inner.set_fixed_rows(rows);
+        Ok(())
+    })
+}
+
+/// Start the next frame at NPC `row` (wraps), for example after the game
+/// reordered its NPC arrays. (ABI 7)
+///
+/// # Safety
+/// `crowd` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_seek(crowd: *mut UaeCrowd, row: u32) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let c = unsafe { crowd.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "crowd is NULL"))?;
+        c.inner.seek(row);
+        Ok(())
+    })
+}
+
+/// The cursor's state: NPC the next frame starts at, the row cap the next
+/// budgeted frame plans with, the smoothed measured nanoseconds per row
+/// (`0` before the first frame), and budgeted frames that overran. Any output
+/// may be NULL. (ABI 7)
+///
+/// # Safety
+/// `crowd` must be a live handle; each non-NULL output valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_state(
+    crowd: *const UaeCrowd,
+    out_next_row: *mut u32,
+    out_row_cap: *mut u32,
+    out_ns_per_row: *mut f64,
+    out_overruns: *mut u64,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let c = unsafe { crowd.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "crowd is NULL"))?;
+        // SAFETY: each non-null output is valid for a write by contract.
+        unsafe {
+            if !out_next_row.is_null() {
+                out_next_row.write(c.inner.next_row());
+            }
+            if !out_row_cap.is_null() {
+                out_row_cap.write(c.inner.row_cap());
+            }
+            if !out_ns_per_row.is_null() {
+                out_ns_per_row.write(c.inner.ns_per_row());
+            }
+            if !out_overruns.is_null() {
+                out_overruns.write(c.inner.overruns());
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Decide as many of the crowd's NPCs as fit in `budget_ns`, starting where
+/// the last frame stopped, and return (build-order step 6). `raw_or_features`,
+/// `candidates` and `decisions` hold the whole population (`population` rows,
+/// laid out as for `uae_thinker_think_cpu`); `decisions` is in/out, and NPCs
+/// not reached this frame keep their entry. The walk wraps at the end of the
+/// population. A frame always decides at least one NPC, splits its rows into
+/// calls of at most the thinker's `max_batch` (so worker threads apply), and
+/// stops before a call the measured rate says would not fit. A frame that
+/// overruns shrinks the next frame's row cap; one that finishes its rows early
+/// raises it. The traces of the frame's rows (first `max_trace`, row order from
+/// `out_report->first_row`) go to `out_traces`.
+///
+/// With `uae_crowd_set_fixed_rows` the frame ignores time (`budget_ns` may be
+/// `0`) and decides exactly that many NPCs. A budgeted cursor needs
+/// `budget_ns > 0` (`UAE_STATUS_SHAPE_MISMATCH` otherwise). Several brains
+/// share one frame budget by subtracting each report's `spent_ns` before the
+/// next brain's call. Allocates nothing. (ABI 7)
+///
+/// # Safety
+/// `thinker`, `brain` and `crowd` must be live handles; `adapter` NULL or a
+/// live handle; `raw_or_features` valid for its `len` float reads;
+/// `candidates` valid for `population` reads; `decisions` valid for
+/// `population` reads and writes; `out_traces` NULL (when `max_traces_out ==
+/// 0`) or valid for `max_traces_out` writes; `out_report` NULL or valid for a
+/// write.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_thinker_think_budget(
+    thinker: *mut UaeThinker,
+    brain: *const UaeBrain,
+    crowd: *mut UaeCrowd,
+    budget_ns: u64,
+    state_version: u64,
+    adapter: *const UaeAdapter,
+    raw_or_features: UaeTensorView,
+    row_stride: usize,
+    candidates: *const UaeNpcCandidates,
+    decisions: *mut UaeDecision,
+    out_traces: *mut UaeTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut UaeBudgetReport,
+) -> UaeStatus {
+    guard(|| {
+        if !out_report.is_null() {
+            if !out_report.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+            }
+            // SAFETY: non-null, aligned and writable by contract.
+            unsafe { out_report.write(UaeBudgetReport::default()) };
+        }
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let th = unsafe { thinker.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "thinker is NULL"))?;
+        let br = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let cr = unsafe { crowd.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "crowd is NULL"))?;
+        let ad = if adapter.is_null() {
+            None
+        } else {
+            // SAFETY: non-null and live by contract.
+            Some(&unsafe { &*adapter }.inner)
+        };
+        if candidates.is_null() || decisions.is_null() {
+            return Err(fail(
+                UaeStatus::NullPointer,
+                "candidates or decisions is NULL",
+            ));
+        }
+        if !candidates.is_aligned() || !decisions.is_aligned() {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "candidates or decisions is misaligned",
+            ));
+        }
+        if max_traces_out > 0 {
+            if out_traces.is_null() {
+                return Err(fail(UaeStatus::NullPointer, "out_traces is NULL"));
+            }
+            if !out_traces.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_traces is misaligned"));
+            }
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let n = cr.inner.population() as usize;
+        let cand_range = byte_range(
+            candidates as usize,
+            n * (std::mem::size_of::<UaeNpcCandidates>() / 4),
+        )?;
+        let dec_range = byte_range(
+            decisions as usize,
+            n * (std::mem::size_of::<UaeDecision>() / 4),
+        )?;
+        let raw_range = byte_range(ins[0].as_ptr() as usize, ins[0].len())?;
+        if overlaps(cand_range, dec_range) || overlaps(raw_range, dec_range) {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "decisions overlaps candidates or raw_or_features",
+            ));
+        }
+        if max_traces_out > 0 {
+            let trace_range = byte_range(
+                out_traces as usize,
+                max_traces_out
+                    .checked_mul(std::mem::size_of::<UaeTraceEntry>() / 4)
+                    .ok_or_else(|| fail(UaeStatus::InvalidArgument, "max_traces_out overflow"))?,
+            )?;
+            if overlaps(dec_range, trace_range) || overlaps(cand_range, trace_range) {
+                return Err(fail(
+                    UaeStatus::InvalidArgument,
+                    "out_traces overlaps decisions or candidates",
+                ));
+            }
+        }
+        // SAFETY: non-null, aligned, non-overlapping, valid for `n` elements by
+        // contract; the C and core structs share their `#[repr(C)]` layout.
+        let cands: &[NpcCandidates] =
+            unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n) };
+        let decs: &mut [Decision] =
+            unsafe { std::slice::from_raw_parts_mut(decisions.cast::<Decision>(), n) };
+        let rep = th
+            .inner
+            .think_budget(
+                &br.inner,
+                &mut cr.inner,
+                budget_ns,
+                state_version,
+                ad,
+                ins[0],
+                row_stride,
+                cands,
+                decs,
+            )
+            .map_err(map_err)?;
+        let traces = th.inner.traces();
+        let n_copy = traces.len().min(max_traces_out);
+        if n_copy > 0 {
+            // SAFETY: `out_traces` is non-null, aligned, and valid for `max_traces_out` writes.
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    traces.as_ptr().cast::<UaeTraceEntry>(),
+                    out_traces,
+                    n_copy,
+                );
+            }
+        }
+        if !out_report.is_null() {
+            // SAFETY: non-null, aligned and writable by contract; same `#[repr(C)]` layout.
+            unsafe { out_report.cast::<uae_core::BudgetReport>().write(rep) };
+        }
+        Ok(())
+    })
+}
+
+/// Copy the NPCs a budgeted frame decided (`report->first_row`, wrapping, for
+/// `report->rows_decided` rows) from `fresh` into `live` (both `rows` long,
+/// the population), only while the game is still at `report->state_version`;
+/// the other NPCs' entries in `live` are untouched. Returns
+/// `UAE_STATUS_STALE_STATE` and copies nothing when the versions differ, and
+/// `UAE_STATUS_SHAPE_MISMATCH` for a report that does not fit `rows`. (ABI 7)
+///
+/// # Safety
+/// `report` valid for a read; `fresh` and `live` valid for `rows` reads /
+/// writes and not overlapping.
+#[no_mangle]
+pub unsafe extern "C" fn uae_budget_apply(
+    report: *const UaeBudgetReport,
+    current_state_version: u64,
+    fresh: *const UaeDecision,
+    live: *mut UaeDecision,
+    rows: u32,
+) -> UaeStatus {
+    guard(|| {
+        if report.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "report is NULL"));
+        }
+        if !report.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "report is misaligned"));
+        }
+        if fresh.is_null() || live.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "fresh or live is NULL"));
+        }
+        if !fresh.is_aligned() || !live.is_aligned() {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "decision buffer is misaligned",
+            ));
+        }
+        let n = rows as usize;
+        let words = n * (std::mem::size_of::<UaeDecision>() / 4);
+        if overlaps(
+            byte_range(fresh as usize, words)?,
+            byte_range(live as usize, words)?,
+        ) {
+            return Err(fail(UaeStatus::InvalidArgument, "fresh overlaps live"));
+        }
+        // SAFETY: non-null, aligned and readable by contract; `UaeBudgetReport`
+        // and `BudgetReport` share their `#[repr(C)]` layout.
+        let core_rep: uae_core::BudgetReport =
+            unsafe { ptr::read(report.cast::<uae_core::BudgetReport>()) };
+        // SAFETY: non-null, aligned, non-overlapping and valid for `n` elements by contract.
+        let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
+        let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
+        uae_core::apply_budget(&core_rep, current_state_version, f, l).map_err(map_err)
+    })
+}
+
 const _: () = assert!(std::mem::size_of::<UaeDecision>() == std::mem::size_of::<Decision>());
+const _: () = assert!(
+    std::mem::size_of::<UaeBudgetReport>() == std::mem::size_of::<uae_core::BudgetReport>()
+);
 const _: () = assert!(
     std::mem::size_of::<UaeResidentInfo>() == std::mem::size_of::<uae_core::ResidentInfo>()
 );

@@ -40,7 +40,7 @@ static A: Counting = Counting;
 
 fn main() {
     think_batch_allocates_nothing();
-    println!("thinker_alloc: think_batch, think_batch_life, flip and threaded think_batch allocate nothing");
+    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch and think_budget allocate nothing");
 }
 
 fn think_batch_allocates_nothing() {
@@ -189,6 +189,7 @@ fn think_batch_allocates_nothing() {
     let raw_big: Vec<f32> = raw.iter().copied().cycle().take(BIG * fields).collect();
     let cands_big: Vec<NpcCandidates> = cands.iter().copied().cycle().take(BIG).collect();
     let mut out_big = vec![Decision::default(); BIG];
+    let mut fresh_big = vec![Decision::default(); BIG];
     let before = ALLOCS.load(Ordering::Relaxed);
     for pulse in 0..50u64 {
         let rep = threaded
@@ -211,6 +212,57 @@ fn think_batch_allocates_nothing() {
         after - before,
         0,
         "threaded think_batch allocated {} times",
+        after - before
+    );
+
+    // Budgeted frames over a population larger than max_batch: several
+    // chunks, wrapping, traces gathered; nothing allocated.
+    let mut cur = uae_core::CrowdCursor::new(BIG as u32).unwrap();
+    let mut small = CpuThinker::new(&brain, 300, 64).unwrap();
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for pulse in 0..50u64 {
+        let r = small
+            .think_budget(
+                &brain,
+                &mut cur,
+                200_000,
+                pulse,
+                Some(&adapter),
+                &raw_big,
+                fields,
+                &cands_big,
+                &mut out_big,
+            )
+            .unwrap();
+        assert!(r.rows_decided >= 1);
+        uae_core::apply_budget(&r, pulse, &out_big, &mut fresh_big).unwrap();
+    }
+    cur.set_fixed_rows(700);
+    for pulse in 0..20u64 {
+        let r = small
+            .think_budget(
+                &brain,
+                &mut cur,
+                0,
+                pulse,
+                Some(&adapter),
+                &raw_big,
+                fields,
+                &cands_big,
+                &mut out_big,
+            )
+            .unwrap();
+        assert_eq!(r.rows_decided, 700);
+        assert!(
+            r.chunks == 3 || r.chunks == 4,
+            "3 chunks of 300, or 4 when wrapping"
+        );
+    }
+    let after = ALLOCS.load(Ordering::Relaxed);
+    assert_eq!(
+        after - before,
+        0,
+        "think_budget allocated {} times",
         after - before
     );
 }
