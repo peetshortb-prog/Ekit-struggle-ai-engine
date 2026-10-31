@@ -809,9 +809,29 @@ fn capped_plan_through_c_abi() {
             UaeStatus::CapacityExceeded
         );
         assert!(last_error().contains("dispatch cap"), "{}", last_error());
-        // 300 us: the 96x300x72 matmul needs several dispatches.
-        let st = uae_plan_create_capped(eng, g, ptr::null(), 300_000, &mut plan);
-        assert_eq!(st, UaeStatus::Ok, "{}", last_error());
+        // 300 us: the 96x300x72 matmul needs several dispatches. The cap is
+        // checked against this adapter's measured cost model, so on a slow
+        // software adapter (llvmpipe, WARP) 300 us can need more dispatches
+        // than the ring holds; that refusal is correct, so retry larger caps.
+        let mut cap_ns = 0u64;
+        for cap in [300_000u64, 1_000_000, 3_000_000, 10_000_000] {
+            match uae_plan_create_capped(eng, g, ptr::null(), cap, &mut plan) {
+                UaeStatus::Ok => {
+                    cap_ns = cap;
+                    break;
+                }
+                UaeStatus::CapacityExceeded => {
+                    assert!(
+                        last_error().contains("max_dispatches"),
+                        "cap {cap} ns: {}",
+                        last_error()
+                    );
+                    assert!(plan.is_null());
+                }
+                s => panic!("cap {cap} ns: {s:?} {}", last_error()),
+            }
+        }
+        assert_ne!(cap_ns, 0, "no capped plan up to 10 ms: {}", last_error());
         uae_graph_destroy(g);
         let mut within = 7u32;
         assert_eq!(uae_plan_within_cap(eng, plan, &mut within), UaeStatus::Ok);
@@ -873,7 +893,7 @@ fn capped_plan_through_c_abi() {
         // A tick reports the slice before it, so the final slice's GPU time
         // is only read with the result, after the last tick: it may add one
         // overrun the last report does not include yet (WARP overruns about
-        // half of these 300 us dispatches).
+        // half of these capped dispatches).
         assert!(
             overruns == last.cap_overruns || overruns == last.cap_overruns + 1,
             "overruns {overruns}, last tick reported {}",
@@ -884,7 +904,8 @@ fn capped_plan_through_c_abi() {
             UaeStatus::Ok
         );
         eprintln!(
-            "ffi capped plan: {slices} timed slices, cap 300 us, overruns {overruns}, worst dispatch {} ns",
+            "ffi capped plan: {slices} timed slices, cap {} us, overruns {overruns}, worst dispatch {} ns",
+            cap_ns / 1000,
             if worst == UAE_NO_GPU_TIME { "n/a".to_string() } else { worst.to_string() }
         );
         uae_plan_destroy(plan);
