@@ -578,10 +578,11 @@ fn injected_host_faults_are_reported() {
         assert!(worst < CALL_BOUND);
         match fault {
             "hang" => assert_eq!(why, LostReason::Heartbeat),
-            "panic" => assert!(matches!(why, LostReason::Exited(_))),
-            // SIGABRT may write a core dump first (e.g. apport/systemd-coredump
-            // on CI runners); the process then stays alive past the 500 ms
-            // heartbeat window. Either path is a correct loss detection.
+            // A crashing host may stay alive past the 500 ms heartbeat window
+            // before it exits: SIGABRT may write a core dump first (apport /
+            // systemd-coredump on CI runners), and on Windows a panic goes
+            // through Windows Error Reporting. Either path is a correct loss
+            // detection.
             _ => assert!(matches!(why, LostReason::Exited(_) | LostReason::Heartbeat)),
         }
         r.set_test_fault(None);

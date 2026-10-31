@@ -904,7 +904,8 @@ void uae_adapter_destroy(struct UaeAdapter *adapter);
 
 // Create a pre-allocated deterministic CPU thinker workspace for `brain`
 // supporting up to `max_batch` rows and `max_trace` sampled trace records per
-// call. (ABI 7)
+// call. Both must be at most 16777216 (`1 << 24`); a larger value returns
+// `UAE_STATUS_CAPACITY_EXCEEDED` without allocating. (ABI 7)
 //
 // # Safety
 // `brain` must be a live handle; `out` valid for a pointer write.

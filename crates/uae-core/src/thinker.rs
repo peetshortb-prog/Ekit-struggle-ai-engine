@@ -516,12 +516,27 @@ pub struct CpuThinker {
     traces: Vec<TraceEntry>,
 }
 
+/// Largest `max_batch` and `max_trace` a [`CpuThinker`] accepts (16 777 216).
+///
+/// Checked before anything is allocated. Without it an absurd size from C
+/// (e.g. `u32::MAX`) is not refused on every OS: macOS overcommits, so the
+/// reservation succeeds and filling the buffers gets the process killed
+/// (SIGKILL) instead of returning `CapacityExceeded`.
+pub const MAX_THINKER_BATCH: u32 = 1 << 24;
+
 impl CpuThinker {
     /// Allocate a fixed [`CpuThinker`] workspace for `brain` supporting up to
     /// `max_batch` rows per call and up to `max_trace` sampled traces per call.
+    /// Both must be at most [`MAX_THINKER_BATCH`]; larger values return
+    /// [`CoreError::CapacityExceeded`] without allocating.
     pub fn new(brain: &Brain, max_batch: u32, max_trace: u32) -> Result<Self> {
         if max_batch == 0 {
             return Err(CoreError::InvalidShape("max_batch must be >= 1"));
+        }
+        if max_batch > MAX_THINKER_BATCH || max_trace > MAX_THINKER_BATCH {
+            return Err(CoreError::CapacityExceeded(
+                "max_batch or max_trace above MAX_THINKER_BATCH",
+            ));
         }
         let b = max_batch as usize;
         let f = brain.feature_count() as usize;
@@ -1602,7 +1617,12 @@ mod tests {
         assert_eq!(r.decisions[0].action_id, FLANK);
         assert!(r.decisions[0].score > 0.99, "{}", r.decisions[0].score);
 
-        // Absurd sizes from C return CapacityExceeded instead of aborting the process.
+        // Absurd sizes from C return CapacityExceeded instead of aborting the
+        // process, and without allocating (macOS overcommits).
+        assert!(matches!(
+            CpuThinker::new(&brain, MAX_THINKER_BATCH + 1, 1),
+            Err(CoreError::CapacityExceeded(_))
+        ));
         assert!(matches!(
             CpuThinker::new(&brain, u32::MAX, 1),
             Err(CoreError::CapacityExceeded(_))
