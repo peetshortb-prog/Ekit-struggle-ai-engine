@@ -419,6 +419,17 @@ action advance
 - **Determinism.** Same inputs give the same ids. No GPU, no network, and no
   heap allocation per call (`crates/uae-core/tests/thinker_alloc.rs`). The
   report carries the CPU time the call measured.
+- **Threads.** `uae_thinker_create_threaded(brain, max_batch, max_trace,
+  threads, &thinker)` splits each `uae_thinker_think_cpu` batch over
+  `threads` threads (`0` = one per core, at most 64). The extra threads are
+  started once, at create, and park between calls: a think call wakes them and
+  waits for them, but never starts a thread and never allocates. Batches under
+  512 rows stay on the calling thread. Decisions, report and traces are bit for
+  bit what one thread gives (`crates/uae-core/tests/thinker_threads.rs`).
+  `uae_thinker_think_life` always runs on the calling thread. If the game
+  forbids a library's own threads, pass `1` or keep `uae_thinker_create`: no
+  thread is started. On this 2-core test machine 2 threads cut ns/row by about
+  40-45% at 8192 rows (`cargo run --release -p uae-core --example think_bench`).
 
 - **Helper process.** `uae_remote_brain_load_file` loads the same files into
   `uae-host`; `uae_remote_think_cpu` runs the same thinker there and returns
