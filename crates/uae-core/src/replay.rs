@@ -359,8 +359,10 @@ impl ReplayFile {
             return Err(bad("record bytes do not match the header"));
         }
         let w: Vec<u32> = body
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
             .collect();
         let mut records = Vec::with_capacity(n_records.min(1 << 20));
         let mut p = 0usize;
