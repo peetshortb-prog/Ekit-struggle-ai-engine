@@ -505,6 +505,11 @@ pub struct CpuThinker {
     mask_buf: Vec<f32>,
     /// Best target slot per (row, verb), `u8::MAX` = no legal target.
     best_t: Vec<u8>,
+    /// Per verb, its non-zero target weights as `(feature k, weight)`, packed:
+    /// verb `v` owns `tw_pairs[v * MAX_TARGET_FEATURES..][..tw_len[v]]`.
+    /// Rebuilt at the start of every call (the brain may change between calls).
+    tw_pairs: Vec<(u8, f32)>,
+    tw_len: Vec<u8>,
     /// Per row: the verb the brain scored highest before the mask (for the trace).
     raw_top: Vec<u32>,
     /// Pre-allocated single-row hidden activations `[MAX_BRAIN_LAYERS * max_dim]` for trace attribution.
@@ -579,6 +584,8 @@ impl CpuThinker {
             row_valid: try_filled(b, true)?,
             mask_buf: try_filled(mul(b, a)?, 0.0f32)?,
             best_t: try_filled(mul(b, a)?, u8::MAX)?,
+            tw_pairs: try_filled(mul(a, MAX_TARGET_FEATURES)?, (0u8, 0.0f32))?,
+            tw_len: try_filled(a, 0u8)?,
             raw_top: try_filled(b, 0u32)?,
             attr_acts: try_filled(mul(crate::brain::MAX_BRAIN_LAYERS, max_dim)?, 0.0f32)?,
             attr_grad: try_filled(mul(2, max_dim)?, 0.0f32)?,
@@ -940,24 +947,78 @@ impl CpuThinker {
         }
         // Verb x candidate: each verb is scored against every legal target
         // (game affinity + the brain's target-feature weights) and keeps its best.
+        //
+        // The terms are visited in the same order as the plain loops over every
+        // verb, slot and feature would visit them, so the results are
+        // bit-identical to that form; only the skipped work differs:
+        // * each verb's non-zero target weights are listed once per call, so
+        //   the inner loop touches real terms only (a zero weight ignores its
+        //   feature, even a NaN one);
+        // * a verb with no target weights ranks the targets by game score
+        //   alone, which is the same for every such verb, so that choice is
+        //   made once per row;
+        // * only the legal slots (set bits of `target_mask`) are visited.
         let tf = brain.target_feature_names().len().min(MAX_TARGET_FEATURES);
+        let all_tw = brain.target_weights();
+        for v in 0..a {
+            let mut n = 0u8;
+            for (k, &wk) in all_tw
+                .get(v * tf..(v + 1) * tf)
+                .unwrap_or(&[])
+                .iter()
+                .enumerate()
+            {
+                if wk != 0.0 {
+                    self.tw_pairs[v * MAX_TARGET_FEATURES + n as usize] = (k as u8, wk);
+                    n += 1;
+                }
+            }
+            self.tw_len[v] = n;
+        }
         for (r, cand) in candidates.iter().enumerate() {
             let row = &mut self.logits[r * a..(r + 1) * a];
             let bt = &mut self.best_t[r * a..(r + 1) * a];
+            let legal_slots = cand.target_mask & ((1u32 << MAX_TARGETS) - 1);
+            // The choice of a verb without target weights: best game score,
+            // first slot on ties, a non-finite score ranking last.
+            let mut plain_slot = u8::MAX;
+            let mut plain_best = f32::NEG_INFINITY;
+            let mut bits = legal_slots;
+            while bits != 0 {
+                let t = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let term = cand.target_scores[t];
+                let term = if term.is_finite() {
+                    term
+                } else {
+                    f32::NEG_INFINITY
+                };
+                if plain_slot == u8::MAX || term > plain_best {
+                    plain_best = term;
+                    plain_slot = t as u8;
+                }
+            }
             for (v, (l, slot)) in row.iter_mut().zip(bt.iter_mut()).enumerate() {
+                let n = self.tw_len[v] as usize;
+                if n == 0 {
+                    *slot = plain_slot;
+                    if plain_best.is_finite() {
+                        *l += plain_best;
+                    }
+                    continue;
+                }
+                let pairs = &self.tw_pairs[v * MAX_TARGET_FEATURES..][..n];
                 *slot = u8::MAX;
                 let mut best = f32::NEG_INFINITY;
-                for t in 0..MAX_TARGETS {
-                    if cand.target_mask & (1 << t) == 0 {
-                        continue;
-                    }
+                let mut bits = legal_slots;
+                while bits != 0 {
+                    let t = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
                     let mut term = cand.target_scores[t];
-                    for k in 0..tf {
-                        // A zero weight ignores the feature, even a NaN one.
-                        let wk = brain.target_weight(v, k);
-                        if wk != 0.0 {
-                            term += wk * cand.target_features[t * MAX_TARGET_FEATURES + k];
-                        }
+                    let tfs =
+                        &cand.target_features[t * MAX_TARGET_FEATURES..][..MAX_TARGET_FEATURES];
+                    for &(k, wk) in pairs {
+                        term += wk * tfs[k as usize];
                     }
                     // A non-finite term ranks last but the slot stays selectable.
                     let term = if term.is_finite() {
