@@ -3486,7 +3486,8 @@ pub unsafe extern "C" fn uae_crowd_state(
 /// stops before a call the measured rate says would not fit. A frame that
 /// overruns shrinks the next frame's row cap; one that finishes its rows early
 /// raises it. The traces of the frame's rows (first `max_trace`, row order from
-/// `out_report->first_row`) go to `out_traces`.
+/// `out_report->first_row`) go to `out_traces`; `out_report->trace_count` is
+/// how many were written there (at most `max_traces_out`).
 ///
 /// With `uae_crowd_set_fixed_rows` the frame ignores time (`budget_ns` may be
 /// `0`) and decides exactly that many NPCs. A budgeted cursor needs
@@ -3625,6 +3626,11 @@ pub unsafe extern "C" fn uae_thinker_think_budget(
             }
         }
         if !out_report.is_null() {
+            // As `uae_thinker_think_cpu`: the count of traces written to `out_traces`.
+            let rep = uae_core::BudgetReport {
+                trace_count: n_copy as u32,
+                ..rep
+            };
             // SAFETY: non-null, aligned and writable by contract; same `#[repr(C)]` layout.
             unsafe { out_report.cast::<uae_core::BudgetReport>().write(rep) };
         }
