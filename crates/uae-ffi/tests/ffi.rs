@@ -1385,3 +1385,251 @@ fn cpu_thinker_and_text_files_through_c_abi() {
         uae_brain_destroy(br);
     }
 }
+
+/// Build-order step 4 through C: stage, flip at the boundary, think with the
+/// live handles; a refused stage keeps the live pair and its handles.
+#[test]
+fn hot_swap_through_c_abi() {
+    use std::ffi::CString;
+
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent().unwrap().parent().unwrap();
+    let brain_text = std::fs::read_to_string(root.join("examples/sample_role.brain")).unwrap();
+    let adapter_text = std::fs::read_to_string(root.join("examples/sample_role.adapter")).unwrap();
+    let brain_path =
+        CString::new(root.join("examples/sample_role.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        CString::new(root.join("examples/sample_role.adapter").to_str().unwrap()).unwrap();
+    let calm = [100.0f32, 10.0, 5.0, 0.0, 0.0];
+    let mut c = UaeNpcCandidates {
+        npc_id: 9,
+        interrupt: 0,
+        trace_sample: 0,
+        goal_id: 0,
+        plan_step: 0,
+        goal_age_pulses: 0,
+        last_verb_id: UAE_NO_ID,
+        target_ids: [8, 0, 0, 0, 0, 0, 0, 0],
+        target_scores: [0.0; UAE_MAX_TARGETS],
+        target_mask: 1,
+        waypoint_ids: [51, 0, 0, 0, 0, 0, 0, 0],
+        waypoint_costs: [0.0; UAE_MAX_WAYPOINTS],
+        waypoint_mask: 1,
+        legal_count: 4,
+        legal_verbs: [UAE_NO_ID; UAE_MAX_LEGAL_VERBS],
+        target_features: [0.0; UAE_TARGET_FEATURE_SLOTS],
+    };
+    c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+
+    // SAFETY: driving the C ABI with valid local pointers and intentional bad args.
+    unsafe {
+        let mut br: *mut UaeBrain = ptr::null_mut();
+        assert_eq!(
+            uae_brain_load_file(brain_path.as_ptr(), &mut br),
+            UaeStatus::Ok
+        );
+        let mut ad: *mut UaeAdapter = ptr::null_mut();
+        assert_eq!(
+            uae_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            UaeStatus::Ok
+        );
+        let mut th: *mut UaeThinker = ptr::null_mut();
+        assert_eq!(uae_thinker_create(br, 1, 0, &mut th), UaeStatus::Ok);
+
+        // Bad arguments.
+        let mut slots: *mut UaeSlots = ptr::null_mut();
+        assert_eq!(
+            uae_slots_create(br, ad, view(&calm), 5, &c, 0, &mut slots),
+            UaeStatus::InvalidArgument
+        );
+        assert!(slots.is_null());
+        assert_eq!(
+            uae_slots_create(ptr::null(), ad, view(&calm), 5, &c, 1, &mut slots),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            uae_slots_create(br, ad, view(&calm[..4]), 5, &c, 1, &mut slots),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_slots_flip(ptr::null_mut(), ptr::null_mut()),
+            UaeStatus::NullPointer
+        );
+
+        assert_eq!(
+            uae_slots_create(br, ad, view(&calm), 5, &c, 1, &mut slots),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        // The caller still owns its handles; the slots hold copies.
+        uae_brain_destroy(br);
+        uae_adapter_destroy(ad);
+
+        let (mut lb, mut la): (*const UaeBrain, *const UaeAdapter) = (ptr::null(), ptr::null());
+        let mut generation = 7u64;
+        assert_eq!(
+            uae_slots_live(slots, &mut lb, &mut la, &mut generation),
+            UaeStatus::Ok
+        );
+        assert_eq!(generation, 0);
+        let mut d = UaeDecision::default();
+        let mut rep = UaeThinkReport::default();
+        let advance = 1u32;
+        let flank = 2u32;
+        let think = |lb, la, d: &mut UaeDecision, rep: &mut UaeThinkReport| {
+            uae_thinker_think_cpu(
+                th,
+                lb,
+                0,
+                la,
+                view(&calm),
+                5,
+                &c,
+                1,
+                d,
+                ptr::null_mut(),
+                0,
+                rep,
+            )
+        };
+        assert_eq!(think(lb, la, &mut d, &mut rep), UaeStatus::Ok);
+        assert_eq!(d.action_id, advance);
+
+        // Incompatible (renamed action): refused, nothing staged, handles unchanged.
+        let renamed = brain_text.replace("flank", "outflank");
+        let mut sr = UaeStageReport::default();
+        assert_eq!(
+            uae_slots_stage_text(
+                slots,
+                renamed.as_ptr(),
+                renamed.len(),
+                adapter_text.as_ptr(),
+                adapter_text.len(),
+                &mut sr
+            ),
+            UaeStatus::ShapeMismatch
+        );
+        assert!(last_error().contains("actions differ"), "{}", last_error());
+        assert_eq!(sr, UaeStageReport::default());
+        let mut flipped = 9u32;
+        assert_eq!(uae_slots_flip(slots, &mut flipped), UaeStatus::Ok);
+        assert_eq!(flipped, 0);
+
+        // One weight changed: staged, live only after the flip.
+        let heavier = brain_text.replacen(
+            "  feature ammo_ratio 1.0\n",
+            "  feature ammo_ratio 9.0\n",
+            1,
+        );
+        assert_ne!(heavier, brain_text);
+        assert_eq!(
+            uae_slots_stage_text(
+                slots,
+                heavier.as_ptr(),
+                heavier.len(),
+                adapter_text.as_ptr(),
+                adapter_text.len(),
+                &mut sr
+            ),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!((sr.replay_rows, sr.changed_rows), (1, 1));
+        // A stage invalidates earlier handles: fetch them again.
+        assert_eq!(
+            uae_slots_live(slots, &mut lb, &mut la, &mut generation),
+            UaeStatus::Ok
+        );
+        assert_eq!(think(lb, la, &mut d, &mut rep), UaeStatus::Ok);
+        assert_eq!(d.action_id, advance, "not live before the flip");
+        assert_eq!(uae_slots_flip(slots, &mut flipped), UaeStatus::Ok);
+        assert_eq!(flipped, 1);
+        let (mut lb2, mut la2): (*const UaeBrain, *const UaeAdapter) = (ptr::null(), ptr::null());
+        assert_eq!(
+            uae_slots_live(slots, &mut lb2, &mut la2, &mut generation),
+            UaeStatus::Ok
+        );
+        assert_eq!(generation, 1);
+        assert_ne!(lb2, lb);
+        assert_eq!(think(lb2, la2, &mut d, &mut rep), UaeStatus::Ok);
+        assert_eq!(d.action_id, flank);
+
+        // An argument error drops a pair staged earlier: nothing to flip.
+        assert_eq!(
+            uae_slots_stage_text(
+                slots,
+                heavier.as_ptr(),
+                heavier.len(),
+                adapter_text.as_ptr(),
+                adapter_text.len(),
+                ptr::null_mut()
+            ),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_slots_stage_text(
+                slots,
+                ptr::null(),
+                0,
+                adapter_text.as_ptr(),
+                adapter_text.len(),
+                ptr::null_mut()
+            ),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(uae_slots_flip(slots, &mut flipped), UaeStatus::Ok);
+        assert_eq!(flipped, 0);
+        let bad_utf8 = [0xffu8, 0xfe];
+        assert_eq!(
+            uae_slots_stage_files(
+                slots,
+                brain_path.as_ptr(),
+                adapter_path.as_ptr(),
+                ptr::null_mut()
+            ),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_slots_stage_text(
+                slots,
+                bad_utf8.as_ptr(),
+                2,
+                adapter_text.as_ptr(),
+                adapter_text.len(),
+                ptr::null_mut()
+            ),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(uae_slots_flip(slots, &mut flipped), UaeStatus::Ok);
+        assert_eq!(flipped, 0);
+        assert_eq!(
+            uae_slots_live(slots, &mut lb2, &mut la2, &mut generation),
+            UaeStatus::Ok
+        );
+        assert_eq!(generation, 1);
+
+        // Files work too; a missing file is refused.
+        let missing = CString::new("missing.adapter").unwrap();
+        assert_ne!(
+            uae_slots_stage_files(slots, brain_path.as_ptr(), missing.as_ptr(), &mut sr),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_slots_stage_files(
+                slots,
+                brain_path.as_ptr(),
+                adapter_path.as_ptr(),
+                ptr::null_mut()
+            ),
+            UaeStatus::Ok
+        );
+        assert_eq!(uae_slots_flip(slots, &mut flipped), UaeStatus::Ok);
+        assert_eq!(flipped, 1);
+
+        uae_slots_destroy(slots);
+        uae_slots_destroy(ptr::null_mut());
+        uae_thinker_destroy(th);
+    }
+}
