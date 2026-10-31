@@ -371,6 +371,12 @@ impl Brain {
         }
     }
 
+    /// All target weights, `[action_count * target_feature_count]`, row-major
+    /// by action (the hot path reads one action's row as a slice).
+    pub fn target_weights(&self) -> &[f32] {
+        &self.target_weights
+    }
+
     /// Look up a target feature index by name.
     pub fn target_feature_id(&self, name: &str) -> Option<u32> {
         self.target_feature_names
