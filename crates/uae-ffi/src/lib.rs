@@ -65,8 +65,8 @@ use uae_core::gpu::{
     RingConfig, SliceOptions, DEFAULT_DISPATCH_CAP, DEFAULT_TICK_BUDGET, MAX_DISPATCH_CAP,
 };
 use uae_core::{
-    Brain, CoreError, CpuThinker, Decision, Graph, LifeTable, NpcCandidates, ObservationAdapter,
-    Shape, ValueId, MAX_RANK,
+    Brain, BrainSlots, CoreError, CpuThinker, Decision, Graph, LifeTable, NpcCandidates,
+    ObservationAdapter, Shape, StageReport, ValueId, MAX_RANK,
 };
 
 /// Maximum number of inputs or outputs `uae_plan_run` accepts per call
@@ -383,6 +383,29 @@ pub struct UaeResidentInfo {
     pub memory: [u32; UAE_MEMORY_LEN],
     /// Number of valid `memory` entries (`0..=UAE_MEMORY_LEN`).
     pub memory_len: u32,
+    /// Reserved, `0`.
+    pub reserved: u32,
+}
+
+/// Opaque hot-swap slots: two brain + adapter pairs with a checked flip at a
+/// pulse boundary (ABI 7).
+pub struct UaeSlots {
+    inner: BrainSlots,
+    /// C handles of each slot's pair, refreshed by a successful stage.
+    brains: [UaeBrain; 2],
+    adapters: [UaeAdapter; 2],
+}
+
+/// What a successful `uae_slots_stage_*` checked (ABI 7).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UaeStageReport {
+    /// Held-out rows replayed through the live and the staged pair.
+    pub replay_rows: u32,
+    /// Rows whose verb or target differ between the two pairs.
+    pub changed_rows: u32,
+    /// `brain_version` of the staged brain.
+    pub brain_version: u32,
     /// Reserved, `0`.
     pub reserved: u32,
 }
@@ -2909,6 +2932,302 @@ pub unsafe extern "C" fn uae_life_info(
         };
         // SAFETY: non-null, aligned and writable by contract.
         unsafe { out.write(o) };
+        Ok(())
+    })
+}
+
+/// Create hot-swap slots from the live `brain` + `adapter` (both are copied;
+/// the caller keeps and frees its handles) and the held-out replay rows:
+/// `replay_raw` holds `replay_rows * row_stride` raw game fields and
+/// `replay` the rows' candidates (`1..=16777216` rows). The live pair must
+/// decide every row. A new pair is checked against these rows before it can
+/// go live. (ABI 7)
+///
+/// # Safety
+/// `brain` and `adapter` must be live handles; `replay_raw` valid for its
+/// `len` float reads; `replay` valid for `replay_rows` reads; `out` valid
+/// for a pointer write.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_slots_create(
+    brain: *const UaeBrain,
+    adapter: *const UaeAdapter,
+    replay_raw: UaeTensorView,
+    row_stride: usize,
+    replay: *const UaeNpcCandidates,
+    replay_rows: u32,
+    out: *mut *mut UaeSlots,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: as above.
+        let a = unsafe { adapter.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "adapter is NULL"))?;
+        if replay.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "replay is NULL"));
+        }
+        if !replay.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "replay is misaligned"));
+        }
+        if replay_rows == 0 || replay_rows > uae_core::MAX_THINKER_BATCH {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "replay_rows must be 1..=16777216",
+            ));
+        }
+        let one = [replay_raw];
+        // SAFETY: valid 1-element stack array; caller contract on the view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        // `UaeNpcCandidates` and `NpcCandidates` have identical `#[repr(C)]` layout.
+        // SAFETY: non-null, aligned and valid for `replay_rows` reads by contract.
+        let cands = unsafe {
+            std::slice::from_raw_parts(replay.cast::<NpcCandidates>(), replay_rows as usize)
+        };
+        let inner = BrainSlots::new(b.inner.clone(), a.inner.clone(), ins[0], row_stride, cands)
+            .map_err(map_err)?;
+        let h = Box::into_raw(Box::new(UaeSlots {
+            inner,
+            brains: [
+                UaeBrain {
+                    inner: b.inner.clone(),
+                },
+                UaeBrain {
+                    inner: b.inner.clone(),
+                },
+            ],
+            adapters: [
+                UaeAdapter {
+                    inner: a.inner.clone(),
+                },
+                UaeAdapter {
+                    inner: a.inner.clone(),
+                },
+            ],
+        }));
+        // SAFETY: as above.
+        unsafe { out.write(h) };
+        Ok(())
+    })
+}
+
+/// Destroy hot-swap slots. NULL is a no-op. Handles from `uae_slots_live`
+/// become invalid. (ABI 7)
+///
+/// # Safety
+/// `slots` must be NULL or a live handle from `uae_slots_create`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_slots_destroy(slots: *mut UaeSlots) {
+    if slots.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw; ownership returned once.
+        drop(unsafe { Box::from_raw(slots) });
+    }));
+}
+
+/// Finish a stage: on success copy the staged pair into its slot's C handles
+/// and write the report.
+fn finish_stage(
+    s: &mut UaeSlots,
+    r: uae_core::Result<StageReport>,
+    out_report: *mut UaeStageReport,
+) -> Result<(), UaeStatus> {
+    let rep = r.map_err(map_err)?;
+    let idle = 1 - s.inner.live_slot();
+    if let Some((b, a)) = s.inner.slot(idle) {
+        s.brains[idle] = UaeBrain { inner: b.clone() };
+        s.adapters[idle] = UaeAdapter { inner: a.clone() };
+    }
+    if !out_report.is_null() {
+        // SAFETY: non-null and writable by contract (alignment checked by the caller).
+        unsafe {
+            out_report.write(UaeStageReport {
+                replay_rows: rep.replay_rows,
+                changed_rows: rep.changed_rows,
+                brain_version: rep.brain_version,
+                reserved: 0,
+            })
+        };
+    }
+    Ok(())
+}
+
+/// Check that `out_report` is NULL or aligned, and zero it.
+fn reset_report(out_report: *mut UaeStageReport) -> Result<(), UaeStatus> {
+    if out_report.is_null() {
+        return Ok(());
+    }
+    if !out_report.is_aligned() {
+        return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+    }
+    // SAFETY: non-null, aligned and writable by contract.
+    unsafe { out_report.write(UaeStageReport::default()) };
+    Ok(())
+}
+
+/// Stage a new brain file + adapter file (NUL-terminated UTF-8 paths) for the
+/// next `uae_slots_flip`. Call it off the tick and off the daily pulse: it
+/// parses both files, checks them against the live pair (same
+/// `schema_version`, feature count, action and goal names, target features,
+/// layer shapes and adapter fields) and replays the held-out rows. On any
+/// error the live pair is untouched, nothing is staged, and
+/// `uae_last_error_message` says why. Handles from `uae_slots_live` stay
+/// valid until this call. `out_report` may be NULL. (ABI 7)
+///
+/// # Safety
+/// `slots` must be a live handle used by one thread; the paths valid
+/// NUL-terminated strings; `out_report` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_slots_stage_files(
+    slots: *mut UaeSlots,
+    brain_path: *const c_char,
+    adapter_path: *const c_char,
+    out_report: *mut UaeStageReport,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let s = unsafe { slots.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
+        // Any error from here on leaves nothing staged, as documented.
+        s.inner.discard_staged();
+        reset_report(out_report)?;
+        if brain_path.is_null() || adapter_path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "a path is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated strings by contract.
+        let bp = unsafe { CStr::from_ptr(brain_path) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "brain_path is not valid UTF-8"))?;
+        // SAFETY: as above.
+        let ap = unsafe { CStr::from_ptr(adapter_path) }
+            .to_str()
+            .map_err(|_| {
+                fail(
+                    UaeStatus::InvalidArgument,
+                    "adapter_path is not valid UTF-8",
+                )
+            })?;
+        let r = s.inner.stage_files(Path::new(bp), Path::new(ap));
+        finish_stage(s, r, out_report)
+    })
+}
+
+/// `uae_slots_stage_files` from text buffers (`brain_len` and `adapter_len`
+/// UTF-8 bytes). (ABI 7)
+///
+/// # Safety
+/// `slots` must be a live handle used by one thread; each text valid for
+/// its length in byte reads; `out_report` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_slots_stage_text(
+    slots: *mut UaeSlots,
+    brain_text: *const u8,
+    brain_len: usize,
+    adapter_text: *const u8,
+    adapter_len: usize,
+    out_report: *mut UaeStageReport,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let s = unsafe { slots.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
+        // Any error from here on leaves nothing staged, as documented.
+        s.inner.discard_staged();
+        reset_report(out_report)?;
+        if brain_text.is_null() || adapter_text.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "a text is NULL"));
+        }
+        if brain_len > isize::MAX as usize || adapter_len > isize::MAX as usize {
+            return Err(fail(UaeStatus::InvalidArgument, "text buffer too large"));
+        }
+        // SAFETY: non-null and valid for the given lengths by contract.
+        let bt = unsafe { std::slice::from_raw_parts(brain_text, brain_len) };
+        // SAFETY: as above.
+        let at = unsafe { std::slice::from_raw_parts(adapter_text, adapter_len) };
+        let bs = std::str::from_utf8(bt)
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "brain text is not valid UTF-8"))?;
+        let as_ = std::str::from_utf8(at).map_err(|_| {
+            fail(
+                UaeStatus::InvalidArgument,
+                "adapter text is not valid UTF-8",
+            )
+        })?;
+        let r = s.inner.stage_text(bs, as_);
+        finish_stage(s, r, out_report)
+    })
+}
+
+/// At a pulse boundary: make the staged pair live. `*out_flipped` (may be
+/// NULL) is 1 if it flipped, 0 if nothing was staged. Allocates nothing;
+/// decisions, legal lists and `UaeLife` tables stay valid. Fetch the new
+/// handles with `uae_slots_live` afterwards. (ABI 7)
+///
+/// # Safety
+/// `slots` must be a live handle used by one thread; `out_flipped` NULL or
+/// valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_slots_flip(slots: *mut UaeSlots, out_flipped: *mut u32) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let s = unsafe { slots.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
+        let flipped = s.inner.flip();
+        if !out_flipped.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_flipped.write(u32::from(flipped)) };
+        }
+        Ok(())
+    })
+}
+
+/// The live brain and adapter handles (pass them to `uae_thinker_think_*`)
+/// and, if `out_generation` is not NULL, the number of flips so far. The
+/// handles stay valid until the next `uae_slots_stage_*` call or
+/// `uae_slots_destroy`; do not free them. (ABI 7)
+///
+/// # Safety
+/// `slots` must be a live handle; `out_brain` and `out_adapter` valid for a
+/// pointer write; `out_generation` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_slots_live(
+    slots: *const UaeSlots,
+    out_brain: *mut *const UaeBrain,
+    out_adapter: *mut *const UaeAdapter,
+    out_generation: *mut u64,
+) -> UaeStatus {
+    guard(|| {
+        if out_brain.is_null() || out_adapter.is_null() {
+            return Err(fail(
+                UaeStatus::NullPointer,
+                "out_brain or out_adapter is NULL",
+            ));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe {
+            out_brain.write(ptr::null());
+            out_adapter.write(ptr::null());
+        }
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let s = unsafe { slots.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
+        let live = s.inner.live_slot();
+        // SAFETY: as above.
+        unsafe {
+            out_brain.write(&s.brains[live]);
+            out_adapter.write(&s.adapters[live]);
+        }
+        if !out_generation.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_generation.write(s.inner.generation()) };
+        }
         Ok(())
     })
 }
