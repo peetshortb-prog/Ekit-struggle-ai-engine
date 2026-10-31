@@ -72,6 +72,14 @@ jobs:
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
         run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
+      - name: Measurement report (step 9, this runner's hardware)
+        # Release build of the CPU thinker and the GPU profile on this runner,
+        # posted as a notice annotation so the numbers can be read without
+        # the log host. Not a gate: it reports, it does not judge.
+        shell: bash
+        run: |
+          UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --example measure -- --rows 8192 2>&1 | tee measure.md
+          echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build uae-ffi and the uae-host helper
         run: cargo build -p uae-ffi -p uae-remote
       - name: Build and run C smoke test
@@ -174,6 +182,14 @@ jobs:
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
         run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
+      - name: Measurement report (step 9, this runner's hardware)
+        # Release build of the CPU thinker and the GPU profile on this runner,
+        # posted as a notice annotation so the numbers can be read without
+        # the log host. Not a gate: it reports, it does not judge.
+        shell: bash
+        run: |
+          UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --example measure -- --rows 8192 2>&1 | tee measure.md
+          echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build uae-ffi (cdylib + staticlib) and query native libs
         run: |
           # Force rustc to run so it prints the link line for the staticlib.

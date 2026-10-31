@@ -129,6 +129,7 @@ Build order. Do not skip ahead.
    Status: built on branch styles (C ABI 8): `styles = ...`, `interrupt_style`, `style <name>` override blocks; `style_id` per row and in the trace; the CPU thinker scores rows grouped by style in one pass; the interrupt style applies while the flag is up and the row's style returns after; hot-swap keeps style names; GPU profile binds a style slice per group (`uae_brain_bind_inputs_styled`). The multi-backend check is CI (lavapipe, Metal, DX12 WARP) on the unchanged WGSL. No compiler added.
 8. Replay log and, only if asked, the out-of-band training log.
 9. Measure the CPU thinker on a CK3-style daily batch and the GPU profile beside a real-time game. Report only numbers from that run.
+   Status: the tool is built (branch measure): `cargo run --release -p uae-core --example measure` prints the machine-stamped report (CPU ns/decision at 1 thread and one per core, GPU warmup, measured cutoff); CI posts it from the lavapipe and Apple-GPU runners as a notice annotation. Not done: the run beside a real-time game with a real crowd, which needs the owner's machine and game.
 10. Optional, only after the C ABI has stopped breaking, and not inside this workspace: a Godot or Unreal example that only calls the C API. No wgpu in that example. The product does not wait on it. Any engine that can call C is already supported once step 2 loads a text file by path.
 
 Done means all of these are true for the task you touched
