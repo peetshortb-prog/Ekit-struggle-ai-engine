@@ -106,4 +106,40 @@ fn think_batch_allocates_nothing() {
         "think_batch allocated {} times",
         after - before
     );
+
+    // Long-term life: goal passes, interrupts, resumes and events allocate nothing either.
+    let mut life = uae_core::LifeTable::new(ROWS as u32).unwrap();
+    let residents: Vec<u32> = (0..ROWS as u32).collect();
+    let mut cands = cands;
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for pulse in 0..100u64 {
+        for (r, c) in cands.iter_mut().enumerate() {
+            c.interrupt = ((pulse as usize + r) % 13 < 2) as u32;
+        }
+        life.push_event((pulse % ROWS as u64) as u32, pulse as u32)
+            .unwrap();
+        thinker
+            .think_batch_life(
+                &brain,
+                &mut life,
+                &residents,
+                pulse,
+                pulse,
+                Some(&adapter),
+                &raw,
+                fields,
+                &cands,
+                &mut fresh,
+                ROWS as u32,
+            )
+            .unwrap();
+        let _ = life.info(0).unwrap();
+    }
+    let after = ALLOCS.load(Ordering::Relaxed);
+    assert_eq!(
+        after - before,
+        0,
+        "think_batch_life allocated {} times",
+        after - before
+    );
 }

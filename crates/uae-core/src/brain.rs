@@ -34,8 +34,9 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// Current binary format version of [`Brain::to_bytes`] / [`Brain::from_bytes`].
 ///
 /// Version 3 added the per-target features (`target_features` names and the
-/// `action_count * target_feature_count` target weights).
-pub const BRAIN_FORMAT_VERSION: u32 = 3;
+/// `action_count * target_feature_count` target weights). Version 4 added the
+/// long-term goals (`goal` blocks, `interrupt_goal`, `goal_weight`, `plan_bonus`).
+pub const BRAIN_FORMAT_VERSION: u32 = 4;
 
 /// Highest C ABI version supported by this build of `uae-core`.
 pub const BRAIN_MAX_ABI_VERSION: u32 = 7;
@@ -83,6 +84,66 @@ fn plain_name(s: &str) -> bool {
 /// One parsed `action` block: name, bias, and `(feature index, weight)` terms.
 type ActionBlock = (String, f32, Vec<(usize, f32)>);
 
+/// A `goal` block while it is being parsed.
+struct GoalBlock {
+    name: String,
+    line: usize,
+    bias: f32,
+    weights: Vec<(usize, f32)>,
+    advance: Vec<(usize, f32)>,
+    plan: [u32; PLAN_LEN],
+    plan_set: bool,
+    complete_at: Option<f32>,
+    deadline: u32,
+}
+
+impl Default for GoalBlock {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            line: 0,
+            bias: 0.0,
+            weights: Vec::new(),
+            advance: Vec::new(),
+            plan: [NO_ID; PLAN_LEN],
+            plan_set: false,
+            complete_at: None,
+            deadline: 0,
+        }
+    }
+}
+
+/// Maximum number of goals in one brain.
+pub const MAX_GOALS: usize = 64;
+/// Fixed plan length of every goal and resident.
+pub const PLAN_LEN: usize = 4;
+
+/// One long-term goal of a role, from a `goal <name>` block.
+///
+/// How attractive the goal is: `bias + sum(feature * weight)` over the
+/// brain's features. While it is active, every action gets
+/// `goal_weight * advance[action]` added to its score, so a verb that serves
+/// the goal wins a close call. Progress grows by `advance[chosen verb]` each
+/// pulse; at `complete_at` the goal is done and a new one is picked. A goal
+/// not done after `deadline` pulses (0 = never) is dropped and re-picked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GoalDef {
+    /// Goal name, looked up with [`Brain::goal_id`].
+    pub name: String,
+    /// Attractiveness bias.
+    pub bias: f32,
+    /// Attractiveness weight per feature (`len == feature_count`).
+    pub weights: Vec<f32>,
+    /// How much each action advances this goal (`len == action_count`).
+    pub advance: Vec<f32>,
+    /// Up to [`PLAN_LEN`] action ids in order, padded with [`NO_ID`].
+    pub plan: [u32; PLAN_LEN],
+    /// Progress at which the goal is complete (`> 0`).
+    pub complete_at: f32,
+    /// Pulses before the goal is dropped (`0` = no deadline).
+    pub deadline: u32,
+}
+
 /// One plug-and-play NPC role brain loaded from or saved to a text or binary brain file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Brain {
@@ -109,6 +170,14 @@ pub struct Brain {
     /// `[action_count * target_feature_count]` weights: how much each target
     /// feature adds to an action aimed at that target.
     target_weights: Vec<f32>,
+    /// Long-term goals (`goal` blocks); empty for a brain without goals.
+    goals: Vec<GoalDef>,
+    /// Goal forced while the game raises an interrupt ([`NO_ID`] = none).
+    interrupt_goal: u32,
+    /// Scale of the active goal's `advance` term in each action's score.
+    goal_weight: f32,
+    /// Extra score for the verb that is the active plan's next step.
+    plan_bonus: f32,
 }
 
 impl Brain {
@@ -239,6 +308,10 @@ impl Brain {
             switch_cost: 0.0,
             target_feature_names: Vec::new(),
             target_weights: Vec::new(),
+            goals: Vec::new(),
+            interrupt_goal: NO_ID,
+            goal_weight: 1.0,
+            plan_bonus: 0.0,
         })
     }
 
@@ -304,6 +377,34 @@ impl Brain {
             .iter()
             .position(|f| f == name)
             .map(|i| i as u32)
+    }
+
+    /// The role's long-term goals (empty when the file has no `goal` blocks).
+    pub fn goals(&self) -> &[GoalDef] {
+        &self.goals
+    }
+
+    /// Look up a goal id (`0..goals().len()`) by name.
+    pub fn goal_id(&self, name: &str) -> Option<u32> {
+        self.goals
+            .iter()
+            .position(|g| g.name == name)
+            .map(|i| i as u32)
+    }
+
+    /// Goal forced while an interrupt is raised, or [`NO_ID`].
+    pub fn interrupt_goal(&self) -> u32 {
+        self.interrupt_goal
+    }
+
+    /// Scale of the active goal's `advance` term in each action's score.
+    pub fn goal_weight(&self) -> f32 {
+        self.goal_weight
+    }
+
+    /// Extra score for the verb that is the active plan's next step.
+    pub fn plan_bonus(&self) -> f32 {
+        self.plan_bonus
     }
 
     /// Brain weights/model version (`>= 1`).
@@ -437,6 +538,16 @@ impl Brain {
             self.confidence_threshold
         ));
         s.push_str(&format!("switch_cost = {:?}\n", self.switch_cost));
+        if !self.goals.is_empty() {
+            s.push_str(&format!("goal_weight = {:?}\n", self.goal_weight));
+            s.push_str(&format!("plan_bonus = {:?}\n", self.plan_bonus));
+        }
+        if self.interrupt_goal != NO_ID {
+            s.push_str(&format!(
+                "interrupt_goal = {}\n",
+                self.goals[self.interrupt_goal as usize].name
+            ));
+        }
         s.push_str(&format!(
             "safe_action = {}\n",
             self.action_names[self.safe_action_id as usize]
@@ -471,6 +582,35 @@ impl Brain {
                 if tw != 0.0 {
                     s.push_str(&format!("  target {tname} {tw:?}\n"));
                 }
+            }
+        }
+        for g in &self.goals {
+            s.push_str(&format!("\ngoal {}\n", g.name));
+            if g.bias != 0.0 {
+                s.push_str(&format!("  bias {:?}\n", g.bias));
+            }
+            for (k, feat) in self.feature_names.iter().enumerate() {
+                if g.weights[k] != 0.0 {
+                    s.push_str(&format!("  feature {feat} {:?}\n", g.weights[k]));
+                }
+            }
+            for (o, act) in self.action_names.iter().enumerate() {
+                if g.advance[o] != 0.0 {
+                    s.push_str(&format!("  advance {act} {:?}\n", g.advance[o]));
+                }
+            }
+            let plan: Vec<&str> = g
+                .plan
+                .iter()
+                .take_while(|&&p| p != NO_ID)
+                .map(|&p| self.action_names[p as usize].as_str())
+                .collect();
+            if !plan.is_empty() {
+                s.push_str(&format!("  plan {}\n", plan.join(" ")));
+            }
+            s.push_str(&format!("  complete_at {:?}\n", g.complete_at));
+            if g.deadline != 0 {
+                s.push_str(&format!("  deadline {}\n", g.deadline));
             }
         }
         Ok(s)
@@ -535,6 +675,12 @@ impl Brain {
         let mut target_names: Vec<String> = Vec::new();
         // (action index, target feature index, weight)
         let mut target_terms: Vec<(usize, usize, f32)> = Vec::new();
+        // (name, bias, feature terms, advance terms, plan, complete_at, deadline)
+        let mut goals: Vec<GoalBlock> = Vec::new();
+        let mut in_goal = false;
+        let mut goal_weight: f32 = 1.0;
+        let mut plan_bonus: f32 = 0.0;
+        let mut interrupt_goal_name: Option<(usize, String)> = None;
         let mut seen_keys: Vec<String> = Vec::new();
         // Editors on Windows may save a UTF-8 byte-order mark.
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -566,17 +712,117 @@ impl Brain {
                     if actions.iter().any(|(n, _, _)| n == name) {
                         return Err(err(ln, format!("action '{name}' is declared twice")));
                     }
+                    if in_goal {
+                        return Err(err(ln, "declare every 'action' before the first 'goal'"));
+                    }
                     actions.push((name.to_owned(), 0.0, Vec::new()));
                     bias_seen = false;
                     continue;
+                }
+                "goal" => {
+                    let name = words.next().ok_or_else(|| err(ln, "'goal' needs a name"))?;
+                    if words.next().is_some() || !plain_name(name) {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "goal name '{name}' may only use letters, digits, '_', '-' and '.'"
+                            ),
+                        ));
+                    }
+                    if actions.is_empty() {
+                        return Err(err(ln, "declare the actions before the first 'goal'"));
+                    }
+                    if goals.iter().any(|g| g.name == name) {
+                        return Err(err(ln, format!("goal '{name}' is declared twice")));
+                    }
+                    if goals.len() >= MAX_GOALS {
+                        return Err(err(ln, format!("more than {MAX_GOALS} goals")));
+                    }
+                    goals.push(GoalBlock {
+                        name: name.to_owned(),
+                        line: ln,
+                        ..GoalBlock::default()
+                    });
+                    in_goal = true;
+                    bias_seen = false;
+                    continue;
+                }
+                "advance" | "plan" | "complete_at" | "deadline" if in_goal => {
+                    let g = goals.last_mut().expect("in_goal implies a goal");
+                    let find_action = |n: &str| {
+                        actions
+                            .iter()
+                            .position(|(a, _, _)| a == n)
+                            .ok_or_else(|| err(ln, format!("unknown action '{n}'")))
+                    };
+                    match head {
+                        "advance" => {
+                            let (Some(an), Some(v), None) =
+                                (words.next(), words.next(), words.next())
+                            else {
+                                return Err(err(ln, "expected 'advance <action> <amount>'"));
+                            };
+                            let ai = find_action(an)?;
+                            let amt = utility(ln, "advance", num(ln, "advance", v)?)?;
+                            if g.advance.iter().any(|&(i, _)| i == ai) {
+                                return Err(err(
+                                    ln,
+                                    format!("action '{an}' is advanced twice in goal '{}'", g.name),
+                                ));
+                            }
+                            g.advance.push((ai, amt));
+                        }
+                        "plan" => {
+                            if g.plan_set {
+                                return Err(err(
+                                    ln,
+                                    format!("goal '{}' has two plan lines", g.name),
+                                ));
+                            }
+                            let steps: Vec<&str> = words.collect();
+                            if steps.is_empty() || steps.len() > PLAN_LEN {
+                                return Err(err(
+                                    ln,
+                                    format!("a plan lists 1 to {PLAN_LEN} actions"),
+                                ));
+                            }
+                            for (i, st) in steps.iter().enumerate() {
+                                g.plan[i] = find_action(st)? as u32;
+                            }
+                            g.plan_set = true;
+                        }
+                        "complete_at" => {
+                            let (Some(v), None) = (words.next(), words.next()) else {
+                                return Err(err(ln, "expected 'complete_at <progress>'"));
+                            };
+                            let c: f32 = num(ln, "complete_at", v)?;
+                            if !c.is_finite() || c <= 0.0 || c > MAX_UTILITY_WEIGHT {
+                                return Err(err(
+                                    ln,
+                                    "complete_at must be a number above 0 and at most 1000000",
+                                ));
+                            }
+                            g.complete_at = Some(c);
+                        }
+                        _ => {
+                            let (Some(v), None) = (words.next(), words.next()) else {
+                                return Err(err(ln, "expected 'deadline <pulses>'"));
+                            };
+                            g.deadline = num(ln, "deadline", v)?;
+                        }
+                    }
+                    continue;
+                }
+                "advance" | "plan" | "complete_at" | "deadline" => {
+                    return Err(err(
+                        ln,
+                        format!("'{head}' line must be inside a 'goal' block"),
+                    ));
                 }
                 "feature" => {
                     let feats = feature_names
                         .as_ref()
                         .ok_or_else(|| err(ln, "put 'features = ...' before the first action"))?;
-                    let Some(act) = actions.last_mut() else {
-                        return Err(err(ln, "'feature' line must be inside an 'action' block"));
-                    };
                     let (Some(fname), Some(wtxt), None) =
                         (words.next(), words.next(), words.next())
                     else {
@@ -587,6 +833,23 @@ impl Brain {
                         .position(|f| f == fname)
                         .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
                     let wv = utility(ln, "weight", num(ln, fname, wtxt)?)?;
+                    if in_goal {
+                        let g = goals.last_mut().expect("in_goal implies a goal");
+                        if g.weights.iter().any(|&(i, _)| i == fi) {
+                            return Err(err(
+                                ln,
+                                format!("feature '{fname}' is listed twice in goal '{}'", g.name),
+                            ));
+                        }
+                        g.weights.push((fi, wv));
+                        continue;
+                    }
+                    let Some(act) = actions.last_mut() else {
+                        return Err(err(
+                            ln,
+                            "'feature' line must be inside an 'action' or 'goal' block",
+                        ));
+                    };
                     if act.2.iter().any(|&(i, _)| i == fi) {
                         return Err(err(
                             ln,
@@ -626,16 +889,29 @@ impl Brain {
                     continue;
                 }
                 "bias" => {
-                    let Some(act) = actions.last_mut() else {
-                        return Err(err(ln, "'bias' line must be inside an 'action' block"));
-                    };
                     let (Some(btxt), None) = (words.next(), words.next()) else {
                         return Err(err(ln, "expected 'bias <number>'"));
+                    };
+                    let bv = utility(ln, "bias", num(ln, "bias", btxt)?)?;
+                    if in_goal {
+                        let g = goals.last_mut().expect("in_goal implies a goal");
+                        if bias_seen {
+                            return Err(err(ln, format!("goal '{}' has two bias lines", g.name)));
+                        }
+                        g.bias = bv;
+                        bias_seen = true;
+                        continue;
+                    }
+                    let Some(act) = actions.last_mut() else {
+                        return Err(err(
+                            ln,
+                            "'bias' line must be inside an 'action' or 'goal' block",
+                        ));
                     };
                     if bias_seen {
                         return Err(err(ln, format!("action '{}' has two bias lines", act.0)));
                     }
-                    act.1 = utility(ln, "bias", num(ln, "bias", btxt)?)?;
+                    act.1 = bv;
                     bias_seen = true;
                     continue;
                 }
@@ -713,6 +989,24 @@ impl Brain {
                     switch_cost = sc;
                 }
                 "safe_action" => safe_action_name = Some((ln, val.to_owned())),
+                "interrupt_goal" => interrupt_goal_name = Some((ln, val.to_owned())),
+                "goal_weight" => {
+                    let gw: f32 = num(ln, key, val)?;
+                    if !gw.is_finite() || !(0.0..=MAX_UTILITY_WEIGHT).contains(&gw) {
+                        return Err(err(
+                            ln,
+                            "goal_weight must be a number between 0 and 1000000",
+                        ));
+                    }
+                    goal_weight = gw;
+                }
+                "plan_bonus" => {
+                    let pb: f32 = num(ln, key, val)?;
+                    if !pb.is_finite() || !(0.0..=MAX_UTILITY_WEIGHT).contains(&pb) {
+                        return Err(err(ln, "plan_bonus must be a number between 0 and 1000000"));
+                    }
+                    plan_bonus = pb;
+                }
                 "survive_action" => survive_action_name = Some((ln, val.to_owned())),
                 "target_features" => {
                     let list: Vec<String> = val
@@ -828,6 +1122,40 @@ impl Brain {
             }
             weights[f * a + o] = *bias;
         }
+        let mut goal_defs = Vec::with_capacity(goals.len());
+        for g in goals {
+            let complete_at = g.complete_at.ok_or_else(|| {
+                err(
+                    g.line,
+                    format!("goal '{}' needs a 'complete_at <progress>' line", g.name),
+                )
+            })?;
+            let mut weights = vec![0.0f32; f];
+            for (k, w) in g.weights {
+                weights[k] = w;
+            }
+            let mut advance = vec![0.0f32; a];
+            for (o, v) in g.advance {
+                advance[o] = v;
+            }
+            goal_defs.push(GoalDef {
+                name: g.name,
+                bias: g.bias,
+                weights,
+                advance,
+                plan: g.plan,
+                complete_at,
+                deadline: g.deadline,
+            });
+        }
+        let interrupt_goal = match interrupt_goal_name {
+            Some((ln, name)) => goal_defs
+                .iter()
+                .position(|g| g.name == name)
+                .ok_or_else(|| err(ln, format!("interrupt_goal '{name}' is not a goal")))?
+                as u32,
+            None => NO_ID,
+        };
         let action_names: Vec<String> = actions.into_iter().map(|(n, _, _)| n).collect();
 
         let brain = Self::new(
@@ -851,6 +1179,10 @@ impl Brain {
         }
         brain.target_feature_names = target_names;
         brain.target_weights = tw;
+        brain.goals = goal_defs;
+        brain.interrupt_goal = interrupt_goal;
+        brain.goal_weight = goal_weight;
+        brain.plan_bonus = plan_bonus;
         Ok(brain)
     }
 
@@ -901,6 +1233,10 @@ impl Brain {
         out.extend_from_slice(&self.survive_action_id.to_le_bytes());
         out.extend_from_slice(&self.switch_cost.to_bits().to_le_bytes());
         out.extend_from_slice(&(self.target_feature_names.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(self.goals.len() as u32).to_le_bytes());
+        out.extend_from_slice(&self.interrupt_goal.to_le_bytes());
+        out.extend_from_slice(&self.goal_weight.to_bits().to_le_bytes());
+        out.extend_from_slice(&self.plan_bonus.to_bits().to_le_bytes());
 
         for name in &self.feature_names {
             let b = name.as_bytes();
@@ -922,6 +1258,20 @@ impl Brain {
         }
         for &w in &self.target_weights {
             out.extend_from_slice(&w.to_bits().to_le_bytes());
+        }
+        for g in &self.goals {
+            let b = g.name.as_bytes();
+            out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            out.extend_from_slice(b);
+            out.extend_from_slice(&g.bias.to_bits().to_le_bytes());
+            for &w in g.weights.iter().chain(&g.advance) {
+                out.extend_from_slice(&w.to_bits().to_le_bytes());
+            }
+            for &p in &g.plan {
+                out.extend_from_slice(&p.to_le_bytes());
+            }
+            out.extend_from_slice(&g.complete_at.to_bits().to_le_bytes());
+            out.extend_from_slice(&g.deadline.to_le_bytes());
         }
         for &w in &self.weights {
             out.extend_from_slice(&w.to_bits().to_le_bytes());
@@ -955,7 +1305,19 @@ impl Brain {
         let survive_action_id = r.read_u32()?;
         let switch_cost = f32::from_bits(r.read_u32()?);
         let n_target = r.read_u32()? as usize;
+        let n_goals = r.read_u32()? as usize;
+        let interrupt_goal = r.read_u32()?;
+        let goal_weight = f32::from_bits(r.read_u32()?);
+        let plan_bonus = f32::from_bits(r.read_u32()?);
 
+        let in_range = |v: f32| v.is_finite() && (0.0..=MAX_UTILITY_WEIGHT).contains(&v);
+        if n_goals > MAX_GOALS
+            || !in_range(goal_weight)
+            || !in_range(plan_bonus)
+            || (interrupt_goal != NO_ID && interrupt_goal as usize >= n_goals)
+        {
+            return Err(CoreError::InvalidBrain("goal settings out of range"));
+        }
         if n_target > MAX_TARGET_FEATURES {
             return Err(CoreError::InvalidBrain("target_feature_count out of range"));
         }
@@ -1007,6 +1369,50 @@ impl Brain {
             target_weights.push(w);
         }
 
+        let utility_ok = |v: f32| v.is_finite() && v.abs() <= MAX_UTILITY_WEIGHT;
+        let mut goals: Vec<GoalDef> = Vec::with_capacity(n_goals);
+        for _ in 0..n_goals {
+            let name = r.read_name()?;
+            if !plain_name(&name) || goals.iter().any(|g| g.name == name) {
+                return Err(CoreError::InvalidBrain("invalid or repeated goal name"));
+            }
+            let bias = f32::from_bits(r.read_u32()?);
+            let mut weights = Vec::with_capacity(n_features);
+            for _ in 0..n_features {
+                weights.push(f32::from_bits(r.read_u32()?));
+            }
+            let mut advance = Vec::with_capacity(n_actions);
+            for _ in 0..n_actions {
+                advance.push(f32::from_bits(r.read_u32()?));
+            }
+            let mut plan = [NO_ID; PLAN_LEN];
+            for p in plan.iter_mut() {
+                *p = r.read_u32()?;
+            }
+            let complete_at = f32::from_bits(r.read_u32()?);
+            let deadline = r.read_u32()?;
+            let steps = plan.iter().take_while(|&&p| p != NO_ID).count();
+            if !utility_ok(bias)
+                || !weights.iter().chain(&advance).all(|&v| utility_ok(v))
+                || plan[..steps].iter().any(|&p| p as usize >= n_actions)
+                || plan[steps..].iter().any(|&p| p != NO_ID)
+                || !complete_at.is_finite()
+                || complete_at <= 0.0
+                || complete_at > MAX_UTILITY_WEIGHT
+            {
+                return Err(CoreError::InvalidBrain("goal out of range"));
+            }
+            goals.push(GoalDef {
+                name,
+                bias,
+                weights,
+                advance,
+                plan,
+                complete_at,
+                deadline,
+            });
+        }
+
         let rem_bytes = r.remaining();
         if !rem_bytes.is_multiple_of(4) {
             return Err(CoreError::InvalidBrain(
@@ -1036,6 +1442,10 @@ impl Brain {
         let mut brain = brain.with_survive_and_waypoints(survive_action_id, waypoint_slots)?;
         brain.target_feature_names = target_names;
         brain.target_weights = target_weights;
+        brain.goals = goals;
+        brain.interrupt_goal = interrupt_goal;
+        brain.goal_weight = goal_weight;
+        brain.plan_bonus = plan_bonus;
         Ok(brain)
     }
 
@@ -1562,10 +1972,20 @@ mod tests {
         for cut in 0..bytes.len() {
             assert!(Brain::from_bytes(&bytes[..cut]).is_err());
         }
-        // A version-2 blob (no target features) is refused, not misread.
-        let mut v2 = bytes.clone();
-        v2[8..12].copy_from_slice(&2u32.to_le_bytes());
-        assert!(Brain::from_bytes(&v2).is_err());
+        // The goals (the sample has three) survive the binary form too.
+        assert!(!brain.goals().is_empty());
+        assert_eq!(decoded.goals(), brain.goals());
+        assert_eq!(decoded.interrupt_goal(), brain.interrupt_goal());
+        // An older version (before goals or target features) is refused, not misread.
+        for old in [2u32, 3] {
+            let mut v = bytes.clone();
+            v[8..12].copy_from_slice(&old.to_le_bytes());
+            assert!(Brain::from_bytes(&v).is_err());
+        }
+        // A goal plan naming a missing action is refused.
+        let mut bad = brain.clone();
+        bad.goals[0].plan[0] = 99;
+        assert!(Brain::from_bytes(&bad.to_bytes()).is_err());
     }
 
     #[test]

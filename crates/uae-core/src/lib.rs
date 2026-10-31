@@ -23,12 +23,14 @@ pub mod cpu;
 pub mod error;
 pub mod gpu;
 pub mod graph;
+pub mod life;
 pub mod tensor;
 pub mod thinker;
 
-pub use brain::{Brain, MAX_LEGAL_VERBS, MAX_TARGET_FEATURES, NO_ID};
+pub use brain::{Brain, GoalDef, MAX_LEGAL_VERBS, MAX_TARGET_FEATURES, NO_ID, PLAN_LEN};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
+pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
     apply_decisions, legal_slot, CpuThinker, Decision, FieldMapping, NpcCandidates,

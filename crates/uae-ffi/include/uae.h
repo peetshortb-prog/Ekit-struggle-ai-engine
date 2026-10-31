@@ -34,6 +34,15 @@
 // that slot. Never one of the game's own ids. (ABI 7)
 #define UAE_NO_ID 4294967295u
 
+// Fixed plan length of every goal and resident (ABI 7).
+#define UAE_PLAN_LEN 4
+
+// Fixed number of remembered events per resident (ABI 7).
+#define UAE_MEMORY_LEN 8
+
+// `UaeResidentInfo::deadline_pulse` value meaning "no deadline" (ABI 7).
+#define UAE_NO_DEADLINE 18446744073709551615ull
+
 // `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 #define UAE_WAIT_INFINITE 18446744073709551615ull
 
@@ -144,6 +153,9 @@ typedef struct UaeEngine UaeEngine;
 
 // Opaque graph-builder handle.
 typedef struct UaeGraph UaeGraph;
+
+// Opaque resident table for long-term life (ABI 7).
+typedef struct UaeLife UaeLife;
 
 // Opaque compiled-plan handle.
 typedef struct UaePlan UaePlan;
@@ -323,7 +335,8 @@ typedef struct UaeDecision {
 typedef struct UaeTraceEntry {
   // Game-supplied NPC identifier.
   uint32_t npc_id;
-  // Active long-term goal ID (`0` when unset).
+  // Active long-term goal ID: from the resident table on the life path when
+  // the brain has goals (`UAE_NO_ID` when none), else copied from the candidates.
   uint32_t goal_id;
   // Current step index (`0..4`) in the resident's 4-step plan.
   uint32_t plan_step;
@@ -367,6 +380,32 @@ typedef struct UaeThinkReport {
   // The game's `state_version` this batch was computed for (echoed).
   uint64_t state_version;
 } UaeThinkReport;
+
+// Snapshot of one resident's long-term life (ABI 7).
+typedef struct UaeResidentInfo {
+  // Active goal id (`uae_brain_goal_id`), or `UAE_NO_ID`.
+  uint32_t goal_id;
+  // Target the goal is aimed at (best nominated target when picked), or `UAE_NO_ID`.
+  uint32_t goal_target_id;
+  // Plan verb ids, `UAE_NO_ID` past the plan's end.
+  uint32_t plan[UAE_PLAN_LEN];
+  // Index of the next plan step.
+  uint32_t plan_step;
+  // Non-zero while an interrupt holds the resident on `interrupt_goal`.
+  uint32_t interrupted;
+  // Progress toward the goal's `complete_at`.
+  float progress;
+  // Pulses spent on the active goal.
+  uint32_t pulses_on_goal;
+  // Pulse at which the goal is dropped (`UAE_NO_DEADLINE` = never).
+  uint64_t deadline_pulse;
+  // The last events the game pushed, oldest first; `memory_len` are valid.
+  uint32_t memory[UAE_MEMORY_LEN];
+  // Number of valid `memory` entries (`0..=UAE_MEMORY_LEN`).
+  uint32_t memory_len;
+  // Reserved, `0`.
+  uint32_t reserved;
+} UaeResidentInfo;
 
 // Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
 typedef struct UaeRemoteOptions {
@@ -958,6 +997,41 @@ enum UaeStatus uae_thinker_think_cpu(struct UaeThinker *thinker,
                                      size_t max_traces_out,
                                      struct UaeThinkReport *out_report);
 
+// `uae_thinker_think_cpu` with long-term life (build-order step 3).
+//
+// `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
+// resident at most once per batch (not checked). For every valid row with at
+// least one legal verb the due life-goal
+// clock runs (no goal, goal complete, deadline passed, or the row's
+// `interrupt` flag started or cleared), every verb gets the active goal's
+// `goal_weight * advance` (+ `plan_bonus` for the plan's next step), and the
+// chosen verb advances the goal. When an interrupt clears, the saved goal is
+// active again with its progress; that pulse's trace says
+// `UAE_TRACE_REASON_RESUMED_GOAL` unless the reason is `INTERRUPT` or
+// `SUPERVISOR_VETO`. Rows with no legal verb do not touch their resident. The
+// trace's goal fields come from `life` when the brain has goals.
+// `pulse` is the game's sim pulse counter (drives deadlines). CPU only;
+// allocates nothing. (ABI 7)
+//
+// # Safety
+// As `uae_thinker_think_cpu`; `life` a live handle used by one thread;
+// `residents` valid for `batch_rows` reads and not overlapping `out_decisions`.
+enum UaeStatus uae_thinker_think_life(struct UaeThinker *thinker,
+                                      const struct UaeBrain *brain,
+                                      struct UaeLife *life,
+                                      const uint32_t *residents,
+                                      uint64_t pulse,
+                                      uint64_t state_version,
+                                      const struct UaeAdapter *adapter,
+                                      struct UaeTensorView raw_or_features,
+                                      size_t row_stride,
+                                      const struct UaeNpcCandidates *candidates,
+                                      uint32_t batch_rows,
+                                      struct UaeDecision *out_decisions,
+                                      struct UaeTraceEntry *out_traces,
+                                      size_t max_traces_out,
+                                      struct UaeThinkReport *out_report);
+
 // Copy `fresh` decisions into `live` only if the game is still at the
 // `state_version` the batch in `report` was computed for.
 //
@@ -976,6 +1050,52 @@ enum UaeStatus uae_decisions_apply(const struct UaeThinkReport *report,
                                    const struct UaeDecision *fresh,
                                    struct UaeDecision *live,
                                    uint32_t rows);
+
+// Look up a goal id (`0..goal_count`) by its NUL-terminated `name` from the
+// loaded brain file. Returns `UAE_STATUS_INVALID_ARGUMENT` if `name` is not a
+// goal in `brain`. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `name` a valid NUL-terminated string;
+// `out_goal_id` valid for a write.
+enum UaeStatus uae_brain_goal_id(const struct UaeBrain *brain,
+                                 const char *name,
+                                 uint32_t *out_goal_id);
+
+// Create the fixed resident table for `max_residents` residents (sized from
+// the game's own RAM budget; nothing grows later). (ABI 7)
+//
+// # Safety
+// `out` valid for a pointer write.
+enum UaeStatus uae_life_create(uint32_t max_residents, struct UaeLife **out);
+
+// Destroy a resident table. NULL is a no-op. (ABI 7)
+//
+// # Safety
+// `life` must be NULL or a live handle from `uae_life_create`.
+void uae_life_destroy(struct UaeLife *life);
+
+// Record an event the game reported for `resident` (betrayed, helped, won,
+// lost ...). Keeps the last `UAE_MEMORY_LEN`. The engine never invents
+// events. (ABI 7)
+//
+// # Safety
+// `life` must be a live handle.
+enum UaeStatus uae_life_push_event(struct UaeLife *life, uint32_t resident, uint32_t event_id);
+
+// Forget `resident` (it left the game); its slot can be reused. (ABI 7)
+//
+// # Safety
+// `life` must be a live handle.
+enum UaeStatus uae_life_clear(struct UaeLife *life, uint32_t resident);
+
+// Read one resident's goal, plan, progress and memory. (ABI 7)
+//
+// # Safety
+// `life` must be a live handle; `out` valid for a write.
+enum UaeStatus uae_life_info(const struct UaeLife *life,
+                             uint32_t resident,
+                             struct UaeResidentInfo *out);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).
