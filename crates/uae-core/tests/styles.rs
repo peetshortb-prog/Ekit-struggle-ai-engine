@@ -172,3 +172,68 @@ fn hot_swap_requires_the_same_style_names() {
     assert!(!slots.flip());
     assert_eq!(slots.live_brain().style_names()[2], "cautious");
 }
+
+#[test]
+fn row_scores_are_the_softmax_behind_each_decision() {
+    let brain = Brain::from_text(BRAIN).unwrap();
+    let ad = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
+    let mut th = CpuThinker::new(&brain, 4, 4).unwrap();
+    let raw = [80.0f32, 1.0, 80.0, 1.0, 80.0, 1.0];
+    let mut c2 = cand(0, false);
+    c2.legal_count = 2; // hold and advance only: flee is masked
+    let cands = [cand(0, false), cand(1, false), c2];
+    let mut dec = vec![Decision::default(); 3];
+    assert!(th.row_scores(0).is_none(), "nothing scored before a call");
+    let rep = th
+        .think_batch(&brain, 1, Some(&ad), &raw, 2, &cands, &mut dec, 3)
+        .unwrap();
+    assert_eq!(rep.rows_processed, 3);
+    for r in 0..3u32 {
+        let p = th.row_scores(r).unwrap();
+        assert_eq!(p.len(), 3);
+        assert!((p.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{p:?}");
+        // The decision's score is the chosen verb's share among the legal verbs.
+        let c = &cands[r as usize];
+        let legal_sum: f32 = c.legal_verbs[..c.legal_count as usize]
+            .iter()
+            .map(|&v| p[v as usize])
+            .sum();
+        let chosen = p[dec[r as usize].action_id as usize] / legal_sum;
+        assert!(
+            (chosen - dec[r as usize].score).abs() < 1e-6,
+            "row {r}: {chosen} vs {}",
+            dec[r as usize].score
+        );
+        // The chosen verb has the largest score among the legal ones.
+        let best = c.legal_verbs[..c.legal_count as usize]
+            .iter()
+            .copied()
+            .max_by(|&x, &y| p[x as usize].partial_cmp(&p[y as usize]).unwrap())
+            .unwrap();
+        assert_eq!(best, dec[r as usize].action_id, "row {r}");
+    }
+    assert!(th.row_scores(3).is_none(), "past the batch");
+    // A threaded call does not expose scores; a failed row has none.
+    let mut many = CpuThinker::with_threads(&brain, 2048, 0, 3).unwrap();
+    let big: Vec<NpcCandidates> = (0..2048).map(|_| cand(0, false)).collect();
+    let braw: Vec<f32> = (0..2048).flat_map(|_| [80.0f32, 1.0]).collect();
+    let mut bdec = vec![Decision::default(); 2048];
+    many.think_batch(&brain, 1, Some(&ad), &braw, 2, &big, &mut bdec, 2048)
+        .unwrap();
+    assert!(many.row_scores(0).is_none());
+    let mut bad = cand(0, false);
+    bad.style_id = 9;
+    th.think_batch(
+        &brain,
+        1,
+        Some(&ad),
+        &raw,
+        2,
+        &[bad, cand(0, false), cand(0, false)],
+        &mut dec,
+        3,
+    )
+    .unwrap();
+    assert!(th.row_scores(0).is_none(), "a failed row has no scores");
+    assert!(th.row_scores(1).is_some());
+}
