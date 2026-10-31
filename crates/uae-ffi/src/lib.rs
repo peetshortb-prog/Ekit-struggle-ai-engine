@@ -474,6 +474,33 @@ pub struct UaeBudgetReport {
     pub state_version: u64,
 }
 
+/// What `uae_engine_measure_cutoff` measured on this machine (ABI 7). Index
+/// `i < sizes_measured` of the arrays is one batch size.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UaeCutoffReport {
+    /// Batch sizes timed (`0..=8`).
+    pub sizes_measured: u32,
+    /// The smallest measured batch size from which the GPU path was faster at
+    /// every larger measured size too; `UINT32_MAX` if the GPU never won.
+    /// Also set on the thinker (`uae_thinker_gpu_cutoff_rows`).
+    pub cutoff_rows: u32,
+    /// Largest batch size the engine's ring fits for this brain.
+    pub gpu_max_batch: u32,
+    /// Timed runs per size per path (the median is kept).
+    pub runs: u32,
+    /// Wall-clock nanoseconds of the whole measurement.
+    pub wall_ns: u64,
+    /// The batch sizes timed, ascending (64, 128, ...).
+    pub rows: [u32; 8],
+    /// Median nanoseconds of one CPU `uae_thinker_think_cpu` of `rows[i]` rows.
+    pub cpu_ns: [u64; 8],
+    /// Median nanoseconds of one synchronous GPU run of the brain graph for
+    /// `rows[i]` rows (upload, dispatches, readback) plus the CPU action
+    /// selection on its scores.
+    pub gpu_ns: [u64; 8],
+}
+
 /// What one `uae_squads_apply` did (ABI 7).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2514,6 +2541,40 @@ pub unsafe extern "C" fn uae_thinker_threads(thinker: *const UaeThinker) -> u32 
     unsafe { thinker.as_ref() }.map_or(0, |t| t.inner.threads())
 }
 
+/// The batch size from which `uae_thinker_think_cpu` callers should send a
+/// batch to the GPU instead: `batch_rows >= cutoff`. `UINT32_MAX` (the
+/// default, and for a NULL handle) means never. Set by
+/// `uae_engine_measure_cutoff`, or by `uae_thinker_set_gpu_cutoff_rows`.
+/// The thinker itself never submits GPU work; this is the measured advice.
+/// (ABI 7)
+///
+/// # Safety
+/// `thinker` must be NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_thinker_gpu_cutoff_rows(thinker: *const UaeThinker) -> u32 {
+    // SAFETY: NULL checked; liveness is caller contract.
+    unsafe { thinker.as_ref() }.map_or(u32::MAX, |t| t.inner.gpu_cutoff_rows())
+}
+
+/// Set the GPU cutoff by hand (for example from a value a previous run of
+/// `uae_engine_measure_cutoff` saved to disk). `UINT32_MAX` = never. (ABI 7)
+///
+/// # Safety
+/// `thinker` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_thinker_set_gpu_cutoff_rows(
+    thinker: *mut UaeThinker,
+    cutoff: u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "thinker is NULL"))?;
+        t.inner.set_gpu_cutoff_rows(cutoff);
+        Ok(())
+    })
+}
+
 /// Destroy a CPU thinker handle. NULL is a no-op. (ABI 7)
 ///
 /// # Safety
@@ -3387,6 +3448,61 @@ pub unsafe extern "C" fn uae_engine_warmup(
     })
 }
 
+/// Measure, on this machine, the batch size from which one GPU pass of
+/// `brain`'s graph beats `thinker`'s CPU `uae_thinker_think_cpu`, and set it
+/// as the thinker's GPU cutoff (`uae_thinker_gpu_cutoff_rows`). Call it at
+/// load, after `uae_engine_warmup`, before play; it blocks.
+///
+/// Batch sizes 64, 128, ... doubling up to `max_rows`, the thinker's
+/// `max_batch` and what the ring fits, at most 8 sizes; each timed `runs`
+/// times per path (at least 3, odd) on generated rows with every verb legal,
+/// median kept. The GPU time is a synchronous run (upload, dispatches,
+/// readback) plus the CPU action selection on its scores: what the game
+/// would pay for a GPU decision. The cutoff is the smallest measured size
+/// from which the GPU stays faster at every larger measured size; if it never
+/// is, the cutoff is `UINT32_MAX` and every batch stays on the CPU (the right
+/// answer on a software adapter). Allocates host memory: load time only.
+/// `out_report` may be NULL. (ABI 7)
+///
+/// # Safety
+/// `engine`, `brain` and `thinker` must be live handles used by one thread;
+/// `out_report` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_engine_measure_cutoff(
+    engine: *mut UaeEngine,
+    brain: *const UaeBrain,
+    thinker: *mut UaeThinker,
+    max_rows: u32,
+    runs: u32,
+    out_report: *mut UaeCutoffReport,
+) -> UaeStatus {
+    guard(|| {
+        if !out_report.is_null() {
+            if !out_report.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+            }
+            // SAFETY: non-null, aligned and writable by contract.
+            unsafe { out_report.write(UaeCutoffReport::default()) };
+        }
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let e = unsafe { engine.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let t = unsafe { thinker.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "thinker is NULL"))?;
+        let r = e
+            .inner
+            .measure_cutoff(&b.inner, &mut t.inner, max_rows, runs)
+            .map_err(map_err)?;
+        if !out_report.is_null() {
+            // SAFETY: as above; same `#[repr(C)]` layout.
+            unsafe { out_report.cast::<uae_core::gpu::CutoffReport>().write(r) };
+        }
+        Ok(())
+    })
+}
+
 /// Create a crowd cursor over `population` NPCs (at least 1) for
 /// `uae_thinker_think_budget`: the round-robin position (starting at NPC 0)
 /// and the adaptive row cap. There is no population cap: the population is
@@ -3871,6 +3987,9 @@ pub unsafe extern "C" fn uae_squads_apply(
 const _: () = assert!(std::mem::size_of::<UaeDecision>() == std::mem::size_of::<Decision>());
 const _: () = assert!(
     std::mem::size_of::<UaeFollowReport>() == std::mem::size_of::<uae_core::FollowReport>()
+);
+const _: () = assert!(
+    std::mem::size_of::<UaeCutoffReport>() == std::mem::size_of::<uae_core::gpu::CutoffReport>()
 );
 const _: () = assert!(
     std::mem::size_of::<UaeBudgetReport>() == std::mem::size_of::<uae_core::BudgetReport>()
