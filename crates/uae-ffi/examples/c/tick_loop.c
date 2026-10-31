@@ -9,7 +9,7 @@
  * on the ring's other slot. Checks the result bit-for-bit against a
  * synchronous run of the same plan, against the unsliced plan and a CPU
  * reference (to rounding: the capped matmul may be split along K), that no
- * GPU buffers are created, and prints one "ok:" line with the per-dispatch
+ * GPU buffers are created (uae_engine_warmup at load included), and prints one "ok:" line with the per-dispatch
  * times measured against the cap and the watchdog's overrun count.
  * Build (Linux):
  *   cargo build -p uae-ffi
@@ -77,6 +77,7 @@ int main(void) {
     UaeEngineOptions eo;
     UaeSliceOptions so;
     UaeTickReport r;
+    UaeWarmupReport wr;
     UaeTicket t = {0, 0, 0, 0};
     UaeTensorView ins[3];
     UaeTensorViewMut out;
@@ -105,6 +106,18 @@ int main(void) {
     eo.gpu_timing = 1; /* calibrate the cost model when timestamps exist */
     CHECK(uae_engine_create_with_options(NULL, &eo, &eng));
     CHECK(uae_engine_buffer_creations(eng, &before));
+    /* At load, before play: run every pipeline once so the first tick is not
+     * the first dispatch of any of them (where a driver may compile). */
+    memset(&wr, 0, sizeof wr);
+    CHECK(uae_engine_warmup(eng, &wr));
+    if (wr.graphs != 7 || wr.dispatches == 0) {
+        fprintf(stderr, "warmup ran %u graphs, %u dispatches\n", (unsigned)wr.graphs,
+                (unsigned)wr.dispatches);
+        return 1;
+    }
+    printf("warmup: %u dispatches in %.1f ms; tiled matmul first run %.3f ms, second %.3f ms\n",
+           (unsigned)wr.dispatches, (double)wr.wall_ns / 1e6, (double)wr.first_run_ns[3] / 1e6,
+           (double)wr.second_run_ns[3] / 1e6);
 
     CHECK(uae_graph_create(&g));
     CHECK(uae_graph_input(g, da, 2, &a));

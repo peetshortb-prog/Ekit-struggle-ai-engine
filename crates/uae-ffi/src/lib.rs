@@ -410,6 +410,25 @@ pub struct UaeStageReport {
     pub reserved: u32,
 }
 
+/// What `uae_engine_warmup` ran (ABI 7). Index `g` of the time arrays is
+/// warmup graph `g`: 0 add, 1 mul, 2 matmul (naive), 3 matmul (tiled), 4 relu,
+/// 5 row sum, 6 softmax; 7 is unused (`0`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UaeWarmupReport {
+    /// Graphs run (7).
+    pub graphs: u32,
+    /// Dispatches submitted in total (both runs of every graph).
+    pub dispatches: u32,
+    /// Wall-clock nanoseconds of the whole warmup.
+    pub wall_ns: u64,
+    /// Wall-clock nanoseconds of each graph's first run; a driver that
+    /// compiles a pipeline at its first dispatch shows the hitch here.
+    pub first_run_ns: [u64; 8],
+    /// The same graphs run a second time (the steady-state cost).
+    pub second_run_ns: [u64; 8],
+}
+
 /// Reason why a decision was selected or vetoed by the supervisor (ABI 7).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3259,6 +3278,50 @@ pub unsafe extern "C" fn uae_slots_live(
         if !out_generation.is_null() {
             // SAFETY: non-null and writable by contract.
             unsafe { out_generation.write(s.inner.generation()) };
+        }
+        Ok(())
+    })
+}
+
+/// Run every kernel pipeline once, then once more, on tiny graphs, so the
+/// first `uae_engine_tick` or `uae_plan_run` of play is not the first
+/// dispatch of any pipeline (a driver may compile a pipeline there: on
+/// Windows WARP the tiled matmul's first dispatch has taken tens of seconds).
+/// Call it at load, after `uae_engine_create*`, before play. Blocks until the
+/// GPU is done; creates no GPU buffers; not for the hot path. `out_report`
+/// may be NULL. (ABI 7)
+///
+/// # Safety
+/// `engine` must be a live handle used by one thread; `out_report` NULL or
+/// valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_engine_warmup(
+    engine: *mut UaeEngine,
+    out_report: *mut UaeWarmupReport,
+) -> UaeStatus {
+    guard(|| {
+        if !out_report.is_null() {
+            if !out_report.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+            }
+            // SAFETY: non-null, aligned and writable by contract.
+            unsafe { out_report.write(UaeWarmupReport::default()) };
+        }
+        // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
+        let e = unsafe { engine.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        let r = e.inner.warmup().map_err(map_err)?;
+        if !out_report.is_null() {
+            // SAFETY: as above.
+            unsafe {
+                out_report.write(UaeWarmupReport {
+                    graphs: r.graphs,
+                    dispatches: r.dispatches,
+                    wall_ns: r.wall_ns,
+                    first_run_ns: r.first_run_ns,
+                    second_run_ns: r.second_run_ns,
+                })
+            };
         }
         Ok(())
     })
