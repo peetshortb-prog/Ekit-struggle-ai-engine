@@ -148,6 +148,10 @@ typedef struct UaeAdapter UaeAdapter;
 // Opaque NPC role brain handle (ABI 7).
 typedef struct UaeBrain UaeBrain;
 
+// Opaque crowd cursor: round-robin position and adaptive row cap over one
+// population for `uae_thinker_think_budget` (ABI 7).
+typedef struct UaeCrowd UaeCrowd;
+
 // Opaque engine handle (device + fixed GPU ring + pipelines).
 typedef struct UaeEngine UaeEngine;
 
@@ -439,6 +443,38 @@ typedef struct UaeWarmupReport {
   // The same graphs run a second time (the steady-state cost).
   uint64_t second_run_ns[8];
 } UaeWarmupReport;
+
+// What one `uae_thinker_think_budget` frame did (ABI 7).
+typedef struct UaeBudgetReport {
+  // NPCs considered this frame (`rows_processed + rows_failed + rows_no_legal`).
+  uint32_t rows_decided;
+  // Rows that received a new decision.
+  uint32_t rows_processed;
+  // Rows with bad observation data (kept their decision).
+  uint32_t rows_failed;
+  // Rows with no legal verb (kept their decision).
+  uint32_t rows_no_legal;
+  // Sampled trace entries recorded this frame (row order from `first_row`).
+  uint32_t trace_count;
+  // Index of the first NPC decided this frame (the walk wraps at the population).
+  uint32_t first_row;
+  // Index the next frame starts at.
+  uint32_t next_row;
+  // Row cap the next budgeted frame plans with.
+  uint32_t next_row_cap;
+  // Thinker calls this frame (more than one when the walk wraps or the
+  // frame is split to fit the budget or `max_batch`).
+  uint32_t chunks;
+  // `1` if this frame took longer than its budget, else `0`.
+  uint32_t overrun;
+  // The budget this frame was given (`0` in fixed-rows mode).
+  uint64_t budget_ns;
+  // Measured time this frame took. Subtract it from a shared frame budget
+  // before the next brain's call.
+  uint64_t spent_ns;
+  // The game's `state_version`, echoed for `uae_budget_apply`.
+  uint64_t state_version;
+} UaeBudgetReport;
 
 // Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
 typedef struct UaeRemoteOptions {
@@ -1248,6 +1284,105 @@ enum UaeStatus uae_slots_live(const struct UaeSlots *slots,
 // `engine` must be a live handle used by one thread; `out_report` NULL or
 // valid for a write.
 enum UaeStatus uae_engine_warmup(struct UaeEngine *engine, struct UaeWarmupReport *out_report);
+
+// Create a crowd cursor over `population` NPCs (at least 1) for
+// `uae_thinker_think_budget`: the round-robin position (starting at NPC 0)
+// and the adaptive row cap. There is no population cap: the population is
+// whatever the game sized its arrays for. (ABI 7)
+//
+// # Safety
+// `out` valid for a pointer write.
+enum UaeStatus uae_crowd_create(uint32_t population, struct UaeCrowd **out);
+
+// Destroy a crowd cursor. NULL is a no-op. (ABI 7)
+//
+// # Safety
+// `crowd` must be NULL or a live handle from `uae_crowd_create`.
+void uae_crowd_destroy(struct UaeCrowd *crowd);
+
+// `rows = 0` (the default): budgeted frames. `rows > 0`: every frame decides
+// exactly `min(rows, population)` NPCs round-robin and ignores time, so a
+// strategy game's daily pulse is repeatable. (ABI 7)
+//
+// # Safety
+// `crowd` must be a live handle.
+enum UaeStatus uae_crowd_set_fixed_rows(struct UaeCrowd *crowd, uint32_t rows);
+
+// Start the next frame at NPC `row` (wraps), for example after the game
+// reordered its NPC arrays. (ABI 7)
+//
+// # Safety
+// `crowd` must be a live handle.
+enum UaeStatus uae_crowd_seek(struct UaeCrowd *crowd, uint32_t row);
+
+// The cursor's state: NPC the next frame starts at, the row cap the next
+// budgeted frame plans with, the smoothed measured nanoseconds per row
+// (`0` before the first frame), and budgeted frames that overran. Any output
+// may be NULL. (ABI 7)
+//
+// # Safety
+// `crowd` must be a live handle; each non-NULL output valid for a write.
+enum UaeStatus uae_crowd_state(const struct UaeCrowd *crowd,
+                               uint32_t *out_next_row,
+                               uint32_t *out_row_cap,
+                               double *out_ns_per_row,
+                               uint64_t *out_overruns);
+
+// Decide as many of the crowd's NPCs as fit in `budget_ns`, starting where
+// the last frame stopped, and return (build-order step 6). `raw_or_features`,
+// `candidates` and `decisions` hold the whole population (`population` rows,
+// laid out as for `uae_thinker_think_cpu`); `decisions` is in/out, and NPCs
+// not reached this frame keep their entry. The walk wraps at the end of the
+// population. A frame always decides at least one NPC, splits its rows into
+// calls of at most the thinker's `max_batch` (so worker threads apply), and
+// stops before a call the measured rate says would not fit. A frame that
+// overruns shrinks the next frame's row cap; one that finishes its rows early
+// raises it. The traces of the frame's rows (first `max_trace`, row order from
+// `out_report->first_row`) go to `out_traces`; `out_report->trace_count` is
+// how many were written there (at most `max_traces_out`).
+//
+// With `uae_crowd_set_fixed_rows` the frame ignores time (`budget_ns` may be
+// `0`) and decides exactly that many NPCs. A budgeted cursor needs
+// `budget_ns > 0` (`UAE_STATUS_SHAPE_MISMATCH` otherwise). Several brains
+// share one frame budget by subtracting each report's `spent_ns` before the
+// next brain's call. Allocates nothing. (ABI 7)
+//
+// # Safety
+// `thinker`, `brain` and `crowd` must be live handles; `adapter` NULL or a
+// live handle; `raw_or_features` valid for its `len` float reads;
+// `candidates` valid for `population` reads; `decisions` valid for
+// `population` reads and writes; `out_traces` NULL (when `max_traces_out ==
+// 0`) or valid for `max_traces_out` writes; `out_report` NULL or valid for a
+// write.
+enum UaeStatus uae_thinker_think_budget(struct UaeThinker *thinker,
+                                        const struct UaeBrain *brain,
+                                        struct UaeCrowd *crowd,
+                                        uint64_t budget_ns,
+                                        uint64_t state_version,
+                                        const struct UaeAdapter *adapter,
+                                        struct UaeTensorView raw_or_features,
+                                        size_t row_stride,
+                                        const struct UaeNpcCandidates *candidates,
+                                        struct UaeDecision *decisions,
+                                        struct UaeTraceEntry *out_traces,
+                                        size_t max_traces_out,
+                                        struct UaeBudgetReport *out_report);
+
+// Copy the NPCs a budgeted frame decided (`report->first_row`, wrapping, for
+// `report->rows_decided` rows) from `fresh` into `live` (both `rows` long,
+// the population), only while the game is still at `report->state_version`;
+// the other NPCs' entries in `live` are untouched. Returns
+// `UAE_STATUS_STALE_STATE` and copies nothing when the versions differ, and
+// `UAE_STATUS_SHAPE_MISMATCH` for a report that does not fit `rows`. (ABI 7)
+//
+// # Safety
+// `report` valid for a read; `fresh` and `live` valid for `rows` reads /
+// writes and not overlapping.
+enum UaeStatus uae_budget_apply(const struct UaeBudgetReport *report,
+                                uint64_t current_state_version,
+                                const struct UaeDecision *fresh,
+                                struct UaeDecision *live,
+                                uint32_t rows);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).

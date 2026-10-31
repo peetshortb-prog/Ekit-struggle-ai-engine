@@ -20,6 +20,7 @@
 
 pub mod brain;
 pub mod cpu;
+pub mod crowd;
 pub mod error;
 pub mod gpu;
 pub mod graph;
@@ -30,6 +31,7 @@ pub mod tensor;
 pub mod thinker;
 
 pub use brain::{Brain, GoalDef, MAX_LEGAL_VERBS, MAX_TARGET_FEATURES, NO_ID, PLAN_LEN};
+pub use crowd::{apply_budget, BudgetReport, CrowdCursor, FIRST_FRAME_ROWS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
