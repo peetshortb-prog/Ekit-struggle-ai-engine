@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::{CoreError, Result};
 use crate::gpu::chunk::{
@@ -103,6 +103,34 @@ pub struct TickReport {
     /// Engine-wide longest attributed dispatch time of capped plans so far
     /// ([`GpuEngine::worst_dispatch_ns`]).
     pub worst_dispatch_ns: Option<f64>,
+}
+
+/// Number of warmup graphs [`GpuEngine::warmup`] runs; the index of each in
+/// [`WarmupReport::first_run_ns`] (`WARMUP_GRAPHS..8` are `0`):
+/// 0 add, 1 mul, 2 matmul (naive), 3 matmul (tiled), 4 relu, 5 row sum
+/// (`reduce_main`), 6 softmax (row max, exp-sum and normalise). Together they
+/// dispatch every kernel pipeline at least once.
+pub const WARMUP_GRAPHS: usize = 7;
+
+/// What [`GpuEngine::warmup`] ran, with wall-clock times so a log can show
+/// where a first-dispatch hitch went (a driver may compile a pipeline at its
+/// first dispatch: on Windows WARP the tiled matmul's first dispatch has
+/// taken tens of seconds).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WarmupReport {
+    /// Graphs run (`WARMUP_GRAPHS`).
+    pub graphs: u32,
+    /// Dispatches submitted in total (both runs of every graph).
+    pub dispatches: u32,
+    /// Wall-clock nanoseconds of the whole warmup.
+    pub wall_ns: u64,
+    /// Wall-clock nanoseconds of each graph's first synchronous run
+    /// (prepare excluded), by [`WARMUP_GRAPHS`] index.
+    pub first_run_ns: [u64; 8],
+    /// The same graphs run a second time: the steady-state cost. A large
+    /// `first_run_ns[i] - second_run_ns[i]` is the hitch the warmup absorbed.
+    pub second_run_ns: [u64; 8],
 }
 
 /// The tick cost model's current estimates (see [`GpuEngine::tick`]).
@@ -2266,6 +2294,84 @@ impl GpuEngine {
         rep.finished_submitting = last;
         rep.jobs_pending = self.jobs_pending();
         self.ctx.take_error()?;
+        Ok(rep)
+    }
+
+    /// Run every kernel pipeline once (then once more) on tiny graphs, so the
+    /// first [`Self::tick`] or [`Self::run`] of play is not the first dispatch
+    /// of any pipeline. Call it at load, after the engine (and the brain) are
+    /// created, before play; it blocks until the GPU is done.
+    ///
+    /// Uses the ring like any plan: it creates no GPU buffers and leaves
+    /// nothing behind (the plans are dropped). Allocates host memory for the
+    /// plans, so it is not for the hot path. Fails like [`Self::run`] would
+    /// (device error, or a ring too small for a 2x64 by 64x8 graph).
+    pub fn warmup(&mut self) -> Result<WarmupReport> {
+        let t0 = Instant::now();
+        let mut rep = WarmupReport {
+            graphs: WARMUP_GRAPHS as u32,
+            ..WarmupReport::default()
+        };
+        let a: Vec<f32> = (0..128).map(|i| (i % 13) as f32 * 0.25 - 1.5).collect();
+        let b: Vec<f32> = (0..128).map(|i| (i % 7) as f32 * 0.5 - 1.0).collect();
+        let w: Vec<f32> = (0..512).map(|i| (i % 11) as f32 * 0.1 - 0.5).collect();
+        for g in 0..WARMUP_GRAPHS {
+            let mut graph = Graph::new();
+            let x = graph.input(crate::Shape::matrix(2, 64)?)?;
+            let (opts, inputs): (PlanOptions, Vec<&[f32]>) = match g {
+                0 | 1 => {
+                    let y = graph.input(crate::Shape::matrix(2, 64)?)?;
+                    let v = if g == 0 {
+                        graph.add(x, y)?
+                    } else {
+                        graph.mul(x, y)?
+                    };
+                    graph.mark_output(v)?;
+                    (PlanOptions::default(), vec![&a, &b])
+                }
+                2 | 3 => {
+                    let y = graph.input(crate::Shape::matrix(64, 8)?)?;
+                    let v = graph.matmul(x, y)?;
+                    graph.mark_output(v)?;
+                    let matmul = if g == 2 {
+                        MatmulKernel::Naive
+                    } else {
+                        MatmulKernel::Tiled
+                    };
+                    (PlanOptions { matmul }, vec![&a, &w])
+                }
+                4 => {
+                    let v = graph.relu(x)?;
+                    graph.mark_output(v)?;
+                    (PlanOptions::default(), vec![&a])
+                }
+                5 => {
+                    let v = graph.sum_last(x)?;
+                    graph.mark_output(v)?;
+                    (PlanOptions::default(), vec![&a])
+                }
+                _ => {
+                    let v = graph.softmax(x)?;
+                    graph.mark_output(v)?;
+                    (PlanOptions::default(), vec![&a])
+                }
+            };
+            let plan = self.prepare_with(&graph, opts)?;
+            let out_len = graph.value_shape(graph.outputs()[0])?.numel();
+            let mut out = vec![0.0f32; out_len];
+            for pass in 0..2 {
+                let t = Instant::now();
+                self.run(&plan, &inputs, &mut [&mut out])?;
+                let ns = t.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+                if pass == 0 {
+                    rep.first_run_ns[g] = ns;
+                } else {
+                    rep.second_run_ns[g] = ns;
+                }
+                rep.dispatches += plan.dispatch_count() as u32;
+            }
+        }
+        rep.wall_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         Ok(rep)
     }
 
