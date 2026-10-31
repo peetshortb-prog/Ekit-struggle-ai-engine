@@ -167,6 +167,10 @@ typedef struct UaePlan UaePlan;
 // Opaque handle to a helper-process engine.
 typedef struct UaeRemote UaeRemote;
 
+// Opaque replay log: a fixed ring of recorded CPU decision calls for one
+// brain + adapter pair (ABI 8).
+typedef struct UaeReplay UaeReplay;
+
 // Opaque hot-swap slots: two brain + adapter pairs with a checked flip at a
 // pulse boundary (ABI 7).
 typedef struct UaeSlots UaeSlots;
@@ -525,6 +529,25 @@ typedef struct UaeFollowReport {
   // Reserved, `0`.
   uint32_t reserved;
 } UaeFollowReport;
+
+// What `uae_replay_check_file` found (ABI 8).
+typedef struct UaeReplayReport {
+  // Records in the file.
+  uint32_t records;
+  // Rows re-decided in total.
+  uint32_t rows;
+  // Records whose decisions or report differ from the file.
+  uint32_t mismatched_records;
+  // First differing record (`UINT32_MAX` if none).
+  uint32_t first_mismatch_record;
+  // First differing row of that record (`UINT32_MAX` if none, or if the
+  // report differed).
+  uint32_t first_mismatch_row;
+  // Records the log dropped before the file was written (ring full).
+  uint32_t dropped_before;
+  // Wall-clock nanoseconds of the replay.
+  uint64_t wall_ns;
+} UaeReplayReport;
 
 // Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
 typedef struct UaeRemoteOptions {
@@ -1561,6 +1584,76 @@ enum UaeStatus uae_squads_apply(const struct UaeSquads *squads,
                                 const struct UaeNpcCandidates *candidates,
                                 struct UaeDecision *decisions,
                                 struct UaeFollowReport *out_report);
+
+// Create a replay log for `brain` + `adapter` (build-order step 8): a ring
+// of `capacity_bytes` (at most 1 GiB) that must fit one record of
+// `max_rows` rows. Recording copies plain data and allocates nothing; when
+// the ring is full the oldest records go, so the log holds the latest calls.
+// The log is bound to this pair: after a hot-swap, write it and create a
+// new one. (ABI 8)
+//
+// # Safety
+// `brain` and `adapter` must be live handles; `out` valid for a pointer write.
+enum UaeStatus uae_replay_create(const struct UaeBrain *brain,
+                                 const struct UaeAdapter *adapter,
+                                 size_t capacity_bytes,
+                                 uint32_t max_rows,
+                                 struct UaeReplay **out);
+
+// Destroy a replay log. NULL is a no-op. (ABI 8)
+//
+// # Safety
+// `replay` must be NULL or a live handle from `uae_replay_create`.
+void uae_replay_destroy(struct UaeReplay *replay);
+
+// Record one `uae_thinker_think_cpu` call: the arguments it was given
+// (`state_version`, `raw_or_features` with `row_stride` floats per row,
+// `candidates`, and `before`, the decisions it started from) and what it
+// returned (`after`, `report`); all row arrays are `batch_rows` long. Drops
+// the oldest records to make room; a call larger than the whole ring is
+// refused with `UAE_STATUS_CAPACITY_EXCEEDED`. Allocates nothing. (ABI 8)
+//
+// # Safety
+// `replay` must be a live handle; `raw_or_features` valid for its `len`
+// reads; `candidates`, `before` and `after` valid for `batch_rows` reads;
+// `report` valid for a read.
+enum UaeStatus uae_replay_record(struct UaeReplay *replay,
+                                 uint64_t state_version,
+                                 struct UaeTensorView raw_or_features,
+                                 size_t row_stride,
+                                 const struct UaeNpcCandidates *candidates,
+                                 uint32_t batch_rows,
+                                 const struct UaeDecision *before,
+                                 const struct UaeDecision *after,
+                                 const struct UaeThinkReport *report);
+
+// Records held, and records dropped because the ring was full. Either
+// output may be NULL. (ABI 8)
+//
+// # Safety
+// `replay` must be a live handle; each non-NULL output valid for a write.
+enum UaeStatus uae_replay_state(const struct UaeReplay *replay,
+                                uint64_t *out_records,
+                                uint64_t *out_dropped);
+
+// Write the log to `path` as one self-contained file: the brain, the
+// adapter and the recorded calls, oldest first. Call it off the pulse (it
+// allocates the file image). This file is the bug report: `uae_replay_check_file`
+// re-decides it anywhere. (ABI 8)
+//
+// # Safety
+// `replay` must be a live handle; `path` a valid NUL-terminated string.
+enum UaeStatus uae_replay_write(const struct UaeReplay *replay, const char *path);
+
+// Open a replay file, re-decide every record with the brain and adapter it
+// carries on the deterministic CPU thinker, and compare bit for bit
+// (decisions; the report's counts and `state_version`). The first mismatch
+// is named in `*out_report`. A file that cannot be read or decoded returns
+// `UAE_STATUS_INVALID_ARGUMENT` with a plain message. (ABI 8)
+//
+// # Safety
+// `path` a valid NUL-terminated string; `out_report` valid for a write.
+enum UaeStatus uae_replay_check_file(const char *path, struct UaeReplayReport *out_report);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).
