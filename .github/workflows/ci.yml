@@ -31,7 +31,18 @@ jobs:
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        # On failure the lints go into the run's annotations: the log host
+        # is not always reachable, the annotations always are.
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+            { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
+            if [ -s lints.txt ]; then
+              echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
+            fi
+            exit 1
+          }
 
   test:
     name: test (lavapipe) + C smoke
@@ -160,7 +171,18 @@ jobs:
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        # On failure the lints go into the run's annotations: the log host
+        # is not always reachable, the annotations always are.
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+            { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
+            if [ -s lints.txt ]; then
+              echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
+            fi
+            exit 1
+          }
       - name: cargo test
         run: |
           cargo test --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
@@ -237,7 +259,18 @@ jobs:
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        # On failure the lints go into the run's annotations: the log host
+        # is not always reachable, the annotations always are.
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+            { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
+            if [ -s lints.txt ]; then
+              echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
+            fi
+            exit 1
+          }
       - name: cargo test
         run: |
           cargo test --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
