@@ -127,7 +127,7 @@ int main(void) {
         UaeBrain *brain = NULL;
         UaeThinker *thinker = NULL;
         UaeCutoffReport cr;
-        uint32_t i;
+        uint32_t k;
         memset(&cr, 0, sizeof cr);
         CHECK(uae_brain_load_file("examples/sample_role.brain", &brain));
         CHECK(uae_thinker_create(brain, 4096, 0, &thinker));
@@ -144,10 +144,10 @@ int main(void) {
         }
         printf("cutoff: GPU from %s rows (ring fits %u);",
                cr.cutoff_rows == UINT32_MAX ? "never" : "measured", (unsigned)cr.gpu_max_batch);
-        for (i = 0; i < cr.sizes_measured; ++i) {
-            printf(" %u: cpu %.0f us gpu %.0f us%s", (unsigned)cr.rows[i],
-                   (double)cr.cpu_ns[i] / 1e3, (double)cr.gpu_ns[i] / 1e3,
-                   i + 1 < cr.sizes_measured ? "," : "");
+        for (k = 0; k < cr.sizes_measured; ++k) {
+            printf(" %u: cpu %.0f us gpu %.0f us%s", (unsigned)cr.rows[k],
+                   (double)cr.cpu_ns[k] / 1e3, (double)cr.gpu_ns[k] / 1e3,
+                   k + 1 < cr.sizes_measured ? "," : "");
         }
         if (cr.cutoff_rows != UINT32_MAX) {
             printf(" -> cutoff %u", (unsigned)cr.cutoff_rows);
