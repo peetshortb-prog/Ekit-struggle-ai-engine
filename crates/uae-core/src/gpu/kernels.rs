@@ -351,4 +351,33 @@ mod tests {
         assert!(ew_grid(0, MAX).is_err());
         assert!(ew_grid(1, 0).is_err());
     }
+
+    /// WARP (the D3D12 software adapter on GitHub's Windows runners) crashes
+    /// with an access violation when a compute entry point returns early and
+    /// then reaches `workgroupBarrier()`, even if the whole workgroup returns
+    /// together. No entry point with a barrier may `return` before its last
+    /// barrier (helpers called after it may).
+    #[test]
+    fn no_entry_point_returns_before_a_barrier() {
+        let src = KERNELS_WGSL;
+        let mut checked = 0;
+        for (at, _) in src.match_indices("@compute") {
+            let rest = &src[at..];
+            let open = rest.find('{').expect("entry point body");
+            let end = rest.find("\n}\n").expect("entry point end");
+            let body = &rest[open..end];
+            let name = rest[rest.find("fn ").expect("fn") + 3..]
+                .split('(')
+                .next()
+                .unwrap_or("?");
+            if let Some(last) = body.rfind("workgroupBarrier") {
+                assert!(
+                    !body[..last].contains("return"),
+                    "{name}: `return` before its last workgroupBarrier crashes WARP"
+                );
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2, "matmul_tiled_main and reduce_main use barriers");
+    }
 }
