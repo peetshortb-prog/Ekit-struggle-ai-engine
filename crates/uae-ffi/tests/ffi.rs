@@ -870,7 +870,15 @@ fn capped_plan_through_c_abi() {
             uae_engine_cap_stats(eng, &mut overruns, &mut worst),
             UaeStatus::Ok
         );
-        assert_eq!(last.cap_overruns, overruns);
+        // A tick reports the slice before it, so the final slice's GPU time
+        // is only read with the result, after the last tick: it may add one
+        // overrun the last report does not include yet (WARP overruns about
+        // half of these 300 us dispatches).
+        assert!(
+            overruns == last.cap_overruns || overruns == last.cap_overruns + 1,
+            "overruns {overruns}, last tick reported {}",
+            last.cap_overruns
+        );
         assert_eq!(
             uae_engine_cap_stats(eng, ptr::null_mut(), ptr::null_mut()),
             UaeStatus::Ok
