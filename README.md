@@ -192,6 +192,12 @@ if engine.poll_async(ticket)? { engine.read_async(&plan, ticket, &mut outputs)?;
 C: `uae_plan_create_sliced`, `uae_plan_submit_budgeted`, `uae_engine_tick(engine, budget_ns,
 &report)`, then the usual `uae_ticket_poll`/`uae_ticket_read`; see `examples/c/tick_loop.c`.
 
+*Warm up at load.* A driver may compile a pipeline at its first dispatch (on Windows WARP the
+tiled matmul's first dispatch has taken tens of seconds), so that hitch must not land in a tick.
+Call `engine.warmup()` / `uae_engine_warmup(engine, &report)` once at load, before play: it runs
+every kernel pipeline twice on tiny graphs, creates no GPU buffers, and reports each first and
+second run time so a log shows where the hitch went.
+
 - *Slicing at prepare time.* `prepare_sliced` cuts element-wise ops into dispatches of at most
   `max_elementwise_elems` and matmuls into blocks of whole output tiles with at most
   `max_matmul_macs` multiply-adds (row blocks, or row x column blocks when one row of tiles is

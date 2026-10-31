@@ -1385,3 +1385,48 @@ fn cpu_thinker_and_text_files_through_c_abi() {
         uae_brain_destroy(br);
     }
 }
+
+/// Step 5: `uae_engine_warmup` runs every pipeline before play, creates no
+/// GPU buffers, and can run again.
+#[test]
+fn warmup_through_c_abi() {
+    let _serial = gpu_serial();
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        assert_eq!(
+            uae_engine_warmup(ptr::null_mut(), ptr::null_mut()),
+            UaeStatus::NullPointer
+        );
+        let mut eng = ptr::null_mut();
+        match uae_engine_create(ptr::null(), &mut eng) {
+            UaeStatus::Ok => {}
+            UaeStatus::NoAdapter => {
+                if std::env::var("UAE_REQUIRE_GPU").as_deref() == Ok("1") {
+                    panic!("UAE_REQUIRE_GPU=1 but no adapter: {}", last_error());
+                }
+                eprintln!("SKIP: no GPU adapter ({})", last_error());
+                return;
+            }
+            s => panic!("engine create failed: {s:?} {}", last_error()),
+        }
+        let mut before = 0u64;
+        assert_eq!(uae_engine_buffer_creations(eng, &mut before), UaeStatus::Ok);
+        let mut r = UaeWarmupReport::default();
+        assert_eq!(
+            uae_engine_warmup(eng, &mut r),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(r.graphs, 7);
+        assert_eq!(r.dispatches, 18);
+        assert!(r.first_run_ns[..7].iter().all(|&t| t > 0), "{r:?}");
+        assert_eq!(r.first_run_ns[7], 0);
+        // NULL report is fine; nothing is created either time.
+        assert_eq!(uae_engine_warmup(eng, ptr::null_mut()), UaeStatus::Ok);
+        let mut after = 0u64;
+        assert_eq!(uae_engine_buffer_creations(eng, &mut after), UaeStatus::Ok);
+        assert_eq!(before, after);
+        uae_engine_destroy(eng);
+    }
+}
