@@ -524,7 +524,16 @@ pub struct CpuThinker {
     /// Rows of the last call whose legal verbs had a non-finite score (see
     /// [`CpuThinker::nonfinite_rows`]).
     nonfinite_rows: u32,
+    /// Worker threads (none for a single-threaded thinker).
+    pool: Option<crate::pool::ThinkPool>,
 }
+
+/// Most threads [`CpuThinker::with_threads`] uses.
+pub const MAX_THINKER_THREADS: u32 = 64;
+
+/// Fewest rows a thread decides in one call: a smaller batch stays on the
+/// caller's thread, where waking a worker would cost more than it saves.
+pub const MIN_ROWS_PER_THREAD: u32 = 256;
 
 /// Largest `max_batch` and `max_trace` a [`CpuThinker`] accepts (16 777 216).
 ///
@@ -594,7 +603,53 @@ impl CpuThinker {
             num_layers: brain.num_layers(),
             traces,
             nonfinite_rows: 0,
+            pool: None,
         })
+    }
+
+    /// [`Self::new`] with `threads` threads deciding each batch (`0` = one
+    /// per available core, at most [`MAX_THINKER_THREADS`]; `1` = the
+    /// caller's thread only, exactly like [`Self::new`]).
+    ///
+    /// The extra `threads - 1` worker threads are created here, once, and
+    /// park between calls: a decision call wakes them but never creates a
+    /// thread. Each has its own workspace. A batch is split into contiguous
+    /// chunks of at least [`MIN_ROWS_PER_THREAD`] rows (smaller batches stay
+    /// on the caller's thread); rows are independent, so decisions, reports
+    /// and traces are bit-identical to one thread. [`Self::think_batch_life`]
+    /// always runs on the caller's thread (residents share one table). Use
+    /// `threads = 1` when the game forbids a library's own threads.
+    pub fn with_threads(
+        brain: &Brain,
+        max_batch: u32,
+        max_trace: u32,
+        threads: u32,
+    ) -> Result<Self> {
+        let mut th = Self::new(brain, max_batch, max_trace)?;
+        let n = match threads {
+            0 => std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
+            n => n,
+        }
+        .min(MAX_THINKER_THREADS);
+        // A thinker that can never get a batch big enough to split starts no thread.
+        if n > 1 && max_batch >= 2 * MIN_ROWS_PER_THREAD {
+            let chunk = max_batch
+                .div_ceil(n)
+                .max(2 * MIN_ROWS_PER_THREAD)
+                .min(max_batch);
+            th.pool = Some(crate::pool::ThinkPool::new(
+                brain,
+                n as usize - 1,
+                chunk,
+                max_trace,
+            )?);
+        }
+        Ok(th)
+    }
+
+    /// Threads deciding each batch: `1` + the worker threads.
+    pub fn threads(&self) -> u32 {
+        1 + self.pool.as_ref().map_or(0, |p| p.workers() as u32)
     }
 
     /// Maximum batch rows this thinker was sized for at creation.
@@ -661,6 +716,28 @@ impl CpuThinker {
         out_decisions: &mut [Decision],
         batch_rows: u32,
     ) -> Result<ThinkReport> {
+        let parallel = self.pool.is_some()
+            && batch_rows as usize >= 2 * MIN_ROWS_PER_THREAD as usize
+            && self.inputs_ok(
+                brain,
+                adapter,
+                row_stride,
+                candidates,
+                out_decisions,
+                batch_rows,
+            );
+        if parallel {
+            return self.think_parallel(
+                brain,
+                state_version,
+                adapter,
+                raw_or_features,
+                row_stride,
+                candidates,
+                out_decisions,
+                batch_rows,
+            );
+        }
         self.think_impl(
             brain,
             state_version,
@@ -672,6 +749,123 @@ impl CpuThinker {
             batch_rows,
             None,
         )
+    }
+
+    /// The call-level checks of [`Self::think_impl`]. A batch that fails one
+    /// takes the single-threaded path, which returns the error.
+    fn inputs_ok(
+        &self,
+        brain: &Brain,
+        adapter: Option<&ObservationAdapter>,
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        out_decisions: &[Decision],
+        batch_rows: u32,
+    ) -> bool {
+        let b = batch_rows as usize;
+        batch_rows >= 1
+            && batch_rows <= self.max_batch
+            && brain.num_layers() == self.num_layers
+            && (0..self.num_layers).all(|l| brain.layer_shape(l) == Some(self.layer_sig[l]))
+            && candidates.len() == b
+            && out_decisions.len() == b
+            && adapter.is_none_or(|ad| {
+                row_stride == ad.num_fields() as usize
+                    && ad.feature_count == brain.feature_count() as usize
+                    && ad.schema_version == brain.schema_version()
+                    && ad.brain_features.as_slice() == brain.feature_names()
+            })
+    }
+
+    /// [`Self::think_batch`] split across the worker threads: this thread
+    /// decides the first chunk, worker `i` the chunk after it. Sums the
+    /// reports and concatenates the traces in row order (first `max_trace`),
+    /// which is exactly what one thread would have recorded.
+    #[allow(clippy::too_many_arguments)]
+    fn think_parallel(
+        &mut self,
+        brain: &Brain,
+        state_version: u64,
+        adapter: Option<&ObservationAdapter>,
+        raw_or_features: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        out_decisions: &mut [Decision],
+        batch_rows: u32,
+    ) -> Result<ThinkReport> {
+        let t0 = Instant::now();
+        let b = batch_rows as usize;
+        let pool = self.pool.take().expect("checked by the caller");
+        // At least MIN rows per chunk, so a chunk is never more than
+        // ceil(max_batch / threads) rows or 1.5 * MIN: within the workers'
+        // workspaces (sized at creation).
+        let chunks = (pool.workers() + 1)
+            .min(b / MIN_ROWS_PER_THREAD as usize)
+            .max(1);
+        let chunk = b.div_ceil(chunks);
+        let per_row = match adapter {
+            Some(_) => row_stride,
+            None => brain.feature_count() as usize,
+        };
+        let (head, tail) = out_decisions.split_at_mut(chunk);
+        let job = pool.dispatch(
+            brain,
+            adapter,
+            raw_or_features,
+            per_row,
+            row_stride,
+            candidates,
+            tail,
+            chunk,
+            chunk,
+            state_version,
+        );
+        let raw_head = &raw_or_features[..(chunk * per_row).min(raw_or_features.len())];
+        let mine = self.think_impl(
+            brain,
+            state_version,
+            adapter,
+            raw_head,
+            row_stride,
+            &candidates[..chunk],
+            head,
+            chunk as u32,
+            None,
+        );
+        let mut first_err: Option<CoreError> = None;
+        let mut rep = match mine {
+            Ok(r) => r,
+            Err(e) => {
+                first_err = Some(e);
+                ThinkReport::default()
+            }
+        };
+        let max_trace = self.max_trace as usize;
+        let traces = &mut self.traces;
+        let nonfinite = &mut self.nonfinite_rows;
+        job.wait(|_, w| {
+            match w.result.take() {
+                Some(Ok(r)) => {
+                    *nonfinite += w.nonfinite_rows;
+                    rep.rows_processed += r.rows_processed;
+                    rep.rows_failed += r.rows_failed;
+                    rep.rows_no_legal += r.rows_no_legal;
+                    let room = max_trace - traces.len();
+                    traces.extend_from_slice(&w.traces[..w.traces.len().min(room)]);
+                }
+                // The first error in row order, as one thread would return.
+                Some(Err(e)) if first_err.is_none() => first_err = Some(e),
+                Some(Err(_)) | None => {}
+            }
+        });
+        self.pool = Some(pool);
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+        rep.trace_count = self.traces.len() as u32;
+        rep.measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        rep.state_version = state_version;
+        Ok(rep)
     }
 
     /// [`Self::think_batch`] with long-term life (build-order step 3).

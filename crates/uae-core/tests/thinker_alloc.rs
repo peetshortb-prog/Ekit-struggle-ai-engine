@@ -1,6 +1,7 @@
 //! Heap allocations made by `CpuThinker::think_batch`, measured with a
-//! counting global allocator (own test binary, so the allocator is
-//! process-wide and only this test runs in it).
+//! counting global allocator. Own test binary with no test harness
+//! (`harness = false`): the allocator is process-wide, so no other thread
+//! but the thinker's own may run while it counts.
 //!
 //! Parsing the brain and adapter allocates, once, at load. The decision call
 //! itself, including sampled traces and the stale-state check, must allocate
@@ -37,7 +38,11 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static A: Counting = Counting;
 
-#[test]
+fn main() {
+    think_batch_allocates_nothing();
+    println!("thinker_alloc: think_batch, think_batch_life, flip and threaded think_batch allocate nothing");
+}
+
 fn think_batch_allocates_nothing() {
     let brain = Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();
     let adapter = ObservationAdapter::from_text(
@@ -173,6 +178,39 @@ fn think_batch_allocates_nothing() {
         after - before,
         0,
         "flip + think allocated {} times",
+        after - before
+    );
+
+    // Worker threads: started at creation; a call wakes them, sums their
+    // reports and copies their traces without allocating.
+    const BIG: usize = 2048;
+    let mut threaded = CpuThinker::with_threads(&brain, BIG as u32, BIG as u32, 4).unwrap();
+    assert_eq!(threaded.threads(), 4);
+    let raw_big: Vec<f32> = raw.iter().copied().cycle().take(BIG * fields).collect();
+    let cands_big: Vec<NpcCandidates> = cands.iter().copied().cycle().take(BIG).collect();
+    let mut out_big = vec![Decision::default(); BIG];
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for pulse in 0..50u64 {
+        let rep = threaded
+            .think_batch(
+                &brain,
+                pulse,
+                Some(&adapter),
+                &raw_big,
+                fields,
+                &cands_big,
+                &mut out_big,
+                BIG as u32,
+            )
+            .unwrap();
+        assert_eq!(rep.rows_processed as usize + rep.rows_failed as usize, BIG);
+        assert_eq!(rep.trace_count as usize, BIG);
+    }
+    let after = ALLOCS.load(Ordering::Relaxed);
+    assert_eq!(
+        after - before,
+        0,
+        "threaded think_batch allocated {} times",
         after - before
     );
 }

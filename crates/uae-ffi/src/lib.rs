@@ -2403,10 +2403,61 @@ pub unsafe extern "C" fn uae_thinker_create(
     })
 }
 
+/// `uae_thinker_create` with `threads` threads deciding each
+/// `uae_thinker_think_cpu` call: `0` = one per available core (at most 64),
+/// `1` = the calling thread only, exactly like `uae_thinker_create`.
+///
+/// The `threads - 1` worker threads are started here, once, and park between
+/// calls; a think call wakes them and waits for them, but never starts a
+/// thread and never allocates. A batch below 512 rows stays on the calling
+/// thread. Decisions, report and traces are bit-identical to one thread.
+/// `uae_thinker_think_life` always runs on the calling thread. If the game
+/// forbids a library's own threads, pass `1` (or use `uae_thinker_create`).
+/// `uae_thinker_destroy` stops and joins the workers. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_thinker_create_threaded(
+    brain: *const UaeBrain,
+    max_batch: u32,
+    max_trace: u32,
+    threads: u32,
+    out: *mut *mut UaeThinker,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let t =
+            CpuThinker::with_threads(&b.inner, max_batch, max_trace, threads).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeThinker { inner: t }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Threads that decide each `uae_thinker_think_cpu` call: 1 plus the worker
+/// threads (0 for a NULL handle). (ABI 7)
+///
+/// # Safety
+/// `thinker` must be NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_thinker_threads(thinker: *const UaeThinker) -> u32 {
+    // SAFETY: NULL checked; liveness is caller contract.
+    unsafe { thinker.as_ref() }.map_or(0, |t| t.inner.threads())
+}
+
 /// Destroy a CPU thinker handle. NULL is a no-op. (ABI 7)
 ///
 /// # Safety
-/// `thinker` must be NULL or a live handle from `uae_thinker_create`.
+/// `thinker` must be NULL or a live handle from `uae_thinker_create*`.
 #[no_mangle]
 pub unsafe extern "C" fn uae_thinker_destroy(thinker: *mut UaeThinker) {
     if thinker.is_null() {

@@ -986,10 +986,37 @@ enum UaeStatus uae_thinker_create(const struct UaeBrain *brain,
                                   uint32_t max_trace,
                                   struct UaeThinker **out);
 
+// `uae_thinker_create` with `threads` threads deciding each
+// `uae_thinker_think_cpu` call: `0` = one per available core (at most 64),
+// `1` = the calling thread only, exactly like `uae_thinker_create`.
+//
+// The `threads - 1` worker threads are started here, once, and park between
+// calls; a think call wakes them and waits for them, but never starts a
+// thread and never allocates. A batch below 512 rows stays on the calling
+// thread. Decisions, report and traces are bit-identical to one thread.
+// `uae_thinker_think_life` always runs on the calling thread. If the game
+// forbids a library's own threads, pass `1` (or use `uae_thinker_create`).
+// `uae_thinker_destroy` stops and joins the workers. (ABI 7)
+//
+// # Safety
+// `brain` must be a live handle; `out` valid for a pointer write.
+enum UaeStatus uae_thinker_create_threaded(const struct UaeBrain *brain,
+                                           uint32_t max_batch,
+                                           uint32_t max_trace,
+                                           uint32_t threads,
+                                           struct UaeThinker **out);
+
+// Threads that decide each `uae_thinker_think_cpu` call: 1 plus the worker
+// threads (0 for a NULL handle). (ABI 7)
+//
+// # Safety
+// `thinker` must be NULL or a live handle.
+uint32_t uae_thinker_threads(const struct UaeThinker *thinker);
+
 // Destroy a CPU thinker handle. NULL is a no-op. (ABI 7)
 //
 // # Safety
-// `thinker` must be NULL or a live handle from `uae_thinker_create`.
+// `thinker` must be NULL or a live handle from `uae_thinker_create*`.
 void uae_thinker_destroy(struct UaeThinker *thinker);
 
 // Run a deterministic, zero-allocation CPU batch decision pass over `batch_rows`

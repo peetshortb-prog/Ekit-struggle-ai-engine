@@ -13,6 +13,13 @@ pollster.workspace = true
 bytemuck.workspace = true
 thiserror.workspace = true
 
+# Plain `main`, no test harness: libtest's own thread allocates at random
+# moments, which a process-wide counting allocator would charge to the
+# thinker (the test failed now and then with "allocated 4 times").
+[[test]]
+name = "thinker_alloc"
+harness = false
+
 [dev-dependencies]
 # `counters` lets the zero-allocation test read wgpu-hal's live object counts.
 wgpu = { workspace = true, features = ["counters"] }
