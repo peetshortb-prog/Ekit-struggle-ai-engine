@@ -83,13 +83,16 @@ pub fn matmul(a: &[f32], b: &[f32], out: &mut [f32], m: usize, k: usize, n: usiz
             "matmul operand lengths do not match m,k,n",
         ));
     }
-    for i in 0..m {
-        for j in 0..n {
-            let mut acc = 0.0f32;
-            for t in 0..k {
-                acc += a[i * k + t] * b[t * n + j];
+    // Row-major i-t-j order: each `b` row and `out` row is walked
+    // contiguously, so the inner loop vectorizes. Every output element still
+    // accumulates its k terms in the same order (t = 0, 1, ..), so results
+    // are bit-identical to the plain triple loop.
+    for (orow, arow) in out.chunks_exact_mut(n).zip(a.chunks_exact(k)) {
+        orow.fill(0.0);
+        for (&x, brow) in arow.iter().zip(b.chunks_exact(n)) {
+            for (o, &y) in orow.iter_mut().zip(brow) {
+                *o += x * y;
             }
-            out[i * n + j] = acc;
         }
     }
     Ok(())
@@ -152,9 +155,17 @@ pub fn softmax_rows(a: &[f32], out: &mut [f32], cols: usize) -> Result<()> {
     }
     for (orow, row) in out.chunks_exact_mut(cols).zip(a.chunks_exact(cols)) {
         let m = row_max(row);
-        let s: f64 = row.iter().map(|&x| f64::from((x - m).exp())).sum();
+        // One exp per element: store it, sum in f64, then normalise in place.
+        // Same values as summing and dividing fresh exps (the stored f32 exp
+        // converts to f64 exactly), so results are bit-identical.
+        let mut s = 0.0f64;
         for (o, &x) in orow.iter_mut().zip(row) {
-            *o = ((x - m).exp() as f64 / s) as f32;
+            let e = (x - m).exp();
+            *o = e;
+            s += f64::from(e);
+        }
+        for o in orow.iter_mut() {
+            *o = (f64::from(*o) / s) as f32;
         }
     }
     Ok(())
