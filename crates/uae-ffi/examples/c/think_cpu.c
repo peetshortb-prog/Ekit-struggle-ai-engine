@@ -392,6 +392,54 @@ int main(int argc, char **argv) {
             }
             uae_crowd_destroy(crowd);
         }
+
+        /* Squads: every 4th NPC leads the next three. Followers copy the
+         * leader's decision and take no row of thinking, so a crowd of 2048
+         * costs 512 decisions. A follower whose legal list lacks the leader's
+         * action keeps its own. */
+        {
+            UaeSquads *squads = NULL;
+            UaeFollowReport fr;
+            UaeDecision before5;
+            uint32_t n;
+            CHECK(uae_squads_create(CROWD, &squads));
+            for (n = 0; n < CROWD; ++n) {
+                if (n % 4 != 0) {
+                    CHECK(uae_squads_set_leader(squads, n, n - n % 4));
+                }
+            }
+            /* NPC 5 is a follower that may only hold cover this frame. */
+            cand[5].legal_count = 1;
+            cand[5].legal_verbs[0] = hold;
+            before5 = one[5];
+            memset(&fr, 0, sizeof fr);
+            CHECK(uae_squads_apply(squads, cand, one, &fr));
+            if (fr.followers != CROWD / 4 * 3 || fr.copied + fr.kept != fr.followers ||
+                one[1].action_id != one[0].action_id || one[1].target_id != one[0].target_id) {
+                fprintf(stderr, "squads: %u followers, %u copied, %u kept\n",
+                        (unsigned)fr.followers, (unsigned)fr.copied, (unsigned)fr.kept);
+                return 1;
+            }
+            /* Follower 5 copied its leader only if the leader holds cover;
+             * otherwise it kept its last decision, verb_id re-indexed into
+             * its one-entry list. */
+            if (one[4].action_id == hold) {
+                if (one[5].action_id != hold || one[5].verb_id != 0) {
+                    fprintf(stderr, "squads: follower 5 did not copy a legal hold\n");
+                    return 1;
+                }
+            } else if (one[5].action_id != before5.action_id ||
+                       one[5].target_id != before5.target_id ||
+                       one[5].verb_id != (before5.action_id == hold ? 0u : UAE_NO_ID)) {
+                fprintf(stderr, "squads: follower 5 took a verb outside its list\n");
+                return 1;
+            }
+            printf("squads: %u followers copied their leader, %u kept their own; %u of %u "
+                   "NPCs think\n",
+                   (unsigned)fr.copied, (unsigned)fr.kept, (unsigned)(CROWD - fr.followers),
+                   (unsigned)CROWD);
+            uae_squads_destroy(squads);
+        }
         uae_thinker_destroy(single);
 #undef CROWD
     }
@@ -400,8 +448,8 @@ int main(int argc, char **argv) {
     uae_adapter_destroy(adapter);
     uae_brain_destroy(brain);
     printf("ok: CPU thinker decided %u NPCs from the text brain; a goal resumed after an "
-           "interrupt; a brain was hot-swapped; a crowd was decided on threads and in a "
-           "frame budget\n",
+           "interrupt; a brain was hot-swapped; a crowd was decided on threads, in a frame "
+           "budget, and with squad followers\n",
            (unsigned)ROWS);
     return 0;
 }

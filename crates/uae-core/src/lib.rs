@@ -26,6 +26,7 @@ pub mod gpu;
 pub mod graph;
 pub mod life;
 mod pool;
+pub mod squad;
 pub mod swap;
 pub mod tensor;
 pub mod thinker;
@@ -35,6 +36,7 @@ pub use crowd::{apply_budget, BudgetReport, CrowdCursor, FIRST_FRAME_ROWS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
+pub use squad::{FollowReport, Squads};
 pub use swap::{BrainSlots, StageReport};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
