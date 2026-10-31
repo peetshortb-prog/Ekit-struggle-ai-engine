@@ -11,6 +11,7 @@
  */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "uae.h"
 
@@ -283,6 +284,69 @@ int main(int argc, char **argv) {
     }
 
     {
+        /* Step 8: the replay log, the bug-report path. Record a few decision
+         * calls into a fixed ring, write one self-contained file (brain,
+         * adapter, calls), and check it: the same ids come back bit for bit.
+         * A reporter sends the file; a developer replays it without the game. */
+        UaeReplay *log = NULL;
+        UaeReplayReport rr;
+        UaeNpcCandidates rc[ROWS];
+        UaeDecision live[ROWS], fresh[ROWS];
+        UaeThinkReport rep;
+        UaeTensorView rv;
+        const char *path = "target/think_cpu.uaereplay";
+        float obs[ROWS * FIELDS];
+        uint32_t call;
+        uint64_t records = 0, dropped = 0;
+
+        CHECK(uae_replay_create(brain, adapter, 64 * 1024, ROWS, &log));
+        memset(rc, 0, sizeof rc);
+        memset(live, 0, sizeof live);
+        for (r = 0; r < ROWS; ++r) {
+            rc[r].npc_id = 400u + r;
+            rc[r].last_verb_id = UAE_NO_ID;
+            rc[r].target_ids[0] = 7;
+            rc[r].target_scores[0] = 0.5f;
+            rc[r].target_mask = 0x1u;
+            rc[r].legal_count = 4;
+            rc[r].legal_verbs[0] = hold;
+            rc[r].legal_verbs[1] = advance;
+            rc[r].legal_verbs[2] = flank;
+            rc[r].legal_verbs[3] = flee;
+        }
+        rv.data = obs;
+        rv.len = ROWS * FIELDS;
+        for (call = 0; call < 5; ++call) {
+            for (r = 0; r < ROWS * FIELDS; ++r) {
+                obs[r] = (float)((r * 7 + call * 13) % 50);
+            }
+            rc[1].interrupt = (call == 2);
+            memcpy(fresh, live, sizeof fresh);
+            CHECK(uae_thinker_think_cpu(thinker, brain, 500 + call, adapter, rv, FIELDS, rc, ROWS,
+                                        fresh, NULL, 0, &rep));
+            CHECK(uae_replay_record(log, 500 + call, rv, FIELDS, rc, ROWS, live, fresh, &rep));
+            memcpy(live, fresh, sizeof live);
+        }
+        CHECK(uae_replay_state(log, &records, &dropped));
+        CHECK(uae_replay_write(log, path));
+        uae_replay_destroy(log);
+        memset(&rr, 0, sizeof rr);
+        CHECK(uae_replay_check_file(path, &rr));
+        remove(path);
+        if (records != 5 || dropped != 0 || rr.records != 5 || rr.rows != 5 * ROWS ||
+            rr.mismatched_records != 0) {
+            fprintf(stderr, "replay: %llu records (%llu dropped); file %u records, %u rows, "
+                    "%u mismatched (first record %u row %u)\n",
+                    (unsigned long long)records, (unsigned long long)dropped,
+                    (unsigned)rr.records, (unsigned)rr.rows, (unsigned)rr.mismatched_records,
+                    (unsigned)rr.first_mismatch_record, (unsigned)rr.first_mismatch_row);
+            return 1;
+        }
+        printf("replay: %u calls (%u rows) written and re-decided bit for bit in %.2f ms\n",
+               (unsigned)rr.records, (unsigned)rr.rows, (double)rr.wall_ns / 1e6);
+    }
+
+    {
         /* Step 7: playstyles. The same NPC row scored as 'steady' (style 0) and
          * as 'aggressive': the aggressive slice raises advance and lowers
          * hold_cover, so a row that flanked as 'steady' advances. While the
@@ -505,7 +569,8 @@ int main(int argc, char **argv) {
     uae_brain_destroy(brain);
     printf("ok: CPU thinker decided %u NPCs from the text brain; a goal resumed after an "
            "interrupt; a brain was hot-swapped; a crowd was decided on threads, in a frame "
-           "budget, and with squad followers; a style changed a decision\n",
+           "budget, and with squad followers; a style changed a decision; a replay log "
+           "re-decided bit for bit\n",
            (unsigned)ROWS);
     return 0;
 }
