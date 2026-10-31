@@ -3074,10 +3074,12 @@ pub unsafe extern "C" fn uae_slots_stage_files(
     out_report: *mut UaeStageReport,
 ) -> UaeStatus {
     guard(|| {
-        reset_report(out_report)?;
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let s = unsafe { slots.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
+        // Any error from here on leaves nothing staged, as documented.
+        s.inner.discard_staged();
+        reset_report(out_report)?;
         if brain_path.is_null() || adapter_path.is_null() {
             return Err(fail(UaeStatus::NullPointer, "a path is NULL"));
         }
@@ -3115,10 +3117,12 @@ pub unsafe extern "C" fn uae_slots_stage_text(
     out_report: *mut UaeStageReport,
 ) -> UaeStatus {
     guard(|| {
-        reset_report(out_report)?;
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let s = unsafe { slots.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
+        // Any error from here on leaves nothing staged, as documented.
+        s.inner.discard_staged();
+        reset_report(out_report)?;
         if brain_text.is_null() || adapter_text.is_null() {
             return Err(fail(UaeStatus::NullPointer, "a text is NULL"));
         }

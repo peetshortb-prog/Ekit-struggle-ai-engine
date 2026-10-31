@@ -1537,6 +1537,11 @@ fn hot_swap_through_c_abi() {
             last_error()
         );
         assert_eq!((sr.replay_rows, sr.changed_rows), (1, 1));
+        // A stage invalidates earlier handles: fetch them again.
+        assert_eq!(
+            uae_slots_live(slots, &mut lb, &mut la, &mut generation),
+            UaeStatus::Ok
+        );
         assert_eq!(think(lb, la, &mut d, &mut rep), UaeStatus::Ok);
         assert_eq!(d.action_id, advance, "not live before the flip");
         assert_eq!(uae_slots_flip(slots, &mut flipped), UaeStatus::Ok);
@@ -1550,6 +1555,60 @@ fn hot_swap_through_c_abi() {
         assert_ne!(lb2, lb);
         assert_eq!(think(lb2, la2, &mut d, &mut rep), UaeStatus::Ok);
         assert_eq!(d.action_id, flank);
+
+        // An argument error drops a pair staged earlier: nothing to flip.
+        assert_eq!(
+            uae_slots_stage_text(
+                slots,
+                heavier.as_ptr(),
+                heavier.len(),
+                adapter_text.as_ptr(),
+                adapter_text.len(),
+                ptr::null_mut()
+            ),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_slots_stage_text(
+                slots,
+                ptr::null(),
+                0,
+                adapter_text.as_ptr(),
+                adapter_text.len(),
+                ptr::null_mut()
+            ),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(uae_slots_flip(slots, &mut flipped), UaeStatus::Ok);
+        assert_eq!(flipped, 0);
+        let bad_utf8 = [0xffu8, 0xfe];
+        assert_eq!(
+            uae_slots_stage_files(
+                slots,
+                brain_path.as_ptr(),
+                adapter_path.as_ptr(),
+                ptr::null_mut()
+            ),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_slots_stage_text(
+                slots,
+                bad_utf8.as_ptr(),
+                2,
+                adapter_text.as_ptr(),
+                adapter_text.len(),
+                ptr::null_mut()
+            ),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(uae_slots_flip(slots, &mut flipped), UaeStatus::Ok);
+        assert_eq!(flipped, 0);
+        assert_eq!(
+            uae_slots_live(slots, &mut lb2, &mut la2, &mut generation),
+            UaeStatus::Ok
+        );
+        assert_eq!(generation, 1);
 
         // Files work too; a missing file is refused.
         let missing = CString::new("missing.adapter").unwrap();
