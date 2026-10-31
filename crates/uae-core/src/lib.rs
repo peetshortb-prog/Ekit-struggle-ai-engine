@@ -24,6 +24,7 @@ pub mod error;
 pub mod gpu;
 pub mod graph;
 pub mod life;
+pub mod swap;
 pub mod tensor;
 pub mod thinker;
 
@@ -31,6 +32,7 @@ pub use brain::{Brain, GoalDef, MAX_LEGAL_VERBS, MAX_TARGET_FEATURES, NO_ID, PLA
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
+pub use swap::{BrainSlots, StageReport};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
     apply_decisions, legal_slot, CpuThinker, Decision, FieldMapping, NpcCandidates,

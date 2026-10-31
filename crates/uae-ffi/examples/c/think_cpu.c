@@ -217,11 +217,73 @@ int main(int argc, char **argv) {
         uae_life_destroy(life);
     }
 
+    /* Hot-swap: stage a brain + adapter off the pulse (checked against the
+     * live pair and replayed on a held-out row), flip at the pulse boundary,
+     * and think with the live handles. A file that cannot be read is refused
+     * and the live pair stays. */
+    {
+        const float calm[FIELDS] = {100.0f, 10.0f, 5.0f, 0.0f, 0.0f};
+        UaeSlots *slots = NULL;
+        UaeNpcCandidates c;
+        UaeDecision d;
+        UaeThinkReport rep;
+        UaeStageReport sr;
+        UaeTensorView fv;
+        const UaeBrain *live_brain = NULL, *after_brain = NULL;
+        const UaeAdapter *live_adapter = NULL;
+        uint64_t generation = 0;
+        uint32_t flipped = 0, replayed = 0;
+
+        memset(&c, 0, sizeof c);
+        c.npc_id = 9;
+        c.last_verb_id = UAE_NO_ID;
+        c.target_ids[0] = 8;
+        c.target_mask = 1u;
+        c.waypoint_ids[0] = 51;
+        c.waypoint_mask = 1u;
+        c.legal_count = VERBS;
+        for (r = 0; r < VERBS; ++r) c.legal_verbs[r] = (uint32_t)r;
+        memset(&d, 0, sizeof d);
+        memset(&rep, 0, sizeof rep);
+        memset(&sr, 0, sizeof sr);
+        fv.data = calm;
+        fv.len = FIELDS;
+        CHECK(uae_slots_create(brain, adapter, fv, FIELDS, &c, 1, &slots));
+        CHECK(uae_slots_stage_files(slots, brain_path, adapter_path, &sr));
+        replayed = sr.replay_rows;
+        CHECK(uae_slots_flip(slots, &flipped));
+        CHECK(uae_slots_live(slots, &live_brain, &live_adapter, &generation));
+        if (flipped != 1 || generation != 1 || sr.replay_rows != 1) {
+            fprintf(stderr, "hot-swap: flipped %u, generation %llu, replay rows %u\n",
+                    (unsigned)flipped, (unsigned long long)generation,
+                    (unsigned)sr.replay_rows);
+            return 1;
+        }
+        CHECK(uae_thinker_think_cpu(thinker, live_brain, 1, live_adapter, fv, FIELDS, &c, 1,
+                                    &d, NULL, 0, &rep));
+        /* A missing adapter file is refused; the live pair stays. */
+        if (uae_slots_stage_files(slots, brain_path, "missing.adapter", &sr) ==
+            UAE_STATUS_OK) {
+            fprintf(stderr, "hot-swap: a missing adapter was staged\n");
+            return 1;
+        }
+        CHECK(uae_slots_flip(slots, &flipped));
+        CHECK(uae_slots_live(slots, &after_brain, &live_adapter, &generation));
+        if (flipped != 0 || generation != 1 || after_brain != live_brain) {
+            fprintf(stderr, "hot-swap: a refused stage changed the live pair\n");
+            return 1;
+        }
+        printf("hot-swap: generation %llu, %u replay row checked, npc 9 verb %u; a bad file "
+               "was refused\n",
+               (unsigned long long)generation, (unsigned)replayed, (unsigned)d.action_id);
+        uae_slots_destroy(slots);
+    }
+
     uae_thinker_destroy(thinker);
     uae_adapter_destroy(adapter);
     uae_brain_destroy(brain);
     printf("ok: CPU thinker decided %u NPCs from the text brain; a goal resumed after an "
-           "interrupt\n",
+           "interrupt; a brain was hot-swapped\n",
            (unsigned)ROWS);
     return 0;
 }

@@ -193,7 +193,10 @@ int main(void) {
         return 1;
     }
     CHECK(uae_engine_cap_stats(eng, &overruns, &worst_ns));
-    if (overruns != r.cap_overruns) {
+    /* A tick reports the slice before it; the job's final slice is harvested
+     * by uae_ticket_read after the last tick and may add overruns the last
+     * report does not include yet. The total never goes below it. */
+    if (overruns < r.cap_overruns) {
         fprintf(stderr, "cap overruns: stats %llu, last tick report %llu\n",
                 (unsigned long long)overruns, (unsigned long long)r.cap_overruns);
         return 1;
