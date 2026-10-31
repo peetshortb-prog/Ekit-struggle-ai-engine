@@ -12,6 +12,13 @@
 # target:  action score + target_score + sum(target feature * target weight).
 # Each verb keeps its best target, so 'advance' can pick the nearest enemy
 # while 'flank' picks the least dangerous one.
+# Goals (optional, CPU thinker with a resident table): each resident keeps one
+# goal. While it is active every action's score also gets
+#   goal_weight * advance <action>   (+ plan_bonus for the plan's next step).
+# A goal is picked by   bias + sum(feature * weight),   is done at
+# complete_at progress, and is dropped after deadline pulses. While the game
+# raises an interrupt the resident switches to interrupt_goal; when it clears,
+# the old goal comes back with its progress.
 #
 # Change one number, save, and the decision changes. No Rust, no shader.
 
@@ -23,6 +30,9 @@ confidence_threshold = 0.30
 switch_cost = 1.5
 safe_action = hold_cover
 survive_action = flee
+goal_weight = 1.0
+plan_bonus = 1.0
+interrupt_goal = stay_alive
 features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
 target_features = distance, threat
 
@@ -47,3 +57,23 @@ action flank
 action flee
   feature hp_ratio -2.0
   feature threat_level 1.5
+
+goal take_hill
+  bias 1.0
+  feature ammo_ratio 0.5
+  advance advance 1.0
+  advance flank 0.5
+  plan flank advance advance hold_cover
+  complete_at 4.0
+  deadline 30
+
+goal resupply
+  bias 1.5
+  feature ammo_ratio -2.0
+  advance hold_cover 1.0
+  complete_at 3.0
+
+goal stay_alive
+  advance flee 1.0
+  advance hold_cover 0.5
+  complete_at 1000000

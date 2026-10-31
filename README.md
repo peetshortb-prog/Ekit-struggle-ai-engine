@@ -426,8 +426,22 @@ action advance
   re-loaded on `uae_remote_respawn`; a think is refused with `BUSY` while a
   GPU job is in flight.
 
-Not built yet: goals and plans, hot-swap, style slices, and the measured GPU
-cutoff. See `HANDOFF.md`.
+- **Long-term life (step 3).** `goal <name>` blocks in the brain file
+  (`feature`/`bias` lines for how attractive the goal is, `advance <action>
+  <amount>`, a `plan` of up to 4 actions, `complete_at`, `deadline`), plus
+  `goal_weight`, `plan_bonus` and `interrupt_goal` settings. `uae_life_create`
+  makes the fixed resident table (goal, goal target, 4-step plan, progress,
+  age, deadline, last 8 events from `uae_life_push_event`).
+  `uae_thinker_think_life` runs the due goal clock, adds `goal_weight *
+  advance` to each verb, and advances the goal. An interrupt switches the
+  resident to `interrupt_goal`; when it clears the old goal resumes with its
+  progress, and the trace says `UAE_TRACE_REASON_RESUMED_GOAL` (unless the
+  supervisor's interrupt or veto reason applies that pulse; a row with no legal
+  verb leaves its resident alone) (`crates/uae-core/tests/life.rs`). CPU only, deterministic, no allocation
+  per call. Not yet through `uae-remote`.
+
+Not built yet: hot-swap, style slices, and the measured GPU cutoff. See
+`HANDOFF.md`.
 
 ## Build and test
 
