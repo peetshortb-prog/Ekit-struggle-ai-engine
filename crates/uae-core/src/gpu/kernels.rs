@@ -359,7 +359,9 @@ mod tests {
     /// barrier (helpers called after it may).
     #[test]
     fn no_entry_point_returns_before_a_barrier() {
-        let src = KERNELS_WGSL;
+        // Windows checkouts may turn the file's line endings into CRLF.
+        let src = KERNELS_WGSL.replace("\r\n", "\n");
+        let src = src.as_str();
         let mut checked = 0;
         for (at, _) in src.match_indices("@compute") {
             let rest = &src[at..];
