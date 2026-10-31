@@ -5,7 +5,8 @@
 use std::time::Instant;
 
 use crate::brain::{
-    Brain, MAX_LEGAL_VERBS, MAX_NAME_BYTES, MAX_TARGETS, MAX_TARGET_FEATURES, MAX_WAYPOINTS, NO_ID,
+    Brain, MAX_LEGAL_VERBS, MAX_NAME_BYTES, MAX_STYLES, MAX_TARGETS, MAX_TARGET_FEATURES,
+    MAX_WAYPOINTS, NO_ID,
 };
 
 /// Floats in `NpcCandidates::target_features` (`MAX_TARGETS * MAX_TARGET_FEATURES`).
@@ -355,6 +356,9 @@ pub struct TraceEntry {
     pub reason: u32,
     /// Number of pulses the current goal has been active.
     pub goal_age_pulses: u32,
+    /// The playstyle that scored this row: the row's `style_id`, or the
+    /// brain's `interrupt_style` while the row's interrupt flag was up.
+    pub style_id: u32,
 }
 
 /// Per-NPC candidate targets (up to 8), candidate waypoints (up to 8), and supervisor flags.
@@ -373,6 +377,12 @@ pub struct NpcCandidates {
     pub plan_step: u32,
     /// Pulses spent on the active goal (copied into trace).
     pub goal_age_pulses: u32,
+    /// Playstyle slice this row is scored with (`0..brain.style_count()`;
+    /// `0` is the default). While `interrupt` is up and the brain names an
+    /// `interrupt_style`, that style is used instead, and this one returns
+    /// when the flag clears. A style the brain lacks fails the row (it keeps
+    /// its last decision).
+    pub style_id: u32,
     /// Verb the NPC is doing now, as a **brain action id** (the last decision's
     /// `action_id`, not its `verb_id` index), or [`NO_ID`] if none. Every other
     /// verb pays the brain's `switch_cost`, so a small score lead does not flip
@@ -412,6 +422,7 @@ impl Default for NpcCandidates {
             goal_id: 0,
             plan_step: 0,
             goal_age_pulses: 0,
+            style_id: 0,
             last_verb_id: NO_ID,
             target_ids: [0; MAX_TARGETS],
             target_scores: [0.0; MAX_TARGETS],
@@ -511,6 +522,8 @@ pub struct CpuThinker {
     /// Rebuilt at the start of every call (the brain may change between calls).
     tw_pairs: Vec<(u8, f32)>,
     tw_len: Vec<u8>,
+    /// Effective style of each row of the current call (`[max_batch]`).
+    row_style: Vec<u8>,
     /// Per row: the verb the brain scored highest before the mask (for the trace).
     raw_top: Vec<u32>,
     /// Pre-allocated single-row hidden activations `[MAX_BRAIN_LAYERS * max_dim]` for trace attribution.
@@ -601,8 +614,12 @@ impl CpuThinker {
             row_valid: try_filled(b, true)?,
             mask_buf: try_filled(mul(b, a)?, 0.0f32)?,
             best_t: try_filled(mul(b, a)?, u8::MAX)?,
-            tw_pairs: try_filled(mul(a, MAX_TARGET_FEATURES)?, (0u8, 0.0f32))?,
-            tw_len: try_filled(a, 0u8)?,
+            tw_pairs: try_filled(
+                mul(mul(MAX_STYLES, a)?, MAX_TARGET_FEATURES)?,
+                (0u8, 0.0f32),
+            )?,
+            tw_len: try_filled(mul(MAX_STYLES, a)?, 0u8)?,
+            row_style: try_filled(b, 0u8)?,
             raw_top: try_filled(b, 0u32)?,
             attr_acts: try_filled(mul(crate::brain::MAX_BRAIN_LAYERS, max_dim)?, 0.0f32)?,
             attr_grad: try_filled(mul(2, max_dim)?, 0.0f32)?,
@@ -1133,6 +1150,25 @@ impl CpuThinker {
         let mut rows_failed = 0u32;
         let mut rows_no_legal = 0u32;
         self.nonfinite_rows = 0;
+        // Step 7: the style each row is scored with. Under interrupt the
+        // brain's `interrupt_style` applies; the row's own style returns when
+        // the flag clears. A style the brain lacks fails the row.
+        let style_count = brain.style_count();
+        let interrupt_style = brain.interrupt_style();
+        let mut any_bad_style = false;
+        for (r, cand) in candidates.iter().enumerate() {
+            let st = if cand.interrupt != 0 && interrupt_style != NO_ID {
+                interrupt_style
+            } else {
+                cand.style_id
+            };
+            if st < style_count {
+                self.row_style[r] = st as u8;
+            } else {
+                self.row_style[r] = u8::MAX;
+                any_bad_style = true;
+            }
+        }
 
         // 1. Adapt or validate input feature rows into `self.feat_buf[..b * f]`.
         #[allow(clippy::needless_range_loop)] // r also indexes raw rows, buffers and candidates
@@ -1172,64 +1208,90 @@ impl CpuThinker {
                     }
                 }
             }
+            let ok = ok && self.row_style[r] != u8::MAX;
             self.row_valid[r] = ok;
             if !ok {
                 rows_failed += 1;
                 dst.fill(0.0);
+                self.row_style[r] = 0;
             }
         }
+        let _ = any_bad_style;
 
         // 2. Forward MLP pass in pre-allocated ping-pong buffers (zero heap allocation).
+        // Rows are processed in runs of equal style, each run with that style's
+        // weight slice: one pass over the batch, however the styles are mixed
+        // (a batch of one style is one run, exactly as before styles).
         let num_layers = brain.num_layers();
         self.act_a[..b * f].copy_from_slice(&self.feat_buf[..b * f]);
         let mut cur_in_a = true;
         for l in 0..num_layers - 1 {
             let (in_d, out_d) = brain.layer_shape(l).unwrap();
-            let (in_len, out_len) = (b * in_d as usize, b * out_d as usize);
-            let w = brain.layer_weights(l).unwrap();
-            let bias = brain.layer_bias(l).unwrap();
-            if cur_in_a {
-                cpu::matmul_bias_relu(
-                    &self.act_a[..in_len],
-                    w,
-                    bias,
-                    &mut self.act_b[..out_len],
-                    b,
-                    in_d as usize,
-                    out_d as usize,
-                )?;
+            let (in_d, out_d) = (in_d as usize, out_d as usize);
+            let (src, dst) = if cur_in_a {
+                (&self.act_a, &mut self.act_b)
             } else {
+                (&self.act_b, &mut self.act_a)
+            };
+            let mut start = 0usize;
+            while start < b {
+                let st = self.row_style[start];
+                let mut end = start + 1;
+                while end < b && self.row_style[end] == st {
+                    end += 1;
+                }
+                let w = brain.layer_weights_styled(u32::from(st), l).unwrap();
+                let bias = brain.layer_bias_styled(u32::from(st), l).unwrap();
                 cpu::matmul_bias_relu(
-                    &self.act_b[..in_len],
+                    &src[start * in_d..end * in_d],
                     w,
                     bias,
-                    &mut self.act_a[..out_len],
-                    b,
-                    in_d as usize,
-                    out_d as usize,
+                    &mut dst[start * out_d..end * out_d],
+                    end - start,
+                    in_d,
+                    out_d,
                 )?;
+                start = end;
             }
             cur_in_a = !cur_in_a;
         }
         let (in_last, out_last) = brain.layer_shape(num_layers - 1).unwrap();
-        let (in_len, out_len) = (b * in_last as usize, b * out_last as usize);
-        let w_last = brain.layer_weights(num_layers - 1).unwrap();
-        let b_last = brain.layer_bias(num_layers - 1).unwrap();
+        let (in_last, out_last) = (in_last as usize, out_last as usize);
+        let out_len = b * out_last;
         let last_hidden = if cur_in_a {
-            &self.act_a[..in_len]
+            &self.act_a[..b * in_last]
         } else {
-            &self.act_b[..in_len]
+            &self.act_b[..b * in_last]
         };
-        cpu::matmul(
-            last_hidden,
-            w_last,
-            &mut self.logits[..out_len],
-            b,
-            in_last as usize,
-            out_last as usize,
-        )?;
-        // Add bias in-place via `probs` as temporary before `softmax_rows`.
-        cpu::add_bias(&self.logits[..out_len], b_last, &mut self.probs[..out_len])?;
+        let mut start = 0usize;
+        while start < b {
+            let st = self.row_style[start];
+            let mut end = start + 1;
+            while end < b && self.row_style[end] == st {
+                end += 1;
+            }
+            let w_last = brain
+                .layer_weights_styled(u32::from(st), num_layers - 1)
+                .unwrap();
+            let b_last = brain
+                .layer_bias_styled(u32::from(st), num_layers - 1)
+                .unwrap();
+            cpu::matmul(
+                &last_hidden[start * in_last..end * in_last],
+                w_last,
+                &mut self.logits[start * out_last..end * out_last],
+                end - start,
+                in_last,
+                out_last,
+            )?;
+            cpu::add_bias(
+                &self.logits[start * out_last..end * out_last],
+                b_last,
+                &mut self.probs[start * out_last..end * out_last],
+            )?;
+            start = end;
+        }
+        // The bias went through `probs` as a temporary before `softmax_rows`.
         self.logits[..out_len].copy_from_slice(&self.probs[..out_len]);
         // Life clocks (step 3): due goal passes, then the goal term on every verb.
         if let Some((table, residents, pulse)) = life.as_mut() {
@@ -1292,23 +1354,27 @@ impl CpuThinker {
         //   made once per row;
         // * only the legal slots (set bits of `target_mask`) are visited.
         let tf = brain.target_feature_names().len().min(MAX_TARGET_FEATURES);
-        let all_tw = brain.target_weights();
-        for v in 0..a {
-            let mut n = 0u8;
-            for (k, &wk) in all_tw
-                .get(v * tf..(v + 1) * tf)
-                .unwrap_or(&[])
-                .iter()
-                .enumerate()
-            {
-                if wk != 0.0 {
-                    self.tw_pairs[v * MAX_TARGET_FEATURES + n as usize] = (k as u8, wk);
-                    n += 1;
+        for st in 0..style_count as usize {
+            let all_tw = brain.target_weights_styled(st as u32).unwrap_or(&[]);
+            for v in 0..a {
+                let sv = st * a + v;
+                let mut n = 0u8;
+                for (k, &wk) in all_tw
+                    .get(v * tf..(v + 1) * tf)
+                    .unwrap_or(&[])
+                    .iter()
+                    .enumerate()
+                {
+                    if wk != 0.0 {
+                        self.tw_pairs[sv * MAX_TARGET_FEATURES + n as usize] = (k as u8, wk);
+                        n += 1;
+                    }
                 }
+                self.tw_len[sv] = n;
             }
-            self.tw_len[v] = n;
         }
         for (r, cand) in candidates.iter().enumerate() {
+            let sbase = self.row_style[r] as usize * a;
             let row = &mut self.logits[r * a..(r + 1) * a];
             let bt = &mut self.best_t[r * a..(r + 1) * a];
             let legal_slots = cand.target_mask & ((1u32 << MAX_TARGETS) - 1);
@@ -1332,7 +1398,7 @@ impl CpuThinker {
                 }
             }
             for (v, (l, slot)) in row.iter_mut().zip(bt.iter_mut()).enumerate() {
-                let n = self.tw_len[v] as usize;
+                let n = self.tw_len[sbase + v] as usize;
                 if n == 0 {
                     *slot = plain_slot;
                     if plain_best.is_finite() {
@@ -1340,7 +1406,7 @@ impl CpuThinker {
                     }
                     continue;
                 }
-                let pairs = &self.tw_pairs[v * MAX_TARGET_FEATURES..][..n];
+                let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
                 *slot = u8::MAX;
                 let mut best = f32::NEG_INFINITY;
                 let mut bits = legal_slots;
@@ -1531,11 +1597,13 @@ impl CpuThinker {
 
             if cand.trace_sample != 0 && (self.traces.len() as u32) < self.max_trace {
                 let row_feats = &self.feat_buf[r * f..(r + 1) * f];
+                let style = u32::from(self.row_style[r]);
                 let top_feature_id = if num_layers == 1 {
-                    top_feature_utility(brain, row_feats, row_mask, chosen_verb as usize)
+                    top_feature_utility(brain, style, row_feats, row_mask, chosen_verb as usize)
                 } else {
                     compute_top_feature(
                         brain,
+                        style,
                         row_feats,
                         chosen_verb as usize,
                         self.max_dim,
@@ -1554,6 +1622,7 @@ impl CpuThinker {
                     top_feature_id,
                     reason: reason as u32,
                     goal_age_pulses: goal_age,
+                    style_id: style,
                 });
             }
         }
@@ -1641,10 +1710,16 @@ fn select_waypoint(cand: &NpcCandidates, max_slots: usize) -> u32 {
 /// separated the chosen verb from the best other legal verb. With no other
 /// legal verb, the feature with the largest `|weight * value|` for the chosen verb.
 /// [`NO_ID`] when no feature pushed the chosen verb ahead (its bias decided).
-fn top_feature_utility(brain: &Brain, row_feats: &[f32], row_mask: &[f32], verb: usize) -> u32 {
+fn top_feature_utility(
+    brain: &Brain,
+    style: u32,
+    row_feats: &[f32],
+    row_mask: &[f32],
+    verb: usize,
+) -> u32 {
     let a = brain.action_count() as usize;
-    let w = brain.layer_weights(0).unwrap();
-    let b = brain.layer_bias(0).unwrap();
+    let w = brain.layer_weights_styled(style, 0).unwrap();
+    let b = brain.layer_bias_styled(style, 0).unwrap();
     // Runner-up: best other legal verb by raw utility.
     let mut runner: Option<usize> = None;
     let mut runner_u = f32::NEG_INFINITY;
@@ -1688,6 +1763,7 @@ fn top_feature_utility(brain: &Brain, row_feats: &[f32], row_mask: &[f32], verb:
 /// Runs only on sampled trace rows using pre-allocated scratch buffers (zero heap allocation).
 fn compute_top_feature(
     brain: &Brain,
+    style: u32,
     row_feats: &[f32],
     verb: usize,
     max_dim: usize,
@@ -1705,8 +1781,8 @@ fn compute_top_feature(
     for l in 0..num_layers - 1 {
         let (in_d, out_d) = brain.layer_shape(l).unwrap();
         let (in_u, out_u) = (in_d as usize, out_d as usize);
-        let w = brain.layer_weights(l).unwrap();
-        let bias = brain.layer_bias(l).unwrap();
+        let w = brain.layer_weights_styled(style, l).unwrap();
+        let bias = brain.layer_bias_styled(style, l).unwrap();
         for o in 0..out_u {
             let mut z = bias[o];
             for k in 0..in_u {
@@ -1724,7 +1800,7 @@ fn compute_top_feature(
     // 2. Seed backward sensitivity at the final linear layer `num_layers - 1` for output `v`.
     let (in_last, out_last) = brain.layer_shape(num_layers - 1).unwrap();
     let (in_last_u, out_last_u) = (in_last as usize, out_last as usize);
-    let w_last = brain.layer_weights(num_layers - 1).unwrap();
+    let w_last = brain.layer_weights_styled(style, num_layers - 1).unwrap();
     let (grad_a, grad_b) = attr_grad.split_at_mut(max_dim);
     for k in 0..in_last_u {
         grad_a[k] = w_last[k * out_last_u + v];
@@ -1735,7 +1811,7 @@ fn compute_top_feature(
     for l in (0..num_layers - 1).rev() {
         let (in_d, out_d) = brain.layer_shape(l).unwrap();
         let (in_u, out_u) = (in_d as usize, out_d as usize);
-        let w = brain.layer_weights(l).unwrap();
+        let w = brain.layer_weights_styled(style, l).unwrap();
         let act_row = &attr_acts[l * max_dim..l * max_dim + out_u];
         let (src_g, dst_g) = if cur_in_a {
             (&grad_a[..out_u], &mut grad_b[..in_u])
@@ -1917,7 +1993,7 @@ mod tests {
         let (_, msg) = syntax_line(Brain::check_text(&bad_safe).unwrap_err());
         assert_eq!(msg, "safe_action 'dance' is not an action");
 
-        let styles = BRAIN.replace("min_abi = 7", "min_abi = 7\nstyle_count = 3");
+        let styles = BRAIN.replace("min_abi = 8", "min_abi = 8\nstyle_count = 3");
         let (_, msg) = syntax_line(Brain::check_text(&styles).unwrap_err());
         assert!(msg.contains("style"), "{msg}");
 
@@ -2213,7 +2289,7 @@ mod tests {
                 "waypoint_slots = 9",
                 "between 1 and 8",
             ),
-            ("min_abi = 7", "min_abi = 99", "min_abi"),
+            ("min_abi = 8", "min_abi = 99", "min_abi"),
             ("brain_version = 1", "brain_version = 0", "1 or more"),
             ("action flank", "action fl=ank", "may only use"),
             (

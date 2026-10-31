@@ -159,7 +159,8 @@ fn a_bad_or_incompatible_pair_keeps_the_live_pair() {
                     "target_features = distance, threat",
                     "target_features = distance",
                 )
-                .replace("  target threat -1.0\n", ""),
+                .replace("  target threat -1.0\n", "")
+                .replace("  flank target threat -0.2\n", ""),
             ADAPTER.to_string(),
             shape,
         ),

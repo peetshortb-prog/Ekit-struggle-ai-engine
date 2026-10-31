@@ -691,7 +691,7 @@ fn brain_same_results_in_process_tick_and_remote() {
         vec!["hold".into(), "masked_ult".into(), "advance".into()],
         &[8, 6],
         weights,
-        2,
+        1,
         0.50,
         0,
     )
