@@ -1338,7 +1338,8 @@ enum UaeStatus uae_crowd_state(const struct UaeCrowd *crowd,
 // stops before a call the measured rate says would not fit. A frame that
 // overruns shrinks the next frame's row cap; one that finishes its rows early
 // raises it. The traces of the frame's rows (first `max_trace`, row order from
-// `out_report->first_row`) go to `out_traces`.
+// `out_report->first_row`) go to `out_traces`; `out_report->trace_count` is
+// how many were written there (at most `max_traces_out`).
 //
 // With `uae_crowd_set_fixed_rows` the frame ignores time (`budget_ns` may be
 // `0`) and decides exactly that many NPCs. A budgeted cursor needs
