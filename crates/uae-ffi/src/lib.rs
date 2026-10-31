@@ -66,7 +66,7 @@ use uae_core::gpu::{
 };
 use uae_core::{
     Brain, BrainSlots, CoreError, CpuThinker, CrowdCursor, Decision, Graph, LifeTable,
-    NpcCandidates, ObservationAdapter, Shape, StageReport, ValueId, MAX_RANK,
+    NpcCandidates, ObservationAdapter, Shape, Squads, StageReport, ValueId, MAX_RANK,
 };
 
 /// Maximum number of inputs or outputs `uae_plan_run` accepts per call
@@ -349,6 +349,11 @@ pub struct UaeAdapter {
     inner: ObservationAdapter,
 }
 
+/// Opaque squad table: who follows whom in one population (ABI 7).
+pub struct UaeSquads {
+    inner: Squads,
+}
+
 /// Opaque deterministic CPU thinker handle (ABI 7).
 pub struct UaeThinker {
     inner: CpuThinker,
@@ -467,6 +472,21 @@ pub struct UaeBudgetReport {
     pub spent_ns: u64,
     /// The game's `state_version`, echoed for `uae_budget_apply`.
     pub state_version: u64,
+}
+
+/// What one `uae_squads_apply` did (ABI 7).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UaeFollowReport {
+    /// Followers in the table.
+    pub followers: u32,
+    /// Followers that copied their leader's decision.
+    pub copied: u32,
+    /// Followers that kept their last decision because the leader's action is
+    /// not in their legal list (or the leader has no decision yet).
+    pub kept: u32,
+    /// Reserved, `0`.
+    pub reserved: u32,
 }
 
 /// Reason why a decision was selected or vetoed by the supervisor (ABI 7).
@@ -3691,7 +3711,167 @@ pub unsafe extern "C" fn uae_budget_apply(
     })
 }
 
+/// Create a squad table for `population` NPCs (at least 1), nobody following
+/// anyone. A follower copies its leader's decision and takes no row of
+/// thinking, on the CPU or the GPU: the visible crowd can be larger than the
+/// think list. Sized here; never grows. (ABI 7)
+///
+/// # Safety
+/// `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_squads_create(population: u32, out: *mut *mut UaeSquads) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        let s = Squads::new(population).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeSquads { inner: s }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Destroy a squad table. NULL is a no-op. (ABI 7)
+///
+/// # Safety
+/// `squads` must be NULL or a live handle from `uae_squads_create`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_squads_destroy(squads: *mut UaeSquads) {
+    if squads.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw; ownership returned once.
+        drop(unsafe { Box::from_raw(squads) });
+    }));
+}
+
+/// Make NPC `follower` copy NPC `leader` from the next `uae_squads_apply` on.
+/// `UAE_STATUS_INVALID_ARGUMENT` when an index is out of range, the two are the
+/// same NPC, `leader` is itself a follower, or `follower` leads someone (no
+/// chains: a follower copies a thought decision, never another copy). (ABI 7)
+///
+/// # Safety
+/// `squads` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_squads_set_leader(
+    squads: *mut UaeSquads,
+    follower: u32,
+    leader: u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { squads.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "squads is NULL"))?;
+        s.inner.set_leader(follower, leader).map_err(map_err)
+    })
+}
+
+/// NPC `npc` thinks for itself again (a no-op for a non-follower). (ABI 7)
+///
+/// # Safety
+/// `squads` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_squads_clear(squads: *mut UaeSquads, npc: u32) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { squads.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "squads is NULL"))?;
+        s.inner.clear(npc).map_err(map_err)
+    })
+}
+
+/// The leader `npc` follows, or `UAE_NO_ID` (also for a NULL handle or an
+/// index out of range). A follower is a row the think list can skip. (ABI 7)
+///
+/// # Safety
+/// `squads` must be NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_squads_leader_of(squads: *const UaeSquads, npc: u32) -> u32 {
+    // SAFETY: NULL checked; liveness is caller contract.
+    unsafe { squads.as_ref() }.map_or(UAE_NO_ID, |s| s.inner.leader_of(npc))
+}
+
+/// Copy each leader's decision onto its followers. `candidates` and
+/// `decisions` hold the whole population (`population` rows). Call it after
+/// the leaders' decisions for this pulse are in `decisions` (after
+/// `uae_thinker_think_cpu`, `uae_thinker_think_budget` or the GPU readback).
+/// A follower whose legal list lacks the leader's action keeps its last
+/// decision, with `verb_id` re-indexed into its own list: a verb the game did
+/// not send a follower never comes back from it. Allocates nothing.
+/// `out_report` may be NULL. (ABI 7)
+///
+/// # Safety
+/// `squads` must be a live handle; `candidates` valid for `population` reads;
+/// `decisions` valid for `population` reads and writes, not overlapping
+/// `candidates`; `out_report` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_squads_apply(
+    squads: *const UaeSquads,
+    candidates: *const UaeNpcCandidates,
+    decisions: *mut UaeDecision,
+    out_report: *mut UaeFollowReport,
+) -> UaeStatus {
+    guard(|| {
+        if !out_report.is_null() {
+            if !out_report.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+            }
+            // SAFETY: non-null, aligned and writable by contract.
+            unsafe { out_report.write(UaeFollowReport::default()) };
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { squads.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "squads is NULL"))?;
+        if candidates.is_null() || decisions.is_null() {
+            return Err(fail(
+                UaeStatus::NullPointer,
+                "candidates or decisions is NULL",
+            ));
+        }
+        if !candidates.is_aligned() || !decisions.is_aligned() {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "candidates or decisions is misaligned",
+            ));
+        }
+        let n = s.inner.population() as usize;
+        let cand_range = byte_range(
+            candidates as usize,
+            n * (std::mem::size_of::<UaeNpcCandidates>() / 4),
+        )?;
+        let dec_range = byte_range(
+            decisions as usize,
+            n * (std::mem::size_of::<UaeDecision>() / 4),
+        )?;
+        if overlaps(cand_range, dec_range) {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "decisions overlaps candidates",
+            ));
+        }
+        // SAFETY: non-null, aligned, non-overlapping, valid for `n` elements by
+        // contract; the C and core structs share their `#[repr(C)]` layout.
+        let cands: &[NpcCandidates] =
+            unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n) };
+        let decs: &mut [Decision] =
+            unsafe { std::slice::from_raw_parts_mut(decisions.cast::<Decision>(), n) };
+        let rep = s.inner.apply(cands, decs).map_err(map_err)?;
+        if !out_report.is_null() {
+            // SAFETY: as above; same `#[repr(C)]` layout.
+            unsafe { out_report.cast::<uae_core::FollowReport>().write(rep) };
+        }
+        Ok(())
+    })
+}
+
 const _: () = assert!(std::mem::size_of::<UaeDecision>() == std::mem::size_of::<Decision>());
+const _: () = assert!(
+    std::mem::size_of::<UaeFollowReport>() == std::mem::size_of::<uae_core::FollowReport>()
+);
 const _: () = assert!(
     std::mem::size_of::<UaeBudgetReport>() == std::mem::size_of::<uae_core::BudgetReport>()
 );

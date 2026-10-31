@@ -171,6 +171,9 @@ typedef struct UaeRemote UaeRemote;
 // pulse boundary (ABI 7).
 typedef struct UaeSlots UaeSlots;
 
+// Opaque squad table: who follows whom in one population (ABI 7).
+typedef struct UaeSquads UaeSquads;
+
 // Opaque deterministic CPU thinker handle (ABI 7).
 typedef struct UaeThinker UaeThinker;
 
@@ -475,6 +478,19 @@ typedef struct UaeBudgetReport {
   // The game's `state_version`, echoed for `uae_budget_apply`.
   uint64_t state_version;
 } UaeBudgetReport;
+
+// What one `uae_squads_apply` did (ABI 7).
+typedef struct UaeFollowReport {
+  // Followers in the table.
+  uint32_t followers;
+  // Followers that copied their leader's decision.
+  uint32_t copied;
+  // Followers that kept their last decision because the leader's action is
+  // not in their legal list (or the leader has no decision yet).
+  uint32_t kept;
+  // Reserved, `0`.
+  uint32_t reserved;
+} UaeFollowReport;
 
 // Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
 typedef struct UaeRemoteOptions {
@@ -1383,6 +1399,61 @@ enum UaeStatus uae_budget_apply(const struct UaeBudgetReport *report,
                                 const struct UaeDecision *fresh,
                                 struct UaeDecision *live,
                                 uint32_t rows);
+
+// Create a squad table for `population` NPCs (at least 1), nobody following
+// anyone. A follower copies its leader's decision and takes no row of
+// thinking, on the CPU or the GPU: the visible crowd can be larger than the
+// think list. Sized here; never grows. (ABI 7)
+//
+// # Safety
+// `out` valid for a pointer write.
+enum UaeStatus uae_squads_create(uint32_t population, struct UaeSquads **out);
+
+// Destroy a squad table. NULL is a no-op. (ABI 7)
+//
+// # Safety
+// `squads` must be NULL or a live handle from `uae_squads_create`.
+void uae_squads_destroy(struct UaeSquads *squads);
+
+// Make NPC `follower` copy NPC `leader` from the next `uae_squads_apply` on.
+// `UAE_STATUS_INVALID_ARGUMENT` when an index is out of range, the two are the
+// same NPC, `leader` is itself a follower, or `follower` leads someone (no
+// chains: a follower copies a thought decision, never another copy). (ABI 7)
+//
+// # Safety
+// `squads` must be a live handle.
+enum UaeStatus uae_squads_set_leader(struct UaeSquads *squads, uint32_t follower, uint32_t leader);
+
+// NPC `npc` thinks for itself again (a no-op for a non-follower). (ABI 7)
+//
+// # Safety
+// `squads` must be a live handle.
+enum UaeStatus uae_squads_clear(struct UaeSquads *squads, uint32_t npc);
+
+// The leader `npc` follows, or `UAE_NO_ID` (also for a NULL handle or an
+// index out of range). A follower is a row the think list can skip. (ABI 7)
+//
+// # Safety
+// `squads` must be NULL or a live handle.
+uint32_t uae_squads_leader_of(const struct UaeSquads *squads, uint32_t npc);
+
+// Copy each leader's decision onto its followers. `candidates` and
+// `decisions` hold the whole population (`population` rows). Call it after
+// the leaders' decisions for this pulse are in `decisions` (after
+// `uae_thinker_think_cpu`, `uae_thinker_think_budget` or the GPU readback).
+// A follower whose legal list lacks the leader's action keeps its last
+// decision, with `verb_id` re-indexed into its own list: a verb the game did
+// not send a follower never comes back from it. Allocates nothing.
+// `out_report` may be NULL. (ABI 7)
+//
+// # Safety
+// `squads` must be a live handle; `candidates` valid for `population` reads;
+// `decisions` valid for `population` reads and writes, not overlapping
+// `candidates`; `out_report` NULL or valid for a write.
+enum UaeStatus uae_squads_apply(const struct UaeSquads *squads,
+                                const struct UaeNpcCandidates *candidates,
+                                struct UaeDecision *decisions,
+                                struct UaeFollowReport *out_report);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).

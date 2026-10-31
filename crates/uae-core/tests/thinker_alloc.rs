@@ -40,7 +40,7 @@ static A: Counting = Counting;
 
 fn main() {
     think_batch_allocates_nothing();
-    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch and think_budget allocate nothing");
+    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget and squads.apply allocate nothing");
 }
 
 fn think_batch_allocates_nothing() {
@@ -263,6 +263,24 @@ fn think_batch_allocates_nothing() {
         after - before,
         0,
         "think_budget allocated {} times",
+        after - before
+    );
+
+    // Squad followers: copying leaders onto followers allocates nothing.
+    let mut squads = uae_core::Squads::new(BIG as u32).unwrap();
+    for i in (1..BIG as u32).filter(|i| i % 4 != 0) {
+        squads.set_leader(i, i / 4 * 4).unwrap();
+    }
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for _ in 0..20 {
+        let r = squads.apply(&cands_big, &mut out_big).unwrap();
+        assert_eq!(r.followers, squads.followers());
+    }
+    let after = ALLOCS.load(Ordering::Relaxed);
+    assert_eq!(
+        after - before,
+        0,
+        "squads.apply allocated {} times",
         after - before
     );
 }

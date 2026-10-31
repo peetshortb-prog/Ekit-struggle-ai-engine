@@ -456,6 +456,27 @@ action advance
   (`crates/uae-core/tests/thinker_alloc.rs`); `crates/uae-core/tests/crowd.rs`
   shows a round-robin walk deciding exactly what one big batch decides.
 
+- **Squad followers (step 6).** `uae_squads_create(population, &squads)` and
+  `uae_squads_set_leader(squads, follower, leader)`: a follower copies its
+  leader's verb, target, waypoint and score (`uae_squads_apply` after the
+  leaders have decided) and takes no row of thinking, on the CPU or the GPU,
+  so the visible crowd can be larger than the think list. A follower copies
+  only an action in its own legal list (`verb_id` re-indexed into that list);
+  otherwise it keeps its last decision. No chains: a leader is never a
+  follower. Sized at create, never grows, allocates nothing per call. Give the
+  think list (or the crowd cursor's population) the leaders and independents;
+  `uae_squads_leader_of(squads, npc) != UAE_NO_ID` marks a row to skip.
+
+- **Arena math (step 6).** The GPU ring is sized at create and never grows.
+  For the brain graph of `B` rows the largest live tensor is the widest
+  activation, `B * max(hidden, action_count) * 4` bytes (the first layer's
+  input is `B * feature_count * 4`); every value of the graph lives in the
+  slot's arena at once, so the arena must hold the features, the mask, every
+  layer's output and the softmax scratch for `B` rows, plus the weights.
+  `uae_brain_max_batch(brain, &ring)` does this arithmetic for a ring and is
+  the `max_batch` the GPU path accepts; `uae_engine_measure_cutoff` reports it
+  as `gpu_max_batch`. Everyone beyond it keeps their last action that frame.
+
 - **Helper process.** `uae_remote_brain_load_file` loads the same files into
   `uae-host`; `uae_remote_think_cpu` runs the same thinker there and returns
   the same ids bit for bit (`crates/uae-remote/tests/remote.rs`). Brains are
