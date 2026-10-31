@@ -2772,7 +2772,9 @@ fn brain_batch_and_max_batch_gpu() {
     let mut tick_scores = vec![0.0f32; (max_b * brain.action_count()) as usize];
     let mut tick_actions = vec![99u32; max_b as usize];
     let t = eng.submit_budgeted(&plan, &bound[..n_in]).unwrap();
-    tick_job(&mut eng, t, Duration::from_micros(200), 1000);
+    // The tick limit only catches a hang: on a software adapter (WARP) the
+    // slices are slow and the job is polled many times while it waits.
+    tick_job(&mut eng, t, Duration::from_micros(200), 50_000);
     eng.read_async(&plan, t, &mut [&mut tick_scores]).unwrap();
     brain
         .select_actions(&mask, &mut tick_scores, &mut tick_actions, max_b)
