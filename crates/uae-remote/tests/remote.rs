@@ -578,10 +578,11 @@ fn injected_host_faults_are_reported() {
         assert!(worst < CALL_BOUND);
         match fault {
             "hang" => assert_eq!(why, LostReason::Heartbeat),
-            "panic" => assert!(matches!(why, LostReason::Exited(_))),
-            // SIGABRT may write a core dump first (e.g. apport/systemd-coredump
-            // on CI runners); the process then stays alive past the 500 ms
-            // heartbeat window. Either path is a correct loss detection.
+            // A crashing host may stay alive past the 500 ms heartbeat window
+            // before it exits: SIGABRT may write a core dump first (apport /
+            // systemd-coredump on CI runners), and on Windows a panic goes
+            // through Windows Error Reporting. Either path is a correct loss
+            // detection.
             _ => assert!(matches!(why, LostReason::Exited(_) | LostReason::Heartbeat)),
         }
         r.set_test_fault(None);
@@ -649,4 +650,404 @@ fn host_survives_malformed_requests() {
     assert!(rejected > 350);
     r.check().expect("host still alive");
     check_job(&mut r, &case, good);
+}
+
+#[test]
+fn brain_same_results_in_process_tick_and_remote() {
+    let _s = serial();
+    let ring = RingConfig {
+        frames_in_flight: 2,
+        arena_bytes: 32 * 1024,
+        upload_bytes: 16 * 1024,
+        readback_bytes: 8 * 1024,
+        max_dispatches: 64,
+    };
+    let Ok(mut inproc) = GpuEngine::new_headless(&ContextOptions::default(), ring) else {
+        return;
+    };
+    let Some(mut remote) = spawn(RemoteOptions {
+        ring,
+        data_bytes: 32 * 1024,
+        ..RemoteOptions::default()
+    }) else {
+        return;
+    };
+
+    // 3-layer brain: 4 -> 8 -> 6 -> 3
+    let w_len = (4 * 8 + 8) + (8 * 6 + 6) + (6 * 3 + 3);
+    let mut weights: Vec<f32> = (0..w_len)
+        .map(|i| (((i * 17 + 5) % 23) as f32 - 11.0) / 16.0)
+        .collect();
+    // Action 1 has a +20.0 bias so raw score is ~1.0 before masking.
+    weights[w_len - 3] = 0.0;
+    weights[w_len - 2] = 20.0;
+    weights[w_len - 1] = 0.5;
+
+    let brain = uae_core::Brain::new(
+        1,
+        1,
+        uae_core::brain::BRAIN_MAX_ABI_VERSION,
+        vec!["hp".into(), "ammo".into(), "cover".into(), "threat".into()],
+        vec!["hold".into(), "masked_ult".into(), "advance".into()],
+        &[8, 6],
+        weights,
+        2,
+        0.50,
+        0,
+    )
+    .unwrap();
+    let brain = uae_core::Brain::from_bytes(&brain.to_bytes()).unwrap();
+
+    let max_b = brain.max_batch_with_data(&ring, Some(32 * 1024));
+    assert!(max_b >= 16);
+    let b = 16u32;
+    let g = brain.build_graph(b).unwrap();
+
+    let inproc_plan = inproc.prepare(&g).unwrap();
+    assert_eq!(inproc_plan.fused_ops(), 2);
+    let remote_plan = remote
+        .prepare(
+            &g,
+            PrepareOpts {
+                matmul: MatmulKernel::Tiled,
+                slice: None,
+                cap_ns: 0,
+            },
+        )
+        .unwrap();
+
+    let features: Vec<f32> = (0..b * brain.feature_count())
+        .map(|i| (((i * 13 + 3) % 19) as f32 - 9.0) * 0.125)
+        .collect();
+    let mut mask = vec![1.0f32; (b * brain.action_count()) as usize];
+    for r in 0..b as usize {
+        if r % 2 == 0 {
+            mask[r * 3 + 1] = 0.0; // mask out action 1 (+20.0 bias)
+        }
+        if r == 4 {
+            mask[r * 3] = 0.0; // also mask out safe action 0 on row 4
+        }
+    }
+
+    let mut cpu_scores = vec![0.0f32; (b * brain.action_count()) as usize];
+    let mut cpu_actions = vec![0u32; b as usize];
+    brain
+        .eval_cpu(&features, &mask, &mut cpu_scores, &mut cpu_actions, b)
+        .unwrap();
+
+    let mut bound: [&[f32]; 16] = [&[]; 16];
+    let n_in = brain.bind_inputs(&features, &mask, b, &mut bound).unwrap();
+
+    // 1. In-process budgeted `tick`:
+    let mut inproc_scores = vec![0.0f32; (b * brain.action_count()) as usize];
+    let mut inproc_actions = vec![99u32; b as usize];
+    let t_in = inproc
+        .submit_budgeted(&inproc_plan, &bound[..n_in])
+        .unwrap();
+    while !inproc.poll_async(t_in).unwrap() {
+        inproc.tick(Duration::from_micros(200)).unwrap();
+    }
+    inproc
+        .read_async(&inproc_plan, t_in, &mut [&mut inproc_scores])
+        .unwrap();
+    brain
+        .select_actions(&mask, &mut inproc_scores, &mut inproc_actions, b)
+        .unwrap();
+
+    // 2. Out-of-process `uae-remote`:
+    let mut remote_scores = vec![0.0f32; (b * brain.action_count()) as usize];
+    let mut remote_actions = vec![99u32; b as usize];
+    let t_rem = remote.submit(remote_plan, &bound[..n_in]).unwrap();
+    let mut poll_ns = Vec::new();
+    wait(&mut remote, t_rem, &mut poll_ns);
+    remote
+        .read(remote_plan, t_rem, &mut [&mut remote_scores])
+        .unwrap();
+    brain
+        .select_actions(&mask, &mut remote_scores, &mut remote_actions, b)
+        .unwrap();
+
+    for i in 0..cpu_scores.len() {
+        assert!(
+            (inproc_scores[i] - cpu_scores[i]).abs() <= 1e-5,
+            "inproc vs cpu at {i}: {} != {}",
+            inproc_scores[i],
+            cpu_scores[i]
+        );
+        assert!(
+            (remote_scores[i] - inproc_scores[i]).abs() <= 1e-6,
+            "remote vs inproc at {i}: {} != {}",
+            remote_scores[i],
+            inproc_scores[i]
+        );
+    }
+    assert_eq!(inproc_actions, cpu_actions);
+    assert_eq!(remote_actions, inproc_actions);
+    assert_eq!(
+        remote_actions[4], 2,
+        "masked actions 0 and 1 must never win"
+    );
+}
+
+/// Build-order step 2, "same file through uae-remote": the shipped text brain
+/// and adapter run in the host's CPU thinker and give the same ids, scores
+/// and traces as the in-process thinker; a bad edit gives the same plain
+/// error; the brain survives a respawn; THINK is refused while a GPU job is
+/// in flight.
+#[test]
+fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
+    use uae_core::{
+        apply_decisions, Brain, CpuThinker, Decision, NpcCandidates, ObservationAdapter,
+        TraceEntry, NO_ID,
+    };
+    let _g = serial();
+    let brain_txt = include_str!("../../../examples/sample_role.brain");
+    let adapter_txt = include_str!("../../../examples/sample_role.adapter");
+    let brain = Brain::from_text(brain_txt).unwrap();
+    let adapter = ObservationAdapter::from_text(adapter_txt, &brain).unwrap();
+    let fields = adapter.num_fields() as usize;
+    let verbs = brain.action_count() as usize;
+    const ROWS: usize = 48;
+    let raw: Vec<f32> = (0..ROWS * fields)
+        .map(|i| match i % 13 {
+            3 => f32::NAN,
+            _ => ((i * 37) % 101) as f32 * 0.5,
+        })
+        .collect();
+    let mut raw = raw;
+    raw[3 * fields] = f32::INFINITY; // row 3 is corrupt
+    let mask: Vec<f32> = (0..ROWS * verbs)
+        .map(|i| {
+            if i % 5 == 3 || (i / verbs == 9) {
+                0.0
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let cands: Vec<NpcCandidates> = (0..ROWS)
+        .map(|r| {
+            let mut c = NpcCandidates {
+                npc_id: 1000 + r as u32,
+                interrupt: (r % 11 == 0) as u32,
+                trace_sample: (r % 3 == 0) as u32,
+                goal_id: r as u32 % 4,
+                last_verb_id: if r % 4 == 0 {
+                    NO_ID
+                } else {
+                    (r % verbs) as u32
+                },
+                target_mask: if r == 5 { 0 } else { 0b111 },
+                waypoint_mask: 0b11,
+                ..NpcCandidates::default()
+            };
+            c.target_ids = [7, 8, 9, 0, 0, 0, 0, 0];
+            c.target_scores = [0.1, (r % 3) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+            c.waypoint_ids = [50, 51, 0, 0, 0, 0, 0, 0];
+            c.waypoint_costs = [(r % 2) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            // The legal list for this row (row 9: nothing legal), in reverse order
+            // so verb_id (index) differs from action_id; targets carry features.
+            let legal: Vec<u32> = (0..verbs)
+                .rev()
+                .filter(|&v| mask[r * verbs + v] > 0.0)
+                .map(|v| v as u32)
+                .collect();
+            c.legal_count = legal.len() as u32;
+            c.legal_verbs[..legal.len()].copy_from_slice(&legal);
+            for (k, f) in c.target_features.iter_mut().enumerate() {
+                *f = ((r + k) % 7) as f32 * 0.5;
+            }
+            c
+        })
+        .collect();
+    let prev = Decision {
+        verb_id: 2,
+        action_id: 2,
+        target_id: 3,
+        waypoint_id: 4,
+        score: 0.25,
+    };
+
+    // In-process reference.
+    let mut th = CpuThinker::new(&brain, ROWS as u32, ROWS as u32).unwrap();
+    let mut local = vec![prev; ROWS];
+    let local_rep = th
+        .think_batch(
+            &brain,
+            77,
+            Some(&adapter),
+            &raw,
+            fields,
+            &cands,
+            &mut local,
+            ROWS as u32,
+        )
+        .unwrap();
+    let local_tr = th.traces().to_vec();
+    assert!(local_rep.rows_failed >= 1 && local_rep.rows_no_legal >= 1);
+
+    let Some(mut r) = spawn(long_opts()) else {
+        return;
+    };
+    // A bad edit is refused with the same plain message, before it is sent.
+    let bad = brain_txt.replace("feature ammo_ratio 2.0", "feature mana 2.0");
+    match r.load_brain(&bad, Some(adapter_txt), ROWS as u32, ROWS as u32) {
+        Err(RemoteError::Host { message, .. }) => {
+            assert!(message.contains("unknown feature 'mana'"), "{message}")
+        }
+        other => panic!("bad brain must be refused, got {other:?}"),
+    }
+    let rb = r
+        .load_brain(brain_txt, Some(adapter_txt), ROWS as u32, ROWS as u32)
+        .unwrap();
+
+    let check = |r: &mut RemoteEngine, sv: u64| {
+        let mut remote = vec![prev; ROWS];
+        let mut traces = vec![TraceEntry::default(); ROWS];
+        let (rep, n) = r
+            .think(rb, sv, &raw, &cands, &mut remote, &mut traces)
+            .unwrap();
+        assert_eq!(rep.state_version, sv);
+        assert_eq!(
+            (
+                rep.rows_processed,
+                rep.rows_failed,
+                rep.rows_no_legal,
+                rep.trace_count
+            ),
+            (
+                local_rep.rows_processed,
+                local_rep.rows_failed,
+                local_rep.rows_no_legal,
+                local_rep.trace_count
+            )
+        );
+        for (a, b) in remote.iter().zip(&local) {
+            assert_eq!(
+                (a.verb_id, a.action_id, a.target_id, a.waypoint_id),
+                (b.verb_id, b.action_id, b.target_id, b.waypoint_id)
+            );
+            assert_eq!(
+                a.score.to_bits(),
+                b.score.to_bits(),
+                "same CPU code, same bits"
+            );
+        }
+        assert_eq!(&traces[..n], &local_tr[..]);
+        // The echoed version drives the stale check on the game side.
+        let mut live = vec![prev; ROWS];
+        assert!(apply_decisions(&rep, sv + 1, &remote, &mut live).is_err());
+        assert_eq!(live, vec![prev; ROWS]);
+        apply_decisions(&rep, sv, &remote, &mut live).unwrap();
+        assert_eq!(live, remote);
+    };
+    check(&mut r, 77);
+
+    // Wrong lengths are refused locally.
+    let mut d = vec![prev; ROWS - 1];
+    assert!(matches!(
+        r.think(rb, 1, &raw, &cands, &mut d, &mut []),
+        Err(RemoteError::Shape(_))
+    ));
+
+    // While a GPU job holds the data region, THINK is refused.
+    let (_case, plan) = long_job(&mut r);
+    let t = r.submit(plan, &_case.inputs()).unwrap();
+    let mut dd = vec![prev; ROWS];
+    assert!(matches!(
+        r.think(rb, 1, &raw, &cands, &mut dd, &mut []),
+        Err(RemoteError::Busy)
+    ));
+    // The host refuses too (not only the client's own check).
+    let mut m = [0u8; 16];
+    m[..4].copy_from_slice(&rb.id().to_le_bytes());
+    m[4..8].copy_from_slice(&1u32.to_le_bytes());
+    if !r.poll(t).unwrap() {
+        let raw_think = r.debug_raw_request(req::THINK, &m, 16);
+        assert!(
+            matches!(
+                raw_think,
+                Err(RemoteError::Host {
+                    code: code::BUSY,
+                    ..
+                })
+            ),
+            "{raw_think:?}"
+        );
+    }
+    let mut poll_ns = Vec::new();
+    wait(&mut r, t, &mut poll_ns);
+    let (mut y, mut p) = (vec![0.0; _case.mn], vec![0.0; _case.mn]);
+    r.read(plan, t, &mut [&mut y, &mut p]).unwrap();
+
+    // The brain survives a host crash + respawn.
+    r.kill_host();
+    let t0 = Instant::now();
+    while r.check().is_ok() {
+        assert!(t0.elapsed() < LOSS_BOUND, "host loss not detected");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.respawn().unwrap();
+    check(&mut r, 78);
+    // Malformed thinker requests are answered with errors; the host lives on.
+    let short = r.debug_raw_request(req::THINK, &[0u8; 3], 3);
+    assert!(
+        matches!(
+            short,
+            Err(RemoteError::Host {
+                code: code::PROTOCOL,
+                ..
+            })
+        ),
+        "{short:?}"
+    );
+    let mut m = [0u8; 16];
+    m[..4].copy_from_slice(&15u32.to_le_bytes());
+    m[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let unknown = r.debug_raw_request(req::THINK, &m, 16);
+    assert!(
+        matches!(
+            unknown,
+            Err(RemoteError::Host {
+                code: code::UNKNOWN_BRAIN,
+                ..
+            })
+        ),
+        "{unknown:?}"
+    );
+    m[..4].copy_from_slice(&rb.id().to_le_bytes());
+    m[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    let too_many = r.debug_raw_request(req::THINK, &m, 16);
+    assert!(
+        matches!(
+            too_many,
+            Err(RemoteError::Host {
+                code: code::CAPACITY,
+                ..
+            })
+        ),
+        "{too_many:?}"
+    );
+    let garbage: Vec<u8> = (0..200u32).map(|i| (i * 31 % 251) as u8).collect();
+    assert!(r.debug_raw_request(req::LOAD_BRAIN, &garbage, 200).is_err());
+    let mut lb = Vec::new();
+    uae_remote::proto::LoadBrainMsg {
+        brain_id: 2,
+        max_batch: 4,
+        max_trace: 0,
+        brain_text: "weights = [ 1.0 ]".into(),
+        adapter_text: None,
+    }
+    .encode(&mut lb);
+    let blob = r.debug_raw_request(req::LOAD_BRAIN, &lb, lb.len() as u32);
+    assert!(
+        matches!(&blob, Err(RemoteError::Host { message, .. }) if message.contains("unlabeled weight matrix")),
+        "{blob:?}"
+    );
+    r.check().unwrap();
+    check(&mut r, 79);
+
+    r.unload_brain(rb).unwrap();
+    let mut dd = vec![prev; ROWS];
+    assert!(r.think(rb, 1, &raw, &cands, &mut dd, &mut []).is_err());
 }

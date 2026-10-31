@@ -362,6 +362,73 @@ down. Rust: `uae_remote::RemoteEngine`; C: `uae_remote_*` (example
   the shared file can make the other side fault on access (SIGBUS); only a same-user process can
   do that. Hosts are not sandboxed beyond running as the same user.
 
+## Brain file and CPU thinker (C ABI 7)
+
+One text file per NPC role. It is a readable utility, not a weight matrix:
+each action's score is `bias + sum(feature * weight)`, and features not
+listed under an action weigh 0. `examples/sample_role.brain`:
+
+```text
+confidence_threshold = 0.30
+switch_cost = 1.5
+safe_action = hold_cover
+survive_action = flee
+features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
+
+action advance
+  feature hp_ratio 1.0
+  feature ammo_ratio 2.0
+  feature threat_level -1.0
+  feature goal_progress 2.0
+```
+
+- **Checker.** `uae_brain_check_file` / `uae_adapter_check_file` return
+  `UAE_STATUS_INVALID_ARGUMENT` and leave a plain message in
+  `uae_last_error_message`, for example `brain line 29: unknown feature 'mana'`.
+  An unlabeled `weights = [...]` block and a binary blob on the file path are
+  refused. A text brain compiles to one linear layer, so the same file builds
+  the GPU graph (`uae_brain_build_graph`). The graph path takes only features
+  and a dense mask: it does not apply `target_features`, `target` weights or
+  `switch_cost`, so for those use the CPU thinker.
+- **Adapter.** `examples/sample_role.adapter` maps game fields onto features
+  (`map health -> hp_ratio scale=0.01 bias=0.0 default=1.0`). Send `NaN` for a
+  missing field and its default is used. A row of the wrong length, or one
+  containing an infinite value, fails that row only.
+- **Decision.** `uae_thinker_think_cpu` returns `verb_id`, `target_id` and
+  `waypoint_id` per NPC. Each NPC's row carries its legal list
+  (`legal_verbs`, `legal_count`, brain ids from `uae_brain_verb_id`);
+  `verb_id` is the index into that list (`action_id` is the brain's id), so a
+  verb the game did not send cannot come back. The game nominates up to 8
+  targets (each with up to 4 `target_features`) and 8 waypoints. Every legal
+  verb is scored against every legal target (`target <feature> <weight>`
+  lines), and each verb aims at its own best target.
+- **Supervisor (CPU rules).** A verb that is not in the legal list never wins. A winner under
+  `confidence_threshold` (measured among the legal verbs) becomes
+  `safe_action` if that verb is legal. An interrupt forces `survive_action`.
+  `switch_cost` is taken off every verb except `last_verb_id`.
+- **No legal option.** A row with no legal verb keeps its last decision
+  (`rows_no_legal`). A target or waypoint slot with nothing legal returns
+  `UAE_NO_ID`.
+- **Stale results.** The call takes the game's `state_version` and echoes it
+  in the report. `uae_decisions_apply` copies the result into the live
+  decisions only while the versions still match; otherwise it returns
+  `UAE_STATUS_STALE_STATE`.
+- **Trace.** Sampled rows only, into a buffer sized at create. Each record
+  names the feature that moved the score most against the runner-up
+  (`UAE_NO_ID` when the action's bias decided) and the supervisor's reason.
+- **Determinism.** Same inputs give the same ids. No GPU, no network, and no
+  heap allocation per call (`crates/uae-core/tests/thinker_alloc.rs`). The
+  report carries the CPU time the call measured.
+
+- **Helper process.** `uae_remote_brain_load_file` loads the same files into
+  `uae-host`; `uae_remote_think_cpu` runs the same thinker there and returns
+  the same ids bit for bit (`crates/uae-remote/tests/remote.rs`). Brains are
+  re-loaded on `uae_remote_respawn`; a think is refused with `BUSY` while a
+  GPU job is in flight.
+
+Not built yet: goals and plans, hot-swap, style slices, and the measured GPU
+cutoff. See `HANDOFF.md`.
+
 ## Build and test
 
 ```sh
@@ -384,5 +451,6 @@ cargo install cbindgen --version 0.29.4 --locked
 
 C smoke tests: `crates/uae-ffi/examples/c/smoke.c` (sync, plus the ABI 6 row ops),
 `crates/uae-ffi/examples/c/async_smoke.c` (async tickets),
-`crates/uae-ffi/examples/c/tick_loop.c` (budgeted job driven by `uae_engine_tick`) and
-`crates/uae-ffi/examples/c/remote_loop.c` (out-of-process helper with kill + respawn).
+`crates/uae-ffi/examples/c/tick_loop.c` (budgeted job driven by `uae_engine_tick`),
+`crates/uae-ffi/examples/c/remote_loop.c` (out-of-process helper with kill + respawn) and
+`crates/uae-ffi/examples/c/think_cpu.c` (text brain + adapter on the CPU thinker, no GPU).

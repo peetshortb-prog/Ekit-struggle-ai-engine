@@ -9,7 +9,7 @@ sys_includes = ["stddef.h", "stdint.h"]
 no_includes = true
 
 [export]
-include = ["UaeOp", "UaeStatus"]
+include = ["UaeOp", "UaeStatus", "UaeTraceReason"]
 
 [enum]
 prefix_with_name = true

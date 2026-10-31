@@ -22,11 +22,13 @@ use uae_core::gpu::{
     AsyncTicket, ContextOptions, EngineOptions, GpuContext, GpuEngine, GpuPlan, PlanOptions,
     RingConfig,
 };
-use uae_core::CoreError;
+use uae_core::{Brain, CoreError, CpuThinker, Decision, NpcCandidates, ObservationAdapter};
 
 use crate::proto::{
-    code, core_code, decode_prepare, host_state, job_state, req, Bindings, InitMsg, Reader,
-    MAX_BINDINGS, MAX_PLANS,
+    cand_from_words, code, core_code, decision_from_words, decision_to_words, decode_prepare,
+    host_state, job_state, report_to_bytes, req, trace_to_words, Bindings, InitMsg, LoadBrainMsg,
+    Reader, ThinkLayout, CAND_WORDS, DECISION_WORDS, MAX_BINDINGS, MAX_BRAINS, MAX_PLANS,
+    TRACE_WORDS,
 };
 use crate::shm::{Region, Shm};
 
@@ -41,6 +43,21 @@ struct HostPlan {
     bind: Bindings,
     ins: Vec<Vec<f32>>,
     outs: Vec<Vec<f32>>,
+}
+
+/// One loaded brain: parsed once at `LOAD_BRAIN`, with every buffer the
+/// `THINK` path needs sized for `max_batch` rows, so thinking allocates nothing.
+struct HostBrain {
+    brain: Brain,
+    adapter: Option<ObservationAdapter>,
+    thinker: CpuThinker,
+    stride: usize,
+    max_trace: usize,
+    raw: Vec<f32>,
+    bytes: Vec<u8>,
+    words: Vec<u32>,
+    cands: Vec<NpcCandidates>,
+    decs: Vec<Decision>,
 }
 
 struct Job {
@@ -62,6 +79,7 @@ struct Host {
     engine: Option<GpuEngine>,
     budget: Duration,
     plans: Vec<Option<HostPlan>>,
+    brains: Vec<Option<HostBrain>>,
     job: Option<Job>,
     req_buf: Vec<u8>,
     fault: Fault,
@@ -114,6 +132,7 @@ pub fn host_main() -> i32 {
         engine: None,
         budget: Duration::from_millis(1),
         plans: (0..MAX_PLANS).map(|_| None).collect(),
+        brains: (0..MAX_BRAINS).map(|_| None).collect(),
         job: None,
         req_buf: Vec::with_capacity(ctrl),
         fault,
@@ -192,6 +211,19 @@ impl Host {
             req::PREPARE => self.prepare(),
             req::SUBMIT => self.submit(),
             req::DESTROY_PLAN => self.destroy(),
+            req::LOAD_BRAIN => self.load_brain(),
+            req::UNLOAD_BRAIN => self.unload_brain(),
+            req::THINK => match self.think() {
+                Ok(rep) => {
+                    let h = self.shm.header();
+                    self.shm.write(Region::Response, 0, &rep);
+                    h.resp_status.store(code::OK, Ordering::Relaxed);
+                    h.resp_len.store(rep.len() as u32, Ordering::Relaxed);
+                    h.resp_seq.store(seq, Ordering::Release);
+                    return true;
+                }
+                Err(e) => Err(e),
+            },
             req::SHUTDOWN => {
                 self.respond(seq, code::OK, "");
                 return false;
@@ -208,7 +240,7 @@ impl Host {
     fn engine(&mut self) -> Result<&mut GpuEngine, (u32, String)> {
         self.engine
             .as_mut()
-            .ok_or((code::NOT_INITIALIZED, "engine not initialised".into()))
+            .ok_or_else(|| (code::NOT_INITIALIZED, "engine not initialised".into()))
     }
 
     fn init(&mut self) -> Result<String, (u32, String)> {
@@ -354,6 +386,166 @@ impl Host {
         Ok(String::new())
     }
 
+    fn load_brain(&mut self) -> Result<String, (u32, String)> {
+        let m = LoadBrainMsg::decode(&self.req_buf).map_err(proto_err)?;
+        let id = m.brain_id as usize;
+        if id >= MAX_BRAINS {
+            return Err((code::UNKNOWN_BRAIN, "brain id out of range".into()));
+        }
+        // Parse and check here, at load, never on the THINK path.
+        let brain = Brain::from_text(&m.brain_text).map_err(core_err)?;
+        let adapter = match &m.adapter_text {
+            Some(t) => Some(ObservationAdapter::from_text(t, &brain).map_err(core_err)?),
+            None => None,
+        };
+        let rows = m.max_batch as usize;
+        let stride = adapter
+            .as_ref()
+            .map_or(brain.feature_count() as usize, |a| a.num_fields() as usize);
+        let lay = ThinkLayout::of(rows, stride, m.max_trace as usize)
+            .filter(|l| l.bytes <= self.shm.layout().data_bytes)
+            .ok_or_else(|| {
+                (
+                    code::CAPACITY,
+                    "max_batch rows do not fit the shared data region".to_string(),
+                )
+            })?;
+        let thinker = CpuThinker::new(&brain, m.max_batch, m.max_trace).map_err(core_err)?;
+        let word_cap = (rows * CAND_WORDS)
+            .max(rows * DECISION_WORDS)
+            .max(m.max_trace as usize * TRACE_WORDS);
+        let oom = || {
+            (
+                code::CAPACITY,
+                "host could not allocate the brain's buffers".to_string(),
+            )
+        };
+        let hb = HostBrain {
+            raw: filled(lay.raw_len, 0.0f32).ok_or_else(oom)?,
+            bytes: filled(word_cap * 4, 0u8).ok_or_else(oom)?,
+            words: filled(word_cap, 0u32).ok_or_else(oom)?,
+            cands: filled(rows, NpcCandidates::default()).ok_or_else(oom)?,
+            decs: filled(rows, Decision::default()).ok_or_else(oom)?,
+            stride,
+            max_trace: m.max_trace as usize,
+            thinker,
+            adapter,
+            brain: brain.clone(),
+        };
+        self.brains[id] = Some(hb);
+        Ok(format!(
+            "{} {} {}",
+            brain.feature_count(),
+            brain.action_count(),
+            stride
+        ))
+    }
+
+    fn unload_brain(&mut self) -> Result<String, (u32, String)> {
+        let mut r = Reader::new(&self.req_buf);
+        let id = r.u32().map_err(proto_err)? as usize;
+        r.finish().map_err(proto_err)?;
+        if id >= MAX_BRAINS {
+            return Err((code::UNKNOWN_BRAIN, "brain id out of range".into()));
+        }
+        self.brains[id] = None;
+        Ok(String::new())
+    }
+
+    /// One CPU-thinker batch over rows in the data region. Allocates nothing.
+    fn think(&mut self) -> Result<[u8; crate::proto::REPORT_BYTES], (u32, String)> {
+        let mut r = Reader::new(&self.req_buf);
+        let id = r.u32().map_err(proto_err)? as usize;
+        let rows = r.u32().map_err(proto_err)? as usize;
+        let state_version = r.u64().map_err(proto_err)?;
+        r.finish().map_err(proto_err)?;
+        if self.job.is_some() {
+            return Err((code::BUSY, "a GPU job is using the data region".into()));
+        }
+        let Some(b) = self.brains.get_mut(id).and_then(Option::as_mut) else {
+            return Err((code::UNKNOWN_BRAIN, "no such brain".into()));
+        };
+        if rows == 0 || rows > b.thinker.max_batch() as usize {
+            return Err((
+                code::CAPACITY,
+                "rows must be between 1 and the brain's max_batch".into(),
+            ));
+        }
+        let lay = ThinkLayout::of(rows, b.stride, b.max_trace)
+            .ok_or_else(|| proto_err("layout overflow"))?;
+        let shm = &self.shm;
+        let read_words = |off: usize, n: usize, bytes: &mut [u8], words: &mut [u32]| -> bool {
+            let bb = &mut bytes[..n * 4];
+            if !shm.read(Region::Data, off, bb) {
+                return false;
+            }
+            for (w, c) in words[..n].iter_mut().zip(bb.as_chunks::<4>().0) {
+                *w = u32::from_le_bytes(*c);
+            }
+            true
+        };
+        if !shm.read_f32(lay.raw_off, &mut b.raw[..lay.raw_len])
+            || !read_words(lay.cand_off, rows * CAND_WORDS, &mut b.bytes, &mut b.words)
+        {
+            return Err(proto_err("think rows outside the data region"));
+        }
+        for (i, c) in b.cands[..rows].iter_mut().enumerate() {
+            *c = cand_from_words(&b.words[i * CAND_WORDS..(i + 1) * CAND_WORDS]);
+        }
+        if !read_words(
+            lay.dec_off,
+            rows * DECISION_WORDS,
+            &mut b.bytes,
+            &mut b.words,
+        ) {
+            return Err(proto_err("decisions outside the data region"));
+        }
+        for (i, d) in b.decs[..rows].iter_mut().enumerate() {
+            *d = decision_from_words(&b.words[i * DECISION_WORDS..(i + 1) * DECISION_WORDS]);
+        }
+        let rep = b
+            .thinker
+            .think_batch(
+                &b.brain,
+                state_version,
+                b.adapter.as_ref(),
+                &b.raw[..lay.raw_len],
+                b.stride,
+                &b.cands[..rows],
+                &mut b.decs[..rows],
+                rows as u32,
+            )
+            .map_err(core_err)?;
+        let write_words = |off: usize, words: &[u32], bytes: &mut [u8]| {
+            let bb = &mut bytes[..words.len() * 4];
+            for (c, w) in bb.as_chunks_mut::<4>().0.iter_mut().zip(words) {
+                c.copy_from_slice(&w.to_le_bytes());
+            }
+            shm.write(Region::Data, off, bb)
+        };
+        for (i, d) in b.decs[..rows].iter().enumerate() {
+            decision_to_words(
+                d,
+                &mut b.words[i * DECISION_WORDS..(i + 1) * DECISION_WORDS],
+            );
+        }
+        if !write_words(lay.dec_off, &b.words[..rows * DECISION_WORDS], &mut b.bytes) {
+            return Err(proto_err("decisions outside the data region"));
+        }
+        let traces = b.thinker.traces();
+        for (i, t) in traces.iter().enumerate() {
+            trace_to_words(t, &mut b.words[i * TRACE_WORDS..(i + 1) * TRACE_WORDS]);
+        }
+        if !write_words(
+            lay.trace_off,
+            &b.words[..traces.len() * TRACE_WORDS],
+            &mut b.bytes,
+        ) {
+            return Err(proto_err("traces outside the data region"));
+        }
+        Ok(report_to_bytes(&rep))
+    }
+
     /// Advance the job. Returns `true` when waiting for the GPU.
     fn progress(&mut self) -> bool {
         let (Some(job), Some(eng)) = (self.job.as_ref(), self.engine.as_mut()) else {
@@ -407,6 +599,14 @@ impl Host {
             }
         }
     }
+}
+
+/// `n` copies of `v`, or `None` if the memory is not there.
+fn filled<T: Clone>(n: usize, v: T) -> Option<Vec<T>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).ok()?;
+    out.resize(n, v);
+    Some(out)
 }
 
 fn proto_err(m: &'static str) -> (u32, String) {

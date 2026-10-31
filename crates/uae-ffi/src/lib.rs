@@ -42,6 +42,11 @@
 //!   GPU passes, so they work with every plan kind (sliced, capped,
 //!   budgeted) and in the helper process. `uae_graph_op` takes only the
 //!   two-operand ops.
+//! * Plug-and-play NPC brain files and batched execution (ABI 7): `uae_brain_*`
+//!   loads a self-contained binary brain file (`UaeBrain`), computes the exact
+//!   `max_batch` from a `UaeRingConfig`, builds the batched compute `UaeGraph`,
+//!   binds `UaeTensorView` inputs without heap allocation, and selects actions
+//!   under the action mask and confidence-threshold supervisor.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -49,8 +54,9 @@ mod remote;
 pub use remote::*;
 
 use std::cell::RefCell;
-use std::ffi::c_char;
+use std::ffi::{c_char, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
 use std::ptr;
 use std::time::Duration;
 
@@ -58,14 +64,38 @@ use uae_core::gpu::{
     AsyncTicket, ContextOptions, EngineOptions, GpuContext, GpuEngine, GpuPlan, PlanOptions,
     RingConfig, SliceOptions, DEFAULT_DISPATCH_CAP, DEFAULT_TICK_BUDGET, MAX_DISPATCH_CAP,
 };
-use uae_core::{CoreError, Graph, Shape, ValueId, MAX_RANK};
+use uae_core::{
+    Brain, CoreError, CpuThinker, Decision, Graph, NpcCandidates, ObservationAdapter, Shape,
+    ValueId, MAX_RANK,
+};
 
 /// Maximum number of inputs or outputs `uae_plan_run` accepts per call
 /// (bindings are kept in fixed stack arrays so the call never allocates).
 pub const UAE_MAX_BINDINGS: usize = 16;
 
+/// Maximum candidate targets nominated per NPC row (ABI 7).
+pub const UAE_MAX_TARGETS: usize = 8;
+
+/// Maximum candidate waypoints nominated per NPC row (ABI 7).
+pub const UAE_MAX_WAYPOINTS: usize = 8;
+
+/// Maximum verbs in one NPC's legal list (`UaeNpcCandidates::legal_verbs`, ABI 7).
+pub const UAE_MAX_LEGAL_VERBS: usize = 16;
+
+/// Maximum per-target features a brain may declare (ABI 7).
+pub const UAE_MAX_TARGET_FEATURES: usize = 4;
+
+/// Floats in `UaeNpcCandidates::target_features`: `UAE_MAX_TARGETS *
+/// UAE_MAX_TARGET_FEATURES`; feature `k` of target slot `t` is at
+/// `t * UAE_MAX_TARGET_FEATURES + k` (ABI 7).
+pub const UAE_TARGET_FEATURE_SLOTS: usize = 32;
+
 /// ABI version; bumped on any breaking change.
-pub const UAE_ABI_VERSION: u32 = 6;
+pub const UAE_ABI_VERSION: u32 = 7;
+
+/// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
+/// that slot. Never one of the game's own ids. (ABI 7)
+pub const UAE_NO_ID: u32 = 0xFFFF_FFFFu32;
 
 /// `timeout_ns` value for `uae_ticket_wait` meaning "no time limit".
 pub const UAE_WAIT_INFINITE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -120,6 +150,9 @@ pub enum UaeStatus {
     HostSpawnFailed = 12,
     /// The helper process sent a malformed or unexpected message. (ABI 5)
     ProtocolError = 13,
+    /// A result was computed for a `state_version` the game has moved past.
+    /// It was not applied; every NPC keeps its last decision. (ABI 7)
+    StaleState = 14,
 }
 
 /// Graph operation codes.
@@ -297,6 +330,161 @@ pub struct UaePlan {
     inner: GpuPlan,
 }
 
+/// Opaque NPC role brain handle (ABI 7).
+pub struct UaeBrain {
+    inner: Brain,
+}
+
+/// Opaque observation-adapter handle (ABI 7).
+pub struct UaeAdapter {
+    inner: ObservationAdapter,
+}
+
+/// Opaque deterministic CPU thinker handle (ABI 7).
+pub struct UaeThinker {
+    inner: CpuThinker,
+}
+
+/// Reason why a decision was selected or vetoed by the supervisor (ABI 7).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UaeTraceReason {
+    /// The brain's top verb was legal and confident; it won.
+    Chosen = 0,
+    /// The brain's top verb was masked (`mask <= 0.0`); the best legal verb won.
+    Masked = 1,
+    /// The best legal verb was under `confidence_threshold` but already was
+    /// `safe_action`, so the supervisor changed nothing.
+    LowConfidence = 2,
+    /// The game raised an interrupt: `survive_action` was forced if it was legal
+    /// toward a legal target, otherwise the best legal verb was kept.
+    Interrupt = 3,
+    /// An interrupt cleared and the resident resumed its previous goal.
+    ResumedGoal = 4,
+    /// The best legal verb was under `confidence_threshold`; the supervisor
+    /// replaced it with `safe_action`.
+    SupervisorVeto = 5,
+}
+
+/// Three-ID decision output for one NPC row (ABI 7).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UaeDecision {
+    /// Index into this row's legal list (`0..legal_count`): the verb is
+    /// `legal_verbs[verb_id]` of the candidates sent with this batch. A fresh
+    /// decision is always in that list. A kept decision (failed row, or no
+    /// legal verb) keeps `action_id`, target, waypoint and score, and its
+    /// `verb_id` is re-indexed into this batch's list: `UAE_NO_ID` when the
+    /// kept verb is no longer listed.
+    pub verb_id: u32,
+    /// The brain's action id of the chosen verb (`legal_verbs[verb_id]`), for
+    /// names and logs.
+    pub action_id: u32,
+    /// Chosen target ID from the NPC's nominated `target_ids`, or `UAE_NO_ID`.
+    pub target_id: u32,
+    /// Chosen next-step waypoint ID from the NPC's nominated `waypoint_ids`, or `UAE_NO_ID`.
+    pub waypoint_id: u32,
+    /// Confidence of the chosen verb among the legal verbs (`0.0..=1.0`).
+    pub score: f32,
+}
+
+/// One sampled decision trace record stored in the fixed trace buffer (ABI 7).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UaeTraceEntry {
+    /// Game-supplied NPC identifier.
+    pub npc_id: u32,
+    /// Active long-term goal ID (`0` when unset).
+    pub goal_id: u32,
+    /// Current step index (`0..4`) in the resident's 4-step plan.
+    pub plan_step: u32,
+    /// The brain's action id of the chosen verb (`0..action_count`).
+    pub action_id: u32,
+    /// Chosen target ID.
+    pub target_id: u32,
+    /// Chosen waypoint ID.
+    pub waypoint_id: u32,
+    /// Winning score (`0.0..=1.0`).
+    pub score: f32,
+    /// Index (`0..feature_count`) of the feature that most moved the winning
+    /// score, or `UAE_NO_ID` when no feature pushed it ahead (its bias decided,
+    /// or the scores were not finite). Target terms (`target_scores`,
+    /// `target_features`) are not attributed: when a target decided the verb
+    /// this names the largest NPC feature or is `UAE_NO_ID`.
+    pub top_feature_id: u32,
+    /// `UaeTraceReason` code (`0..=5`).
+    pub reason: u32,
+    /// Number of pulses the current goal has been active.
+    pub goal_age_pulses: u32,
+}
+
+/// Per-NPC candidate targets (up to 8), candidate waypoints (up to 8), and supervisor flags (ABI 7).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct UaeNpcCandidates {
+    /// Game-side NPC identifier.
+    pub npc_id: u32,
+    /// Non-zero if an emergency interrupt forces `survive_action`.
+    pub interrupt: u32,
+    /// Non-zero if this NPC's decision should be recorded into the fixed trace buffer.
+    pub trace_sample: u32,
+    /// Active long-term goal ID (copied into trace).
+    pub goal_id: u32,
+    /// Active plan step `0..4` (copied into trace).
+    pub plan_step: u32,
+    /// Pulses spent on the active goal (copied into trace).
+    pub goal_age_pulses: u32,
+    /// Verb the NPC is doing now, as a **brain action id** (the last decision's
+    /// `action_id`, not its `verb_id` index), or `UAE_NO_ID` if none. Every
+    /// other verb pays the brain's `switch_cost`.
+    pub last_verb_id: u32,
+    /// Nominated target IDs (`0..UAE_MAX_TARGETS`).
+    pub target_ids: [u32; UAE_MAX_TARGETS],
+    /// Game-nominated utility/affinity for each target candidate (`0..UAE_MAX_TARGETS`).
+    pub target_scores: [f32; UAE_MAX_TARGETS],
+    /// Bitmask of legal target slots (bit `t` == 1 means `target_ids[t]` is legal).
+    pub target_mask: u32,
+    /// Nominated waypoint IDs (`0..UAE_MAX_WAYPOINTS`).
+    pub waypoint_ids: [u32; UAE_MAX_WAYPOINTS],
+    /// Game-computed movement cost for each waypoint (`0..UAE_MAX_WAYPOINTS`; lower cost wins).
+    pub waypoint_costs: [f32; UAE_MAX_WAYPOINTS],
+    /// Bitmask of legal waypoint slots (bit `w` == 1 means `waypoint_ids[w]` is legal).
+    pub waypoint_mask: u32,
+    /// Number of entries in `legal_verbs` (`0..=UAE_MAX_LEGAL_VERBS`). `0` means
+    /// no verb is legal this pulse: the row keeps its last decision.
+    pub legal_count: u32,
+    /// The verbs the game allows this pulse, as brain action ids (from
+    /// `uae_brain_verb_id`). The decision's `verb_id` is an index into this list.
+    pub legal_verbs: [u32; UAE_MAX_LEGAL_VERBS],
+    /// Per-target features: feature `k` (in the brain's `target_features`
+    /// order) of target slot `t` is `target_features[t * UAE_MAX_TARGET_FEATURES + k]`.
+    /// The brain scores every legal verb against every legal target with them.
+    pub target_features: [f32; UAE_TARGET_FEATURE_SLOTS],
+}
+
+/// Summary of one `uae_thinker_think_cpu` call, including self-timed CPU nanoseconds (ABI 7).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UaeThinkReport {
+    /// Rows that received a new decision.
+    pub rows_processed: u32,
+    /// Rows skipped due to short/corrupt observation data, or a `legal_count`
+    /// over `UAE_MAX_LEGAL_VERBS` (kept previous decision).
+    pub rows_failed: u32,
+    /// Rows where no verb was legal (kept previous decision; a masked verb is never returned).
+    pub rows_no_legal: u32,
+    /// Number of sampled `UaeTraceEntry` records written in this call.
+    pub trace_count: u32,
+    /// `0` when executed on the deterministic CPU thinker, `1` if routed to GPU.
+    pub used_gpu: u32,
+    /// Reserved, always `0`.
+    pub reserved: u32,
+    /// Measured wall-clock CPU execution time of this batch in nanoseconds.
+    pub measured_cpu_ns: u64,
+    /// The game's `state_version` this batch was computed for (echoed).
+    pub state_version: u64,
+}
+
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -316,7 +504,11 @@ fn map_err(e: CoreError) -> UaeStatus {
         | CoreError::ShapeMismatch(_)
         | CoreError::LengthMismatch { .. } => UaeStatus::ShapeMismatch,
         CoreError::CapacityExceeded(_) => UaeStatus::CapacityExceeded,
-        CoreError::InvalidId(_) => UaeStatus::InvalidArgument,
+        CoreError::InvalidId(_)
+        | CoreError::InvalidBrain(_)
+        | CoreError::InvalidAdapter(_)
+        | CoreError::FileSyntax { .. } => UaeStatus::InvalidArgument,
+        CoreError::StaleState { .. } => UaeStatus::StaleState,
         CoreError::StaleTicket => UaeStatus::InvalidTicket,
         CoreError::Busy => UaeStatus::Busy,
         CoreError::NotReady => UaeStatus::NotReady,
@@ -391,6 +583,7 @@ pub extern "C" fn uae_status_str(status: i32) -> *const c_char {
         11 => b"helper process lost\0",
         12 => b"helper process could not be started\0",
         13 => b"helper process protocol error\0",
+        14 => b"stale state_version: result not applied\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()
@@ -1468,6 +1661,931 @@ pub unsafe extern "C" fn uae_engine_tick(
 const _: () = assert!(DEFAULT_TICK_BUDGET.as_nanos() == UAE_DEFAULT_TICK_BUDGET_NS as u128);
 const _: () = assert!(DEFAULT_DISPATCH_CAP.as_nanos() == UAE_DEFAULT_DISPATCH_CAP_NS as u128);
 const _: () = assert!(MAX_DISPATCH_CAP.as_nanos() == UAE_MAX_DISPATCH_CAP_NS as u128);
+
+// ------------------------------------------------------------------- brain
+
+/// Load and validate a brain from memory (`len` bytes at `bytes`) and write the
+/// opaque handle to `*out`. On failure `*out` is set to NULL. The bytes are a
+/// readable utility text brain, or a binary `UAEBRN01` brain (for example from
+/// an offline job). Files on disk go through `uae_brain_load_file`, which only
+/// accepts the text form. (ABI 7)
+///
+/// # Safety
+/// `bytes` must be valid for `len` byte reads (NULL rejected); `out` must be
+/// valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_load(
+    bytes: *const u8,
+    len: usize,
+    out: *mut *mut UaeBrain,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: `out` is non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        if bytes.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "bytes is NULL"));
+        }
+        if len > isize::MAX as usize {
+            return Err(fail(UaeStatus::InvalidArgument, "brain buffer too large"));
+        }
+        // SAFETY: `bytes` is non-null and valid for `len` reads by contract.
+        let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let brain = if slice.len() >= 8
+            && u64::from_le_bytes(slice[..8].try_into().unwrap()) == uae_core::brain::BRAIN_MAGIC
+        {
+            Brain::from_bytes(slice).map_err(map_err)?
+        } else {
+            let text = std::str::from_utf8(slice).map_err(|_| {
+                fail(
+                    UaeStatus::InvalidArgument,
+                    "brain buffer is neither UAEBRN01 binary nor valid UTF-8 text",
+                )
+            })?;
+            Brain::from_text(text).map_err(map_err)?
+        };
+        let handle = Box::into_raw(Box::new(UaeBrain { inner: brain }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Destroy a brain handle. NULL is a no-op. (ABI 7)
+///
+/// # Safety
+/// `brain` must be NULL or a live handle from `uae_brain_load` that is not
+/// used again afterwards.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_destroy(brain: *mut UaeBrain) {
+    if brain.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw in `uae_brain_load` and
+        // ownership is transferred back once by contract.
+        drop(unsafe { Box::from_raw(brain) });
+    }));
+}
+
+/// Query a brain's dimensions and supervisor settings. Any output pointer may
+/// be NULL if the caller does not need that field. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; any non-NULL output pointer must be valid
+/// for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_info(
+    brain: *const UaeBrain,
+    out_feature_count: *mut u32,
+    out_action_count: *mut u32,
+    out_style_count: *mut u32,
+    out_safe_action_id: *mut u32,
+    out_confidence_threshold: *mut f32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        if !out_feature_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_feature_count.write(b.inner.feature_count()) };
+        }
+        if !out_action_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_action_count.write(b.inner.action_count()) };
+        }
+        if !out_style_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_style_count.write(b.inner.style_count()) };
+        }
+        if !out_safe_action_id.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_safe_action_id.write(b.inner.safe_action_id()) };
+        }
+        if !out_confidence_threshold.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_confidence_threshold.write(b.inner.confidence_threshold()) };
+        }
+        Ok(())
+    })
+}
+
+/// Compute the maximum NPC batch size (`batch_rows`) that fits inside `ring`
+/// (or `RingConfig::default()` when `ring` is NULL) without resizing the ring.
+/// Writes the result to `*out_max_batch`. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `ring` NULL or valid for a read;
+/// `out_max_batch` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_max_batch(
+    brain: *const UaeBrain,
+    ring: *const UaeRingConfig,
+    out_max_batch: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        if out_max_batch.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_max_batch is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let cfg = if ring.is_null() {
+            RingConfig::default()
+        } else {
+            // SAFETY: non-null and valid by contract.
+            let c = unsafe { &*ring };
+            RingConfig {
+                frames_in_flight: c.frames_in_flight,
+                arena_bytes: c.arena_bytes,
+                upload_bytes: c.upload_bytes,
+                readback_bytes: c.readback_bytes,
+                max_dispatches: c.max_dispatches,
+            }
+        };
+        let mb = b.inner.max_batch(&cfg);
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_max_batch.write(mb) };
+        Ok(())
+    })
+}
+
+/// Build the batched compute graph for `batch_rows` NPC rows (`>= 1`) and write
+/// the new `UaeGraph` handle to `*out_graph` (destroy with `uae_graph_destroy`).
+/// The resulting graph can be compiled with `uae_plan_create`,
+/// `uae_plan_create_sliced`, `uae_plan_create_capped`, or
+/// `uae_remote_plan_create`. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `out_graph` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_build_graph(
+    brain: *const UaeBrain,
+    batch_rows: u32,
+    out_graph: *mut *mut UaeGraph,
+) -> UaeStatus {
+    guard(|| {
+        if out_graph.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_graph is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_graph.write(ptr::null_mut()) };
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let g = b.inner.build_graph(batch_rows).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeGraph { inner: g }));
+        // SAFETY: as above.
+        unsafe { out_graph.write(handle) };
+        Ok(())
+    })
+}
+
+/// Populate `out_views` with `[features, mask, W_0, b_0, ..., W_{L-1}, b_{L-1}]`
+/// for a batch of `batch_rows` NPC rows without heap allocation, and write the
+/// number of populated views to `*out_n_views`. The weight views borrow
+/// directly from `brain`, so `brain` must outlive the `uae_plan_run` /
+/// `uae_plan_submit*` / `uae_remote_submit` call that consumes `out_views`. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `features.data` and `mask.data` valid for
+/// their `len` float reads; `out_views` valid for `max_views` writes;
+/// `out_n_views` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_bind_inputs(
+    brain: *const UaeBrain,
+    batch_rows: u32,
+    features: UaeTensorView,
+    mask: UaeTensorView,
+    out_views: *mut UaeTensorView,
+    max_views: usize,
+    out_n_views: *mut usize,
+) -> UaeStatus {
+    guard(|| {
+        if out_n_views.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_n_views is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_n_views.write(0) };
+        if out_views.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_views is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let pair = [features, mask];
+        // SAFETY: `pair` is a valid 2-element stack array; caller guarantees `features` and `mask`.
+        let bound_pair = unsafe { bind_inputs(pair.as_ptr(), 2) }?;
+        let mut slices: [&[f32]; UAE_MAX_BINDINGS] = [&[]; UAE_MAX_BINDINGS];
+        let n = b
+            .inner
+            .bind_inputs(bound_pair[0], bound_pair[1], batch_rows, &mut slices)
+            .map_err(map_err)?;
+        if max_views < n {
+            return Err(fail(
+                UaeStatus::CapacityExceeded,
+                "max_views is smaller than brain input count",
+            ));
+        }
+        for (i, s) in slices[..n].iter().enumerate() {
+            // SAFETY: `out_views` is valid for `max_views >= n` writes by contract.
+            unsafe {
+                out_views.add(i).write(UaeTensorView {
+                    data: s.as_ptr(),
+                    len: s.len(),
+                });
+            }
+        }
+        // SAFETY: as above.
+        unsafe { out_n_views.write(n) };
+        Ok(())
+    })
+}
+
+/// Apply the action mask and confidence-threshold supervisor to `scores`
+/// (`[batch_rows, action_count]`), writing one winning action ID per row into
+/// `out_actions` (`n_actions_out == batch_rows`). Masked-out actions
+/// (`mask <= 0.0`) have their score zeroed in `scores` and never win. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `mask.data` valid for `mask.len` float reads;
+/// `scores.data` valid for `scores.len` float reads and writes; `out_actions`
+/// valid for `n_actions_out` `u32` writes and must not overlap `scores`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_select_actions(
+    brain: *const UaeBrain,
+    batch_rows: u32,
+    mask: UaeTensorView,
+    scores: UaeTensorViewMut,
+    out_actions: *mut u32,
+    n_actions_out: usize,
+) -> UaeStatus {
+    guard(|| {
+        if out_actions.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_actions is NULL"));
+        }
+        if !out_actions.is_aligned() {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "out_actions is misaligned",
+            ));
+        }
+        // SAFETY: NULL rejected; liveness is the caller's contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let mask_arr = [mask];
+        // SAFETY: valid 1-element stack array; caller contract on `mask`.
+        let mask_in = unsafe { bind_inputs(mask_arr.as_ptr(), 1) }?;
+        let scores_arr = [scores];
+        // SAFETY: valid 1-element stack array; caller contract on `scores`.
+        let scores_out = unsafe { bind_outputs(scores_arr.as_ptr(), 1) }?;
+        let act_range = byte_range(out_actions as usize, n_actions_out)?;
+        let score_range = byte_range(scores.data as usize, scores.len)?;
+        if overlaps(act_range, score_range) {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "out_actions overlaps scores",
+            ));
+        }
+        // SAFETY: non-null, aligned, non-overlapping, valid for `n_actions_out` writes.
+        let actions_slice = unsafe { std::slice::from_raw_parts_mut(out_actions, n_actions_out) };
+        b.inner
+            .select_actions(mask_in[0], scores_out[0], actions_slice, batch_rows)
+            .map_err(map_err)
+    })
+}
+
+/// Load and check a readable utility text brain file from disk at `path`
+/// (NUL-terminated UTF-8 path) and write the handle to `*out`. A binary
+/// brain blob is refused here. (ABI 7)
+///
+/// # Safety
+/// `path` must be a valid NUL-terminated string; `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_load_file(
+    path: *const c_char,
+    out: *mut *mut UaeBrain,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        if path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "path is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let cstr = unsafe { CStr::from_ptr(path) };
+        let s = cstr
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "path is not valid UTF-8"))?;
+        let brain = Brain::load_path(Path::new(s)).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeBrain { inner: brain }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Check a brain file on disk without replacing any live state. On failure,
+/// `uae_last_error_message` holds the plain validation error. (ABI 7)
+///
+/// # Safety
+/// `path` must be a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_check_file(path: *const c_char) -> UaeStatus {
+    guard(|| {
+        if path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "path is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let cstr = unsafe { CStr::from_ptr(path) };
+        let s = cstr
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "path is not valid UTF-8"))?;
+        Brain::check_path(Path::new(s)).map_err(map_err)
+    })
+}
+
+/// Look up the action/verb ID (`0..action_count`) by its NUL-terminated `name`
+/// from the loaded brain file. Returns `UAE_STATUS_INVALID_ARGUMENT` if `name`
+/// is not an action in `brain`. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `name` a valid NUL-terminated string;
+/// `out_verb_id` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_verb_id(
+    brain: *const UaeBrain,
+    name: *const c_char,
+    out_verb_id: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        if out_verb_id.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_verb_id is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        if name.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "name is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "name is not valid UTF-8"))?;
+        let id = b
+            .inner
+            .verb_id(s)
+            .ok_or_else(|| fail(UaeStatus::InvalidArgument, "unknown verb name"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_verb_id.write(id) };
+        Ok(())
+    })
+}
+
+/// Look up the feature ID (`0..feature_count`) by its NUL-terminated `name`
+/// from the loaded brain file. Returns `UAE_STATUS_INVALID_ARGUMENT` if `name`
+/// is not a feature in `brain`. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `name` a valid NUL-terminated string;
+/// `out_feature_id` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_feature_id(
+    brain: *const UaeBrain,
+    name: *const c_char,
+    out_feature_id: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        if out_feature_id.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_feature_id is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        if name.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "name is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "name is not valid UTF-8"))?;
+        let id = b
+            .inner
+            .feature_id(s)
+            .ok_or_else(|| fail(UaeStatus::InvalidArgument, "unknown feature name"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_feature_id.write(id) };
+        Ok(())
+    })
+}
+
+/// Look up a per-target feature index (`0..target_feature_count`, the `k` in
+/// `target_features[t * UAE_MAX_TARGET_FEATURES + k]`) by its NUL-terminated
+/// `name` from the brain's `target_features = ...` line.
+/// `UAE_STATUS_INVALID_ARGUMENT` if `name` is not one. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `name` a valid NUL-terminated string;
+/// `out_index` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_target_feature_id(
+    brain: *const UaeBrain,
+    name: *const c_char,
+    out_index: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        if out_index.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_index is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        if name.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "name is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "name is not valid UTF-8"))?;
+        let id = b
+            .inner
+            .target_feature_id(s)
+            .ok_or_else(|| fail(UaeStatus::InvalidArgument, "unknown target feature name"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_index.write(id) };
+        Ok(())
+    })
+}
+
+/// Copy the NUL-terminated name of `feature_id` (`0..feature_count`) into
+/// `buf` (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
+/// If `out_len` is non-NULL, writes the full name length in bytes (excluding NUL). (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `buf` valid for `buf_len` writes (NULL allowed
+/// when `buf_len == 0`); `out_len` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_feature_name(
+    brain: *const UaeBrain,
+    feature_id: u32,
+    buf: *mut c_char,
+    buf_len: usize,
+    out_len: *mut usize,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let name = b
+            .inner
+            .feature_names()
+            .get(feature_id as usize)
+            .ok_or_else(|| fail(UaeStatus::InvalidArgument, "feature_id out of range"))?;
+        let bytes = name.as_bytes();
+        if !out_len.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_len.write(bytes.len()) };
+        }
+        if buf_len > 0 {
+            if buf.is_null() {
+                return Err(fail(UaeStatus::NullPointer, "buf is NULL"));
+            }
+            let n = bytes.len().min(buf_len - 1);
+            // SAFETY: `buf` is non-null and valid for `buf_len` writes.
+            unsafe {
+                ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
+                buf.add(n).write(0);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Load and validate a plain-text observation adapter file at `path` against
+/// `brain` and write the handle to `*out`. (ABI 7)
+///
+/// # Safety
+/// `path` must be a valid NUL-terminated string; `brain` a live handle; `out`
+/// valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_adapter_load_file(
+    path: *const c_char,
+    brain: *const UaeBrain,
+    out: *mut *mut UaeAdapter,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        if path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "path is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "path is not valid UTF-8"))?;
+        let ad = ObservationAdapter::load_path(Path::new(s), &b.inner).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeAdapter { inner: ad }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Load and validate a plain-text observation adapter buffer (`len` UTF-8 bytes
+/// at `text`) against `brain` and write the handle to `*out`. (ABI 7)
+///
+/// # Safety
+/// `text` must be valid for `len` byte reads; `brain` a live handle; `out`
+/// valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_adapter_load_text(
+    text: *const u8,
+    len: usize,
+    brain: *const UaeBrain,
+    out: *mut *mut UaeAdapter,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        if text.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "text is NULL"));
+        }
+        if len > isize::MAX as usize {
+            return Err(fail(UaeStatus::InvalidArgument, "adapter buffer too large"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: non-null and valid for `len` reads by contract.
+        let slice = unsafe { std::slice::from_raw_parts(text, len) };
+        let s = std::str::from_utf8(slice).map_err(|_| {
+            fail(
+                UaeStatus::InvalidArgument,
+                "adapter text is not valid UTF-8",
+            )
+        })?;
+        let ad = ObservationAdapter::from_text(s, &b.inner).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeAdapter { inner: ad }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Check an observation adapter file on disk against `brain` without replacing
+/// any live state. (ABI 7)
+///
+/// # Safety
+/// `path` must be a valid NUL-terminated string; `brain` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_adapter_check_file(
+    path: *const c_char,
+    brain: *const UaeBrain,
+) -> UaeStatus {
+    guard(|| {
+        if path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "path is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "path is not valid UTF-8"))?;
+        ObservationAdapter::check_path(Path::new(s), &b.inner).map_err(map_err)
+    })
+}
+
+/// Destroy an observation adapter handle. NULL is a no-op. (ABI 7)
+///
+/// # Safety
+/// `adapter` must be NULL or a live handle from `uae_adapter_load_*`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_adapter_destroy(adapter: *mut UaeAdapter) {
+    if adapter.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw; ownership returned once.
+        drop(unsafe { Box::from_raw(adapter) });
+    }));
+}
+
+/// Create a pre-allocated deterministic CPU thinker workspace for `brain`
+/// supporting up to `max_batch` rows and `max_trace` sampled trace records per
+/// call. Both must be at most 16777216 (`1 << 24`); a larger value returns
+/// `UAE_STATUS_CAPACITY_EXCEEDED` without allocating. (ABI 7)
+///
+/// # Safety
+/// `brain` must be a live handle; `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_thinker_create(
+    brain: *const UaeBrain,
+    max_batch: u32,
+    max_trace: u32,
+    out: *mut *mut UaeThinker,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let t = CpuThinker::new(&b.inner, max_batch, max_trace).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeThinker { inner: t }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Destroy a CPU thinker handle. NULL is a no-op. (ABI 7)
+///
+/// # Safety
+/// `thinker` must be NULL or a live handle from `uae_thinker_create`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_thinker_destroy(thinker: *mut UaeThinker) {
+    if thinker.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw; ownership returned once.
+        drop(unsafe { Box::from_raw(thinker) });
+    }));
+}
+
+/// Run a deterministic, zero-allocation CPU batch decision pass over `batch_rows`
+/// NPCs, writing `(verb_id, action_id, target_id, waypoint_id, score)` into `out_decisions`,
+/// sampled traces into `out_traces` (up to `max_traces_out`), and the self-timed
+/// report (`measured_cpu_ns`) into `*out_report`. `adapter` may be NULL when
+/// `raw_or_features` already holds `[batch_rows * feature_count]` features.
+///
+/// Each row's candidates carry its legal list (`legal_verbs`, `legal_count`):
+/// only those verbs can win, and `verb_id` is the index into that list. Every
+/// legal verb is scored against every legal target (game `target_scores` plus
+/// the brain's `target` weights on `target_features`); the chosen verb returns
+/// its own best target.
+///
+/// `out_decisions` is in/out: on entry it holds each NPC's last decision, and a
+/// row that fails (bad observation row, or no legal verb) keeps it, with
+/// `verb_id` re-indexed into this batch's list (`UAE_NO_ID` if the kept verb is
+/// no longer listed). `state_version`
+/// is the game's world version for this batch; it is echoed in
+/// `out_report->state_version` for `uae_decisions_apply`. (ABI 7)
+///
+/// # Safety
+/// `thinker` and `brain` must be live handles; `adapter` NULL or a live handle;
+/// `raw_or_features` valid for its `len` float reads;
+/// `candidates` valid for `batch_rows` reads; `out_decisions` valid for
+/// `batch_rows` writes; `out_traces` NULL (when `max_traces_out == 0`) or valid
+/// for `max_traces_out` writes; `out_report` NULL or valid for a write.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_thinker_think_cpu(
+    thinker: *mut UaeThinker,
+    brain: *const UaeBrain,
+    state_version: u64,
+    adapter: *const UaeAdapter,
+    raw_or_features: UaeTensorView,
+    row_stride: usize,
+    candidates: *const UaeNpcCandidates,
+    batch_rows: u32,
+    out_decisions: *mut UaeDecision,
+    out_traces: *mut UaeTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut UaeThinkReport,
+) -> UaeStatus {
+    guard(|| {
+        if !out_report.is_null() {
+            if !out_report.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+            }
+            // SAFETY: non-null, aligned and writable by contract.
+            unsafe { out_report.write(UaeThinkReport::default()) };
+        }
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let th = unsafe { thinker.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "thinker is NULL"))?;
+        let br = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let ad = if adapter.is_null() {
+            None
+        } else {
+            // SAFETY: non-null and live by contract.
+            Some(&unsafe { &*adapter }.inner)
+        };
+        if candidates.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "candidates is NULL"));
+        }
+        if !candidates.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "candidates is misaligned"));
+        }
+        if out_decisions.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_decisions is NULL"));
+        }
+        if !out_decisions.is_aligned() {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "out_decisions is misaligned",
+            ));
+        }
+        if max_traces_out > 0 {
+            if out_traces.is_null() {
+                return Err(fail(UaeStatus::NullPointer, "out_traces is NULL"));
+            }
+            if !out_traces.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_traces is misaligned"));
+            }
+        }
+        if batch_rows == 0 {
+            return Err(fail(UaeStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        if batch_rows > th.inner.max_batch() {
+            return Err(fail(
+                UaeStatus::CapacityExceeded,
+                "batch_rows exceeds CpuThinker::max_batch",
+            ));
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let b = batch_rows as usize;
+        let cand_range = byte_range(
+            candidates as usize,
+            b * (std::mem::size_of::<UaeNpcCandidates>() / 4),
+        )?;
+        let dec_range = byte_range(
+            out_decisions as usize,
+            b * (std::mem::size_of::<UaeDecision>() / 4),
+        )?;
+        if overlaps(cand_range, dec_range) {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "out_decisions overlaps candidates",
+            ));
+        }
+        let raw_range = byte_range(ins[0].as_ptr() as usize, ins[0].len())?;
+        if overlaps(raw_range, dec_range) {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "out_decisions overlaps raw_or_features",
+            ));
+        }
+        if max_traces_out > 0 {
+            let trace_range = byte_range(
+                out_traces as usize,
+                max_traces_out
+                    .checked_mul(std::mem::size_of::<UaeTraceEntry>() / 4)
+                    .ok_or_else(|| fail(UaeStatus::InvalidArgument, "max_traces_out overflow"))?,
+            )?;
+            if overlaps(dec_range, trace_range) || overlaps(cand_range, trace_range) {
+                return Err(fail(
+                    UaeStatus::InvalidArgument,
+                    "out_traces overlaps out_decisions or candidates",
+                ));
+            }
+        }
+        // `UaeNpcCandidates` and `NpcCandidates`, `UaeDecision` and `Decision`,
+        // `UaeTraceEntry` and `TraceEntry` have identical `#[repr(C)]` layout.
+        // SAFETY: non-null, aligned, non-overlapping, and valid for `b` reads/writes by contract.
+        let cands: &[NpcCandidates] =
+            unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), b) };
+        let decs: &mut [Decision] =
+            unsafe { std::slice::from_raw_parts_mut(out_decisions.cast::<Decision>(), b) };
+
+        let rep = th
+            .inner
+            .think_batch(
+                &br.inner,
+                state_version,
+                ad,
+                ins[0],
+                row_stride,
+                cands,
+                decs,
+                batch_rows,
+            )
+            .map_err(map_err)?;
+
+        let traces = th.inner.traces();
+        let n_copy = traces.len().min(max_traces_out);
+        if n_copy > 0 {
+            // SAFETY: `out_traces` is non-null, aligned, and valid for `max_traces_out` writes.
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    traces.as_ptr().cast::<UaeTraceEntry>(),
+                    out_traces,
+                    n_copy,
+                );
+            }
+        }
+        if !out_report.is_null() {
+            let r = UaeThinkReport {
+                rows_processed: rep.rows_processed,
+                rows_failed: rep.rows_failed,
+                rows_no_legal: rep.rows_no_legal,
+                trace_count: n_copy as u32,
+                used_gpu: rep.used_gpu,
+                reserved: 0,
+                measured_cpu_ns: rep.measured_cpu_ns,
+                state_version: rep.state_version,
+            };
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_report.write(r) };
+        }
+        Ok(())
+    })
+}
+
+/// Copy `fresh` decisions into `live` only if the game is still at the
+/// `state_version` the batch in `report` was computed for.
+///
+/// Returns `UAE_STATUS_STALE_STATE` and copies nothing when the versions
+/// differ, so every NPC keeps its last decision. A report that does not
+/// cover `rows` (for example the zeroed report of a failed call) is refused
+/// with `UAE_STATUS_SHAPE_MISMATCH`. Use it when a batch is
+/// computed on another thread or in `uae-host` and the world may have moved
+/// on before the result is read. (ABI 7)
+///
+/// # Safety
+/// `report` valid for a read; `fresh` and `live` valid for `rows` reads /
+/// writes and not overlapping.
+#[no_mangle]
+pub unsafe extern "C" fn uae_decisions_apply(
+    report: *const UaeThinkReport,
+    current_state_version: u64,
+    fresh: *const UaeDecision,
+    live: *mut UaeDecision,
+    rows: u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; validity is caller contract.
+        let rep = unsafe { report.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "report is NULL"))?;
+        if fresh.is_null() || live.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "fresh or live is NULL"));
+        }
+        if !fresh.is_aligned() || !live.is_aligned() {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "decision buffer is misaligned",
+            ));
+        }
+        let n = rows as usize;
+        let words = n * (std::mem::size_of::<UaeDecision>() / 4);
+        if overlaps(
+            byte_range(fresh as usize, words)?,
+            byte_range(live as usize, words)?,
+        ) {
+            return Err(fail(UaeStatus::InvalidArgument, "fresh overlaps live"));
+        }
+        let core_rep = uae_core::ThinkReport {
+            rows_processed: rep.rows_processed,
+            rows_failed: rep.rows_failed,
+            rows_no_legal: rep.rows_no_legal,
+            trace_count: rep.trace_count,
+            used_gpu: rep.used_gpu,
+            reserved: 0,
+            measured_cpu_ns: rep.measured_cpu_ns,
+            state_version: rep.state_version,
+        };
+        // SAFETY: non-null, aligned, non-overlapping and valid for `n` elements by contract;
+        // `UaeDecision` and `Decision` have identical `#[repr(C)]` layout.
+        let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
+        let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
+        uae_core::thinker::apply_decisions(&core_rep, current_state_version, f, l).map_err(map_err)
+    })
+}
+
+const _: () = assert!(std::mem::size_of::<UaeDecision>() == std::mem::size_of::<Decision>());
+const _: () =
+    assert!(std::mem::size_of::<UaeNpcCandidates>() == std::mem::size_of::<NpcCandidates>());
+const _: () =
+    assert!(std::mem::size_of::<UaeTraceEntry>() == std::mem::size_of::<uae_core::TraceEntry>());
+const _: () = assert!(
+    UAE_MAX_LEGAL_VERBS == uae_core::MAX_LEGAL_VERBS
+        && UAE_MAX_TARGET_FEATURES == uae_core::MAX_TARGET_FEATURES
+        && UAE_TARGET_FEATURE_SLOTS == uae_core::TARGET_FEATURE_SLOTS
+);
 
 #[cfg(test)]
 mod tests {

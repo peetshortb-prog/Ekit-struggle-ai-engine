@@ -1,0 +1,13 @@
+# UAE Observation Adapter v1 - maps this game's fields onto the brain's features.
+#
+#   map <game field> -> <brain feature> scale=<s> bias=<b> default=<d>
+#
+# feature = raw * scale + bias. Send NaN for a field the game does not have
+# this frame and the default is used. A row of the wrong length, or with an
+# infinite value, fails that row only: the NPC keeps its last decision.
+schema_version = 1
+map health    -> hp_ratio      scale=0.01 bias=0.0 default=1.0
+map rounds    -> ammo_ratio    scale=0.1  bias=0.0 default=0.5
+map cover_m   -> cover_dist    scale=0.2  bias=0.0 default=0.25
+map danger    -> threat_level  scale=1.0  bias=0.0 default=0.0
+map objective -> goal_progress scale=1.0  bias=0.0 default=0.0
