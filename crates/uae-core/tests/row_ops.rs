@@ -423,7 +423,9 @@ fn row_ops_calibrate_and_time() {
         return;
     };
     if !eng.gpu_timing() {
-        eprintln!("SKIP timing: no TIMESTAMP_QUERY");
+        // Not "SKIP": CI fails on that word (it means "no GPU"), and a
+        // missing optional feature is not a failure. See tests/gpu.rs.
+        eprintln!("row-op timing: unavailable, the adapter has no TIMESTAMP_QUERY");
         return;
     }
     let before = eng.tick_cost_model();

@@ -58,6 +58,16 @@ jobs:
             exit 1
           fi
           grep 'GPU adapter:' test.log | sort -u
+      - name: Name the failing tests
+        # The raw log is long; put the failing tests and their panics in
+        # the run's annotations so they show on the PR's checks page.
+        if: failure()
+        run: |
+          [ -f test.log ] || exit 0
+          { tr -d '\r' < test.log | grep -E "^test .* FAILED|panicked at|^---- |STATUS_|failed:" | grep -v "panics_are_caught_at_the_boundary\|host.rs:" || true; } | head -40 > failed.txt
+          if [ -s failed.txt ]; then
+            echo "::error title=failing tests::$(sed 's/%/%25/g' failed.txt | awk '{printf "%s%%0A", $0}')"
+          fi
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
@@ -143,6 +153,16 @@ jobs:
             exit 1
           fi
           grep 'GPU adapter:' test.log | sort -u || echo "GPU adapter: none (GPU tests skipped)"
+      - name: Name the failing tests
+        # The raw log is long; put the failing tests and their panics in
+        # the run's annotations so they show on the PR's checks page.
+        if: failure()
+        run: |
+          [ -f test.log ] || exit 0
+          { tr -d '\r' < test.log | grep -E "^test .* FAILED|panicked at|^---- |STATUS_|failed:" | grep -v "panics_are_caught_at_the_boundary\|host.rs:" || true; } | head -40 > failed.txt
+          if [ -s failed.txt ]; then
+            echo "::error title=failing tests::$(sed 's/%/%25/g' failed.txt | awk '{printf "%s%%0A", $0}')"
+          fi
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
@@ -201,6 +221,16 @@ jobs:
             exit 1
           fi
           grep 'GPU adapter:' test.log | sort -u || echo "GPU adapter: none (GPU tests skipped)"
+      - name: Name the failing tests
+        # The raw log is long; put the failing tests and their panics in
+        # the run's annotations so they show on the PR's checks page.
+        if: failure()
+        run: |
+          [ -f test.log ] || exit 0
+          { tr -d '\r' < test.log | grep -E "^test .* FAILED|panicked at|^---- |STATUS_|failed:" | grep -v "panics_are_caught_at_the_boundary\|host.rs:" || true; } | head -40 > failed.txt
+          if [ -s failed.txt ]; then
+            echo "::error title=failing tests::$(sed 's/%/%25/g' failed.txt | awk '{printf "%s%%0A", $0}')"
+          fi
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
