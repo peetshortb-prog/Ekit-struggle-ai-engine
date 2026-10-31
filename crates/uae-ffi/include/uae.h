@@ -423,6 +423,23 @@ typedef struct UaeStageReport {
   uint32_t reserved;
 } UaeStageReport;
 
+// What `uae_engine_warmup` ran (ABI 7). Index `g` of the time arrays is
+// warmup graph `g`: 0 add, 1 mul, 2 matmul (naive), 3 matmul (tiled), 4 relu,
+// 5 row sum, 6 softmax; 7 is unused (`0`).
+typedef struct UaeWarmupReport {
+  // Graphs run (7).
+  uint32_t graphs;
+  // Dispatches submitted in total (both runs of every graph).
+  uint32_t dispatches;
+  // Wall-clock nanoseconds of the whole warmup.
+  uint64_t wall_ns;
+  // Wall-clock nanoseconds of each graph's first run; a driver that
+  // compiles a pipeline at its first dispatch shows the hitch here.
+  uint64_t first_run_ns[8];
+  // The same graphs run a second time (the steady-state cost).
+  uint64_t second_run_ns[8];
+} UaeWarmupReport;
+
 // Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
 typedef struct UaeRemoteOptions {
   // Ring of the host's engine.
@@ -1218,6 +1235,19 @@ enum UaeStatus uae_slots_live(const struct UaeSlots *slots,
                               const struct UaeBrain **out_brain,
                               const struct UaeAdapter **out_adapter,
                               uint64_t *out_generation);
+
+// Run every kernel pipeline once, then once more, on tiny graphs, so the
+// first `uae_engine_tick` or `uae_plan_run` of play is not the first
+// dispatch of any pipeline (a driver may compile a pipeline there: on
+// Windows WARP the tiled matmul's first dispatch has taken tens of seconds).
+// Call it at load, after `uae_engine_create*`, before play. Blocks until the
+// GPU is done; creates no GPU buffers; not for the hot path. `out_report`
+// may be NULL. (ABI 7)
+//
+// # Safety
+// `engine` must be a live handle used by one thread; `out_report` NULL or
+// valid for a write.
+enum UaeStatus uae_engine_warmup(struct UaeEngine *engine, struct UaeWarmupReport *out_report);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).

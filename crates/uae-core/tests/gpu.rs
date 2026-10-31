@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use uae_core::gpu::{
     AsyncTicket, ContextOptions, EngineOptions, GpuContext, GpuEngine, MatmulKernel, PlanOptions,
-    RingConfig, SliceOptions, TickReport,
+    RingConfig, SliceOptions, TickReport, WARMUP_GRAPHS,
 };
 use uae_core::graph::CpuExecutor;
 use uae_core::{CoreError, Graph, Shape};
@@ -2800,4 +2800,78 @@ fn brain_batch_and_max_batch_gpu() {
     }
     assert_eq!(tick_actions[2], 2);
     assert_eq!(eng.buffer_creations(), before_bufs);
+}
+
+// ------------------------------------------------------------- warmup (step 5)
+
+/// `warmup` runs every kernel pipeline (both matmul kernels, the row ops and
+/// the three softmax passes) on a fresh engine, creates no GPU buffers,
+/// leaves the ring empty, and the first real plan afterwards runs correctly.
+/// The first/second-run times are printed as data: on a real driver the first
+/// run of a pipeline is where the compile hitch lands.
+#[test]
+fn warmup_runs_every_kernel_once_and_creates_nothing() {
+    let Some(mut eng) = engine_exclusive(RingConfig::default()) else {
+        return;
+    };
+    let buffers0 = eng.buffer_creations();
+    let hal0 = eng.context().device().get_internal_counters().hal;
+    let frames0 = eng.ring_stats().frames;
+    let rep = eng.warmup().unwrap();
+    assert_eq!(rep.graphs as usize, WARMUP_GRAPHS);
+    // add, mul, matmul x2, relu, row sum = 1 dispatch each; softmax = 3; twice.
+    assert_eq!(rep.dispatches, 2 * (6 + 3));
+    assert!(rep.wall_ns > 0);
+    for g in 0..WARMUP_GRAPHS {
+        assert!(
+            rep.first_run_ns[g] > 0 && rep.second_run_ns[g] > 0,
+            "{rep:?}"
+        );
+    }
+    assert_eq!(&rep.first_run_ns[WARMUP_GRAPHS..], &[0; 8 - WARMUP_GRAPHS]);
+    assert_eq!(
+        eng.buffer_creations(),
+        buffers0,
+        "warmup created GPU buffers"
+    );
+    let hal1 = eng.context().device().get_internal_counters().hal;
+    assert_eq!(hal1.compute_pipelines.read(), hal0.compute_pipelines.read());
+    assert_eq!(hal1.shader_modules.read(), hal0.shader_modules.read());
+    assert_eq!(eng.ring_stats().frames, frames0 + 2 * WARMUP_GRAPHS as u64);
+    let names = [
+        "add",
+        "mul",
+        "matmul naive",
+        "matmul tiled",
+        "relu",
+        "row sum",
+        "softmax",
+    ];
+    for (g, name) in names.iter().enumerate() {
+        eprintln!(
+            "warmup {name:<13}: first run {:8.1} us, second {:8.1} us",
+            rep.first_run_ns[g] as f64 / 1e3,
+            rep.second_run_ns[g] as f64 / 1e3
+        );
+    }
+    // Play after the warmup: a real plan still matches the CPU.
+    let g = chain_graph(16, 24, 8);
+    let plan = eng.prepare(&g).unwrap();
+    let (a, b, c) = (data(16 * 24, 11), data(24 * 8, 12), data(16 * 8, 13));
+    let mut o0 = vec![0.0; 16 * 8];
+    let mut o1 = vec![0.0; 16 * 8];
+    eng.run(&plan, &[&a, &b, &c], &mut [&mut o0, &mut o1])
+        .unwrap();
+    let mut w0 = vec![0.0; 16 * 8];
+    let mut w1 = vec![0.0; 16 * 8];
+    CpuExecutor::new(&g)
+        .unwrap()
+        .run(&g, &[&a, &b, &c], &mut [&mut w0, &mut w1])
+        .unwrap();
+    assert_close(&o0, &w0, 1e-4);
+    assert_close(&o1, &w1, 1e-4);
+    // A second warmup is harmless (same counts, nothing created).
+    let rep2 = eng.warmup().unwrap();
+    assert_eq!(rep2.dispatches, rep.dispatches);
+    assert_eq!(eng.buffer_creations(), buffers0);
 }
