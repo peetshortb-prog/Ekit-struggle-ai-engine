@@ -933,7 +933,7 @@ fn brain_through_c_abi() {
         vec!["safe_hold".into(), "masked_ult".into(), "advance".into()],
         &[4],
         weights,
-        3,
+        1,
         0.55,
         0,
     )
@@ -971,7 +971,7 @@ fn brain_through_c_abi() {
             uae_brain_info(br, &mut fc, &mut ac, &mut sc, &mut safe_id, &mut thresh),
             UaeStatus::Ok
         );
-        assert_eq!((fc, ac, sc, safe_id), (3, 3, 3, 0));
+        assert_eq!((fc, ac, sc, safe_id), (3, 3, 1, 0));
         assert!((thresh - 0.55).abs() < 1e-6);
 
         let ring = UaeRingConfig {
@@ -1219,6 +1219,7 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             goal_id: 9,
             plan_step: 2,
             goal_age_pulses: 40,
+            style_id: 0,
             last_verb_id: UAE_NO_ID,
             target_ids: [11, 22, 33, 0, 0, 0, 0, 0],
             target_scores: [0.1, 0.95, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -1408,6 +1409,7 @@ fn hot_swap_through_c_abi() {
         goal_id: 0,
         plan_step: 0,
         goal_age_pulses: 0,
+        style_id: 0,
         last_verb_id: UAE_NO_ID,
         target_ids: [8, 0, 0, 0, 0, 0, 0, 0],
         target_scores: [0.0; UAE_MAX_TARGETS],
@@ -1957,5 +1959,167 @@ fn squads_through_c_abi() {
         assert_eq!(uae_squads_clear(sq, 4), UaeStatus::InvalidArgument);
         uae_squads_destroy(sq);
         uae_squads_destroy(ptr::null_mut());
+    }
+}
+
+/// Step 7: styles by name through the C ABI; `style_id` on a row and in its
+/// trace; the GPU binding of a style slice; ABI 8.
+#[test]
+fn styles_through_c_abi() {
+    assert_eq!(UAE_ABI_VERSION, 8);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let brain_path =
+        std::ffi::CString::new(root.join("examples/sample_role.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        std::ffi::CString::new(root.join("examples/sample_role.adapter").to_str().unwrap())
+            .unwrap();
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        let mut br: *mut UaeBrain = ptr::null_mut();
+        assert_eq!(
+            uae_brain_load_file(brain_path.as_ptr(), &mut br),
+            UaeStatus::Ok
+        );
+        let mut ad: *mut UaeAdapter = ptr::null_mut();
+        assert_eq!(
+            uae_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            UaeStatus::Ok
+        );
+        let (mut fc, mut ac, mut sc, mut safe_id) = (0u32, 0u32, 0u32, 0u32);
+        let mut thresh = 0.0f32;
+        assert_eq!(
+            uae_brain_info(br, &mut fc, &mut ac, &mut sc, &mut safe_id, &mut thresh),
+            UaeStatus::Ok
+        );
+        assert_eq!(sc, 2, "steady, aggressive");
+        let mut steady = 9u32;
+        let mut aggressive = 9u32;
+        assert_eq!(
+            uae_brain_style_id(br, c"steady".as_ptr(), &mut steady),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_brain_style_id(br, c"aggressive".as_ptr(), &mut aggressive),
+            UaeStatus::Ok
+        );
+        assert_eq!((steady, aggressive), (0, 1));
+        assert_eq!(
+            uae_brain_style_id(br, c"timid".as_ptr(), &mut steady),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(
+            uae_brain_style_id(br, ptr::null(), &mut steady),
+            UaeStatus::NullPointer
+        );
+
+        let mut th: *mut UaeThinker = ptr::null_mut();
+        assert_eq!(uae_thinker_create(br, 4, 4, &mut th), UaeStatus::Ok);
+        // SAFETY: plain `#[repr(C)]` integers and floats.
+        let mut cands: [UaeNpcCandidates; 3] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = i as u32;
+            c.trace_sample = 1;
+            c.last_verb_id = UAE_NO_ID;
+            c.target_mask = 1;
+            c.target_scores[0] = 0.5;
+            c.target_features[0] = 4.0; // distance: far, so steady does not advance
+            c.legal_count = 4;
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+        }
+        cands[1].style_id = aggressive;
+        cands[2].style_id = 7; // the brain has no style 7
+        let raw = [
+            90.0f32, 20.0, 1.0, 1.5, 0.0, 90.0, 20.0, 1.0, 1.5, 0.0, 90.0, 20.0, 1.0, 1.5, 0.0,
+        ];
+        let mut decs = [UaeDecision::default(); 3];
+        let mut traces = [UaeTraceEntry::default(); 3];
+        let mut rep = UaeThinkReport::default();
+        assert_eq!(
+            uae_thinker_think_cpu(
+                th,
+                br,
+                1,
+                ad,
+                view(&raw),
+                5,
+                cands.as_ptr(),
+                3,
+                decs.as_mut_ptr(),
+                traces.as_mut_ptr(),
+                3,
+                &mut rep,
+            ),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!((rep.rows_processed, rep.rows_failed), (2, 1));
+        assert_ne!(
+            decs[0].action_id, decs[1].action_id,
+            "the style changed the verb"
+        );
+        assert_eq!(
+            decs[2],
+            UaeDecision::default(),
+            "an unknown style keeps the row"
+        );
+        assert_eq!((traces[0].style_id, traces[1].style_id), (0, 1));
+
+        // GPU profile: bind a style's slice.
+        let feats = [0.9f32, 0.2, 0.1, 1.5, 0.0];
+        let mask = [1.0f32; 4];
+        let mut views = [UaeTensorView {
+            data: ptr::null(),
+            len: 0,
+        }; 16];
+        let mut n = 0usize;
+        assert_eq!(
+            uae_brain_bind_inputs_styled(
+                br,
+                1,
+                1,
+                view(&feats),
+                view(&mask),
+                views.as_mut_ptr(),
+                16,
+                &mut n
+            ),
+            UaeStatus::Ok
+        );
+        assert_eq!(n, 4);
+        let mut base = [UaeTensorView {
+            data: ptr::null(),
+            len: 0,
+        }; 16];
+        assert_eq!(
+            uae_brain_bind_inputs(
+                br,
+                1,
+                view(&feats),
+                view(&mask),
+                base.as_mut_ptr(),
+                16,
+                &mut n
+            ),
+            UaeStatus::Ok
+        );
+        assert_ne!(views[2].data, base[2].data, "another weight slice");
+        assert_eq!(views[2].len, base[2].len);
+        assert_eq!(
+            uae_brain_bind_inputs_styled(
+                br,
+                2,
+                1,
+                view(&feats),
+                view(&mask),
+                views.as_mut_ptr(),
+                16,
+                &mut n
+            ),
+            UaeStatus::InvalidArgument
+        );
+        uae_thinker_destroy(th);
+        uae_adapter_destroy(ad);
+        uae_brain_destroy(br);
     }
 }

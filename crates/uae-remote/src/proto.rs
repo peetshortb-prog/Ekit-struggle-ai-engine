@@ -25,7 +25,7 @@ use uae_core::{CoreError, Graph, Op, Shape, ValueId, MAX_RANK};
 /// `"UAEHOST1"`.
 pub const MAGIC: u64 = 0x5541_4548_4f53_5431;
 /// Bumped on any change of the layout or the messages.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 /// Page size used for alignment of every region.
 pub const PAGE: usize = 4096;
 /// Bytes reserved for [`Header`].
@@ -515,11 +515,11 @@ use uae_core::{
 
 /// `u32` words of one [`NpcCandidates`] on the wire (field order of the struct).
 pub const CAND_WORDS: usize =
-    6 + 1 + 8 + 8 + 1 + 8 + 8 + 1 + 1 + MAX_LEGAL_VERBS + TARGET_FEATURE_SLOTS;
+    6 + 1 + 1 + 8 + 8 + 1 + 8 + 8 + 1 + 1 + MAX_LEGAL_VERBS + TARGET_FEATURE_SLOTS;
 /// `u32` words of one [`Decision`].
 pub const DECISION_WORDS: usize = 5;
 /// `u32` words of one [`TraceEntry`].
-pub const TRACE_WORDS: usize = 10;
+pub const TRACE_WORDS: usize = 11;
 /// Bytes of an encoded [`ThinkReport`] (the `THINK` response payload).
 pub const REPORT_BYTES: usize = 6 * 4 + 2 * 8;
 
@@ -537,6 +537,7 @@ pub fn cand_to_words(c: &NpcCandidates, out: &mut [u32]) {
         c.goal_id,
         c.plan_step,
         c.goal_age_pulses,
+        c.style_id,
         c.last_verb_id,
     ] {
         put(v);
@@ -561,10 +562,11 @@ pub fn cand_from_words(w: &[u32]) -> NpcCandidates {
         goal_id: w[3],
         plan_step: w[4],
         goal_age_pulses: w[5],
-        last_verb_id: w[6],
+        style_id: w[6],
+        last_verb_id: w[7],
         ..NpcCandidates::default()
     };
-    let mut i = 7;
+    let mut i = 8;
     for v in c.target_ids.iter_mut() {
         *v = w[i];
         i += 1;
@@ -631,6 +633,7 @@ pub fn trace_to_words(t: &TraceEntry, out: &mut [u32]) {
         t.top_feature_id,
         t.reason,
         t.goal_age_pulses,
+        t.style_id,
     ]);
 }
 
@@ -647,6 +650,7 @@ pub fn trace_from_words(w: &[u32]) -> TraceEntry {
         top_feature_id: w[7],
         reason: w[8],
         goal_age_pulses: w[9],
+        style_id: w[10],
     }
 }
 

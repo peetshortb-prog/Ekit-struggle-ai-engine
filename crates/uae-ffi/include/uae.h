@@ -28,7 +28,7 @@
 #define UAE_TARGET_FEATURE_SLOTS 32
 
 // ABI version; bumped on any breaking change.
-#define UAE_ABI_VERSION 7
+#define UAE_ABI_VERSION 8
 
 // `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 // that slot. Never one of the game's own ids. (ABI 7)
@@ -294,6 +294,12 @@ typedef struct UaeNpcCandidates {
   uint32_t plan_step;
   // Pulses spent on the active goal (copied into trace).
   uint32_t goal_age_pulses;
+  // Playstyle slice this row is scored with (`0..style_count`, from
+  // `uae_brain_style_id`; `0` is the default). While `interrupt` is up and
+  // the brain names an `interrupt_style`, that style is used instead, and
+  // this one returns when the flag clears. A style the brain lacks fails
+  // the row (it keeps its last decision). (ABI 8)
+  uint32_t style_id;
   // Verb the NPC is doing now, as a **brain action id** (the last decision's
   // `action_id`, not its `verb_id` index), or `UAE_NO_ID` if none. Every
   // other verb pays the brain's `switch_cost`.
@@ -369,6 +375,9 @@ typedef struct UaeTraceEntry {
   uint32_t reason;
   // Number of pulses the current goal has been active.
   uint32_t goal_age_pulses;
+  // The playstyle that scored this row: the row's `style_id`, or the
+  // brain's `interrupt_style` while the row's interrupt flag was up. (ABI 8)
+  uint32_t style_id;
 } UaeTraceEntry;
 
 // Summary of one `uae_thinker_think_cpu` call, including self-timed CPU nanoseconds (ABI 7).
@@ -939,6 +948,23 @@ enum UaeStatus uae_brain_bind_inputs(const struct UaeBrain *brain,
                                      size_t max_views,
                                      size_t *out_n_views);
 
+// `uae_brain_bind_inputs` with playstyle `style`'s weight slice (step 7):
+// the same graph scores a batch of rows that share one style with that
+// style's weights. Group the rows by style (the brain's `interrupt_style`
+// for rows whose interrupt flag is up) and run one pass per group.
+// `UAE_STATUS_INVALID_ARGUMENT` for a style the brain lacks. (ABI 8)
+//
+// # Safety
+// As `uae_brain_bind_inputs`.
+enum UaeStatus uae_brain_bind_inputs_styled(const struct UaeBrain *brain,
+                                            uint32_t style,
+                                            uint32_t batch_rows,
+                                            struct UaeTensorView features,
+                                            struct UaeTensorView mask,
+                                            struct UaeTensorView *out_views,
+                                            size_t max_views,
+                                            size_t *out_n_views);
+
 // Apply the action mask and confidence-threshold supervisor to `scores`
 // (`[batch_rows, action_count]`), writing one winning action ID per row into
 // `out_actions` (`n_actions_out == batch_rows`). Masked-out actions
@@ -980,6 +1006,18 @@ enum UaeStatus uae_brain_check_file(const char *path);
 enum UaeStatus uae_brain_verb_id(const struct UaeBrain *brain,
                                  const char *name,
                                  uint32_t *out_verb_id);
+
+// Look up a playstyle id (`0..style_count`) by its NUL-terminated `name`
+// (`styles = ...` in the brain file; a brain without that line has one
+// style, `default`). Returns `UAE_STATUS_INVALID_ARGUMENT` if `name` is not
+// a style in `brain`. Put the id in `UaeNpcCandidates::style_id`. (ABI 8)
+//
+// # Safety
+// `brain` must be a live handle; `name` a valid NUL-terminated string;
+// `out_style_id` valid for a write.
+enum UaeStatus uae_brain_style_id(const struct UaeBrain *brain,
+                                  const char *name,
+                                  uint32_t *out_style_id);
 
 // Look up the feature ID (`0..feature_count`) by its NUL-terminated `name`
 // from the loaded brain file. Returns `UAE_STATUS_INVALID_ARGUMENT` if `name`

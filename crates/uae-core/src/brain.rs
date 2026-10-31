@@ -36,10 +36,13 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// Version 3 added the per-target features (`target_features` names and the
 /// `action_count * target_feature_count` target weights). Version 4 added the
 /// long-term goals (`goal` blocks, `interrupt_goal`, `goal_weight`, `plan_bonus`).
-pub const BRAIN_FORMAT_VERSION: u32 = 4;
+pub const BRAIN_FORMAT_VERSION: u32 = 5;
+
+/// Most playstyles one brain may author (`styles = ...`).
+pub const MAX_STYLES: usize = 8;
 
 /// Highest C ABI version supported by this build of `uae-core`.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 7;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 8;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside
@@ -178,6 +181,17 @@ pub struct Brain {
     goal_weight: f32,
     /// Extra score for the verb that is the active plan's next step.
     plan_bonus: f32,
+    /// Playstyle names (`style_count` of them; style 0 is the default and
+    /// owns `weights` / `target_weights`).
+    style_names: Vec<String>,
+    /// Style used while a row's interrupt flag is up ([`NO_ID`] = keep the
+    /// row's own style).
+    interrupt_style: u32,
+    /// Full weight slices of styles `1..style_count`, each `weights.len()`
+    /// long, in the layout of `weights`.
+    style_weights: Vec<f32>,
+    /// Target weights of styles `1..style_count`, each `target_weights.len()`.
+    style_target_weights: Vec<f32>,
 }
 
 impl Brain {
@@ -248,8 +262,10 @@ impl Brain {
         let action_count = action_names.len() as u32;
         layer_out_dims.push(action_count);
 
-        if style_count == 0 {
-            return Err(CoreError::InvalidBrain("style_count must be >= 1"));
+        if style_count != 1 {
+            return Err(CoreError::InvalidBrain(
+                "Brain::new builds one style; add more with Brain::with_styles",
+            ));
         }
         if !confidence_threshold.is_finite() || !(0.0..=1.0).contains(&confidence_threshold) {
             return Err(CoreError::InvalidBrain(
@@ -312,7 +328,110 @@ impl Brain {
             interrupt_goal: NO_ID,
             goal_weight: 1.0,
             plan_bonus: 0.0,
+            style_names: vec!["default".to_owned()],
+            interrupt_style: NO_ID,
+            style_weights: Vec::new(),
+            style_target_weights: Vec::new(),
         })
+    }
+
+    /// Give the brain `names.len()` playstyles (build-order step 7). Style 0
+    /// keeps the brain's own weights and target weights; `style_weights` holds
+    /// one full slice per further style, each `weights().len()` long in the
+    /// same layout, and `style_target_weights` one `target_weights().len()`
+    /// slice each. `interrupt_style` ([`NO_ID`] = none) is the style a row uses
+    /// while its interrupt flag is up. Names must be plain and distinct, at
+    /// most [`MAX_STYLES`].
+    pub fn with_styles(
+        mut self,
+        names: Vec<String>,
+        interrupt_style: u32,
+        style_weights: Vec<f32>,
+        style_target_weights: Vec<f32>,
+    ) -> Result<Self> {
+        if names.is_empty() || names.len() > MAX_STYLES {
+            return Err(CoreError::InvalidBrain("1 to 8 styles"));
+        }
+        for (i, n) in names.iter().enumerate() {
+            if !plain_name(n) || names[..i].contains(n) {
+                return Err(CoreError::InvalidBrain("invalid or repeated style name"));
+            }
+        }
+        let extra = names.len() - 1;
+        if style_weights.len() != extra * self.weights.len()
+            || style_target_weights.len() != extra * self.target_weights.len()
+        {
+            return Err(CoreError::InvalidBrain(
+                "style weight slices do not match the brain's shape",
+            ));
+        }
+        if style_weights.iter().any(|w| !w.is_finite())
+            || style_target_weights
+                .iter()
+                .any(|w| !w.is_finite() || w.abs() > MAX_UTILITY_WEIGHT)
+        {
+            return Err(CoreError::InvalidBrain("style weights out of range"));
+        }
+        if interrupt_style != NO_ID && interrupt_style as usize >= names.len() {
+            return Err(CoreError::InvalidBrain("interrupt_style is not a style"));
+        }
+        self.style_count = names.len() as u32;
+        self.style_names = names;
+        self.interrupt_style = interrupt_style;
+        self.style_weights = style_weights;
+        self.style_target_weights = style_target_weights;
+        Ok(self)
+    }
+
+    /// Playstyle names, by style id (style 0 is the default).
+    pub fn style_names(&self) -> &[String] {
+        &self.style_names
+    }
+
+    /// Style id of `name`, if the brain has that style.
+    pub fn style_id(&self, name: &str) -> Option<u32> {
+        self.style_names
+            .iter()
+            .position(|n| n == name)
+            .map(|i| i as u32)
+    }
+
+    /// Style a row uses while its interrupt flag is up ([`NO_ID`] = its own).
+    pub fn interrupt_style(&self) -> u32 {
+        self.interrupt_style
+    }
+
+    /// The whole `[W_0, b_0, ..., W_{L-1}, b_{L-1}]` slice of `style` (`None`
+    /// for a style the brain lacks). Style 0 is [`Self::weights`].
+    pub fn style_weights(&self, style: u32) -> Option<&[f32]> {
+        if style == 0 {
+            return Some(&self.weights);
+        }
+        let n = self.weights.len();
+        let i = (style as usize).checked_sub(1)?;
+        self.style_weights.get(i * n..(i + 1) * n)
+    }
+
+    /// Layer `l`'s weights for `style` (`None` for an unknown style or layer).
+    pub fn layer_weights_styled(&self, style: u32, l: usize) -> Option<&[f32]> {
+        let (w_off, w_len, _, _) = *self.layer_slices.get(l)?;
+        self.style_weights(style)?.get(w_off..w_off + w_len)
+    }
+
+    /// Layer `l`'s bias for `style` (`None` for an unknown style or layer).
+    pub fn layer_bias_styled(&self, style: u32, l: usize) -> Option<&[f32]> {
+        let (_, _, b_off, b_len) = *self.layer_slices.get(l)?;
+        self.style_weights(style)?.get(b_off..b_off + b_len)
+    }
+
+    /// The `[action_count * target_feature_count]` target weights of `style`.
+    pub fn target_weights_styled(&self, style: u32) -> Option<&[f32]> {
+        if style == 0 {
+            return Some(&self.target_weights);
+        }
+        let n = self.target_weights.len();
+        let i = (style as usize).checked_sub(1)?;
+        self.style_target_weights.get(i * n..(i + 1) * n)
     }
 
     /// Configure `survive_action_id` (forced on interrupt) and `waypoint_slots` (`1..=8`).
@@ -563,6 +682,15 @@ impl Brain {
             self.action_names[self.survive_action_id as usize]
         ));
         s.push_str(&format!("features = {}\n", self.feature_names.join(", ")));
+        if self.style_count > 1 || self.style_names[0] != "default" {
+            s.push_str(&format!("styles = {}\n", self.style_names.join(", ")));
+            if self.interrupt_style != NO_ID {
+                s.push_str(&format!(
+                    "interrupt_style = {}\n",
+                    self.style_names[self.interrupt_style as usize]
+                ));
+            }
+        }
         if !self.target_feature_names.is_empty() {
             s.push_str(&format!(
                 "target_features = {}\n",
@@ -587,6 +715,28 @@ impl Brain {
                 let tw = self.target_weight(o, k);
                 if tw != 0.0 {
                     s.push_str(&format!("  target {tname} {tw:?}\n"));
+                }
+            }
+        }
+        for st in 1..self.style_count {
+            let sw = self.layer_weights_styled(st, 0).unwrap();
+            let sb = self.layer_bias_styled(st, 0).unwrap();
+            let stw = self.target_weights_styled(st).unwrap();
+            s.push_str(&format!("\nstyle {}\n", self.style_names[st as usize]));
+            for (o, name) in self.action_names.iter().enumerate() {
+                if sb[o] != b[o] {
+                    s.push_str(&format!("  {name} bias {:?}\n", sb[o]));
+                }
+                for (k, feat) in self.feature_names.iter().enumerate() {
+                    if sw[k * a + o] != w[k * a + o] {
+                        s.push_str(&format!("  {name} feature {feat} {:?}\n", sw[k * a + o]));
+                    }
+                }
+                let tf = self.target_feature_names.len();
+                for (k, tname) in self.target_feature_names.iter().enumerate() {
+                    if stw[o * tf + k] != self.target_weight(o, k) {
+                        s.push_str(&format!("  {name} target {tname} {:?}\n", stw[o * tf + k]));
+                    }
                 }
             }
         }
@@ -688,6 +838,15 @@ impl Brain {
         let mut plan_bonus: f32 = 0.0;
         let mut interrupt_goal_name: Option<(usize, String)> = None;
         let mut seen_keys: Vec<String> = Vec::new();
+        // Step 7: playstyles. `styles = a, b` names them (style 0 is the
+        // default); a `style <name>` block lists `<action> feature|bias|target`
+        // overrides of the default.
+        let mut style_names: Option<(usize, Vec<String>)> = None;
+        let mut interrupt_style_name: Option<(usize, String)> = None;
+        // Per style 1..: (action, kind, index, value); kind 0 feature, 1 bias, 2 target.
+        let mut style_over: Vec<Vec<(usize, u8, usize, f32)>> = Vec::new();
+        let mut style_seen: Vec<usize> = Vec::new();
+        let mut in_style: Option<usize> = None;
         // Editors on Windows may save a UTF-8 byte-order mark.
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
@@ -700,6 +859,120 @@ impl Brain {
             let mut words = line.split_whitespace();
             let head = words.next().unwrap_or("");
             match head {
+                // Inside a style block every line starts with an action name, which
+                // may itself be "style", "goal" or "action"; a new block starts only
+                // with a head that is not an action.
+                h if in_style.is_some()
+                    && (actions.iter().any(|(n, _, _)| n == h)
+                        || !matches!(h, "action" | "goal" | "style")) =>
+                {
+                    let si = in_style.expect("in_style");
+                    let ai = actions.iter().position(|(n, _, _)| n == h).ok_or_else(|| {
+                        err(
+                            ln,
+                            format!(
+                                "a style line starts with an action name; '{h}' is not an action"
+                            ),
+                        )
+                    })?;
+                    let what = words.next().unwrap_or("");
+                    let (kind, idx, val) = match what {
+                        "feature" => {
+                            let feats = feature_names.as_ref().ok_or_else(|| {
+                                err(ln, "put 'features = ...' before the first action")
+                            })?;
+                            let (Some(fname), Some(wtxt), None) =
+                                (words.next(), words.next(), words.next())
+                            else {
+                                return Err(err(ln, "expected '<action> feature <name> <weight>'"));
+                            };
+                            let fi = feats
+                                .iter()
+                                .position(|f| f == fname)
+                                .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
+                            (0u8, fi, utility(ln, "weight", num(ln, fname, wtxt)?)?)
+                        }
+                        "bias" => {
+                            let (Some(btxt), None) = (words.next(), words.next()) else {
+                                return Err(err(ln, "expected '<action> bias <number>'"));
+                            };
+                            (1u8, 0, utility(ln, "bias", num(ln, "bias", btxt)?)?)
+                        }
+                        "target" => {
+                            let (Some(tname), Some(wtxt), None) =
+                                (words.next(), words.next(), words.next())
+                            else {
+                                return Err(err(ln, "expected '<action> target <target feature> <weight>'"));
+                            };
+                            let k = target_names.iter().position(|t| t == tname).ok_or_else(|| {
+                                err(ln, format!("unknown target feature '{tname}'"))
+                            })?;
+                            (2u8, k, utility(ln, "weight", num(ln, tname, wtxt)?)?)
+                        }
+                        _ => {
+                            return Err(err(
+                                ln,
+                                "a style line is '<action> feature <name> <weight>', '<action> bias <number>' or '<action> target <name> <weight>'",
+                            ))
+                        }
+                    };
+                    let over = &mut style_over[si - 1];
+                    if over
+                        .iter()
+                        .any(|&(a2, k2, i2, _)| a2 == ai && k2 == kind && i2 == idx)
+                    {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "style '{}' sets this twice for action '{h}'",
+                                style_names.as_ref().unwrap().1[si]
+                            ),
+                        ));
+                    }
+                    over.push((ai, kind, idx, val));
+                    continue;
+                }
+                "style" => {
+                    let name = words
+                        .next()
+                        .ok_or_else(|| err(ln, "'style' needs a name"))?;
+                    if words.next().is_some() {
+                        return Err(err(ln, "a style name cannot contain spaces"));
+                    }
+                    if actions.is_empty() {
+                        return Err(err(ln, "declare the actions before the first 'style'"));
+                    }
+                    let Some((_, names)) = style_names.as_ref() else {
+                        return Err(err(
+                            ln,
+                            "put 'styles = a, b' before the first 'style' block",
+                        ));
+                    };
+                    let si = names.iter().position(|n| n == name).ok_or_else(|| {
+                        err(
+                            ln,
+                            format!("unknown style '{name}' (list it in 'styles = ...')"),
+                        )
+                    })?;
+                    if si == 0 {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "'{name}' is the default style: its weights are the action blocks"
+                            ),
+                        ));
+                    }
+                    if style_seen.contains(&si) {
+                        return Err(err(ln, format!("style '{name}' has two blocks")));
+                    }
+                    style_seen.push(si);
+                    in_style = Some(si);
+                    in_goal = false;
+                    continue;
+                }
+                "action" if in_style.is_some() => {
+                    return Err(err(ln, "declare every 'action' before the first 'style'"));
+                }
                 "action" => {
                     let name = words
                         .next()
@@ -750,6 +1023,7 @@ impl Brain {
                         ..GoalBlock::default()
                     });
                     in_goal = true;
+                    in_style = None;
                     bias_seen = false;
                     continue;
                 }
@@ -1064,14 +1338,37 @@ impl Brain {
                     feature_names = Some(list);
                 }
                 "style_count" => {
-                    let sc: u32 = num(ln, key, val)?;
-                    if sc != 1 {
+                    return Err(err(
+                        ln,
+                        "styles are named: 'styles = calm, aggressive' (the first is the default)",
+                    ));
+                }
+                "styles" => {
+                    let list: Vec<String> = val
+                        .split(',')
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if list.is_empty() || list.len() > MAX_STYLES {
+                        return Err(err(ln, format!("'styles =' lists 1 to {MAX_STYLES} names")));
+                    }
+                    if let Some(bad) = list.iter().find(|f| !plain_name(f)) {
                         return Err(err(
                             ln,
-                            "style slices are not built yet; style_count must be 1",
+                            format!(
+                                "style name '{bad}' may only use letters, digits, '_', '-' and '.'"
+                            ),
                         ));
                     }
+                    for (i, f) in list.iter().enumerate() {
+                        if list[..i].contains(f) {
+                            return Err(err(ln, format!("style '{f}' is listed twice")));
+                        }
+                    }
+                    style_over = vec![Vec::new(); list.len() - 1];
+                    style_names = Some((ln, list));
                 }
+                "interrupt_style" => interrupt_style_name = Some((ln, val.to_owned())),
                 "actions" => {
                     return Err(err(
                         ln,
@@ -1189,6 +1486,38 @@ impl Brain {
         brain.interrupt_goal = interrupt_goal;
         brain.goal_weight = goal_weight;
         brain.plan_bonus = plan_bonus;
+        if let Some((_, names)) = style_names {
+            // Each further style is the default's slice with its overrides applied.
+            let base_w = brain.weights.clone();
+            let base_tw = brain.target_weights.clone();
+            let mut sw = Vec::with_capacity((names.len() - 1) * base_w.len());
+            let mut stw = Vec::with_capacity((names.len() - 1) * base_tw.len());
+            for over in &style_over {
+                let mut w = base_w.clone();
+                let mut t = base_tw.clone();
+                for &(ai, kind, idx, val) in over {
+                    match kind {
+                        0 => w[idx * a + ai] = val,
+                        1 => w[f * a + ai] = val,
+                        _ => t[ai * tf + idx] = val,
+                    }
+                }
+                sw.extend_from_slice(&w);
+                stw.extend_from_slice(&t);
+            }
+            let interrupt_style =
+                match interrupt_style_name {
+                    Some((ln, name)) => names.iter().position(|n| *n == name).ok_or_else(|| {
+                        err(ln, format!("interrupt_style '{name}' is not a style"))
+                    })? as u32,
+                    None => NO_ID,
+                };
+            brain = brain
+                .with_styles(names, interrupt_style, sw, stw)
+                .map_err(|e| err(last, format!("{e}")))?;
+        } else if let Some((ln, _)) = interrupt_style_name {
+            return Err(err(ln, "interrupt_style needs 'styles = ...'"));
+        }
         Ok(brain)
     }
 
@@ -1279,7 +1608,16 @@ impl Brain {
             out.extend_from_slice(&g.complete_at.to_bits().to_le_bytes());
             out.extend_from_slice(&g.deadline.to_le_bytes());
         }
-        for &w in &self.weights {
+        for name in &self.style_names {
+            let b = name.as_bytes();
+            out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        out.extend_from_slice(&self.interrupt_style.to_le_bytes());
+        for &w in &self.style_target_weights {
+            out.extend_from_slice(&w.to_bits().to_le_bytes());
+        }
+        for &w in self.weights.iter().chain(&self.style_weights) {
             out.extend_from_slice(&w.to_bits().to_le_bytes());
         }
         out
@@ -1419,16 +1757,40 @@ impl Brain {
             });
         }
 
+        if style_count == 0 || style_count as usize > MAX_STYLES {
+            return Err(CoreError::InvalidBrain("style_count out of range"));
+        }
+        let mut style_names = Vec::with_capacity(style_count as usize);
+        for _ in 0..style_count {
+            style_names.push(r.read_name()?);
+        }
+        let interrupt_style = r.read_u32()?;
+        let extra = style_count as usize - 1;
+        let mut style_target_weights = Vec::with_capacity(extra * n_actions * n_target);
+        for _ in 0..extra * n_actions * n_target {
+            style_target_weights.push(f32::from_bits(r.read_u32()?));
+        }
+
         let rem_bytes = r.remaining();
         if !rem_bytes.is_multiple_of(4) {
             return Err(CoreError::InvalidBrain(
                 "trailing bytes not aligned to f32 weights",
             ));
         }
-        let n_weights = rem_bytes / 4;
+        let n_all = rem_bytes / 4;
+        if !n_all.is_multiple_of(style_count as usize) {
+            return Err(CoreError::InvalidBrain(
+                "weights do not split into style slices",
+            ));
+        }
+        let n_weights = n_all / style_count as usize;
         let mut weights = Vec::with_capacity(n_weights);
         for _ in 0..n_weights {
             weights.push(f32::from_bits(r.read_u32()?));
+        }
+        let mut style_weights = Vec::with_capacity(n_all - n_weights);
+        for _ in n_weights..n_all {
+            style_weights.push(f32::from_bits(r.read_u32()?));
         }
 
         let hidden_dims = &layer_out_dims[..n_layers - 1];
@@ -1440,7 +1802,7 @@ impl Brain {
             action_names,
             hidden_dims,
             weights,
-            style_count,
+            1,
             confidence_threshold,
             safe_action_id,
         )?
@@ -1452,6 +1814,12 @@ impl Brain {
         brain.interrupt_goal = interrupt_goal;
         brain.goal_weight = goal_weight;
         brain.plan_bonus = plan_bonus;
+        let brain = brain.with_styles(
+            style_names,
+            interrupt_style,
+            style_weights,
+            style_target_weights,
+        )?;
         Ok(brain)
     }
 
@@ -1676,6 +2044,34 @@ impl Brain {
                 .ok_or(CoreError::InvalidBrain("missing layer bias"))?;
         }
         Ok(needed)
+    }
+
+    /// [`Self::bind_inputs`] with `style`'s weight slice (step 7, GPU
+    /// profile): the same graph from [`Self::build_graph`] scores a batch of
+    /// rows that share one style with that style's weights. Group the rows by
+    /// style (the interrupt style for rows whose flag is up) and run one pass
+    /// per group. `InvalidId` for a style the brain lacks.
+    pub fn bind_inputs_styled<'a>(
+        &'a self,
+        style: u32,
+        features: &'a [f32],
+        mask: &'a [f32],
+        batch_rows: u32,
+        out: &mut [&'a [f32]],
+    ) -> Result<usize> {
+        if style >= self.style_count {
+            return Err(CoreError::InvalidId("style the brain lacks"));
+        }
+        let n = self.bind_inputs(features, mask, batch_rows, out)?;
+        for l in 0..self.num_layers() {
+            out[2 + 2 * l] = self
+                .layer_weights_styled(style, l)
+                .ok_or(CoreError::InvalidBrain("missing layer weights"))?;
+            out[2 + 2 * l + 1] = self
+                .layer_bias_styled(style, l)
+                .ok_or(CoreError::InvalidBrain("missing layer bias"))?;
+        }
+        Ok(n)
     }
 
     /// Apply the action mask and confidence-threshold supervisor to `scores`
@@ -1945,6 +2341,10 @@ mod tests {
         for i in 0..43 {
             weights.push(((i as f32) - 18.0) * 0.125);
         }
+        // Four styles: the default plus three slices shifted by 0.5, 1.0, 1.5.
+        let style_weights: Vec<f32> = (1..4)
+            .flat_map(|st| weights.iter().map(move |w| w + 0.5 * st as f32))
+            .collect();
         Brain::new(
             2,
             1,
@@ -1953,11 +2353,152 @@ mod tests {
             actions,
             &[5],
             weights,
-            4,
+            1,
             0.40,
             0,
         )
         .unwrap()
+        .with_styles(
+            ["calm", "bold", "wary", "support"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            1,
+            style_weights,
+            Vec::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn styles_are_named_slices_with_readable_overrides() {
+        let text = "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\n\
+            switch_cost = 0.5\nsafe_action = hold\nsurvive_action = flee\n\
+            features = hp, threat\nstyles = calm, aggressive, cautious\n\
+            interrupt_style = aggressive\ntarget_features = distance\n\n\
+            action hold\n  bias 0.1\n  feature hp 1.0\n\
+            action advance\n  feature threat -1.0\n  target distance -0.5\n\
+            action flee\n  feature threat 2.0\n\n\
+            style aggressive\n  advance feature threat 0.5\n  advance bias 0.3\n  flee target distance 1.0\n\n\
+            style cautious\n  hold bias 0.9\n";
+        let b = Brain::from_text(text).unwrap();
+        assert_eq!(b.style_count(), 3);
+        assert_eq!(b.style_names(), ["calm", "aggressive", "cautious"]);
+        assert_eq!(b.style_id("cautious"), Some(2));
+        assert_eq!(b.style_id("bold"), None);
+        assert_eq!(b.interrupt_style(), 1);
+        let a = b.action_count() as usize;
+        let (adv, flee, hold) = (1usize, 2usize, 0usize);
+        let threat = 1usize;
+        // Style 0 is the action blocks.
+        assert_eq!(b.layer_weights(0).unwrap()[threat * a + adv], -1.0);
+        // Aggressive overrides advance's threat weight and bias and flee's target weight;
+        // everything else is inherited.
+        let w1 = b.layer_weights_styled(1, 0).unwrap();
+        let b1 = b.layer_bias_styled(1, 0).unwrap();
+        assert_eq!(w1[threat * a + adv], 0.5);
+        assert_eq!(b1[adv], 0.3);
+        assert_eq!(w1[threat * a + flee], 2.0, "inherited");
+        assert_eq!(b1[hold], 0.1, "inherited");
+        let t1 = b.target_weights_styled(1).unwrap();
+        assert_eq!((t1[flee], t1[adv]), (1.0, -0.5));
+        let b2 = b.layer_bias_styled(2, 0).unwrap();
+        assert_eq!(b2[hold], 0.9);
+        assert_eq!(
+            b.layer_weights_styled(2, 0).unwrap(),
+            b.layer_weights(0).unwrap()
+        );
+        assert!(b.layer_weights_styled(3, 0).is_none());
+        assert_eq!(b.style_weights(1).unwrap().len(), b.weights().len());
+
+        // Text and binary round-trips keep every slice.
+        let again = Brain::from_text(&b.to_text().unwrap()).unwrap();
+        assert_eq!(again.to_bytes(), b.to_bytes());
+        let bin = Brain::from_bytes(&b.to_bytes()).unwrap();
+        assert_eq!(bin.style_names(), b.style_names());
+        assert_eq!(bin.interrupt_style(), 1);
+        assert_eq!(bin.style_weights(2), b.style_weights(2));
+        assert_eq!(bin.target_weights_styled(1), b.target_weights_styled(1));
+        assert_eq!(bin.to_text().unwrap(), b.to_text().unwrap());
+        // A one-style brain reads back as before.
+        let plain_text = text
+            .replace("styles = calm, aggressive, cautious\n", "")
+            .replace("interrupt_style = aggressive\n", "");
+        let plain =
+            Brain::from_text(plain_text.split("\nstyle aggressive").next().unwrap()).unwrap();
+        assert_eq!(plain.style_count(), 1);
+        assert_eq!(plain.style_names(), ["default"]);
+        assert_eq!(plain.interrupt_style(), NO_ID);
+        assert_eq!(
+            Brain::from_bytes(&plain.to_bytes())
+                .unwrap()
+                .to_text()
+                .unwrap(),
+            plain.to_text().unwrap()
+        );
+
+        // Plain errors.
+        let bad = |t: &str| format!("{:?}", Brain::check_text(t).unwrap_err());
+        assert!(bad(&text.replace("style cautious", "style calm")).contains("default style"));
+        assert!(bad(&text.replace("style cautious", "style bold")).contains("unknown style 'bold'"));
+        assert!(
+            bad(&text.replace("  hold bias 0.9", "  hold bias 0.9\n  hold bias 0.8"))
+                .contains("twice")
+        );
+        assert!(
+            bad(&text.replace("  hold bias 0.9", "  hold bais 0.9")).contains("a style line is")
+        );
+        assert!(bad(&text.replace("  hold bias 0.9", "  jump bias 0.9")).contains("not an action"));
+        assert!(
+            bad(&text.replace("interrupt_style = aggressive", "interrupt_style = bold"))
+                .contains("not a style")
+        );
+        assert!(bad(&text.replace("styles = calm, aggressive, cautious\n", "")).contains("styles"));
+        assert!(
+            bad(&text.replace("style cautious\n", "style cautious\naction extra\n"))
+                .contains("before the first 'style'")
+        );
+        assert!(bad(&text.replace(
+            "features = hp, threat",
+            "features = hp, threat\nstyle_count = 2"
+        ))
+        .contains("named"));
+    }
+
+    #[test]
+    fn style_review_regressions() {
+        // 1. A style line before any `features =`: a plain error, not a panic.
+        let no_feats = "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\n\
+            safe_action = hold\nsurvive_action = hold\nstyles = a, b\n\naction hold\n  bias 1\n\n\
+            style b\n  hold feature hp 1\n";
+        let msg = format!("{:?}", Brain::check_text(no_feats).unwrap_err());
+        assert!(
+            msg.contains("features") && msg.contains("FileSyntax"),
+            "{msg}"
+        );
+        // 2. Actions named like keywords round-trip through a style block.
+        let kw = "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\n\
+            safe_action = style\nsurvive_action = goal\nfeatures = hp\nstyles = a, b\n\n\
+            action style\n  feature hp 1.0\naction goal\n  bias 0.5\naction action\n  bias 0.1\n\n\
+            style b\n  style feature hp 3.0\n  goal bias 0.7\n  action bias 0.9\n";
+        let b = Brain::from_text(kw).unwrap();
+        assert_eq!(b.layer_weights_styled(1, 0).unwrap()[0], 3.0);
+        assert_eq!(b.layer_bias_styled(1, 0).unwrap()[2], 0.9);
+        let again = Brain::from_text(&b.to_text().unwrap()).unwrap();
+        assert_eq!(again.to_bytes(), b.to_bytes());
+        // 3. One named style survives a text round-trip (and so a hot-swap of its own dump).
+        let one = "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\n\
+            safe_action = hold\nsurvive_action = hold\nfeatures = hp\nstyles = calm\n\
+            interrupt_style = calm\n\naction hold\n  feature hp 1.0\n";
+        let b = Brain::from_text(one).unwrap();
+        assert_eq!(
+            (b.style_names(), b.interrupt_style()),
+            (&["calm".to_owned()][..], 0)
+        );
+        let again = Brain::from_text(&b.to_text().unwrap()).unwrap();
+        assert_eq!(again.style_names(), b.style_names());
+        assert_eq!(again.interrupt_style(), 0);
+        assert_eq!(again.to_bytes(), b.to_bytes());
     }
 
     #[test]
@@ -2055,7 +2596,7 @@ mod tests {
                 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, // Layer 0: identity 2x2 + zero bias
                 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 20.0, 0.0, // Layer 1: bias [0, 20, 0]
             ],
-            2,
+            1,
             0.50,
             0,
         )
