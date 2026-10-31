@@ -326,3 +326,68 @@ fn every_batch_size_fits_the_worker_workspaces() {
         }
     }
 }
+
+#[test]
+fn a_smaller_batch_after_a_bigger_one_reports_only_its_own_rows() {
+    // Review finding: a worker idle this call still added its non-finite
+    // count from the call before ("rows 512: 0 vs 1024").
+    // Weight +1 / -1 on every feature: huge features overflow the scores.
+    let mut bt = String::from(
+        "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\nswitch_cost = 0.0\nsafe_action = a0\nsurvive_action = a1\n\
+         features = f0, f1, f2, f3\n\n",
+    );
+    for a in 0..3 {
+        bt.push_str(&format!("action a{a}\n"));
+        for f in 0..4 {
+            bt.push_str(&format!(
+                "  feature f{f} {}\n",
+                if a % 2 == 0 { 1.0 } else { -1.0 }
+            ));
+        }
+    }
+    let brain = Brain::from_text(&bt).unwrap();
+    let mut one = CpuThinker::new(&brain, 2048, 8).unwrap();
+    let mut th = CpuThinker::with_threads(&brain, 2048, 8, 4).unwrap();
+    let mut rng = Lcg(77);
+    let cs = cands(2048, 3, &mut rng);
+    let prev = vec![Decision::default(); 2048];
+    let huge = vec![3.0e38f32; 2048 * 4];
+    let calm = feats_of(2048, 4);
+    let mut rows = 2048usize;
+    let mut overflow = true;
+    while rows >= 1 {
+        let input: &[f32] = if overflow { &huge } else { &calm };
+        let want = run(
+            &mut one,
+            &brain,
+            None,
+            input,
+            0,
+            &cs[..rows],
+            rows as u32,
+            &prev[..rows],
+        );
+        let got = run(
+            &mut th,
+            &brain,
+            None,
+            input,
+            0,
+            &cs[..rows],
+            rows as u32,
+            &prev[..rows],
+        );
+        assert_eq!(got, want, "rows {rows} overflow {overflow}");
+        if overflow {
+            assert!(
+                want.nonfinite > 0,
+                "the overflow call must produce non-finite rows"
+            );
+        }
+        overflow = !overflow;
+        rows = rows * 2 / 3;
+    }
+    // A thinker too small to ever split starts no thread.
+    let small = CpuThinker::with_threads(&brain, 2 * MIN_ROWS_PER_THREAD - 1, 8, 8).unwrap();
+    assert_eq!(small.threads(), 1);
+}

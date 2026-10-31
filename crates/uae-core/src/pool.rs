@@ -359,7 +359,11 @@ fn worker(shared: Arc<Shared>, index: usize, mut sub: CpuThinker) {
                 }
             }
         } else {
-            lock(&shared.outs[index]).result = None;
+            // Idle this call: nothing from an earlier call may count again.
+            let mut o = lock(&shared.outs[index]);
+            o.result = None;
+            o.nonfinite_rows = 0;
+            o.traces.clear();
         }
         let mut st = lock(&shared.state);
         st.remaining -= 1;
