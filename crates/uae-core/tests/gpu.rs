@@ -2103,7 +2103,6 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
     let model = eng.tick_cost_model();
     eprintln!("dispatch cap: cost model after calibration: {model:?}");
     let cap = Duration::from_micros(250);
-    let cap_ns = cap.as_nanos() as f64;
     let overruns0 = eng.cap_overruns();
     for opts in [NAIVE, TILED] {
         // The documented loop: run the capped plan; if the watchdog counted
@@ -2121,11 +2120,27 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
             (info.name.clone(), soft)
         };
         let safety_bound_ns: f64 = if software { 500e6 } else { 50e6 };
+        // On a software adapter the calibrated model can say one dispatch of
+        // this graph is slower than the cap allows within max_dispatches
+        // (CapacityExceeded, seen on WARP and llvmpipe). That is the correct
+        // answer for that machine, not a bug: a game would pick a larger cap,
+        // and so does this test, doubling until the plan fits.
+        let mut cap = cap;
         for round in 0..ROUNDS {
             let round_overruns0 = eng.cap_overruns();
-            let plan = eng
-                .prepare_capped(&g, opts, None, cap)
-                .unwrap_or_else(|e| panic!("{opts:?} round {round}: prepare_capped: {e}"));
+            let plan = loop {
+                match eng.prepare_capped(&g, opts, None, cap) {
+                    Ok(p) => break p,
+                    Err(CoreError::CapacityExceeded(_))
+                        if software && cap < Duration::from_millis(64) =>
+                    {
+                        cap *= 2;
+                        eprintln!("dispatch cap: {opts:?} round {round}: cap raised to {cap:?} on {adapter}");
+                    }
+                    Err(e) => panic!("{opts:?} round {round}: prepare_capped: {e}"),
+                }
+            };
+            let cap_ns = cap.as_nanos() as f64;
             assert_eq!(plan.dispatch_cap(), Some(cap));
             let est_max = eng.estimated_max_dispatch_ns(&plan);
             assert!(
