@@ -2111,7 +2111,16 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
         // (watchdog raise or calibration drift), re-prepare outside the hot
         // loop and run again. Every round is reported.
         const ROUNDS: u32 = 5;
-        const SAFETY_BOUND_NS: f64 = 50e6; // 50 ms, 1/40 of the TDR
+        // 50 ms, 1/40 of the ~2 s Windows TDR, on a real GPU. A software
+        // adapter (WARP, llvmpipe) runs on the shared CI CPU and has no TDR
+        // to stay under; one scheduler hiccup there can pass 50 ms.
+        let (adapter, software) = {
+            let info = eng.context().adapter_info();
+            let soft = info.device_type == wgpu::DeviceType::Cpu
+                || info.name.contains("Basic Render Driver");
+            (info.name.clone(), soft)
+        };
+        let safety_bound_ns: f64 = if software { 500e6 } else { 50e6 };
         for round in 0..ROUNDS {
             let round_overruns0 = eng.cap_overruns();
             let plan = eng
@@ -2173,8 +2182,9 @@ fn dispatch_cap_bounds_measured_dispatch_time() {
             // preemption. The only timing assertion is a generous safety
             // bound far below the ~2 s Windows TDR.
             assert!(
-                max <= SAFETY_BOUND_NS,
-                "round {round}: a dispatch took {max} ns (> {SAFETY_BOUND_NS} ns)"
+                max <= safety_bound_ns,
+                "round {round}: a dispatch took {max} ns (> {safety_bound_ns} ns, {})",
+                adapter
             );
             if refit {
                 continue;
