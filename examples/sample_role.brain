@@ -19,12 +19,18 @@
 # complete_at progress, and is dropped after deadline pulses. While the game
 # raises an interrupt the resident switches to interrupt_goal; when it clears,
 # the old goal comes back with its progress.
+# Styles (optional): 'styles = steady, aggressive' names the playstyles; the
+# first is the default and is what the action blocks say. A 'style <name>'
+# block lists only what that style changes: '<action> feature <f> <w>',
+# '<action> bias <b>' or '<action> target <t> <w>'. Each NPC row carries a
+# style_id; while the game raises an interrupt the row is scored with
+# interrupt_style instead, and its own style returns when the flag clears.
 #
 # Change one number, save, and the decision changes. No Rust, no shader.
 
 brain_version = 1
 schema_version = 1
-min_abi = 7
+min_abi = 8
 waypoint_slots = 8
 confidence_threshold = 0.30
 switch_cost = 1.5
@@ -35,6 +41,8 @@ plan_bonus = 1.0
 interrupt_goal = stay_alive
 features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
 target_features = distance, threat
+styles = steady, aggressive
+interrupt_style = aggressive
 
 action hold_cover
   bias 0.5
@@ -77,3 +85,9 @@ goal stay_alive
   advance flee 1.0
   advance hold_cover 0.5
   complete_at 1000000
+
+style aggressive
+  advance feature threat_level 0.5
+  advance bias 1.0
+  flank target threat -0.2
+  hold_cover bias -0.5

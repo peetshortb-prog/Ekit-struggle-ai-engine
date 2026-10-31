@@ -303,6 +303,11 @@ fn compatible(live: &Pair, brain: &Brain, adapter: &ObservationAdapter) -> Resul
             "actions differ from the live brain (names and order must match: games hold action ids)",
         ));
     }
+    if brain.style_names() != lb.style_names() {
+        return Err(CoreError::ShapeMismatch(
+            "styles differ from the live brain (names and order must match: rows hold style ids)",
+        ));
+    }
     let goal_names = |b: &Brain| b.goals().iter().map(|g| g.name.clone()).collect::<Vec<_>>();
     if goal_names(brain) != goal_names(lb) {
         return Err(CoreError::ShapeMismatch(

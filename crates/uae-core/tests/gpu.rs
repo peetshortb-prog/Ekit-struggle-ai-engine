@@ -2701,7 +2701,7 @@ fn brain_batch_and_max_batch_gpu() {
         vec!["safe_hold".into(), "masked_ult".into(), "flank".into()],
         &[8, 6],
         weights,
-        3,
+        1,
         0.55,
         0,
     )
@@ -2923,4 +2923,71 @@ fn measured_cutoff_is_consistent_and_set_on_the_thinker() {
     let rep = eng.measure_cutoff(&brain, &mut tiny, 4096, 1).unwrap();
     assert_eq!((rep.sizes_measured, rep.cutoff_rows), (0, u32::MAX));
     assert_eq!(tiny.gpu_cutoff_rows(), u32::MAX);
+}
+
+#[test]
+fn styled_binding_runs_each_style_slice_on_the_gpu() {
+    // Step 7 on the GPU profile: the same graph scores a style group with that
+    // style's weight slice, matching the CPU thinker's style scoring.
+    let Some(mut eng) = engine(RingConfig::default()) else {
+        return;
+    };
+    let text = "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.1\n\
+        switch_cost = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = hp, threat\n\
+        styles = calm, aggressive\n\naction hold\n  bias 0.5\n\
+        action advance\n  feature hp 1.0\n  feature threat -2.0\naction flee\n  feature threat 1.0\n\n\
+        style aggressive\n  advance feature threat 0.5\n  advance bias 1.0\n";
+    let brain = uae_core::Brain::from_text(text).unwrap();
+    let rows = 64u32;
+    let features: Vec<f32> = (0..rows as usize)
+        .flat_map(|r| [(r % 10) as f32 * 0.1, (r % 7) as f32 * 0.25])
+        .collect();
+    let mask = vec![1.0f32; rows as usize * 3];
+    let graph = brain.build_graph(rows).unwrap();
+    let plan = eng.prepare(&graph).unwrap();
+    let mut by_style = Vec::new();
+    for style in 0..2u32 {
+        let mut bound: [&[f32]; 16] = [&[]; 16];
+        let n = brain
+            .bind_inputs_styled(style, &features, &mask, rows, &mut bound)
+            .unwrap();
+        let mut scores = vec![0.0f32; rows as usize * 3];
+        eng.run(&plan, &bound[..n], &mut [&mut scores]).unwrap();
+        let mut actions = vec![0u32; rows as usize];
+        brain
+            .select_actions(&mask, &mut scores, &mut actions, rows)
+            .unwrap();
+        by_style.push(actions);
+    }
+    assert_ne!(
+        by_style[0], by_style[1],
+        "the aggressive slice decides differently"
+    );
+    // The CPU thinker with style_id set agrees row for row.
+    let mut th = uae_core::CpuThinker::new(&brain, rows, 0).unwrap();
+    for style in 0..2u32 {
+        let cands: Vec<uae_core::NpcCandidates> = (0..rows)
+            .map(|r| {
+                let mut c = uae_core::NpcCandidates {
+                    npc_id: r,
+                    style_id: style,
+                    legal_count: 3,
+                    target_mask: 1,
+                    ..uae_core::NpcCandidates::default()
+                };
+                c.legal_verbs[..3].copy_from_slice(&[0, 1, 2]);
+                c
+            })
+            .collect();
+        let mut dec = vec![uae_core::Decision::default(); rows as usize];
+        th.think_batch(&brain, 1, None, &features, 0, &cands, &mut dec, rows)
+            .unwrap();
+        let cpu: Vec<u32> = dec.iter().map(|d| d.action_id).collect();
+        assert_eq!(cpu, by_style[style as usize], "style {style}");
+    }
+    let mut bound: [&[f32]; 16] = [&[]; 16];
+    assert!(matches!(
+        brain.bind_inputs_styled(2, &features, &mask, rows, &mut bound),
+        Err(CoreError::InvalidId(_))
+    ));
 }

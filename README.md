@@ -368,7 +368,7 @@ down. Rust: `uae_remote::RemoteEngine`; C: `uae_remote_*` (example
   the shared file can make the other side fault on access (SIGBUS); only a same-user process can
   do that. Hosts are not sandboxed beyond running as the same user.
 
-## Brain file and CPU thinker (C ABI 7)
+## Brain file and CPU thinker (C ABI 8)
 
 One text file per NPC role. It is a readable utility, not a weight matrix:
 each action's score is `bias + sum(feature * weight)`, and features not
@@ -489,6 +489,24 @@ action advance
   `uae_brain_max_batch(brain, &ring)` does this arithmetic for a ring and is
   the `max_batch` the GPU path accepts; `uae_engine_measure_cutoff` reports it
   as `gpu_max_batch`. Everyone beyond it keeps their last action that frame.
+- **Playstyles (step 7).** `styles = steady, aggressive` names the styles
+  (the first is the default and is what the action blocks say) and
+  `interrupt_style = aggressive` picks the one used while a row's interrupt
+  flag is up. A `style <name>` block lists only what that style changes:
+  `advance feature threat_level 0.5`, `advance bias 1.0`, `flank target threat
+  -0.2`. All styles are slices of one weight set; each NPC row carries a
+  `style_id` (`uae_brain_style_id` by name) and the CPU thinker scores the
+  batch in one pass, rows grouped by style, so a batch of one style costs what
+  it did before. Under interrupt the brain's `interrupt_style` scores the row
+  and the row's own style returns when the flag clears; the trace says which
+  style scored the row. A style the brain lacks fails that row (it keeps its
+  decision). A hot-swap keeps the style names. On the GPU profile
+  `uae_brain_bind_inputs_styled(brain, style, ...)` binds a style's slice to
+  the same graph: group rows by style and run one pass per group
+  (`crates/uae-core/tests/styles.rs`, `tests/gpu.rs`). The C structs
+  `UaeNpcCandidates` and `UaeTraceEntry` gained `style_id`, so this is
+  **C ABI 8**: recompile against the new header; every function and status
+  code of ABI 7 is unchanged.
 
 - **Helper process.** `uae_remote_brain_load_file` loads the same files into
   `uae-host`; `uae_remote_think_cpu` runs the same thinker there and returns
@@ -520,7 +538,7 @@ action advance
   handles to think with. Decisions, legal lists and `UaeLife` goals, plans
   and memory survive a swap (`crates/uae-core/tests/swap.rs`). CPU only.
 
-Not built yet: style slices, and squad followers. See
+Not built yet: the replay log (step 8) and the published measurement (step 9). See
 `HANDOFF.md`.
 
 ## Build and test

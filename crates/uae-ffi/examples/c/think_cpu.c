@@ -37,6 +37,7 @@ int main(int argc, char **argv) {
     UaeAdapter *adapter = NULL;
     UaeThinker *thinker = NULL;
     uint32_t flank = 0, flee = 0, hold = 0, advance = 0, dist_k = 0, threat_k = 0;
+    uint32_t aggressive = 0;
     uint32_t r;
 
     if (uae_abi_version() != UAE_ABI_VERSION) {
@@ -56,6 +57,8 @@ int main(int argc, char **argv) {
     /* Per-target features, also by name. */
     CHECK(uae_brain_target_feature_id(brain, "distance", &dist_k));
     CHECK(uae_brain_target_feature_id(brain, "threat", &threat_k));
+    /* Playstyles, by name too (the first style in 'styles = ...' is 0). */
+    CHECK(uae_brain_style_id(brain, "aggressive", &aggressive));
 
     {
         const float nan = (float)NAN;
@@ -280,6 +283,59 @@ int main(int argc, char **argv) {
     }
 
     {
+        /* Step 7: playstyles. The same NPC row scored as 'steady' (style 0) and
+         * as 'aggressive': the aggressive slice raises advance and lowers
+         * hold_cover, so a row that flanked as 'steady' advances. While the
+         * game raises an interrupt the brain's interrupt_style scores the row
+         * (and the supervisor still forces survive_action); the row's own
+         * style is back as soon as the flag clears. */
+        UaeNpcCandidates sc[3];
+        UaeDecision sd[3];
+        UaeTraceEntry st[3];
+        UaeThinkReport sr;
+        UaeTensorView sv;
+        const float calm[3 * FIELDS] = {
+            90.0f, 20.0f, 1.0f, 1.5f, 0.0f, /* row 0: steady */
+            90.0f, 20.0f, 1.0f, 1.5f, 0.0f, /* row 1: aggressive */
+            90.0f, 20.0f, 1.0f, 1.5f, 0.0f, /* row 2: aggressive, under interrupt */
+        };
+        memset(sc, 0, sizeof sc);
+        memset(sd, 0, sizeof sd);
+        for (r = 0; r < 3; ++r) {
+            sc[r].npc_id = 300u + r;
+            sc[r].trace_sample = 1;
+            sc[r].last_verb_id = UAE_NO_ID;
+            sc[r].target_ids[0] = 7;
+            sc[r].target_scores[0] = 0.5f;
+            sc[r].target_mask = 0x1u;
+            sc[r].target_features[dist_k] = 4.0f;
+            sc[r].legal_count = 4;
+            sc[r].legal_verbs[0] = hold;
+            sc[r].legal_verbs[1] = advance;
+            sc[r].legal_verbs[2] = flank;
+            sc[r].legal_verbs[3] = flee;
+        }
+        sc[1].style_id = aggressive;
+        sc[2].style_id = aggressive;
+        sc[2].interrupt = 1;
+        sv.data = calm;
+        sv.len = 3 * FIELDS;
+        memset(&sr, 0, sizeof sr);
+        CHECK(uae_thinker_think_cpu(thinker, brain, 1, adapter, sv, FIELDS, sc, 3, sd, st, 3, &sr));
+        if (sr.rows_processed != 3 || sd[0].action_id != flank || sd[1].action_id != advance ||
+            sd[2].action_id != flee || st[0].style_id != 0 || st[1].style_id != aggressive ||
+            st[2].style_id != aggressive) {
+            fprintf(stderr, "styles: verbs %u %u %u, trace styles %u %u %u\n",
+                    (unsigned)sd[0].action_id, (unsigned)sd[1].action_id,
+                    (unsigned)sd[2].action_id, (unsigned)st[0].style_id,
+                    (unsigned)st[1].style_id, (unsigned)st[2].style_id);
+            return 1;
+        }
+        printf("styles: the same row flanks as 'steady' and advances as 'aggressive'; under "
+               "interrupt it is scored as the interrupt style and flees\n");
+    }
+
+    {
         /* A crowd on worker threads. The threads start here, at creation,
          * and park between calls; a think call never starts one. Pass 1 (or
          * use uae_thinker_create) if the game forbids a library's threads.
@@ -449,7 +505,7 @@ int main(int argc, char **argv) {
     uae_brain_destroy(brain);
     printf("ok: CPU thinker decided %u NPCs from the text brain; a goal resumed after an "
            "interrupt; a brain was hot-swapped; a crowd was decided on threads, in a frame "
-           "budget, and with squad followers\n",
+           "budget, and with squad followers; a style changed a decision\n",
            (unsigned)ROWS);
     return 0;
 }
