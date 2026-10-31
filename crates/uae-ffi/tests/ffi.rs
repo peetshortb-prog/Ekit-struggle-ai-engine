@@ -1879,6 +1879,89 @@ fn measured_cutoff_through_c_abi() {
     }
 }
 
+/// Step 6: followers copy their leader through the C ABI, within their own
+/// legal list.
+#[test]
+fn squads_through_c_abi() {
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        let mut sq: *mut UaeSquads = ptr::null_mut();
+        assert_eq!(uae_squads_create(0, &mut sq), UaeStatus::ShapeMismatch);
+        assert!(sq.is_null());
+        assert_eq!(uae_squads_create(4, &mut sq), UaeStatus::Ok);
+        assert_eq!(uae_squads_set_leader(sq, 1, 0), UaeStatus::Ok);
+        assert_eq!(uae_squads_set_leader(sq, 2, 0), UaeStatus::Ok);
+        assert_eq!(
+            uae_squads_set_leader(sq, 3, 1),
+            UaeStatus::InvalidArgument,
+            "no chains"
+        );
+        assert_eq!(
+            uae_squads_set_leader(sq, 0, 3),
+            UaeStatus::InvalidArgument,
+            "0 leads"
+        );
+        assert_eq!(uae_squads_set_leader(sq, 4, 0), UaeStatus::InvalidArgument);
+        assert_eq!(uae_squads_leader_of(sq, 1), 0);
+        assert_eq!(uae_squads_leader_of(sq, 3), UAE_NO_ID);
+        assert_eq!(uae_squads_leader_of(ptr::null(), 1), UAE_NO_ID);
+
+        // SAFETY: plain `#[repr(C)]` integers and floats.
+        let mut cands: [UaeNpcCandidates; 4] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = i as u32;
+            c.legal_count = 2;
+            c.legal_verbs[0] = 5;
+            c.legal_verbs[1] = 7;
+        }
+        cands[2].legal_verbs[1] = 9; // follower 2 may not do 7
+        let mut decs = [UaeDecision::default(); 4];
+        decs[0] = UaeDecision {
+            verb_id: 1,
+            action_id: 7,
+            target_id: 40,
+            waypoint_id: 41,
+            score: 0.8,
+        };
+        decs[2] = UaeDecision {
+            verb_id: 0,
+            action_id: 5,
+            target_id: 1,
+            waypoint_id: 2,
+            score: 0.3,
+        };
+        let mut rep = UaeFollowReport::default();
+        assert_eq!(
+            uae_squads_apply(sq, cands.as_ptr(), decs.as_mut_ptr(), &mut rep),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!((rep.followers, rep.copied, rep.kept), (2, 1, 1));
+        assert_eq!(decs[1], decs[0]);
+        assert_eq!(
+            (decs[2].action_id, decs[2].target_id),
+            (5, 1),
+            "kept its own"
+        );
+        assert_eq!(decs[3], UaeDecision::default(), "not a follower");
+        assert_eq!(
+            uae_squads_apply(sq, cands.as_ptr(), ptr::null_mut(), &mut rep),
+            UaeStatus::NullPointer
+        );
+        assert_eq!(
+            rep,
+            UaeFollowReport::default(),
+            "a failed call zeroes the report"
+        );
+        assert_eq!(uae_squads_clear(sq, 1), UaeStatus::Ok);
+        assert_eq!(uae_squads_leader_of(sq, 1), UAE_NO_ID);
+        assert_eq!(uae_squads_clear(sq, 4), UaeStatus::InvalidArgument);
+        uae_squads_destroy(sq);
+        uae_squads_destroy(ptr::null_mut());
+    }
+}
+
 /// Step 7: styles by name through the C ABI; `style_id` on a row and in its
 /// trace; the GPU binding of a style slice; ABI 8.
 #[test]
