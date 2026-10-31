@@ -807,6 +807,15 @@ impl CpuThinker {
                 got: decisions.len(),
             });
         }
+        if let Some(ad) = adapter {
+            // Checked here too, before the row offsets below use it.
+            if row_stride != ad.num_fields() as usize {
+                return Err(CoreError::LengthMismatch {
+                    expected: ad.num_fields() as usize,
+                    got: row_stride,
+                });
+            }
+        }
         let fixed = cursor.fixed_rows() > 0;
         if !fixed && budget_ns == 0 {
             return Err(CoreError::InvalidShape(
@@ -841,8 +850,8 @@ impl CpuThinker {
                     break;
                 }
             }
-            let lo = (pos * per_row).min(raw_or_features.len());
-            let hi = ((pos + n) * per_row).min(raw_or_features.len());
+            let lo = pos.saturating_mul(per_row).min(raw_or_features.len());
+            let hi = (pos + n).saturating_mul(per_row).min(raw_or_features.len());
             let tc = Instant::now();
             let r = self.think_batch(
                 brain,

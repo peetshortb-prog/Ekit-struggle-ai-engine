@@ -95,7 +95,12 @@ pub fn apply_budget(
     }
     let first = report.first_row as usize;
     let rows = report.rows_decided as usize;
-    if n == 0 || first >= n || rows > n {
+    let covered = u64::from(report.rows_processed)
+        + u64::from(report.rows_failed)
+        + u64::from(report.rows_no_legal);
+    // A real frame decides at least one row; a zeroed report (a failed call)
+    // decides none and is refused, like `apply_decisions` refuses it.
+    if n == 0 || rows == 0 || first >= n || rows > n || covered != rows as u64 {
         return Err(CoreError::InvalidShape(
             "budget report does not fit these decisions (different population)",
         ));

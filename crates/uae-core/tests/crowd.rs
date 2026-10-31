@@ -289,3 +289,44 @@ fn several_brains_share_one_frame_budget() {
     );
     assert!(ca.frames() == 20 && cb.frames() == 20);
 }
+
+#[test]
+fn review_regressions() {
+    let (brain, ad) = load();
+    let f = ad.num_fields() as usize;
+    let verbs = brain.action_count() as usize;
+    let (raw, cands) = population(8, f, verbs);
+    let mut th = CpuThinker::new(&brain, 8, 8).unwrap();
+    let mut cur = CrowdCursor::new(8).unwrap();
+    cur.set_fixed_rows(1);
+    cur.seek(3);
+    let mut dec = vec![Decision::default(); 8];
+    // An absurd row stride is a length error, not a panic.
+    let e = th
+        .think_budget(
+            &brain,
+            &mut cur,
+            0,
+            1,
+            Some(&ad),
+            &raw,
+            1 << 62,
+            &cands,
+            &mut dec,
+        )
+        .unwrap_err();
+    assert!(
+        matches!(e, uae_core::CoreError::LengthMismatch { .. }),
+        "{e:?}"
+    );
+    assert_eq!(
+        cur.next_row(),
+        3,
+        "a refused frame does not move the cursor"
+    );
+    // A zeroed report (what a failed call leaves) applies nothing, at any version.
+    let mut live = vec![Decision::default(); 8];
+    for v in [0, 1] {
+        assert!(apply_budget(&uae_core::BudgetReport::default(), v, &dec, &mut live).is_err());
+    }
+}
