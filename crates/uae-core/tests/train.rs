@@ -81,7 +81,7 @@ fn a_trained_brain_earns_more_and_installs_only_through_hot_swap() {
     // the "game" overrides the thinker's verb with a random legal one and
     // records that verb with its reward (a mod that learns does this on
     // purpose; the engine itself never picks at random).
-    let mut log = TrainLog::new(&brain, 1 << 20).unwrap();
+    let mut log = TrainLog::new(&brain, 4 << 20).unwrap();
     let mut rng = Lcg(7);
     const PULSES: u64 = 100;
     const N: usize = 128;
@@ -121,7 +121,7 @@ fn a_trained_brain_earns_more_and_installs_only_through_hot_swap() {
     assert_eq!(file.rows.len(), rows as usize);
     assert_eq!(file.rows[0].state_version, 0);
     assert!(file.rows[0].reward.is_nan());
-    assert_eq!(file.rows[1].legal_mask, 0b111);
+    assert_eq!(file.rows[1].legal, [0, 1, 2]);
     assert_eq!(file.rows[1].features.len(), 2);
     for cut in [0usize, 20, 27, 40, bytes.len() / 2, bytes.len() - 1] {
         assert!(TrainFile::from_bytes(&bytes[..cut]).is_err(), "cut {cut}");
@@ -217,9 +217,9 @@ fn a_trained_brain_earns_more_and_installs_only_through_hot_swap() {
 fn the_training_ring_keeps_the_latest_rows_and_records_nothing_per_call() {
     let brain = Brain::from_text(BRAIN).unwrap();
     let ad = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
-    // Room for 10 rows of (9 + 2) words.
-    let mut log = TrainLog::new(&brain, 10 * 11 * 4).unwrap();
-    assert!(TrainLog::new(&brain, 10 * 4).is_err());
+    // Room for 10 rows of (9 + 16 + 2) words.
+    let mut log = TrainLog::new(&brain, 10 * 27 * 4).unwrap();
+    assert!(TrainLog::new(&brain, 26 * 4).is_err());
     let cs = cands(4, 0);
     let raw = [80.0f32, 0.2, 80.0, 0.2, 80.0, 0.2, 80.0, 0.2];
     let dec = vec![
@@ -255,4 +255,91 @@ fn the_training_ring_keeps_the_latest_rows_and_records_nothing_per_call() {
     assert!(log
         .record_batch(9, Some(&ad), &raw, 2, &cs, &dec, &[1.0; 3])
         .is_err());
+}
+
+#[test]
+fn review_regressions_verbs_past_32_and_interrupt_style() {
+    // 1. Brains may have far more than 32 actions; a chosen verb past 31 must
+    //    train, and an illegal one past 31 must not.
+    let mut text = String::from(
+        "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.0\nswitch_cost = 0.0\n\
+         safe_action = a0\nsurvive_action = a0\nfeatures = x\n\n",
+    );
+    for a in 0..40 {
+        text.push_str(&format!("action a{a}\n  bias 0.0\n"));
+    }
+    let brain = Brain::from_text(&text).unwrap();
+    let mut log = TrainLog::new(&brain, 1 << 16).unwrap();
+    let mut c = NpcCandidates {
+        legal_count: 2,
+        ..NpcCandidates::default()
+    };
+    c.legal_verbs[..2].copy_from_slice(&[31, 35]);
+    let legal = Decision {
+        action_id: 35,
+        ..Decision::default()
+    };
+    let illegal = Decision {
+        action_id: 36,
+        ..Decision::default()
+    };
+    log.record_batch(
+        1,
+        None,
+        &[1.0, 1.0],
+        0,
+        &[c, c],
+        &[legal, illegal],
+        &[1.0, 1.0],
+    )
+    .unwrap();
+    let file = TrainFile::from_bytes(&log.to_bytes()).unwrap();
+    assert_eq!(file.rows[0].legal, [31, 35]);
+    let (trained, rep) = train(&brain, &file, TrainOptions::default()).unwrap();
+    assert_eq!((rep.rows_used, rep.rows_skipped), (1, 1), "{rep:?}");
+    let b = trained.layer_bias(0).unwrap();
+    assert!(b[35] > 0.0, "verb 35 learned");
+    assert_eq!(b[36], 0.0, "illegal verb 36 did not");
+
+    // 2. A row under interrupt was scored with the brain's interrupt style, so
+    //    its reward trains that slice, not the row's own style.
+    let brain = Brain::from_text(BRAIN).unwrap(); // styles calm, bold; no interrupt_style
+    let with_is = Brain::from_text(&BRAIN.replace(
+        "styles = calm, bold\n",
+        "styles = calm, bold\ninterrupt_style = bold\n",
+    ))
+    .unwrap();
+    let mut log = TrainLog::new(&with_is, 1 << 16).unwrap();
+    let mut c = cands(1, 0)[0];
+    c.interrupt = 1;
+    let d = Decision {
+        action_id: 1,
+        ..Decision::default()
+    };
+    log.record_batch(1, None, &[0.9, 0.1], 0, &[c], &[d], &[1.0])
+        .unwrap();
+    let file = TrainFile::from_bytes(&log.to_bytes()).unwrap();
+    assert_eq!(
+        file.rows[0].style_id, 1,
+        "recorded under the interrupt style"
+    );
+    let (trained, rep) = train(&with_is, &file, TrainOptions::default()).unwrap();
+    assert_eq!(rep.rows_used, 1);
+    assert_eq!(trained.layer_bias(0).unwrap()[1], 0.0, "calm untouched");
+    assert!(
+        trained.layer_bias_styled(1, 0).unwrap()[1] > 0.05,
+        "bold learned"
+    );
+    // Without an interrupt style the row's own style is used.
+    let mut log = TrainLog::new(&brain, 1 << 16).unwrap();
+    log.record_batch(1, None, &[0.9, 0.1], 0, &[c], &[d], &[1.0])
+        .unwrap();
+    assert_eq!(
+        TrainFile::from_bytes(&log.to_bytes()).unwrap().rows[0].style_id,
+        0
+    );
+    // 3. A log of another feature order is refused.
+    let swapped =
+        Brain::from_text(&BRAIN.replace("features = hp, threat", "features = threat, hp")).unwrap();
+    assert!(train(&swapped, &file, TrainOptions::default()).is_err());
 }
