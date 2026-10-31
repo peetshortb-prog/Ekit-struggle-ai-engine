@@ -545,7 +545,7 @@ adapter named; CI posts the same report from its Linux (lavapipe) and macOS
 (Apple GPU) runners as a notice annotation on every run. Only numbers from
 that run are printed. Not done: the same measurement beside a real-time game
 with a real crowd, which needs the game (the owner runs `measure` there and
-pastes the report). `HANDOFF.md`.
+pastes the report). See `HANDOFF.md`.
 
 ## Build and test
 
