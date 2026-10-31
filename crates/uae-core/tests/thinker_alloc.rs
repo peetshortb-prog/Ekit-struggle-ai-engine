@@ -142,4 +142,37 @@ fn think_batch_allocates_nothing() {
         "think_batch_life allocated {} times",
         after - before
     );
+
+    // Hot-swap: staging parses (allocates, off the pulse); the flip at the
+    // pulse boundary and thinking with the newly live pair allocate nothing.
+    let mut slots =
+        uae_core::BrainSlots::new(brain.clone(), adapter.clone(), &raw, fields, &cands).unwrap();
+    let text = include_str!("../../../examples/sample_role.brain").replacen(
+        "  feature ammo_ratio 1.0\n",
+        "  feature ammo_ratio 2.0\n",
+        1,
+    );
+    let ad_text = include_str!("../../../examples/sample_role.adapter");
+    slots.stage_text(&text, ad_text).unwrap();
+    let before = ALLOCS.load(Ordering::Relaxed);
+    assert!(slots.flip());
+    thinker
+        .think_batch(
+            slots.live_brain(),
+            1,
+            Some(slots.live_adapter()),
+            &raw,
+            fields,
+            &cands,
+            &mut fresh,
+            ROWS as u32,
+        )
+        .unwrap();
+    let after = ALLOCS.load(Ordering::Relaxed);
+    assert_eq!(
+        after - before,
+        0,
+        "flip + think allocated {} times",
+        after - before
+    );
 }
