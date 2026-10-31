@@ -474,3 +474,33 @@ Results: 111 tests pass on llvmpipe/GL, and all five C examples print `ok:`. `th
 - **Per-goal targets:** `goal_target_id` is the best nominated target at pick time; there is no per-goal target scoring.
 - **Batch residents:** a resident must appear at most once per batch. This is documented, not checked. The validator confirmed a duplicate causes no panic or unsafety; it only counts the goal's age twice.
 - **Overflowing goals:** a goal whose attractiveness overflows to +Inf is skipped. This needs pathological inputs (raw value 3e38 times weight 1e6).
+
+## 16. Build-order step 4: hot-swap (Oct 31, 2026)
+Branch `hot-swap`.
+
+**What it does.** `uae_core::BrainSlots` (C: `UaeSlots`) owns two brain + adapter pairs from creation, plus held-out replay rows (raw game fields and candidates) given at creation. The live pair must decide every replay row, or creation fails.
+- `stage` / `stage_text` / `stage_files` (C: `uae_slots_stage_text`, `uae_slots_stage_files`) run off the tick and off the pulse. They parse the new pair, check it is compatible with the live one, and replay the held-out rows through both. Only a pair that passes everything is kept in the inactive slot. Any failure returns a plain error, clears the inactive slot (dropping a pair staged earlier too) and leaves the live pair untouched.
+- `flip` (C: `uae_slots_flip`) at the pulse boundary makes the staged pair live. It is O(1) and allocates nothing (`tests/thinker_alloc.rs` counts it with the decision call after it).
+- `uae_slots_live` returns the live `UaeBrain` / `UaeAdapter` handles and the flip count. The handles stay valid until the next stage call; the slots copy the caller's pair at create, so the caller keeps and frees its own handles.
+
+**Compatible** means the game's state stays valid across the flip:
+- the same `schema_version` and feature count (the spec);
+- the same action names in the same order (legal lists, last decisions and plans hold action ids);
+- the same goal names in the same order (a `LifeTable` holds goal ids, so goals, plans, progress and the last-8 memory carry over);
+- the same target-feature names (filled by index), the same layer shapes (the thinker workspace), and the same adapter fields and `schema_version` (the game's row layout).
+
+Weights, biases, goal definitions, `switch_cost`, thresholds and the adapter's scale / bias / default may all change. An incompatible pair returns `UAE_STATUS_SHAPE_MISMATCH` with the reason.
+
+**The replay passes** when the new pair decides every row the live pair decides, and every decision is legal (`legal_verbs[verb_id] == action_id`, score finite in `0..=1`). Changed decisions are expected; the report counts them (`UaeStageReport.changed_rows`).
+
+**Tests.**
+- `crates/uae-core/tests/swap.rs`, 5 tests: a good pair goes live only at the flip (one weight changes the decision); a syntax error, schema mismatch, renamed action, renamed goal, changed target features or changed adapter fields keep the live pair; an adapter that overflows (`scale=3e38`) fails the replay; an interrupted resident's saved goal resumes with its progress and memory after a good swap, and a refused swap leaves its table untouched; files load and a binary blob is refused.
+- I broke `flip`, the compatibility check and the replay check one at a time; each break failed at least one test.
+- `crates/uae-ffi/tests/ffi.rs` `hot_swap_through_c_abi`, and a hot-swap section in `examples/c/think_cpu.c` (runs on Linux, macOS and Windows/MSVC in CI).
+
+**Not done.**
+- Not through `uae-remote`.
+- No GPU profile: the GPU graph would need its weights re-uploaded at the flip.
+- Through C, each slot's pair is held twice: once in `BrainSlots` and once as the C handle that `uae_slots_live` returns. Brains are small text utilities, so this was kept simple.
+- Swapping in a pair with other actions or goals (a schema change) needs a game-side migration; the slots refuse it rather than guess.
+
