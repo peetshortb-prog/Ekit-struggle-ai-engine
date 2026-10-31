@@ -682,7 +682,7 @@ impl Brain {
             self.action_names[self.survive_action_id as usize]
         ));
         s.push_str(&format!("features = {}\n", self.feature_names.join(", ")));
-        if self.style_count > 1 {
+        if self.style_count > 1 || self.style_names[0] != "default" {
             s.push_str(&format!("styles = {}\n", self.style_names.join(", ")));
             if self.interrupt_style != NO_ID {
                 s.push_str(&format!(
@@ -859,45 +859,13 @@ impl Brain {
             let mut words = line.split_whitespace();
             let head = words.next().unwrap_or("");
             match head {
-                "style" => {
-                    let name = words
-                        .next()
-                        .ok_or_else(|| err(ln, "'style' needs a name"))?;
-                    if words.next().is_some() {
-                        return Err(err(ln, "a style name cannot contain spaces"));
-                    }
-                    if actions.is_empty() {
-                        return Err(err(ln, "declare the actions before the first 'style'"));
-                    }
-                    let Some((_, names)) = style_names.as_ref() else {
-                        return Err(err(
-                            ln,
-                            "put 'styles = a, b' before the first 'style' block",
-                        ));
-                    };
-                    let si = names.iter().position(|n| n == name).ok_or_else(|| {
-                        err(
-                            ln,
-                            format!("unknown style '{name}' (list it in 'styles = ...')"),
-                        )
-                    })?;
-                    if si == 0 {
-                        return Err(err(
-                            ln,
-                            format!(
-                                "'{name}' is the default style: its weights are the action blocks"
-                            ),
-                        ));
-                    }
-                    if style_seen.contains(&si) {
-                        return Err(err(ln, format!("style '{name}' has two blocks")));
-                    }
-                    style_seen.push(si);
-                    in_style = Some(si);
-                    in_goal = false;
-                    continue;
-                }
-                h if in_style.is_some() && !matches!(h, "action" | "goal") => {
+                // Inside a style block every line starts with an action name, which
+                // may itself be "style", "goal" or "action"; a new block starts only
+                // with a head that is not an action.
+                h if in_style.is_some()
+                    && (actions.iter().any(|(n, _, _)| n == h)
+                        || !matches!(h, "action" | "goal" | "style")) =>
+                {
                     let si = in_style.expect("in_style");
                     let ai = actions.iter().position(|(n, _, _)| n == h).ok_or_else(|| {
                         err(
@@ -910,7 +878,9 @@ impl Brain {
                     let what = words.next().unwrap_or("");
                     let (kind, idx, val) = match what {
                         "feature" => {
-                            let feats = feature_names.as_ref().expect("actions imply features");
+                            let feats = feature_names.as_ref().ok_or_else(|| {
+                                err(ln, "put 'features = ...' before the first action")
+                            })?;
                             let (Some(fname), Some(wtxt), None) =
                                 (words.next(), words.next(), words.next())
                             else {
@@ -960,6 +930,44 @@ impl Brain {
                         ));
                     }
                     over.push((ai, kind, idx, val));
+                    continue;
+                }
+                "style" => {
+                    let name = words
+                        .next()
+                        .ok_or_else(|| err(ln, "'style' needs a name"))?;
+                    if words.next().is_some() {
+                        return Err(err(ln, "a style name cannot contain spaces"));
+                    }
+                    if actions.is_empty() {
+                        return Err(err(ln, "declare the actions before the first 'style'"));
+                    }
+                    let Some((_, names)) = style_names.as_ref() else {
+                        return Err(err(
+                            ln,
+                            "put 'styles = a, b' before the first 'style' block",
+                        ));
+                    };
+                    let si = names.iter().position(|n| n == name).ok_or_else(|| {
+                        err(
+                            ln,
+                            format!("unknown style '{name}' (list it in 'styles = ...')"),
+                        )
+                    })?;
+                    if si == 0 {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "'{name}' is the default style: its weights are the action blocks"
+                            ),
+                        ));
+                    }
+                    if style_seen.contains(&si) {
+                        return Err(err(ln, format!("style '{name}' has two blocks")));
+                    }
+                    style_seen.push(si);
+                    in_style = Some(si);
+                    in_goal = false;
                     continue;
                 }
                 "action" if in_style.is_some() => {
@@ -2455,6 +2463,42 @@ mod tests {
             "features = hp, threat\nstyle_count = 2"
         ))
         .contains("named"));
+    }
+
+    #[test]
+    fn style_review_regressions() {
+        // 1. A style line before any `features =`: a plain error, not a panic.
+        let no_feats = "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\n\
+            safe_action = hold\nsurvive_action = hold\nstyles = a, b\n\naction hold\n  bias 1\n\n\
+            style b\n  hold feature hp 1\n";
+        let msg = format!("{:?}", Brain::check_text(no_feats).unwrap_err());
+        assert!(
+            msg.contains("features") && msg.contains("FileSyntax"),
+            "{msg}"
+        );
+        // 2. Actions named like keywords round-trip through a style block.
+        let kw = "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\n\
+            safe_action = style\nsurvive_action = goal\nfeatures = hp\nstyles = a, b\n\n\
+            action style\n  feature hp 1.0\naction goal\n  bias 0.5\naction action\n  bias 0.1\n\n\
+            style b\n  style feature hp 3.0\n  goal bias 0.7\n  action bias 0.9\n";
+        let b = Brain::from_text(kw).unwrap();
+        assert_eq!(b.layer_weights_styled(1, 0).unwrap()[0], 3.0);
+        assert_eq!(b.layer_bias_styled(1, 0).unwrap()[2], 0.9);
+        let again = Brain::from_text(&b.to_text().unwrap()).unwrap();
+        assert_eq!(again.to_bytes(), b.to_bytes());
+        // 3. One named style survives a text round-trip (and so a hot-swap of its own dump).
+        let one = "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\n\
+            safe_action = hold\nsurvive_action = hold\nfeatures = hp\nstyles = calm\n\
+            interrupt_style = calm\n\naction hold\n  feature hp 1.0\n";
+        let b = Brain::from_text(one).unwrap();
+        assert_eq!(
+            (b.style_names(), b.interrupt_style()),
+            (&["calm".to_owned()][..], 0)
+        );
+        let again = Brain::from_text(&b.to_text().unwrap()).unwrap();
+        assert_eq!(again.style_names(), b.style_names());
+        assert_eq!(again.interrupt_style(), 0);
+        assert_eq!(again.to_bytes(), b.to_bytes());
     }
 
     #[test]
