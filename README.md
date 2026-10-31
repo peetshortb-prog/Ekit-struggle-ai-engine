@@ -456,6 +456,20 @@ action advance
   (`crates/uae-core/tests/thinker_alloc.rs`); `crates/uae-core/tests/crowd.rs`
   shows a round-robin walk deciding exactly what one big batch decides.
 
+- **Measured GPU cutoff (step 6).** A fresh thinker's cutoff is "never":
+  `uae_thinker_gpu_cutoff_rows` returns `UINT32_MAX`, and no batch should go
+  to the GPU until a measurement says so. At load, after `uae_engine_warmup`,
+  `uae_engine_measure_cutoff(engine, brain, thinker, max_rows, runs,
+  &report)` times batches of 64, 128, ... rows on both paths on this machine
+  (CPU `think_cpu` against one synchronous GPU pass of the brain graph plus
+  the CPU action pick on its scores; median of `runs`) and sets the thinker's
+  cutoff to the smallest size from which the GPU stays ahead. The game then
+  routes a batch of `n` rows to the GPU only when `n >=
+  uae_thinker_gpu_cutoff_rows(thinker)`. On a software adapter (lavapipe,
+  WARP) the GPU never wins and the cutoff stays "never"; that is the right
+  answer there. `uae_thinker_set_gpu_cutoff_rows` restores a saved value.
+  `tick_loop.c` prints the measurement.
+
 - **Helper process.** `uae_remote_brain_load_file` loads the same files into
   `uae-host`; `uae_remote_think_cpu` runs the same thinker there and returns
   the same ids bit for bit (`crates/uae-remote/tests/remote.rs`). Brains are
@@ -486,7 +500,7 @@ action advance
   handles to think with. Decisions, legal lists and `UaeLife` goals, plans
   and memory survive a swap (`crates/uae-core/tests/swap.rs`). CPU only.
 
-Not built yet: style slices, and the measured GPU cutoff. See
+Not built yet: style slices, and squad followers. See
 `HANDOFF.md`.
 
 ## Build and test
