@@ -445,8 +445,18 @@ action advance
   supervisor's interrupt or veto reason applies that pulse; a row with no legal
   verb leaves its resident alone) (`crates/uae-core/tests/life.rs`). CPU only, deterministic, no allocation
   per call. Not yet through `uae-remote`.
+- **Hot-swap (step 4).** `uae_slots_create` copies the live brain + adapter
+  into two slots, with a few held-out replay rows. `uae_slots_stage_files` /
+  `uae_slots_stage_text` (off the tick and the pulse) parse the new pair,
+  check it against the live one (same `schema_version`, feature count,
+  action and goal names, target features, layer shapes and adapter fields)
+  and replay the held-out rows; anything else is refused with a plain
+  error and the live pair stays. `uae_slots_flip` at the pulse boundary
+  makes the staged pair live (no allocation); `uae_slots_live` returns the
+  handles to think with. Decisions, legal lists and `UaeLife` goals, plans
+  and memory survive a swap (`crates/uae-core/tests/swap.rs`). CPU only.
 
-Not built yet: hot-swap, style slices, and the measured GPU cutoff. See
+Not built yet: style slices, and the measured GPU cutoff. See
 `HANDOFF.md`.
 
 ## Build and test
