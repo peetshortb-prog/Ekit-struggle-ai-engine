@@ -496,7 +496,11 @@ impl RemoteEngine {
 
     /// Ask the host to exit, then kill it if needed and reap it.
     fn stop_host(&mut self) {
-        self.stdin = None;
+        // The host deletes the shared file when its stdin closes, because that
+        // is how it learns the client died. So the pipe stays open until the
+        // host is gone: a hung host would otherwise see the close, delete the
+        // file this client still maps, and the respawned host could not open
+        // it (seen as `cannot open shared memory` on macOS).
         if let Some(mut c) = self.child.take() {
             self.shm().header().shutdown.store(1, Ordering::Release);
             let deadline = Instant::now() + Duration::from_millis(200);
@@ -509,6 +513,7 @@ impl RemoteEngine {
             let _ = c.kill();
             let _ = c.wait();
         }
+        self.stdin = None;
         self.pending_submit = None;
         self.job = None;
     }

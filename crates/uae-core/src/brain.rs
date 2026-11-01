@@ -36,7 +36,8 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// Version 3 added the per-target features (`target_features` names and the
 /// `action_count * target_feature_count` target weights). Version 4 added the
 /// long-term goals (`goal` blocks, `interrupt_goal`, `goal_weight`, `plan_bonus`).
-pub const BRAIN_FORMAT_VERSION: u32 = 6;
+/// Version 6 added `plan_len`. Version 7 added each goal's target weights.
+pub const BRAIN_FORMAT_VERSION: u32 = 7;
 
 /// Most playstyles one brain may author (`styles = ...`).
 pub const MAX_STYLES: usize = 8;
@@ -94,6 +95,7 @@ struct GoalBlock {
     bias: f32,
     weights: Vec<(usize, f32)>,
     advance: Vec<(usize, f32)>,
+    targets: Vec<(usize, f32)>,
     plan: [u32; PLAN_LEN],
     plan_set: bool,
     complete_at: Option<f32>,
@@ -108,6 +110,7 @@ impl Default for GoalBlock {
             bias: 0.0,
             weights: Vec::new(),
             advance: Vec::new(),
+            targets: Vec::new(),
             plan: [NO_ID; PLAN_LEN],
             plan_set: false,
             complete_at: None,
@@ -143,6 +146,11 @@ pub struct GoalDef {
     pub weights: Vec<f32>,
     /// How much each action advances this goal (`len == action_count`).
     pub advance: Vec<f32>,
+    /// Weight per target feature (`len == target_features`) for the target the
+    /// goal is aimed at: the nominated target with the highest `game score +
+    /// sum(target feature * weight)` when the goal is picked. All zero: the
+    /// best game score alone.
+    pub target_weights: Vec<f32>,
     /// Up to [`PLAN_LEN`] action ids in order, padded with [`NO_ID`].
     pub plan: [u32; PLAN_LEN],
     /// Progress at which the goal is complete (`> 0`).
@@ -792,6 +800,11 @@ impl Brain {
                     s.push_str(&format!("  advance {act} {:?}\n", g.advance[o]));
                 }
             }
+            for (k, tname) in self.target_feature_names.iter().enumerate() {
+                if g.target_weights.get(k).is_some_and(|&w| w != 0.0) {
+                    s.push_str(&format!("  target {tname} {:?}\n", g.target_weights[k]));
+                }
+            }
             let plan: Vec<&str> = g
                 .plan
                 .iter()
@@ -1063,6 +1076,29 @@ impl Brain {
                     in_goal = true;
                     in_style = None;
                     bias_seen = false;
+                    continue;
+                }
+                "target" if in_goal => {
+                    let g = goals.last_mut().expect("in_goal implies a goal");
+                    let (Some(tname), Some(wtxt), None) =
+                        (words.next(), words.next(), words.next())
+                    else {
+                        return Err(err(ln, "expected 'target <target feature> <weight>'"));
+                    };
+                    let k = target_names.iter().position(|t| t == tname).ok_or_else(|| {
+                        err(
+                            ln,
+                            format!("unknown target feature '{tname}' (declare it in 'target_features = ...')"),
+                        )
+                    })?;
+                    let wv = utility(ln, "weight", num(ln, tname, wtxt)?)?;
+                    if g.targets.iter().any(|&(kk, _)| kk == k) {
+                        return Err(err(
+                            ln,
+                            format!("goal '{}' weighs target feature '{tname}' twice", g.name),
+                        ));
+                    }
+                    g.targets.push((k, wv));
                     continue;
                 }
                 "advance" | "plan" | "complete_at" | "deadline" if in_goal => {
@@ -1494,6 +1530,10 @@ impl Brain {
             for (o, v) in g.advance {
                 advance[o] = v;
             }
+            let mut target_weights = vec![0.0f32; target_names.len()];
+            for (k, v) in g.targets {
+                target_weights[k] = v;
+            }
             let steps = g.plan.iter().take_while(|&&p| p != NO_ID).count();
             if steps > plan_len as usize {
                 return Err(err(
@@ -1509,6 +1549,7 @@ impl Brain {
                 bias: g.bias,
                 weights,
                 advance,
+                target_weights,
                 plan: g.plan,
                 complete_at,
                 deadline: g.deadline,
@@ -1664,7 +1705,7 @@ impl Brain {
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
             out.extend_from_slice(b);
             out.extend_from_slice(&g.bias.to_bits().to_le_bytes());
-            for &w in g.weights.iter().chain(&g.advance) {
+            for &w in g.weights.iter().chain(&g.advance).chain(&g.target_weights) {
                 out.extend_from_slice(&w.to_bits().to_le_bytes());
             }
             for &p in &g.plan {
@@ -1797,6 +1838,10 @@ impl Brain {
             for _ in 0..n_actions {
                 advance.push(f32::from_bits(r.read_u32()?));
             }
+            let mut target_weights = Vec::with_capacity(n_target);
+            for _ in 0..n_target {
+                target_weights.push(f32::from_bits(r.read_u32()?));
+            }
             let mut plan = [NO_ID; PLAN_LEN];
             for p in plan.iter_mut() {
                 *p = r.read_u32()?;
@@ -1805,7 +1850,11 @@ impl Brain {
             let deadline = r.read_u32()?;
             let steps = plan.iter().take_while(|&&p| p != NO_ID).count();
             if !utility_ok(bias)
-                || !weights.iter().chain(&advance).all(|&v| utility_ok(v))
+                || !weights
+                    .iter()
+                    .chain(&advance)
+                    .chain(&target_weights)
+                    .all(|&v| utility_ok(v))
                 || plan[..steps].iter().any(|&p| p as usize >= n_actions)
                 || plan[steps..].iter().any(|&p| p != NO_ID)
                 || !complete_at.is_finite()
@@ -1819,6 +1868,7 @@ impl Brain {
                 bias,
                 weights,
                 advance,
+                target_weights,
                 plan,
                 complete_at,
                 deadline,
