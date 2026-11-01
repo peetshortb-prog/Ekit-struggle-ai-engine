@@ -82,15 +82,15 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
+        run: cargo run -p uae-core --features gpu --example matmul_bench -- --min-ms 0 64 256
       - name: Measurement report (step 9, this runner's hardware)
         # Release build of the CPU thinker and the GPU profile on this runner,
         # posted as a notice annotation so the numbers can be read without
         # the log host. Not a gate: it reports, it does not judge.
         shell: bash
         run: |
-          UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --example measure -- --rows 8192 2>&1 | tee measure.md
-          cargo run --release -q -p uae-core --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
+          UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
+          cargo run --release -q -p uae-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build uae-ffi and the uae-host helper
         run: cargo build -p uae-ffi -p uae-remote
@@ -212,7 +212,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Probe GPU adapters
-        run: cargo run -p uae-core --example adapter_probe
+        run: cargo run -p uae-core --features gpu --example adapter_probe
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo clippy
@@ -249,15 +249,15 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
+        run: cargo run -p uae-core --features gpu --example matmul_bench -- --min-ms 0 64 256
       - name: Measurement report (step 9, this runner's hardware)
         # Release build of the CPU thinker and the GPU profile on this runner,
         # posted as a notice annotation so the numbers can be read without
         # the log host. Not a gate: it reports, it does not judge.
         shell: bash
         run: |
-          UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --example measure -- --rows 8192 2>&1 | tee measure.md
-          cargo run --release -q -p uae-core --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
+          UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
+          cargo run --release -q -p uae-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build uae-ffi (cdylib + staticlib) and query native libs
         run: |
@@ -300,7 +300,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Probe GPU adapters
-        run: cargo run -p uae-core --example adapter_probe
+        run: cargo run -p uae-core --features gpu --example adapter_probe
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo clippy
@@ -337,7 +337,7 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
+        run: cargo run -p uae-core --features gpu --example matmul_bench -- --min-ms 0 64 256
       - name: Build uae-ffi (cdylib + staticlib) and query native libs
         run: |
           touch crates/uae-ffi/src/lib.rs
