@@ -49,6 +49,19 @@ int main(int argc, char **argv) {
     /* Parse and check off the decision path, once, at load. */
     CHECK(ekt_brain_load_file(brain_path, &brain));
     CHECK(ekt_adapter_load_file(adapter_path, brain, &adapter));
+    {
+        /* Lint at load: lines that load fine but a call may not use. This
+           brain has goals, which only ekt_thinker_think_life reads. */
+        char lint[1024];
+        size_t lint_len = 0;
+        uint32_t lint_count = 0;
+        CHECK(ekt_brain_lint(brain, lint, sizeof lint, &lint_len, &lint_count));
+        if (lint_count != 1 || strstr(lint, "life-only: ") != lint) {
+            fprintf(stderr, "unexpected lint (%u): %s\n", (unsigned)lint_count, lint);
+            return 1;
+        }
+        printf("lint: %s", lint);
+    }
     CHECK(ekt_thinker_create(brain, ROWS, ROWS, 1, &thinker));
     /* Verb ids come from names, so reordering the file cannot break the mod. */
     CHECK(ekt_brain_verb_id(brain, "flank", &flank));
