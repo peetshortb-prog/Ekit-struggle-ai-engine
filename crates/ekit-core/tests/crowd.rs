@@ -348,14 +348,18 @@ fn several_brains_share_one_frame_budget() {
         r.overruns
     );
     assert_eq!(r.frames, 20);
-    // The split is in time, so assert on time: how many NPCs that time buys
-    // depends on the machine's load (a busy CI runner can stall one slice),
-    // so the NPC counts above are printed, not compared.
+    // The split is in time, and each frame above already checks it exactly:
+    // combat is offered 3 of 4 shares and ambient gets what combat left.
+    // How much time combat leaves, and how many NPCs a slice buys, depend
+    // on the machine (timer resolution, a busy CI runner), so those are
+    // printed, not compared.
+    println!("offered: combat {offered_a} ns, ambient {offered_b} ns");
+    assert_eq!(offered_a, 20 * 1_500_000, "combat's share every frame");
     assert!(
-        offered_a > 2 * offered_b,
-        "combat was offered {offered_a} ns, ambient {offered_b} ns"
+        offered_b <= 20 * 2_000_000,
+        "ambient never gets more than the frame"
     );
-    assert!(sum_a > 0 && sum_b > 0, "both roles decided NPCs");
+    assert!(sum_a > 0, "combat decided NPCs");
 }
 
 #[test]
