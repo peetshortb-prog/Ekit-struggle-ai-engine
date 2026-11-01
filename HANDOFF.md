@@ -353,7 +353,7 @@ Also fixed from that pass:
     - malformed `LOAD_BRAIN` / `THINK` get errors and the host lives on.
   - `remote_alloc.rs`: 0 heap allocations over 50 remote `think` calls.
   - `remote_loop.c` now also runs the sample brain in-process and in `uae-host`, compares the ids and checks `uae_decisions_apply`.
-- **Limit (unchanged):** `uae-host` still creates a GPU engine at `INIT`. A machine with no GPU adapter cannot start the helper, even for the CPU thinker. Making `INIT`'s GPU optional is a small follow-up if the owner wants the helper purely for process isolation of the CPU path.
+- **Limit (lifted, protocol 6):** `uae-host` used to create a GPU engine at `INIT`; `RemoteOptions::gpu` (`Required` / `Optional` / `Off`) now lets a machine with no adapter run the helper for the CPU thinker and the pulse. Old note: making `INIT`'s GPU optional is a small follow-up if the owner wants the helper purely for process isolation of the CPU path.
 - **Validator pass on round 3.** It ran 103 tests and probed the host with malformed, oversized, unloaded and forged messages, and with a gdb malloc trace. Proven bug, now fixed: the host allocated a 15-byte error string on every `THINK` (an eager `ok_or(proto_err(..))`); it is now `ok_or_else`. Hardening from the same pass:
   - The client now checks every decision the host writes back. A row must be unchanged, or have an unmasked verb with a target and waypoint the game nominated (or `NO_ID`). Otherwise the call returns `PROTOCOL_ERROR` and writes nothing.
   - Row-coverage sums are computed in `u64`, so they cannot overflow on 32-bit targets.

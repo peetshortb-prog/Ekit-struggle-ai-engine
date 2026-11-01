@@ -278,8 +278,22 @@ pub struct InitMsg {
     pub upload_bytes: u64,
     pub readback_bytes: u64,
     pub gpu_timing: bool,
+    /// `gpu_mode::*`: whether the host must, may or must not create a GPU
+    /// engine. (protocol 6)
+    pub gpu_mode: u32,
     pub max_binding_bytes: u64,
     pub tick_budget_ns: u64,
+}
+
+/// `InitMsg::gpu_mode` values.
+pub mod gpu_mode {
+    /// Create the GPU engine; no adapter fails `INIT` (the behaviour before protocol 6).
+    pub const REQUIRED: u32 = 0;
+    /// Create the GPU engine if an adapter exists, else run CPU-only.
+    pub const OPTIONAL: u32 = 1;
+    /// Never touch the GPU: the CPU thinker, life, hot-swap and the budget
+    /// filler only. `PREPARE`, `SUBMIT` and a GPU thinker answer `NO_ADAPTER`.
+    pub const OFF: u32 = 2;
 }
 
 impl InitMsg {
@@ -290,7 +304,7 @@ impl InitMsg {
         put_u64(out, self.upload_bytes);
         put_u64(out, self.readback_bytes);
         put_u32(out, self.gpu_timing as u32);
-        put_u32(out, 0);
+        put_u32(out, self.gpu_mode);
         put_u64(out, self.max_binding_bytes);
         put_u64(out, self.tick_budget_ns);
     }
@@ -307,12 +321,14 @@ impl InitMsg {
                 1 => true,
                 _ => return Err("bad gpu_timing flag"),
             },
-            max_binding_bytes: {
-                if r.u32()? != 0 {
-                    return Err("reserved field not 0");
+            gpu_mode: {
+                let m = r.u32()?;
+                if m > gpu_mode::OFF {
+                    return Err("bad gpu_mode");
                 }
-                r.u64()?
+                m
             },
+            max_binding_bytes: r.u64()?,
             tick_budget_ns: r.u64()?,
         };
         r.finish()?;
@@ -1272,6 +1288,7 @@ mod tests {
             upload_bytes: 1 << 20,
             readback_bytes: 1 << 20,
             gpu_timing: true,
+            gpu_mode: gpu_mode::OPTIONAL,
             max_binding_bytes: 0,
             tick_budget_ns: 1_000_000,
         }

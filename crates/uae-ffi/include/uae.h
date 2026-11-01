@@ -59,6 +59,15 @@
 // 2 s default GPU timeout (TDR) of Windows.
 #define UAE_MAX_DISPATCH_CAP_NS 100000000
 
+// `UaeRemoteOptions::gpu_mode`: the host needs a GPU (ABI 9).
+#define UAE_REMOTE_GPU_REQUIRED 0
+
+// `UaeRemoteOptions::gpu_mode`: the host uses a GPU if it finds one (ABI 9).
+#define UAE_REMOTE_GPU_OPTIONAL 1
+
+// `UaeRemoteOptions::gpu_mode`: the host never touches the GPU (ABI 9).
+#define UAE_REMOTE_GPU_OFF 2
+
 // Result code of every C entry point.
 typedef enum UaeStatus {
   // Success.
@@ -602,6 +611,14 @@ typedef struct UaeRemoteOptions {
   // `$UAE_HOST_PATH`, else `uae-host` next to the executable or in its
   // parent directory.
   const char *host_path;
+  // `UAE_REMOTE_GPU_REQUIRED` (0, the default: no adapter fails
+  // `uae_remote_create` with `UAE_STATUS_NO_ADAPTER`),
+  // `UAE_REMOTE_GPU_OPTIONAL` (1: use the GPU if there is one) or
+  // `UAE_REMOTE_GPU_OFF` (2: never touch it). Without a GPU the helper
+  // serves the CPU thinker, life, hot-swap and the budget filler; plans,
+  // jobs and GPU brains answer `UAE_STATUS_NO_ADAPTER`;
+  // `uae_remote_has_gpu` says which. (ABI 9)
+  uint32_t gpu_mode;
 } UaeRemoteOptions;
 
 #ifdef __cplusplus
@@ -1926,6 +1943,13 @@ enum UaeStatus uae_remote_read(struct UaeRemote *remote,
 // # Safety
 // `remote` must be a live handle.
 enum UaeStatus uae_remote_check(struct UaeRemote *remote);
+
+// Whether the host has a GPU engine (`gpu_mode` and what the machine has).
+// `0`: the helper runs CPU-only. (ABI 9)
+//
+// # Safety
+// `remote` live; `out_has_gpu` valid for a write.
+enum UaeStatus uae_remote_has_gpu(struct UaeRemote *remote, uint32_t *out_has_gpu);
 
 // Stop the old host if needed, start a new one, re-create every plan and
 // re-load every brain (plan and brain ids stay valid). If one fails the rest
