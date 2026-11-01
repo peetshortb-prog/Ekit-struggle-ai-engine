@@ -385,6 +385,13 @@ down. Rust: `uae_remote::RemoteEngine`; C: `uae_remote_*` (example
   - *Hot-swap.* `RemoteSlots` / `uae_remote_slots_*` keep a local `BrainSlots` for the stage
     check (compatibility, held-out replay) and a second host brain slot for the staged pair;
     `flip` sends nothing. A respawn re-loads both slots.
+  - *The GPU thinker in the host (protocol 6).* `RemoteBrainOptions::gpu_rows` /
+    `uae_remote_brain_load_file_gpu` prepare a `GpuThinker` for the slot in the host, and
+    `think_gpu` / `uae_remote_think_gpu` run the brain's layers on the helper's GPU with the
+    CPU thinker's decision on the logits: the same three ids, `used_gpu = 1`. The helper owns
+    the GPU, so a game whose engine forbids a library from touching the GPU still gets it.
+    Refused with `Busy` while a GPU job is in flight, like `think`; not with life (goals stay
+    on the CPU path).
   - *Already there.* Squads (`Squads::apply`), replay logs (`ReplayLog::record`) and training
     logs work on the decisions and candidates the game holds, so they need no wire change.
   - *Proof.* `crates/uae-remote/tests/remote.rs::pulse_through_the_host_matches_in_process`
@@ -521,8 +528,8 @@ action advance
   0 rows differ. Life goals stay on the CPU path, as the rules say. Its own code
   allocates nothing per call; what remains is wgpu's per-submission bookkeeping,
   exactly what a plain run of the plan costs (`tests/tick_alloc.rs`: two passes,
-  twice a plain run, nothing more). Not yet through `uae-remote` (the host runs
-  the CPU thinker).
+  twice a plain run, nothing more). Through `uae-remote` as `think_gpu` /
+  `uae_remote_think_gpu` (the slot's GPU thinker, `gpu_rows` at load).
 - **Squad followers (step 6).** `uae_squads_create(population, &squads)` and
   `uae_squads_set_leader(squads, follower, leader)`: a follower copies its
   leader's verb, target, waypoint and score (`uae_squads_apply` after the
