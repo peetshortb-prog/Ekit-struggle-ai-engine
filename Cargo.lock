@@ -150,6 +150,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "ekit-core"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "pollster",
+ "thiserror",
+ "wgpu",
+]
+
+[[package]]
+name = "ekit-ffi"
+version = "0.1.0"
+dependencies = [
+ "ekit-core",
+ "ekit-remote",
+]
+
+[[package]]
+name = "ekit-remote"
+version = "0.1.0"
+dependencies = [
+ "ekit-core",
+ "memmap2",
+ "thiserror",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1152,33 +1179,6 @@ name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
-
-[[package]]
-name = "zephyr-ai-core"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "pollster",
- "thiserror",
- "wgpu",
-]
-
-[[package]]
-name = "zephyr-ai-ffi"
-version = "0.1.0"
-dependencies = [
- "zephyr-ai-core",
- "zephyr-ai-remote",
-]
-
-[[package]]
-name = "zephyr-ai-remote"
-version = "0.1.0"
-dependencies = [
- "memmap2",
- "thiserror",
- "zephyr-ai-core",
-]
 
 [[package]]
 name = "zerocopy"

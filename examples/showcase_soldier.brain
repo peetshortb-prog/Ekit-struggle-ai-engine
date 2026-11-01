@@ -1,4 +1,4 @@
-# Zephyr Brain - showcase: the sample rifleman with every designer line.
+# Ekit Brain - showcase: the sample rifleman with every designer line.
 #
 # Same features as sample_role.brain, so examples/sample_role.adapter fits.
 # Each line below is explained in README "Brain file and CPU thinker".
@@ -13,7 +13,7 @@
 #   target <f> <w> curve ...       reshape a target feature before weighing
 #   events = ... / remember <event> <weight> [fade]
 #                                  react to events the game pushed with
-#                                  zai_life_push_event (life calls only)
+#                                  ekt_life_push_event (life calls only)
 
 brain_version = 1
 schema_version = 1

@@ -1,0 +1,27 @@
+[package]
+name = "ekit-ffi"
+description = "C ABI wrapper for ekit-core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# The C library is libekt.a / libekt.so / ekt.dll; Rust code says `ekt::`.
+name = "ekt"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+# One header, one set of symbols, whatever the build. Without `gpu` every
+# GPU entry point returns EKT_STATUS_NO_ADAPTER ("built without GPU
+# support"); without `remote` every ekt_remote_* entry point returns
+# EKT_STATUS_HOST_SPAWN_FAILED. `--no-default-features` is the CPU-only
+# library: no wgpu, no shader compiler, no helper process.
+default = ["gpu", "remote"]
+gpu = ["ekit-core/gpu", "ekit-remote?/gpu"]
+remote = ["dep:ekit-remote"]
+
+[dependencies]
+ekit-core = { path = "../ekit-core" }
+ekit-remote = { path = "../ekit-remote", optional = true }

@@ -1,0 +1,89 @@
+//! Error type shared by every `ekit-core` module.
+
+use thiserror::Error;
+
+/// All fallible `ekit-core` operations return this error. Nothing in the
+/// public API panics on bad input; invalid shapes, capacity exhaustion and
+/// GPU failures are all reported here.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum CoreError {
+    /// A shape had rank 0, rank greater than [`crate::tensor::MAX_RANK`], or a
+    /// zero / overflowing dimension.
+    #[error("invalid shape: {0}")]
+    InvalidShape(&'static str),
+    /// Operand shapes are incompatible for the requested op.
+    #[error("shape mismatch: {0}")]
+    ShapeMismatch(&'static str),
+    /// A slice length did not match the element count implied by a shape.
+    #[error("length mismatch: expected {expected} elements, got {got}")]
+    LengthMismatch {
+        /// Element count required by the shape.
+        expected: usize,
+        /// Element count actually supplied.
+        got: usize,
+    },
+    /// A fixed-capacity store or ring segment is full. Capacity is never grown
+    /// implicitly; size it at init time instead.
+    #[error("capacity exceeded: {0}")]
+    CapacityExceeded(&'static str),
+    /// An id/handle does not refer to a live object.
+    #[error("invalid id: {0}")]
+    InvalidId(&'static str),
+    /// No GPU adapter matched the request (e.g. headless box without drivers).
+    #[error("no suitable GPU adapter: {0}")]
+    NoAdapter(String),
+    /// `request_device` failed.
+    #[error("device request failed: {0}")]
+    DeviceRequest(String),
+    /// The device reported a validation / out-of-memory / internal error.
+    #[error("GPU device error: {0}")]
+    Device(String),
+    /// Buffer mapping or polling failed.
+    #[error("GPU map/poll error: {0}")]
+    Map(String),
+    /// A frame ticket refers to a ring slot that has since been reused.
+    #[error("stale frame ticket: slot was reused before readback")]
+    StaleTicket,
+    /// The ring slot the next frame needs still holds an unread async ticket
+    /// (or a released one whose GPU work has not finished). Read or release
+    /// tickets, then retry. Nothing was submitted.
+    #[error("ring busy: the next ring slot holds an unread async frame")]
+    Busy,
+    /// The async frame has not finished on the GPU yet.
+    #[error("async frame not finished yet")]
+    NotReady,
+    /// A brain file or brain specification is invalid, corrupt, or unsupported.
+    #[error("invalid brain: {0}")]
+    InvalidBrain(&'static str),
+    /// An observation adapter file or row is invalid or has a schema mismatch.
+    #[error("invalid adapter: {0}")]
+    InvalidAdapter(&'static str),
+    /// A text brain or adapter file has a plain, line-numbered error that a
+    /// stranger can fix in a text editor (for example
+    /// `brain line 14: unknown feature 'mana'`).
+    #[error("{file} line {line}: {msg}")]
+    FileSyntax {
+        /// `"brain"`, `"adapter"` or `"shares"`.
+        file: &'static str,
+        /// 1-based line number in the file.
+        line: usize,
+        /// Plain-language reason.
+        msg: String,
+    },
+    /// A replay file cannot be read, written or decoded (the message says
+    /// which file and why).
+    #[error("replay: {0}")]
+    Replay(String),
+    /// A result was computed for a `state_version` the game has since moved
+    /// past. It was not applied; the NPCs keep their last decision.
+    #[error("stale state_version: result was for {result}, game is at {current}")]
+    StaleState {
+        /// `state_version` the batch was computed for.
+        result: u64,
+        /// `state_version` the game reports now.
+        current: u64,
+    },
+}
+
+/// Convenience alias.
+pub type Result<T, E = CoreError> = std::result::Result<T, E>;
