@@ -457,10 +457,14 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
   the shared file can make the other side fault on access (SIGBUS); only a same-user process can
   do that. Hosts are not sandboxed beyond running as the same user.
 
-## C ABI stability (C ABI 13)
+## C ABI 1 (the 1.0 freeze)
 
-ABI 13 is the candidate for the 1.0 freeze: from 1.0 on, no struct in
-`zai.h` changes size and no function changes signature.
+`ZAI_ABI_VERSION` is **1**: the interface is frozen. No struct in `zai.h`
+changes size and no function changes signature while it is 1. New
+functions, and new meanings for reserved words (0 = the old behaviour), keep
+it at 1; only a breaking change would make it 2. Pre-release builds counted
+from 1 to 13 before the reset (none was released); the history notes below
+keep those numbers.
 
 - **Room to grow.** Every struct a game fills ends in reserved words that
   must be 0 (`ZaiNpcCandidates.reserved[4]`, `reserved_tail[4]` on
@@ -487,7 +491,7 @@ ABI 13 is the candidate for the 1.0 freeze: from 1.0 on, no struct in
 - **Boolean outputs are `uint32_t`** (0 or 1) everywhere; the ticket and
   remote poll flags were `int32_t`.
 - `ZaiDecision` (5 words, in every hot array) is frozen as it is.
-- **One way to do each thing (C ABI 13).** `zai_engine_create(config,
+- **One way to do each thing.** `zai_engine_create(config,
   options, &engine)` (was also `_with_options`), `zai_plan_create(engine,
   graph, slice_or_NULL, cap_ns, &plan)` with the same rule as
   `zai_remote_plan_create` (was also `_sliced` and `_capped`),
@@ -501,7 +505,7 @@ ABI 13 is the candidate for the 1.0 freeze: from 1.0 on, no struct in
   look-alike value); `zai_remote_slots_destroy` returns the host's unload
   error. Text inputs are `const char *` everywhere.
 
-## Brain file and CPU thinker (C ABI 13)
+## Brain file and CPU thinker
 
 One text file per NPC role. It is a readable utility, not a weight matrix:
 each action's score is `bias + sum(feature * weight)`, and features not
