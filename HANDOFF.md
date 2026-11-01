@@ -500,7 +500,7 @@ Weights, biases, goal definitions, `switch_cost`, thresholds and the adapter's s
 
 **Not done.**
 - Not through `uae-remote`.
-- No GPU profile: the GPU graph would need its weights re-uploaded at the flip.
+- ~~No GPU profile: the GPU graph would need its weights re-uploaded at the flip.~~ Lifted by the GPU thinker (`GpuThinker::think_batch` uploads the live brain's weights every call): `tests/gpu.rs::gpu_thinker_follows_a_hot_swap`.
 - Through C, each slot's pair is held twice: once in `BrainSlots` and once as the C handle that `uae_slots_live` returns. Brains are small text utilities, so this was kept simple.
 - Swapping in a pair with other actions or goals (a schema change) needs a game-side migration; the slots refuse it rather than guess.
 
