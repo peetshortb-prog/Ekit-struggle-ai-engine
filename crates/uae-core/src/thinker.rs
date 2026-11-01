@@ -1458,7 +1458,7 @@ impl CpuThinker {
                         i,
                         &self.feat_buf[r * f..(r + 1) * f],
                         cand.interrupt != 0,
-                        best_score_target(cand),
+                        cand,
                         *pulse,
                     );
                     table.skip_illegal_steps(i, &self.mask_buf[r * a..(r + 1) * a]);
@@ -1783,22 +1783,6 @@ impl CpuThinker {
             state_version,
         })
     }
-}
-
-/// The nominated legal target with the highest finite game `target_scores`
-/// (ties go to the lower slot), or [`NO_ID`]. This is the target a long-term
-/// goal remembers; each verb still picks its own target when it acts.
-fn best_score_target(cand: &NpcCandidates) -> u32 {
-    let mut best: Option<(usize, f32)> = None;
-    for t in 0..MAX_TARGETS {
-        if cand.target_mask & (1 << t) == 0 || !cand.target_scores[t].is_finite() {
-            continue;
-        }
-        if best.is_none_or(|(_, s)| cand.target_scores[t] > s) {
-            best = Some((t, cand.target_scores[t]));
-        }
-    }
-    best.map_or(NO_ID, |(t, _)| cand.target_ids[t])
 }
 
 /// A kept decision's `verb_id` must index *this* pulse's legal list: the
