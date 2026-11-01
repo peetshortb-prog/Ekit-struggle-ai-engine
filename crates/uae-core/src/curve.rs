@@ -80,7 +80,7 @@ impl CurveKind {
                     0.0
                 }
             }
-            CurveKind::Logistic { mid, k } => 1.0 / (1.0 + (-k * (x - mid)).exp()),
+            CurveKind::Logistic { mid, k } => 1.0 / (1.0 + crate::dmath::exp(-k * (x - mid))),
             CurveKind::Points(pts) => {
                 let (x0, y0) = pts[0];
                 if x <= x0 {
