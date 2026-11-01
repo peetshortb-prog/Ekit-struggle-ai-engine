@@ -5,7 +5,8 @@ name: Release
 #                           the uae-host helper and include/uae.h
 #   uae-<tag>-<os>-cpu.zip  the CPU-only uae_ffi library (no wgpu) and uae.h
 # The header is the same file in both; a CPU-only library answers every GPU
-# entry point with UAE_STATUS_NO_ADAPTER.
+# entry point with UAE_STATUS_NO_ADAPTER. Every archive carries LICENSE-MIT,
+# LICENSE-APACHE and NOTICE.
 
 on:
   push:
@@ -68,7 +69,7 @@ jobs:
           for f in ${{ matrix.lib }}; do cp "target/release/$f" "$d/lib/"; done
           cp "target/release/${{ matrix.host }}" "$d/bin/"
           cp README.md "$d/"
-          [ -f LICENSE ] && cp LICENSE "$d/" || true
+          cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
           cp -r crates/uae-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
           7z a -tzip "$d.zip" "$d" >/dev/null
@@ -83,7 +84,7 @@ jobs:
           cp crates/uae-ffi/include/uae.h "$d/include/"
           for f in ${{ matrix.lib }}; do cp "target-cpu/release/$f" "$d/lib/"; done
           cp README.md "$d/"
-          [ -f LICENSE ] && cp LICENSE "$d/" || true
+          cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
           cp -r crates/uae-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
           7z a -tzip "$d.zip" "$d" >/dev/null
