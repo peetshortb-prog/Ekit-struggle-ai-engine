@@ -1,0 +1,686 @@
+/* CPU thinker from C: load the readable sample brain and adapter by path,
+ * look verbs up by name, decide for three NPCs, read the trace, and apply
+ * the result only while the game's state_version still matches.
+ * No GPU is needed on this path.
+ * Build (Linux), from the repository root:
+ *   cargo build -p zephyr-ai-ffi
+ *   cc -std=c99 -Wall -Wextra -Werror -I crates/zephyr-ai-ffi/include \
+ *      crates/zephyr-ai-ffi/examples/c/think_cpu.c target/debug/libzai.a \
+ *      -lpthread -ldl -lm -o target/zai_think_cpu && ./target/zai_think_cpu
+ * Optional arguments: <brain file> <adapter file>.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "zai.h"
+
+#define CHECK(expr)                                                        \
+    do {                                                                   \
+        ZaiStatus s_ = (expr);                                             \
+        if (s_ != ZAI_STATUS_OK) {                                         \
+            char msg_[256];                                                \
+            zai_last_error_message(msg_, sizeof msg_);                     \
+            fprintf(stderr, "%s failed: %s (%s)\n", #expr,                 \
+                    zai_status_str((int32_t)s_), msg_);                    \
+            return 1;                                                      \
+        }                                                                  \
+    } while (0)
+
+#define ROWS 3u
+#define FIELDS 5u /* health, rounds, cover_m, danger, objective */
+#define VERBS 4u
+
+int main(int argc, char **argv) {
+    const char *brain_path = argc > 1 ? argv[1] : "examples/sample_role.brain";
+    const char *adapter_path = argc > 2 ? argv[2] : "examples/sample_role.adapter";
+    ZaiBrain *brain = NULL;
+    ZaiAdapter *adapter = NULL;
+    ZaiThinker *thinker = NULL;
+    uint32_t flank = 0, flee = 0, hold = 0, advance = 0, dist_k = 0, threat_k = 0;
+    uint32_t aggressive = 0;
+    uint32_t r;
+
+    if (zai_abi_version() != ZAI_ABI_VERSION) {
+        fprintf(stderr, "ABI mismatch: header %u, library %u\n",
+                (unsigned)ZAI_ABI_VERSION, (unsigned)zai_abi_version());
+        return 1;
+    }
+    /* Parse and check off the decision path, once, at load. */
+    CHECK(zai_brain_load_file(brain_path, &brain));
+    CHECK(zai_adapter_load_file(adapter_path, brain, &adapter));
+    CHECK(zai_thinker_create(brain, ROWS, ROWS, &thinker));
+    /* Verb ids come from names, so reordering the file cannot break the mod. */
+    CHECK(zai_brain_verb_id(brain, "flank", &flank));
+    CHECK(zai_brain_verb_id(brain, "flee", &flee));
+    CHECK(zai_brain_verb_id(brain, "hold_cover", &hold));
+    CHECK(zai_brain_verb_id(brain, "advance", &advance));
+    /* Per-target features, also by name. */
+    CHECK(zai_brain_target_feature_id(brain, "distance", &dist_k));
+    CHECK(zai_brain_target_feature_id(brain, "threat", &threat_k));
+    /* Playstyles, by name too (the first style in 'styles = ...' is 0). */
+    CHECK(zai_brain_style_id(brain, "aggressive", &aggressive));
+
+    {
+        const float nan = (float)NAN;
+        /* Row 0: flee scores highest but is not in the row's legal list.
+         * Row 1: under attack (interrupt).
+         * Row 2: a field the game lacks this frame (NaN -> adapter default). */
+        const float fields[ROWS * FIELDS] = {
+            20.0f, 20.0f, 2.0f, 3.0f, 0.0f,
+            80.0f, 5.0f,  2.0f, 0.1f, 0.0f,
+            0.0f,  0.0f,  0.0f, 0.0f, nan,
+        };
+        ZaiNpcCandidates cand[ROWS];
+        ZaiDecision live[ROWS], fresh[ROWS];
+        ZaiTraceEntry trace[ROWS];
+        ZaiThinkReport rep;
+        const uint64_t state_version = 100;
+        ZaiTensorView fv;
+        char fname[64];
+        size_t flen = 0;
+
+        memset(cand, 0, sizeof cand);
+        for (r = 0; r < ROWS; ++r) {
+            cand[r].npc_id = 1000u + r;
+            cand[r].trace_sample = 1;
+            cand[r].last_verb_id = ZAI_NO_ID;
+            cand[r].target_ids[0] = 7;  /* the player */
+            cand[r].target_ids[1] = 8;  /* a rival */
+            cand[r].target_scores[0] = 0.4f;
+            cand[r].target_scores[1] = 0.9f;
+            cand[r].target_mask = 0x3u;
+            cand[r].waypoint_ids[0] = 50;
+            cand[r].waypoint_ids[1] = 51;
+            cand[r].waypoint_costs[0] = 3.0f;
+            cand[r].waypoint_costs[1] = 1.0f;
+            cand[r].waypoint_mask = 0x3u;
+            /* Target 7 is near but dangerous, target 8 far but safe. */
+            cand[r].target_features[0 * ZAI_MAX_TARGET_FEATURES + dist_k] = 1.0f;
+            cand[r].target_features[0 * ZAI_MAX_TARGET_FEATURES + threat_k] = 3.0f;
+            cand[r].target_features[1 * ZAI_MAX_TARGET_FEATURES + dist_k] = 8.0f;
+            cand[r].target_features[1 * ZAI_MAX_TARGET_FEATURES + threat_k] = 0.0f;
+            /* Every verb is legal ... */
+            cand[r].legal_count = 4;
+            cand[r].legal_verbs[0] = hold;
+            cand[r].legal_verbs[1] = advance;
+            cand[r].legal_verbs[2] = flank;
+            cand[r].legal_verbs[3] = flee;
+            live[r].verb_id = 0;
+            live[r].action_id = hold;
+            live[r].target_id = ZAI_NO_ID;
+            live[r].waypoint_id = ZAI_NO_ID;
+            live[r].score = 0.0f;
+        }
+        /* ... except on row 0, where the game sends only these three, in this order. */
+        cand[0].legal_count = 3;
+        cand[0].legal_verbs[0] = flank;
+        cand[0].legal_verbs[1] = hold;
+        cand[0].legal_verbs[2] = advance;
+        cand[1].interrupt = 1;
+        memcpy(fresh, live, sizeof fresh);
+
+        fv.data = fields;
+        fv.len = ROWS * FIELDS;
+        CHECK(zai_thinker_think_cpu(thinker, brain, state_version, adapter, fv,
+                                    FIELDS, cand, ROWS, fresh, trace, ROWS, &rep));
+        printf("rows %u decided, %u failed, %u no legal verb; %llu ns CPU\n",
+               (unsigned)rep.rows_processed, (unsigned)rep.rows_failed,
+               (unsigned)rep.rows_no_legal,
+               (unsigned long long)rep.measured_cpu_ns);
+        for (r = 0; r < rep.trace_count; ++r) {
+            if (trace[r].top_feature_id == ZAI_NO_ID) {
+                snprintf(fname, sizeof fname, "%s", "its bias");
+            } else {
+                CHECK(zai_brain_feature_name(brain, trace[r].top_feature_id,
+                                             fname, sizeof fname, &flen));
+            }
+            printf("npc %u: verb %u target %u waypoint %u score %.3f reason %u "
+                   "(moved most by %s)\n",
+                   (unsigned)trace[r].npc_id, (unsigned)trace[r].action_id,
+                   (unsigned)trace[r].target_id, (unsigned)trace[r].waypoint_id,
+                   (double)trace[r].score, (unsigned)trace[r].reason, fname);
+        }
+        /* verb_id is an index into the row's legal list; action_id is the brain's id. */
+        if (fresh[0].action_id != flank ||
+            cand[0].legal_verbs[fresh[0].verb_id] != fresh[0].action_id ||
+            fresh[1].action_id != flee ||
+            fresh[0].target_id != 8 || fresh[0].waypoint_id != 51 ||
+            trace[0].reason != ZAI_TRACE_REASON_MASKED) {
+            fprintf(stderr, "unexpected decisions\n");
+            return 1;
+        }
+        /* The world moved on before we read the result: it is not applied. */
+        if (zai_decisions_apply(&rep, state_version + 1, fresh, live, ROWS) !=
+                ZAI_STATUS_STALE_STATE ||
+            live[0].action_id != hold) {
+            fprintf(stderr, "stale result was applied\n");
+            return 1;
+        }
+        CHECK(zai_decisions_apply(&rep, state_version, fresh, live, ROWS));
+    }
+
+    /* Long-term life: one resident keeps a goal, an interrupt switches it to
+     * stay_alive, and when the interrupt clears the same goal comes back. */
+    {
+        const float calm[FIELDS] = {100.0f, 10.0f, 5.0f, 0.0f, 0.0f};
+        ZaiLife *life = NULL;
+        ZaiNpcCandidates c;
+        ZaiDecision d;
+        ZaiTraceEntry t;
+        ZaiThinkReport rep;
+        ZaiResidentInfo before, during, after;
+        ZaiTensorView fv;
+        const uint32_t resident = 0;
+        uint32_t take_hill = 0, stay_alive = 0;
+        uint64_t pulse;
+
+        /* Set inside the loop; zeroed so MSVC /W4 (C4701) sees them initialized. */
+        memset(&before, 0, sizeof before);
+        memset(&during, 0, sizeof during);
+        memset(&after, 0, sizeof after);
+        CHECK(zai_brain_goal_id(brain, "take_hill", &take_hill));
+        CHECK(zai_brain_goal_id(brain, "stay_alive", &stay_alive));
+        CHECK(zai_life_create(16, &life));
+        memset(&c, 0, sizeof c);
+        c.npc_id = 7;
+        c.trace_sample = 1;
+        c.last_verb_id = ZAI_NO_ID;
+        c.target_ids[0] = 70;
+        c.target_mask = 1u;
+        c.waypoint_ids[0] = 5;
+        c.waypoint_mask = 1u;
+        c.legal_count = VERBS;
+        for (r = 0; r < VERBS; ++r) c.legal_verbs[r] = (uint32_t)r;
+        memset(&d, 0, sizeof d);
+        fv.data = calm;
+        fv.len = FIELDS;
+        for (pulse = 0; pulse < 6; ++pulse) {
+            c.interrupt = (pulse == 2 || pulse == 3) ? 1u : 0u;
+            if (pulse == 2) CHECK(zai_life_info(life, resident, &before));
+            CHECK(zai_thinker_think_life(thinker, brain, life, &resident, pulse, pulse,
+                                         adapter, fv, FIELDS, &c, 1, &d, &t, 1, &rep));
+            if (pulse == 3) CHECK(zai_life_info(life, resident, &during));
+            if (pulse == 4 && t.reason != ZAI_TRACE_REASON_RESUMED_GOAL) {
+                fprintf(stderr, "pulse 4: expected RESUMED_GOAL, got %u\n", (unsigned)t.reason);
+                return 1;
+            }
+        }
+        CHECK(zai_life_push_event(life, resident, 42));
+        CHECK(zai_life_info(life, resident, &after));
+        if (before.goal_id != take_hill || during.goal_id != stay_alive ||
+            after.goal_id != take_hill || after.progress < before.progress ||
+            after.memory_len != 1 || after.memory[0] != 42) {
+            fprintf(stderr, "goal did not resume: before %u during %u after %u\n",
+                    (unsigned)before.goal_id, (unsigned)during.goal_id,
+                    (unsigned)after.goal_id);
+            return 1;
+        }
+        printf("goal take_hill: progress %.2f before the interrupt, %.2f after; plan step %u\n",
+               (double)before.progress, (double)after.progress, (unsigned)after.plan_step);
+        zai_life_destroy(life);
+    }
+
+    /* Hot-swap: stage a brain + adapter off the pulse (checked against the
+     * live pair and replayed on a held-out row), flip at the pulse boundary,
+     * and think with the live handles. A file that cannot be read is refused
+     * and the live pair stays. */
+    {
+        const float calm[FIELDS] = {100.0f, 10.0f, 5.0f, 0.0f, 0.0f};
+        ZaiSlots *slots = NULL;
+        ZaiNpcCandidates c;
+        ZaiDecision d;
+        ZaiThinkReport rep;
+        ZaiStageReport sr;
+        ZaiTensorView fv;
+        const ZaiBrain *live_brain = NULL, *after_brain = NULL;
+        const ZaiAdapter *live_adapter = NULL;
+        uint64_t generation = 0;
+        uint32_t flipped = 0, replayed = 0;
+
+        memset(&c, 0, sizeof c);
+        c.npc_id = 9;
+        c.last_verb_id = ZAI_NO_ID;
+        c.target_ids[0] = 8;
+        c.target_mask = 1u;
+        c.waypoint_ids[0] = 51;
+        c.waypoint_mask = 1u;
+        c.legal_count = VERBS;
+        for (r = 0; r < VERBS; ++r) c.legal_verbs[r] = (uint32_t)r;
+        memset(&d, 0, sizeof d);
+        memset(&rep, 0, sizeof rep);
+        memset(&sr, 0, sizeof sr);
+        fv.data = calm;
+        fv.len = FIELDS;
+        CHECK(zai_slots_create(brain, adapter, fv, FIELDS, &c, 1, &slots));
+        CHECK(zai_slots_stage_files(slots, brain_path, adapter_path, &sr));
+        replayed = sr.replay_rows;
+        CHECK(zai_slots_flip(slots, &flipped));
+        CHECK(zai_slots_live(slots, &live_brain, &live_adapter, &generation));
+        if (flipped != 1 || generation != 1 || sr.replay_rows != 1) {
+            fprintf(stderr, "hot-swap: flipped %u, generation %llu, replay rows %u\n",
+                    (unsigned)flipped, (unsigned long long)generation,
+                    (unsigned)sr.replay_rows);
+            return 1;
+        }
+        CHECK(zai_thinker_think_cpu(thinker, live_brain, 1, live_adapter, fv, FIELDS, &c, 1,
+                                    &d, NULL, 0, &rep));
+        /* A missing adapter file is refused; the live pair stays. */
+        if (zai_slots_stage_files(slots, brain_path, "missing.adapter", &sr) ==
+            ZAI_STATUS_OK) {
+            fprintf(stderr, "hot-swap: a missing adapter was staged\n");
+            return 1;
+        }
+        CHECK(zai_slots_flip(slots, &flipped));
+        CHECK(zai_slots_live(slots, &after_brain, &live_adapter, &generation));
+        if (flipped != 0 || generation != 1 || after_brain != live_brain) {
+            fprintf(stderr, "hot-swap: a refused stage changed the live pair\n");
+            return 1;
+        }
+        printf("hot-swap: generation %llu, %u replay row checked, npc 9 verb %u; a bad file "
+               "was refused\n",
+               (unsigned long long)generation, (unsigned)replayed, (unsigned)d.action_id);
+        zai_slots_destroy(slots);
+    }
+
+    {
+        /* Step 8: the replay log, the bug-report path. Record a few decision
+         * calls into a fixed ring, write one self-contained file (brain,
+         * adapter, calls), and check it: the same ids come back bit for bit.
+         * A reporter sends the file; a developer replays it without the game. */
+        ZaiReplay *log = NULL;
+        ZaiReplayReport rr;
+        ZaiNpcCandidates rc[ROWS];
+        ZaiDecision live[ROWS], fresh[ROWS];
+        ZaiThinkReport rep;
+        ZaiTensorView rv;
+        const char *path = "target/think_cpu.uaereplay";
+        float obs[ROWS * FIELDS];
+        uint32_t call;
+        uint64_t records = 0, dropped = 0;
+
+        CHECK(zai_replay_create(brain, adapter, 64 * 1024, ROWS, &log));
+        memset(rc, 0, sizeof rc);
+        memset(live, 0, sizeof live);
+        for (r = 0; r < ROWS; ++r) {
+            rc[r].npc_id = 400u + r;
+            rc[r].last_verb_id = ZAI_NO_ID;
+            rc[r].target_ids[0] = 7;
+            rc[r].target_scores[0] = 0.5f;
+            rc[r].target_mask = 0x1u;
+            rc[r].legal_count = 4;
+            rc[r].legal_verbs[0] = hold;
+            rc[r].legal_verbs[1] = advance;
+            rc[r].legal_verbs[2] = flank;
+            rc[r].legal_verbs[3] = flee;
+        }
+        rv.data = obs;
+        rv.len = ROWS * FIELDS;
+        for (call = 0; call < 5; ++call) {
+            for (r = 0; r < ROWS * FIELDS; ++r) {
+                obs[r] = (float)((r * 7 + call * 13) % 50);
+            }
+            rc[1].interrupt = (call == 2);
+            memcpy(fresh, live, sizeof fresh);
+            CHECK(zai_thinker_think_cpu(thinker, brain, 500 + call, adapter, rv, FIELDS, rc, ROWS,
+                                        fresh, NULL, 0, &rep));
+            CHECK(zai_replay_record(log, 500 + call, rv, FIELDS, rc, ROWS, live, fresh, &rep));
+            memcpy(live, fresh, sizeof live);
+        }
+        CHECK(zai_replay_state(log, &records, &dropped));
+        CHECK(zai_replay_write(log, path));
+        zai_replay_destroy(log);
+        memset(&rr, 0, sizeof rr);
+        CHECK(zai_replay_check_file(path, &rr));
+        remove(path);
+        if (records != 5 || dropped != 0 || rr.records != 5 || rr.rows != 5 * ROWS ||
+            rr.mismatched_records != 0) {
+            fprintf(stderr, "replay: %llu records (%llu dropped); file %u records, %u rows, "
+                    "%u mismatched (first record %u row %u)\n",
+                    (unsigned long long)records, (unsigned long long)dropped,
+                    (unsigned)rr.records, (unsigned)rr.rows, (unsigned)rr.mismatched_records,
+                    (unsigned)rr.first_mismatch_record, (unsigned)rr.first_mismatch_row);
+            return 1;
+        }
+        printf("replay: %u calls (%u rows) written and re-decided bit for bit in %.2f ms\n",
+               (unsigned)rr.records, (unsigned)rr.rows, (double)rr.wall_ns / 1e6);
+    }
+
+    {
+        /* Step 7: playstyles. The same NPC row scored as 'steady' (style 0) and
+         * as 'aggressive': the aggressive slice raises advance and lowers
+         * hold_cover, so a row that flanked as 'steady' advances. While the
+         * game raises an interrupt the brain's interrupt_style scores the row
+         * (and the supervisor still forces survive_action); the row's own
+         * style is back as soon as the flag clears. */
+        ZaiNpcCandidates sc[3];
+        ZaiDecision sd[3];
+        ZaiTraceEntry st[3];
+        ZaiThinkReport sr;
+        ZaiTensorView sv;
+        const float calm[3 * FIELDS] = {
+            90.0f, 20.0f, 1.0f, 1.5f, 0.0f, /* row 0: steady */
+            90.0f, 20.0f, 1.0f, 1.5f, 0.0f, /* row 1: aggressive */
+            90.0f, 20.0f, 1.0f, 1.5f, 0.0f, /* row 2: aggressive, under interrupt */
+        };
+        memset(sc, 0, sizeof sc);
+        memset(sd, 0, sizeof sd);
+        for (r = 0; r < 3; ++r) {
+            sc[r].npc_id = 300u + r;
+            sc[r].trace_sample = 1;
+            sc[r].last_verb_id = ZAI_NO_ID;
+            sc[r].target_ids[0] = 7;
+            sc[r].target_scores[0] = 0.5f;
+            sc[r].target_mask = 0x1u;
+            sc[r].target_features[dist_k] = 4.0f;
+            sc[r].legal_count = 4;
+            sc[r].legal_verbs[0] = hold;
+            sc[r].legal_verbs[1] = advance;
+            sc[r].legal_verbs[2] = flank;
+            sc[r].legal_verbs[3] = flee;
+        }
+        sc[1].style_id = aggressive;
+        sc[2].style_id = aggressive;
+        sc[2].interrupt = 1;
+        sv.data = calm;
+        sv.len = 3 * FIELDS;
+        memset(&sr, 0, sizeof sr);
+        CHECK(zai_thinker_think_cpu(thinker, brain, 1, adapter, sv, FIELDS, sc, 3, sd, st, 3, &sr));
+        if (sr.rows_processed != 3 || sd[0].action_id != flank || sd[1].action_id != advance ||
+            sd[2].action_id != flee || st[0].style_id != 0 || st[1].style_id != aggressive ||
+            st[2].style_id != aggressive) {
+            fprintf(stderr, "styles: verbs %u %u %u, trace styles %u %u %u\n",
+                    (unsigned)sd[0].action_id, (unsigned)sd[1].action_id,
+                    (unsigned)sd[2].action_id, (unsigned)st[0].style_id,
+                    (unsigned)st[1].style_id, (unsigned)st[2].style_id);
+            return 1;
+        }
+        printf("styles: the same row flanks as 'steady' and advances as 'aggressive'; under "
+               "interrupt it is scored as the interrupt style and flees\n");
+    }
+
+    {
+        /* A crowd on worker threads. The threads start here, at creation,
+         * and park between calls; a think call never starts one. Pass 1 (or
+         * use zai_thinker_create) if the game forbids a library's threads.
+         * The decisions match one thread exactly. */
+#define CROWD 2048u
+        static float raw[CROWD * FIELDS];
+        static ZaiNpcCandidates cand[CROWD];
+        static ZaiDecision one[CROWD], many[CROWD];
+        ZaiThinker *single = NULL, *threaded = NULL;
+        ZaiThinkReport r1, rn;
+        ZaiTensorView fv;
+        uint32_t threads;
+
+        memset(cand, 0, sizeof cand);
+        for (r = 0; r < CROWD; ++r) {
+            raw[r * FIELDS + 0] = (float)(r % 100);
+            raw[r * FIELDS + 1] = (float)(r % 30);
+            raw[r * FIELDS + 2] = (float)(r % 7);
+            raw[r * FIELDS + 3] = (float)(r % 5) * 0.5f;
+            raw[r * FIELDS + 4] = (float)(r % 2);
+            cand[r].npc_id = r;
+            cand[r].last_verb_id = ZAI_NO_ID;
+            cand[r].target_ids[0] = 7;
+            cand[r].target_scores[0] = 0.5f;
+            cand[r].target_mask = 0x1u;
+            cand[r].legal_count = 4;
+            cand[r].legal_verbs[0] = hold;
+            cand[r].legal_verbs[1] = advance;
+            cand[r].legal_verbs[2] = flank;
+            cand[r].legal_verbs[3] = flee;
+        }
+        memset(one, 0, sizeof one);
+        memset(many, 0, sizeof many);
+        fv.data = raw;
+        fv.len = CROWD * FIELDS;
+        CHECK(zai_thinker_create(brain, CROWD, 0, &single));
+        CHECK(zai_thinker_create_threaded(brain, CROWD, 0, 4, &threaded));
+        threads = zai_thinker_threads(threaded);
+        CHECK(zai_thinker_think_cpu(single, brain, 1, adapter, fv, FIELDS, cand, CROWD, one,
+                                    NULL, 0, &r1));
+        CHECK(zai_thinker_think_cpu(threaded, brain, 1, adapter, fv, FIELDS, cand, CROWD, many,
+                                    NULL, 0, &rn));
+        if (threads != 4 || zai_thinker_threads(single) != 1 ||
+            memcmp(one, many, sizeof one) != 0 || rn.rows_processed != CROWD ||
+            r1.rows_processed != rn.rows_processed) {
+            fprintf(stderr, "threads: %u threads, %u rows, decisions %s\n", (unsigned)threads,
+                    (unsigned)rn.rows_processed,
+                    memcmp(one, many, sizeof one) ? "differ" : "match");
+            return 1;
+        }
+        printf("crowd: %u NPCs on %u threads in %llu ns (one thread: %llu ns), same decisions\n",
+               (unsigned)CROWD, (unsigned)threads, (unsigned long long)rn.measured_cpu_ns,
+               (unsigned long long)r1.measured_cpu_ns);
+        zai_thinker_destroy(threaded);
+
+        /* Step 6: a frame budget over the same crowd. Each frame decides as
+         * many NPCs as fit in the budget, round-robin, and the rest keep their
+         * last action. The row cap adapts from the measured time. */
+        {
+            ZaiCrowd *crowd = NULL;
+            ZaiBudgetReport br;
+            uint32_t frame, visited = 0, row_cap = 0;
+            uint64_t overruns = 0;
+            double ns_per_row = 0.0;
+
+            CHECK(zai_crowd_create(CROWD, &crowd));
+            memset(many, 0, sizeof many);
+            for (frame = 0; frame < 64 && visited < CROWD; ++frame) {
+                /* 200 us of this frame for this role. */
+                CHECK(zai_thinker_think_budget(single, brain, crowd, 200000u, 1, adapter, fv,
+                                               FIELDS, cand, many, NULL, 0, &br));
+                if (br.rows_decided == 0 || br.rows_decided > CROWD) {
+                    fprintf(stderr, "budget: frame %u decided %u rows\n", frame,
+                            (unsigned)br.rows_decided);
+                    return 1;
+                }
+                visited += br.rows_decided;
+                /* Copy only this frame's rows into the live table; a stale
+                 * state_version copies nothing. */
+                if (zai_budget_apply(&br, 2, many, one, CROWD) != ZAI_STATUS_STALE_STATE) {
+                    fprintf(stderr, "budget: a stale frame was applied\n");
+                    return 1;
+                }
+            }
+            CHECK(zai_crowd_state(crowd, NULL, &row_cap, &ns_per_row, &overruns));
+            if (visited < CROWD) {
+                fprintf(stderr, "budget: only %u of %u NPCs visited in %u frames\n",
+                        (unsigned)visited, (unsigned)CROWD, frame);
+                return 1;
+            }
+            /* The budgeted walk has now decided every NPC at least once with the
+             * same brain: it must agree with the single batch above. */
+            if (memcmp(one, many, sizeof one) != 0) {
+                fprintf(stderr, "budget: a budgeted walk decided differently\n");
+                return 1;
+            }
+            printf("budget: %u NPCs visited in %u frames of 200 us; row cap now %u, "
+                   "%.0f ns/row, %llu overruns\n",
+                   (unsigned)visited, frame, (unsigned)row_cap, ns_per_row,
+                   (unsigned long long)overruns);
+            /* A strategy game's daily pulse: a fixed row count, no timing. */
+            CHECK(zai_crowd_set_fixed_rows(crowd, 500));
+            CHECK(zai_crowd_seek(crowd, 0));
+            CHECK(zai_thinker_think_budget(single, brain, crowd, 0, 1, adapter, fv, FIELDS,
+                                           cand, many, NULL, 0, &br));
+            if (br.rows_decided != 500 || br.first_row != 0 || br.next_row != 500) {
+                fprintf(stderr, "budget: fixed rows gave %u rows from %u\n",
+                        (unsigned)br.rows_decided, (unsigned)br.first_row);
+                return 1;
+            }
+            zai_crowd_destroy(crowd);
+        }
+
+        /* Priority mode: the camera's 8 NPCs think every frame, the rest by
+         * age, so nobody starves. The frame's rows come back as a list and
+         * are applied with zai_budget_apply_rows. */
+        {
+            ZaiCrowd *pcrowd = NULL;
+            ZaiBudgetReport br;
+            const uint32_t *rows = NULL;
+            uint32_t frame, count = 0, j, camera_frames = 0, longest = 0;
+            static uint32_t last_seen[CROWD];
+            static float prio[CROWD];
+            memset(last_seen, 0, sizeof last_seen);
+            for (j = 0; j < CROWD; ++j) prio[j] = j < 8u ? 100.0f : 0.0f;
+            CHECK(zai_crowd_create_prioritized(CROWD, 64, FIELDS, &pcrowd));
+            CHECK(zai_crowd_set_fixed_rows(pcrowd, 64));
+            {
+                ZaiTensorView pv;
+                pv.data = prio;
+                pv.len = CROWD;
+                CHECK(zai_crowd_set_priorities(pcrowd, pv));
+            }
+            CHECK(zai_crowd_set_starvation_boost(pcrowd, 2.0f));
+            memset(many, 0, sizeof many);
+            for (frame = 1; frame <= 120; ++frame) {
+                CHECK(zai_thinker_think_budget(single, brain, pcrowd, 0, 1, adapter, fv, FIELDS,
+                                               cand, many, NULL, 0, &br));
+                CHECK(zai_crowd_decided_rows(pcrowd, &rows, &count));
+                if (br.rows_decided != 64 || count != 64 || br.first_row != UINT32_MAX) {
+                    fprintf(stderr, "priority: frame decided %u rows (%u listed)\n",
+                            (unsigned)br.rows_decided, (unsigned)count);
+                    return 1;
+                }
+                if (rows[0] < 8u && rows[7] < 8u) camera_frames++;
+                for (j = 0; j < count; ++j) {
+                    if (frame - last_seen[rows[j]] > longest) longest = frame - last_seen[rows[j]];
+                    last_seen[rows[j]] = frame;
+                }
+                if (zai_budget_apply(&br, 1, many, one, CROWD) != ZAI_STATUS_SHAPE_MISMATCH) {
+                    fprintf(stderr, "priority: the contiguous apply accepted a priority frame\n");
+                    return 1;
+                }
+                CHECK(zai_budget_apply_rows(&br, 1, rows, count, many, one, CROWD));
+            }
+            for (j = 0; j < CROWD; ++j) {
+                if (last_seen[j] == 0) {
+                    fprintf(stderr, "priority: NPC %u starved\n", (unsigned)j);
+                    return 1;
+                }
+            }
+            if (memcmp(one, many, sizeof one) != 0) {
+                fprintf(stderr, "priority: applied rows differ from the fresh decisions\n");
+                return 1;
+            }
+            printf("priority: %u NPCs, 64 per frame, camera rows in %u/120 frames, longest wait %u frames\n",
+                   (unsigned)CROWD, (unsigned)camera_frames, (unsigned)longest);
+            zai_crowd_destroy(pcrowd);
+        }
+
+        /* Several brains share one frame budget; the split is data. Here the
+         * same brain plays "combat" (3 shares) and "ambient" (1 share) over
+         * two crowds: combat is offered 3/4 of the frame, ambient gets what
+         * combat left, and the table reports where the frame stands. */
+        {
+            ZaiShares *shares = NULL;
+            ZaiCrowd *ca = NULL, *cb = NULL;
+            ZaiBudgetReport sbr;
+            ZaiSharesReport sr;
+            const char table[] = "# the split\ncombat 3\nambient 1\n";
+            uint32_t combat = 9, ambient = 9, sframe, over = 0;
+            uint64_t slice_a = 0, slice_b = 0;
+            CHECK(zai_shares_load_text(table, sizeof table - 1, &shares));
+            CHECK(zai_shares_id(shares, "combat", &combat));
+            CHECK(zai_shares_id(shares, "ambient", &ambient));
+            if (combat != 0 || ambient != 1 ||
+                zai_shares_id(shares, "nobody", &over) != ZAI_STATUS_INVALID_ARGUMENT) {
+                fprintf(stderr, "shares: names did not resolve\n");
+                return 1;
+            }
+            CHECK(zai_crowd_create(CROWD, &ca));
+            CHECK(zai_crowd_create(CROWD, &cb));
+            for (sframe = 0; sframe < 10; ++sframe) {
+                CHECK(zai_shares_begin(shares, 400000u)); /* 400 us */
+                CHECK(zai_shares_slice(shares, combat, &slice_a));
+                if (slice_a != 300000u) {
+                    fprintf(stderr, "shares: combat offered %llu ns of 400000\n",
+                            (unsigned long long)slice_a);
+                    return 1;
+                }
+                CHECK(zai_thinker_think_budget(single, brain, ca, slice_a, 1, adapter, fv, FIELDS,
+                                               cand, many, NULL, 0, &sbr));
+                CHECK(zai_shares_spent(shares, combat, sbr.spent_ns, NULL));
+                CHECK(zai_shares_slice(shares, ambient, &slice_b));
+                if (slice_b > 0) {
+                    CHECK(zai_thinker_think_budget(single, brain, cb, slice_b, 1, adapter, fv,
+                                                   FIELDS, cand, many, NULL, 0, &sbr));
+                    CHECK(zai_shares_spent(shares, ambient, sbr.spent_ns, &over));
+                }
+            }
+            CHECK(zai_shares_report(shares, &sr));
+            if (sr.frames != 10 || sr.budget_ns != 400000u) {
+                fprintf(stderr, "shares: report frames %llu budget %llu\n",
+                        (unsigned long long)sr.frames, (unsigned long long)sr.budget_ns);
+                return 1;
+            }
+            printf("shares 3:1: 10 frames of 400 us, last frame spent %llu ns, %llu overruns\n",
+                   (unsigned long long)sr.spent_ns, (unsigned long long)sr.overruns);
+            zai_crowd_destroy(ca);
+            zai_crowd_destroy(cb);
+            zai_shares_destroy(shares);
+        }
+
+        /* Squads: every 4th NPC leads the next three. Followers copy the
+         * leader's decision and take no row of thinking, so a crowd of 2048
+         * costs 512 decisions. A follower whose legal list lacks the leader's
+         * action keeps its own. */
+        {
+            ZaiSquads *squads = NULL;
+            ZaiFollowReport fr;
+            ZaiDecision before5;
+            uint32_t n;
+            CHECK(zai_squads_create(CROWD, &squads));
+            for (n = 0; n < CROWD; ++n) {
+                if (n % 4 != 0) {
+                    CHECK(zai_squads_set_leader(squads, n, n - n % 4));
+                }
+            }
+            /* NPC 5 is a follower that may only hold cover this frame. */
+            cand[5].legal_count = 1;
+            cand[5].legal_verbs[0] = hold;
+            before5 = one[5];
+            memset(&fr, 0, sizeof fr);
+            CHECK(zai_squads_apply(squads, cand, one, &fr));
+            if (fr.followers != CROWD / 4 * 3 || fr.copied + fr.kept != fr.followers ||
+                one[1].action_id != one[0].action_id || one[1].target_id != one[0].target_id) {
+                fprintf(stderr, "squads: %u followers, %u copied, %u kept\n",
+                        (unsigned)fr.followers, (unsigned)fr.copied, (unsigned)fr.kept);
+                return 1;
+            }
+            /* Follower 5 copied its leader only if the leader holds cover;
+             * otherwise it kept its last decision, verb_id re-indexed into
+             * its one-entry list. */
+            if (one[4].action_id == hold) {
+                if (one[5].action_id != hold || one[5].verb_id != 0) {
+                    fprintf(stderr, "squads: follower 5 did not copy a legal hold\n");
+                    return 1;
+                }
+            } else if (one[5].action_id != before5.action_id ||
+                       one[5].target_id != before5.target_id ||
+                       one[5].verb_id != (before5.action_id == hold ? 0u : ZAI_NO_ID)) {
+                fprintf(stderr, "squads: follower 5 took a verb outside its list\n");
+                return 1;
+            }
+            printf("squads: %u followers copied their leader, %u kept their own; %u of %u "
+                   "NPCs think\n",
+                   (unsigned)fr.copied, (unsigned)fr.kept, (unsigned)(CROWD - fr.followers),
+                   (unsigned)CROWD);
+            zai_squads_destroy(squads);
+        }
+        zai_thinker_destroy(single);
+#undef CROWD
+    }
+
+    zai_thinker_destroy(thinker);
+    zai_adapter_destroy(adapter);
+    zai_brain_destroy(brain);
+    printf("ok: CPU thinker decided %u NPCs from the text brain; a goal resumed after an "
+           "interrupt; a brain was hot-swapped; a crowd was decided on threads, in a frame "
+           "budget shared by weight, by priority without starving anyone, and with squad followers; a style changed a decision; a replay log "
+           "re-decided bit for bit\n",
+           (unsigned)ROWS);
+    return 0;
+}
