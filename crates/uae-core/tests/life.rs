@@ -232,7 +232,22 @@ fn goal_lines_get_plain_errors() {
         (
             "plan flank advance advance hold_cover",
             "plan flank advance advance hold_cover flee",
-            "1 to 4",
+            "plans 5 steps but plan_len is 4",
+        ),
+        (
+            "plan flank advance advance hold_cover",
+            "plan flank advance advance hold_cover flee flee flee flee flee",
+            "1 to 8",
+        ),
+        (
+            "goal_weight = 1.0",
+            "goal_weight = 1.0\nplan_len = 9",
+            "1 to 8",
+        ),
+        (
+            "goal_weight = 1.0",
+            "goal_weight = 1.0\nplan_len = 0",
+            "1 to 8",
         ),
         (
             "advance flank 0.5",
