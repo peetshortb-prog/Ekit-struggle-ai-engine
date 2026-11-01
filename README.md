@@ -399,7 +399,7 @@ down. Rust: `uae_remote::RemoteEngine`; C: `uae_remote_*` (example
   the shared file can make the other side fault on access (SIGBUS); only a same-user process can
   do that. Hosts are not sandboxed beyond running as the same user.
 
-## Brain file and CPU thinker (C ABI 8)
+## Brain file and CPU thinker (C ABI 9)
 
 One text file per NPC role. It is a readable utility, not a weight matrix:
 each action's score is `bias + sum(feature * weight)`, and features not
@@ -547,8 +547,10 @@ action advance
   0 rows differ. Life goals stay on the CPU path, as the rules say. Its own code
   allocates nothing per call; what remains is wgpu's per-submission bookkeeping,
   exactly what a plain run of the plan costs (`tests/tick_alloc.rs`: two passes,
-  twice a plain run, nothing more). Not yet through `uae-remote` (the host runs
-  the CPU thinker).
+  twice a plain run, nothing more). Hot-swap works on it unchanged: the GPU
+  thinker uploads the live brain's weights every call, so a flipped pair is live
+  on the next call (`tests/gpu.rs::gpu_thinker_follows_a_hot_swap`). Not yet
+  through `uae-remote` (the host runs the CPU thinker).
 - **Squad followers (step 6).** `uae_squads_create(population, &squads)` and
   `uae_squads_set_leader(squads, follower, leader)`: a follower copies its
   leader's verb, target, waypoint and score (`uae_squads_apply` after the
@@ -636,14 +638,14 @@ action advance
 
 - **Long-term life (step 3).** `goal <name>` blocks in the brain file
   (`feature`/`bias` lines for how attractive the goal is, `advance <action>
-  <amount>`, a `plan` of up to 4 actions, `complete_at`, `deadline`), plus
-  `goal_weight`, `plan_bonus` and `interrupt_goal` settings. `uae_life_create`
-  makes the fixed resident table (goal, goal target, 4-step plan, progress,
-  age, deadline, last 8 events from `uae_life_push_event`). A goal's own
-  `target <feature> <weight>` lines decide which nominated target it is aimed
-  at when picked (`goal_target_id`: the best `game score + sum(target feature *
-  weight)`; no lines = best game score, as before); each verb still picks its
-  own target when it acts.
+  <amount>`, a `plan` of up to `plan_len` actions, `complete_at`, `deadline`),
+  plus `goal_weight`, `plan_bonus`, `plan_len` and `interrupt_goal` settings.
+  `uae_life_create` makes the fixed resident table (goal, goal target, plan,
+  progress, age, deadline, last 8 events from `uae_life_push_event`). A goal's
+  own `target <feature> <weight>` lines decide which nominated target it is
+  aimed at when picked (`goal_target_id`: the best `game score + sum(target
+  feature * weight)`; no lines = best game score, as before); each verb still
+  picks its own target when it acts.
   `uae_thinker_think_life` runs the due goal clock, adds `goal_weight *
   advance` to each verb, and advances the goal. An interrupt switches the
   resident to `interrupt_goal`; when it clears the old goal resumes with its
@@ -651,6 +653,30 @@ action advance
   supervisor's interrupt or veto reason applies that pulse; a row with no legal
   verb leaves its resident alone) (`crates/uae-core/tests/life.rs`). CPU only, deterministic, no allocation
   per call. Through `uae-remote` as `uae_remote_life_*` / `uae_remote_think_cpu_life` (protocol 5).
+- **Plan length is the brain's (C ABI 9).** `plan_len = n` in the brain file
+  (`1..=8`, default 4) sets how many steps a goal's plan may have; a `plan`
+  line longer than it is a plain, line-numbered error. `uae_brain_plan_len`
+  reads it. The plan storage grew from 4 to 8 (`UAE_PLAN_LEN`, the
+  `UaeResidentInfo.plan` array, padded with `UAE_NO_ID` past the brain's
+  length), so this is **C ABI 9**: recompile against the new header; every
+  function and status code of ABI 8 is unchanged, the brain binary format is 6
+  and the helper protocol 6. A soldier plans 4 moves, a diplomat 8.
+- **The strategy sample: `examples/diplomat.brain`.** A ruler's court in a
+  grand-strategy game, run once per ruler on the daily pulse with a resident
+  table: eight court moves (`wait`, `send_envoy`, `send_gift`,
+  `propose_marriage`, `sign_treaty`, `raise_levies`, `declare_war`,
+  `sue_for_peace`), scored from treasury, prestige, war score, border threat,
+  heir and truce against up to 8 nominated courts (diplomatic `distance`,
+  relative `strength`); goals `forge_alliance` (an eight-step plan the
+  `plan_bonus` leads: envoy, gift, envoy, gift, marriage, gift, treaty, wait;
+  the treaty completes it), `prepare_for_war`, `conquer_neighbour` and the
+  interrupt goal `survive_the_war`. The game lists the legal moves each day
+  and performs the chosen one with its own systems; this file only scores
+  them. `crates/uae-core/tests/diplomat.rs`: the plan runs past four steps,
+  the war interrupt forces `sue_for_peace`, and the alliance plan resumes
+  with its step and progress when the war ends. How to write one: start from
+  this file, keep the verbs your game can perform, map your daily fields in
+  the adapter, and let the plan carry the long chain.
 - **Hot-swap (step 4).** `uae_slots_create` copies the live brain + adapter
   into two slots, with a few held-out replay rows. `uae_slots_stage_files` /
   `uae_slots_stage_text` (off the tick and the pulse) parse the new pair,

@@ -1,0 +1,9 @@
+# UAE Observation Adapter v1 - a strategy game's daily ruler fields onto the
+# diplomat brain's features. Send NaN for a field the game lacks that day.
+schema_version = 1
+map gold          -> treasury   scale=0.001 bias=0.0 default=0.5
+map prestige      -> prestige   scale=0.01  bias=0.0 default=0.3
+map war_score     -> war_score  scale=0.01  bias=0.0 default=0.0
+map border_threat -> threat     scale=1.0   bias=0.0 default=0.2
+map has_heir      -> heir       scale=1.0   bias=0.0 default=0.0
+map truce_days    -> truce      scale=0.01  bias=0.0 default=0.0

@@ -25,7 +25,7 @@ use uae_core::{CoreError, Graph, Op, Shape, ValueId, MAX_RANK};
 /// `"UAEHOST1"`.
 pub const MAGIC: u64 = 0x5541_4548_4f53_5431;
 /// Bumped on any change of the layout or the messages.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 /// Page size used for alignment of every region.
 pub const PAGE: usize = 4096;
 /// Bytes reserved for [`Header`].

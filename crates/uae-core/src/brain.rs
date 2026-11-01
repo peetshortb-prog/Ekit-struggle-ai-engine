@@ -36,13 +36,14 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// Version 3 added the per-target features (`target_features` names and the
 /// `action_count * target_feature_count` target weights). Version 4 added the
 /// long-term goals (`goal` blocks, `interrupt_goal`, `goal_weight`, `plan_bonus`).
-pub const BRAIN_FORMAT_VERSION: u32 = 5;
+/// Version 6 added `plan_len`. Version 7 added each goal's target weights.
+pub const BRAIN_FORMAT_VERSION: u32 = 7;
 
 /// Most playstyles one brain may author (`styles = ...`).
 pub const MAX_STYLES: usize = 8;
 
 /// Highest C ABI version supported by this build of `uae-core`.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 8;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 9;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside
@@ -120,8 +121,12 @@ impl Default for GoalBlock {
 
 /// Maximum number of goals in one brain.
 pub const MAX_GOALS: usize = 64;
-/// Fixed plan length of every goal and resident.
-pub const PLAN_LEN: usize = 4;
+/// Plan storage of every goal and resident: the most steps a plan can have.
+/// A brain sets its own length with `plan_len = n` (`1..=PLAN_LEN`, default
+/// [`DEFAULT_PLAN_LEN`]): a soldier plans 4 moves, a diplomat 8.
+pub const PLAN_LEN: usize = 8;
+/// `plan_len` of a brain that does not set it.
+pub const DEFAULT_PLAN_LEN: usize = 4;
 
 /// One long-term goal of a role, from a `goal <name>` block.
 ///
@@ -188,6 +193,8 @@ pub struct Brain {
     goal_weight: f32,
     /// Extra score for the verb that is the active plan's next step.
     plan_bonus: f32,
+    /// Steps a plan may have (`1..=PLAN_LEN`, the file's `plan_len`).
+    plan_len: u32,
     /// Playstyle names (`style_count` of them; style 0 is the default and
     /// owns `weights` / `target_weights`).
     style_names: Vec<String>,
@@ -335,6 +342,7 @@ impl Brain {
             interrupt_goal: NO_ID,
             goal_weight: 1.0,
             plan_bonus: 0.0,
+            plan_len: DEFAULT_PLAN_LEN as u32,
             style_names: vec!["default".to_owned()],
             interrupt_style: NO_ID,
             style_weights: Vec::new(),
@@ -560,6 +568,12 @@ impl Brain {
         self.plan_bonus
     }
 
+    /// Steps a goal's plan may have in this brain (`plan_len`, `1..=PLAN_LEN`;
+    /// [`DEFAULT_PLAN_LEN`] when the file does not say).
+    pub fn plan_len(&self) -> u32 {
+        self.plan_len
+    }
+
     /// Brain weights/model version (`>= 1`).
     pub fn brain_version(&self) -> u32 {
         self.brain_version
@@ -694,6 +708,9 @@ impl Brain {
         if !self.goals.is_empty() {
             s.push_str(&format!("goal_weight = {:?}\n", self.goal_weight));
             s.push_str(&format!("plan_bonus = {:?}\n", self.plan_bonus));
+        }
+        if self.plan_len as usize != DEFAULT_PLAN_LEN {
+            s.push_str(&format!("plan_len = {}\n", self.plan_len));
         }
         if self.interrupt_goal != NO_ID {
             s.push_str(&format!(
@@ -869,6 +886,7 @@ impl Brain {
         let mut in_goal = false;
         let mut goal_weight: f32 = 1.0;
         let mut plan_bonus: f32 = 0.0;
+        let mut plan_len: u32 = DEFAULT_PLAN_LEN as u32;
         let mut interrupt_goal_name: Option<(usize, String)> = None;
         let mut seen_keys: Vec<String> = Vec::new();
         // Step 7: playstyles. `styles = a, b` names them (style 0 is the
@@ -1343,6 +1361,21 @@ impl Brain {
                     }
                     plan_bonus = pb;
                 }
+                "plan_len" => {
+                    let n: u32 = val.parse().map_err(|_| {
+                        err(
+                            ln,
+                            format!("plan_len must be a whole number from 1 to {PLAN_LEN}"),
+                        )
+                    })?;
+                    if n == 0 || n as usize > PLAN_LEN {
+                        return Err(err(
+                            ln,
+                            format!("plan_len must be a whole number from 1 to {PLAN_LEN}"),
+                        ));
+                    }
+                    plan_len = n;
+                }
                 "survive_action" => survive_action_name = Some((ln, val.to_owned())),
                 "target_features" => {
                     let list: Vec<String> = val
@@ -1501,6 +1534,16 @@ impl Brain {
             for (k, v) in g.targets {
                 target_weights[k] = v;
             }
+            let steps = g.plan.iter().take_while(|&&p| p != NO_ID).count();
+            if steps > plan_len as usize {
+                return Err(err(
+                    g.line,
+                    format!(
+                        "goal '{}' plans {steps} steps but plan_len is {plan_len} (set `plan_len = {steps}`, at most {PLAN_LEN})",
+                        g.name
+                    ),
+                ));
+            }
             goal_defs.push(GoalDef {
                 name: g.name,
                 bias: g.bias,
@@ -1547,6 +1590,7 @@ impl Brain {
         brain.interrupt_goal = interrupt_goal;
         brain.goal_weight = goal_weight;
         brain.plan_bonus = plan_bonus;
+        brain.plan_len = plan_len;
         if let Some((_, names)) = style_names {
             // Each further style is the default's slice with its overrides applied.
             let base_w = brain.weights.clone();
@@ -1633,6 +1677,7 @@ impl Brain {
         out.extend_from_slice(&self.interrupt_goal.to_le_bytes());
         out.extend_from_slice(&self.goal_weight.to_bits().to_le_bytes());
         out.extend_from_slice(&self.plan_bonus.to_bits().to_le_bytes());
+        out.extend_from_slice(&self.plan_len.to_le_bytes());
 
         for name in &self.feature_names {
             let b = name.as_bytes();
@@ -1714,11 +1759,14 @@ impl Brain {
         let interrupt_goal = r.read_u32()?;
         let goal_weight = f32::from_bits(r.read_u32()?);
         let plan_bonus = f32::from_bits(r.read_u32()?);
+        let plan_len = r.read_u32()?;
 
         let in_range = |v: f32| v.is_finite() && (0.0..=MAX_UTILITY_WEIGHT).contains(&v);
         if n_goals > MAX_GOALS
             || !in_range(goal_weight)
             || !in_range(plan_bonus)
+            || plan_len == 0
+            || plan_len as usize > PLAN_LEN
             || (interrupt_goal != NO_ID && interrupt_goal as usize >= n_goals)
         {
             return Err(CoreError::InvalidBrain("goal settings out of range"));
@@ -1884,6 +1932,7 @@ impl Brain {
         brain.interrupt_goal = interrupt_goal;
         brain.goal_weight = goal_weight;
         brain.plan_bonus = plan_bonus;
+        brain.plan_len = plan_len;
         let brain = brain.with_styles(
             style_names,
             interrupt_style,
