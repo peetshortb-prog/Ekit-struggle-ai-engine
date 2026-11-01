@@ -4632,13 +4632,7 @@ pub unsafe extern "C" fn uae_budget_apply(
     live: *mut UaeDecision,
     rows: u32,
 ) -> UaeStatus {
-    #[cfg(not(feature = "gpu"))]
-    {
-        let _ = (report, current_state_version, fresh, live, rows);
-        return not_built_gpu();
-    }
-    #[cfg(feature = "gpu")]
-    return guard(|| {
+    guard(|| {
         if report.is_null() {
             return Err(fail(UaeStatus::NullPointer, "report is NULL"));
         }
@@ -4670,7 +4664,7 @@ pub unsafe extern "C" fn uae_budget_apply(
         let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
         let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
         uae_core::apply_budget(&core_rep, current_state_version, f, l).map_err(map_err)
-    });
+    })
 }
 
 /// `uae_budget_apply` for a priority frame: copy the NPCs in `decided_rows`
@@ -4692,21 +4686,7 @@ pub unsafe extern "C" fn uae_budget_apply_rows(
     live: *mut UaeDecision,
     rows: u32,
 ) -> UaeStatus {
-    #[cfg(not(feature = "gpu"))]
-    {
-        let _ = (
-            report,
-            current_state_version,
-            decided_rows,
-            row_count,
-            fresh,
-            live,
-            rows,
-        );
-        return not_built_gpu();
-    }
-    #[cfg(feature = "gpu")]
-    return guard(|| {
+    guard(|| {
         if report.is_null() {
             return Err(fail(UaeStatus::NullPointer, "report is NULL"));
         }
@@ -4742,7 +4722,7 @@ pub unsafe extern "C" fn uae_budget_apply_rows(
         let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
         let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
         uae_core::apply_budget_rows(&core_rep, current_state_version, dr, f, l).map_err(map_err)
-    });
+    })
 }
 
 /// Several brains share one tick budget; the split is data (ABI 8). One
