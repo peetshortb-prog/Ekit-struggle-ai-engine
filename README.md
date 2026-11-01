@@ -392,7 +392,7 @@ down. Rust: `uae_remote::RemoteEngine`; C: `uae_remote_*` (example
     the GPU, so a game whose engine forbids a library from touching the GPU still gets it.
     Refused with `Busy` while a GPU job is in flight, like `think`; not with life (goals stay
     on the CPU path).
-  - *No GPU needed (protocol 6).* `RemoteOptions::gpu` / `UaeRemoteOptions.gpu_mode`:
+  - *No GPU needed (protocol 7).* `RemoteOptions::gpu` / `UaeRemoteOptions.gpu_mode`:
     `Required` (the default, as before), `Optional` (use a GPU if the machine has one) or `Off`
     (never touch it). Without a GPU the helper serves the CPU thinker, life, hot-swap and the
     budget filler; plans, jobs and GPU brains answer `NO_ADAPTER`; `has_gpu` /

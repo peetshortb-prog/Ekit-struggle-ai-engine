@@ -135,7 +135,7 @@ pub struct RemoteOptions {
     /// [`GpuMode::Off`] or an [`GpuMode::Optional`] host that found no adapter
     /// the helper serves the CPU thinker, life, hot-swap and the budget filler
     /// only: `prepare`, `submit` and a brain with `gpu_rows` answer
-    /// `NO_ADAPTER`, and [`RemoteEngine::has_gpu`] is `false`. (protocol 6)
+    /// `NO_ADAPTER`, and [`RemoteEngine::has_gpu`] is `false`. (protocol 7)
     pub gpu: GpuMode,
     /// `EngineOptions::max_binding_bytes` of the host's engine.
     pub max_binding_bytes: Option<u64>,
