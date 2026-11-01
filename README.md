@@ -37,7 +37,7 @@ release. Licence: MIT OR Apache-2.0.
 ZaiBrain *brain; ZaiAdapter *adapter; ZaiThinker *thinker;
 zai_brain_load_file("soldier.brain", &brain);
 zai_adapter_load_file("soldier.adapter", brain, &adapter);
-zai_thinker_create(brain, 512, 32, &thinker);
+zai_thinker_create(brain, 512, 32, 1, &thinker);  /* 1 thread */
 /* each frame: fill rows and candidates, then */
 zai_thinker_think_cpu(thinker, brain, state_version, adapter, rows, fields,
                       candidates, n, fresh, traces, 32, &report);
@@ -234,7 +234,7 @@ let report = engine.tick(DEFAULT_TICK_BUDGET)?;          // never blocks on the 
 if engine.poll_async(ticket)? { engine.read_async(&plan, ticket, &mut outputs)?; }
 ```
 
-C: `zai_plan_create_sliced`, `zai_plan_submit_budgeted`, `zai_engine_tick(engine, budget_ns,
+C: `zai_plan_create(engine, graph, &slice, 0, &plan)`, `zai_plan_submit_budgeted`, `zai_engine_tick(engine, budget_ns,
 &report)`, then the usual `zai_ticket_poll`/`zai_ticket_read`; see `examples/c/tick_loop.c`.
 
 *Warm up at load.* A driver may compile a pipeline at its first dispatch (on Windows WARP the
@@ -292,7 +292,7 @@ engine.run(&plan, &inputs, &mut outputs)?;           // or submit_budgeted + tic
 if !engine.plan_within_cap(&plan) { /* re-prepare outside the frame loop */ }
 ```
 
-C: `zai_plan_create_capped(engine, graph, slice_or_NULL, cap_ns, &plan)`,
+C: `zai_plan_create(engine, graph, slice_or_NULL, cap_ns, &plan)`,
 `zai_plan_within_cap`, `zai_engine_cap_stats`; `ZaiTickReport` gained
 `previous_slice_max_dispatch_ns`, `cap_overruns` and `worst_dispatch_ns` (hence ABI 4).
 
@@ -411,7 +411,7 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
   thinker runs in `zai-host` too, and with it everything a strategy game's daily pulse needs, so
   a mod whose engine forbids libraries from spawning threads or doing heavy work in its tick can
   put the whole thing in the helper.
-  - *Threads.* `RemoteBrainOptions::threads` / `zai_remote_brain_load_file_threaded` give the
+  - *Threads.* `RemoteBrainOptions::threads` / `threads` of `zai_remote_brain_load_file` give the
     host's thinker worker threads (`0` = one per core of the host machine); the game process
     spawns none. Same ids, scores and traces as one thread. `brain_threads` /
     `zai_remote_brain_threads` says how many the host got.
@@ -431,7 +431,7 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
     check (compatibility, held-out replay) and a second host brain slot for the staged pair;
     `flip` sends nothing. A respawn re-loads both slots.
   - *The GPU thinker in the host (protocol 7).* `RemoteBrainOptions::gpu_rows` /
-    `zai_remote_brain_load_file_gpu` prepare a `GpuThinker` for the slot in the host, and
+    `gpu_rows` of `zai_remote_brain_load_file` prepare a `GpuThinker` for the slot in the host, and
     `think_gpu` / `zai_remote_think_gpu` run the brain's layers on the helper's GPU with the
     CPU thinker's decision on the logits: the same three ids, `used_gpu = 1`. The helper owns
     the GPU, so a game whose engine forbids a library from touching the GPU still gets it.
@@ -457,9 +457,9 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
   the shared file can make the other side fault on access (SIGBUS); only a same-user process can
   do that. Hosts are not sandboxed beyond running as the same user.
 
-## C ABI stability (C ABI 12)
+## C ABI stability (C ABI 13)
 
-ABI 12 is the candidate for the 1.0 freeze: from 1.0 on, no struct in
+ABI 13 is the candidate for the 1.0 freeze: from 1.0 on, no struct in
 `zai.h` changes size and no function changes signature.
 
 - **Room to grow.** Every struct a game fills ends in reserved words that
@@ -487,8 +487,21 @@ ABI 12 is the candidate for the 1.0 freeze: from 1.0 on, no struct in
 - **Boolean outputs are `uint32_t`** (0 or 1) everywhere; the ticket and
   remote poll flags were `int32_t`.
 - `ZaiDecision` (5 words, in every hot array) is frozen as it is.
+- **One way to do each thing (C ABI 13).** `zai_engine_create(config,
+  options, &engine)` (was also `_with_options`), `zai_plan_create(engine,
+  graph, slice_or_NULL, cap_ns, &plan)` with the same rule as
+  `zai_remote_plan_create` (was also `_sliced` and `_capped`),
+  `zai_thinker_create(brain, max_batch, max_trace, threads, &thinker)` (was
+  also `_threaded`), and `zai_remote_brain_load_file(..., threads, gpu_rows,
+  &brain)` (was also `_threaded` and `_gpu`). `zai_remote_brain_unload` is
+  `zai_remote_brain_destroy`, like the plan and life ones.
+- **Everything that can fail returns a status.** `zai_thinker_threads`,
+  `zai_thinker_gpu_cutoff_rows` and `zai_squads_leader_of` answer through an
+  out-parameter (a NULL handle or an out-of-range NPC is an error, not a
+  look-alike value); `zai_remote_slots_destroy` returns the host's unload
+  error. Text inputs are `const char *` everywhere.
 
-## Brain file and CPU thinker (C ABI 12)
+## Brain file and CPU thinker (C ABI 13)
 
 One text file per NPC role. It is a readable utility, not a weight matrix:
 each action's score is `bias + sum(feature * weight)`, and features not
@@ -667,7 +680,7 @@ action advance
   a replay from a player's PC reproduces on the developer's, lockstep
   multiplayer can run the AI on every client, and a recorded battle is a
   regression test.
-- **Threads.** `zai_thinker_create_threaded(brain, max_batch, max_trace,
+- **Threads.** `zai_thinker_create(brain, max_batch, max_trace,
   threads, &thinker)` splits each `zai_thinker_think_cpu` batch over
   `threads` threads (`0` = one per core, at most 64). The extra threads are
   started once, at create, and park between calls: a think call wakes them and
@@ -725,14 +738,14 @@ action advance
   frame is used up and the brain sits it out. `zai_shares_report` says where the frame stands.
   Allocates at creation only (`crates/zephyr-ai-core/src/shares.rs`, `tests/crowd.rs`).
 - **Measured GPU cutoff (step 6).** A fresh thinker's cutoff is "never":
-  `zai_thinker_gpu_cutoff_rows` returns `UINT32_MAX`, and no batch should go
+  `zai_thinker_gpu_cutoff_rows` reports `UINT32_MAX`, and no batch should go
   to the GPU until a measurement says so. At load, after `zai_engine_warmup`,
   `zai_engine_measure_cutoff(engine, brain, thinker, max_rows, runs,
   &report)` times batches of 64, 128, ... rows on both paths on this machine
   (CPU `think_cpu` against `zai_thinker_think_gpu`, the GPU profile below;
   median of `runs`) and sets the thinker's cutoff to the smallest size from
   which the GPU stays ahead. The game then routes a batch of `n` rows to the
-  GPU only when `n >= zai_thinker_gpu_cutoff_rows(thinker)`. On a software
+  GPU only when `n >=` the cutoff `zai_thinker_gpu_cutoff_rows` reports. On a software
   adapter (lavapipe, WARP) the GPU never wins and the cutoff stays "never";
   that is the right answer there. `zai_thinker_set_gpu_cutoff_rows` restores a
   saved value. `tick_loop.c` prints the measurement.
@@ -768,7 +781,7 @@ action advance
   otherwise it keeps its last decision. No chains: a leader is never a
   follower. Sized at create, never grows, allocates nothing per call. Give the
   think list (or the crowd cursor's population) the leaders and independents;
-  `zai_squads_leader_of(squads, npc) != ZAI_NO_ID` marks a row to skip.
+  a leader other than `ZAI_NO_ID` from `zai_squads_leader_of` marks a row to skip.
 
 - **Arena math (step 6).** The GPU ring is sized at create and never grows.
   For the brain graph of `B` rows the largest live tensor is the widest

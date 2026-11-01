@@ -9,6 +9,28 @@ use std::sync::Mutex;
 
 use zai::*;
 
+/// `zai_thinker_gpu_cutoff_rows` of a live thinker.
+unsafe fn cutoff_of(th: *const ZaiThinker) -> u32 {
+    let mut v = 0u32;
+    // SAFETY: forwarded caller contract.
+    assert_eq!(
+        unsafe { zai_thinker_gpu_cutoff_rows(th, &mut v) },
+        ZaiStatus::Ok
+    );
+    v
+}
+
+/// `zai_squads_leader_of` of a live squad table.
+unsafe fn leader_of(sq: *const ZaiSquads, npc: u32) -> u32 {
+    let mut v = 0u32;
+    // SAFETY: forwarded caller contract.
+    assert_eq!(
+        unsafe { zai_squads_leader_of(sq, npc, &mut v) },
+        ZaiStatus::Ok
+    );
+    v
+}
+
 /// Tests that create an engine run one at a time: concurrent device and
 /// pipeline creation on several devices crashed inside the Vulkan loader on
 /// lavapipe (see zephyr-ai-core/tests/gpu.rs).
@@ -34,7 +56,7 @@ fn null_and_bad_arguments_are_reported() {
     // SAFETY: deliberately passing NULL / bogus values, which the API must reject.
     unsafe {
         assert_eq!(
-            zai_engine_create(ptr::null(), ptr::null_mut()),
+            zai_engine_create(ptr::null(), ptr::null(), ptr::null_mut()),
             ZaiStatus::NullPointer
         );
         assert_eq!(
@@ -174,7 +196,7 @@ fn end_to_end_through_c_abi() {
         let mut cfg = std::mem::zeroed::<ZaiRingConfig>();
         assert_eq!(zai_ring_config_default(&mut cfg), ZaiStatus::Ok);
         let mut eng = ptr::null_mut();
-        match zai_engine_create(&cfg, &mut eng) {
+        match zai_engine_create(&cfg, ptr::null(), &mut eng) {
             ZaiStatus::Ok => {}
             ZaiStatus::NoAdapter => {
                 if std::env::var("ZAI_REQUIRE_GPU").as_deref() == Ok("1") {
@@ -215,7 +237,10 @@ fn end_to_end_through_c_abi() {
         );
         assert_eq!(zai_graph_mark_output(g, y), ZaiStatus::Ok);
         let mut plan = ptr::null_mut();
-        assert_eq!(zai_plan_create(eng, g, &mut plan), ZaiStatus::Ok);
+        assert_eq!(
+            zai_plan_create(eng, g, ptr::null(), 0, &mut plan),
+            ZaiStatus::Ok
+        );
         zai_graph_destroy(g); // plan owns a copy
 
         let av = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0];
@@ -283,7 +308,7 @@ unsafe fn setup() -> Option<(*mut ZaiEngine, *mut ZaiPlan)> {
     // SAFETY (whole fn): pointers reference live locals of the right size.
     unsafe {
         let mut eng = ptr::null_mut();
-        match zai_engine_create(ptr::null(), &mut eng) {
+        match zai_engine_create(ptr::null(), ptr::null(), &mut eng) {
             ZaiStatus::Ok => {}
             ZaiStatus::NoAdapter => {
                 if std::env::var("ZAI_REQUIRE_GPU").as_deref() == Ok("1") {
@@ -319,7 +344,10 @@ unsafe fn setup() -> Option<(*mut ZaiEngine, *mut ZaiPlan)> {
         );
         assert_eq!(zai_graph_mark_output(g, y), ZaiStatus::Ok);
         let mut plan = ptr::null_mut();
-        assert_eq!(zai_plan_create(eng, g, &mut plan), ZaiStatus::Ok);
+        assert_eq!(
+            zai_plan_create(eng, g, ptr::null(), 0, &mut plan),
+            ZaiStatus::Ok
+        );
         zai_graph_destroy(g);
         Some((eng, plan))
     }
@@ -604,7 +632,7 @@ fn budgeted_tick_loop_through_c_abi() {
             max_binding_bytes: 0,
         };
         assert_eq!(
-            zai_engine_create_with_options(ptr::null(), &bad, &mut eng),
+            zai_engine_create(ptr::null(), &bad, &mut eng),
             ZaiStatus::InvalidArgument
         );
         assert!(eng.is_null());
@@ -612,7 +640,7 @@ fn budgeted_tick_loop_through_c_abi() {
             gpu_timing: 1,
             ..ZaiEngineOptions::default()
         };
-        match zai_engine_create_with_options(ptr::null(), &opts, &mut eng) {
+        match zai_engine_create(ptr::null(), &opts, &mut eng) {
             ZaiStatus::Ok => {}
             ZaiStatus::NoAdapter => {
                 if std::env::var("ZAI_REQUIRE_GPU").as_deref() == Ok("1") {
@@ -651,7 +679,7 @@ fn budgeted_tick_loop_through_c_abi() {
         let mut plan = ptr::null_mut();
         so.reserved = 1;
         assert_eq!(
-            zai_plan_create_sliced(eng, g, &so, &mut plan),
+            zai_plan_create(eng, g, &so, 0, &mut plan),
             ZaiStatus::InvalidArgument
         );
         assert!(plan.is_null());
@@ -661,10 +689,7 @@ fn budgeted_tick_loop_through_c_abi() {
             reserved: 0,
             max_matmul_macs: 64 * 64 * 40,
         };
-        assert_eq!(
-            zai_plan_create_sliced(eng, g, &so, &mut plan),
-            ZaiStatus::Ok
-        );
+        assert_eq!(zai_plan_create(eng, g, &so, 0, &mut plan), ZaiStatus::Ok);
         zai_graph_destroy(g);
 
         let av: Vec<f32> = (0..m * k).map(|i| ((i % 13) as f32 - 6.0) / 8.0).collect();
@@ -754,7 +779,7 @@ fn capped_plan_through_c_abi() {
     unsafe {
         let mut plan = ptr::null_mut();
         assert_eq!(
-            zai_plan_create_capped(
+            zai_plan_create(
                 ptr::null(),
                 ptr::null(),
                 ptr::null(),
@@ -772,7 +797,7 @@ fn capped_plan_through_c_abi() {
             gpu_timing: 1,
             ..ZaiEngineOptions::default()
         };
-        match zai_engine_create_with_options(ptr::null(), &opts, &mut eng) {
+        match zai_engine_create(ptr::null(), &opts, &mut eng) {
             ZaiStatus::Ok => {}
             ZaiStatus::NoAdapter => {
                 if std::env::var("ZAI_REQUIRE_GPU").as_deref() == Ok("1") {
@@ -808,15 +833,15 @@ fn capped_plan_through_c_abi() {
             ZaiStatus::Ok
         );
         assert_eq!(zai_graph_mark_output(g, y), ZaiStatus::Ok);
-        for bad in [0, ZAI_MAX_DISPATCH_CAP_NS + 1] {
+        for bad in [ZAI_MAX_DISPATCH_CAP_NS + 1, u64::MAX] {
             assert_eq!(
-                zai_plan_create_capped(eng, g, ptr::null(), bad, &mut plan),
+                zai_plan_create(eng, g, ptr::null(), bad, &mut plan),
                 ZaiStatus::InvalidArgument
             );
             assert!(plan.is_null());
         }
         assert_eq!(
-            zai_plan_create_capped(eng, g, ptr::null(), 1, &mut plan),
+            zai_plan_create(eng, g, ptr::null(), 1, &mut plan),
             ZaiStatus::CapacityExceeded
         );
         assert!(last_error().contains("dispatch cap"), "{}", last_error());
@@ -826,7 +851,7 @@ fn capped_plan_through_c_abi() {
         // than the ring holds; that refusal is correct, so retry larger caps.
         let mut cap_ns = 0u64;
         for cap in [300_000u64, 1_000_000, 3_000_000, 10_000_000] {
-            match zai_plan_create_capped(eng, g, ptr::null(), cap, &mut plan) {
+            match zai_plan_create(eng, g, ptr::null(), cap, &mut plan) {
                 ZaiStatus::Ok => {
                     cap_ns = cap;
                     break;
@@ -998,7 +1023,7 @@ fn brain_through_c_abi() {
         assert!(max_b >= 4);
 
         let mut eng = ptr::null_mut();
-        match zai_engine_create(&ring, &mut eng) {
+        match zai_engine_create(&ring, ptr::null(), &mut eng) {
             ZaiStatus::Ok => {}
             ZaiStatus::NoAdapter => {
                 if std::env::var("ZAI_REQUIRE_GPU").as_deref() == Ok("1") {
@@ -1023,7 +1048,7 @@ fn brain_through_c_abi() {
         );
         let mut plan_over = ptr::null_mut();
         assert_eq!(
-            zai_plan_create(eng, g_over, &mut plan_over),
+            zai_plan_create(eng, g_over, ptr::null(), 0, &mut plan_over),
             ZaiStatus::CapacityExceeded
         );
         assert!(plan_over.is_null());
@@ -1033,7 +1058,10 @@ fn brain_through_c_abi() {
         let mut g = ptr::null_mut();
         assert_eq!(zai_brain_build_graph(br, max_b, &mut g), ZaiStatus::Ok);
         let mut plan = ptr::null_mut();
-        assert_eq!(zai_plan_create(eng, g, &mut plan), ZaiStatus::Ok);
+        assert_eq!(
+            zai_plan_create(eng, g, ptr::null(), 0, &mut plan),
+            ZaiStatus::Ok
+        );
         zai_graph_destroy(g);
 
         let features: Vec<f32> = (0..max_b * fc)
@@ -1241,7 +1269,7 @@ fn cpu_thinker_and_text_files_through_c_abi() {
         assert!(!ad.is_null());
 
         let mut th: *mut ZaiThinker = ptr::null_mut();
-        assert_eq!(zai_thinker_create(br, 8, 8, &mut th), ZaiStatus::Ok);
+        assert_eq!(zai_thinker_create(br, 8, 8, 1, &mut th), ZaiStatus::Ok);
         assert!(!th.is_null());
 
         // Fields: health, rounds, cover_m, danger, objective.
@@ -1505,7 +1533,7 @@ fn hot_swap_through_c_abi() {
             ZaiStatus::Ok
         );
         let mut th: *mut ZaiThinker = ptr::null_mut();
-        assert_eq!(zai_thinker_create(br, 1, 0, &mut th), ZaiStatus::Ok);
+        assert_eq!(zai_thinker_create(br, 1, 0, 1, &mut th), ZaiStatus::Ok);
 
         // Bad arguments.
         let mut slots: *mut ZaiSlots = ptr::null_mut();
@@ -1573,9 +1601,9 @@ fn hot_swap_through_c_abi() {
         assert_eq!(
             zai_slots_stage_text(
                 slots,
-                renamed.as_ptr(),
+                renamed.as_ptr().cast(),
                 renamed.len(),
-                adapter_text.as_ptr(),
+                adapter_text.as_ptr().cast(),
                 adapter_text.len(),
                 &mut sr
             ),
@@ -1597,9 +1625,9 @@ fn hot_swap_through_c_abi() {
         assert_eq!(
             zai_slots_stage_text(
                 slots,
-                heavier.as_ptr(),
+                heavier.as_ptr().cast(),
                 heavier.len(),
-                adapter_text.as_ptr(),
+                adapter_text.as_ptr().cast(),
                 adapter_text.len(),
                 &mut sr
             ),
@@ -1631,9 +1659,9 @@ fn hot_swap_through_c_abi() {
         assert_eq!(
             zai_slots_stage_text(
                 slots,
-                heavier.as_ptr(),
+                heavier.as_ptr().cast(),
                 heavier.len(),
-                adapter_text.as_ptr(),
+                adapter_text.as_ptr().cast(),
                 adapter_text.len(),
                 ptr::null_mut()
             ),
@@ -1644,7 +1672,7 @@ fn hot_swap_through_c_abi() {
                 slots,
                 ptr::null(),
                 0,
-                adapter_text.as_ptr(),
+                adapter_text.as_ptr().cast(),
                 adapter_text.len(),
                 ptr::null_mut()
             ),
@@ -1665,9 +1693,9 @@ fn hot_swap_through_c_abi() {
         assert_eq!(
             zai_slots_stage_text(
                 slots,
-                bad_utf8.as_ptr(),
+                bad_utf8.as_ptr().cast(),
                 2,
-                adapter_text.as_ptr(),
+                adapter_text.as_ptr().cast(),
                 adapter_text.len(),
                 ptr::null_mut()
             ),
@@ -1718,7 +1746,7 @@ fn warmup_through_c_abi() {
             ZaiStatus::NullPointer
         );
         let mut eng = ptr::null_mut();
-        match zai_engine_create(ptr::null(), &mut eng) {
+        match zai_engine_create(ptr::null(), ptr::null(), &mut eng) {
             ZaiStatus::Ok => {}
             ZaiStatus::NoAdapter => {
                 if std::env::var("ZAI_REQUIRE_GPU").as_deref() == Ok("1") {
@@ -1772,7 +1800,7 @@ fn budgeted_crowd_through_the_c_abi() {
             ZaiStatus::Ok
         );
         let mut th: *mut ZaiThinker = ptr::null_mut();
-        assert_eq!(zai_thinker_create(br, 8, 8, &mut th), ZaiStatus::Ok);
+        assert_eq!(zai_thinker_create(br, 8, 8, 1, &mut th), ZaiStatus::Ok);
         let mut crowd: *mut ZaiCrowd = ptr::null_mut();
         assert_eq!(zai_crowd_create(0, &mut crowd), ZaiStatus::ShapeMismatch);
         assert!(crowd.is_null());
@@ -2083,11 +2111,15 @@ fn measured_cutoff_through_c_abi() {
             ZaiStatus::Ok
         );
         let mut th: *mut ZaiThinker = ptr::null_mut();
-        assert_eq!(zai_thinker_create(br, 1024, 0, &mut th), ZaiStatus::Ok);
-        assert_eq!(zai_thinker_gpu_cutoff_rows(th), u32::MAX);
-        assert_eq!(zai_thinker_gpu_cutoff_rows(ptr::null()), u32::MAX);
+        assert_eq!(zai_thinker_create(br, 1024, 0, 1, &mut th), ZaiStatus::Ok);
+        assert_eq!(cutoff_of(th), u32::MAX);
+        let mut v = 0u32;
+        assert_eq!(
+            zai_thinker_gpu_cutoff_rows(ptr::null(), &mut v),
+            ZaiStatus::NullPointer
+        );
         assert_eq!(zai_thinker_set_gpu_cutoff_rows(th, 300), ZaiStatus::Ok);
-        assert_eq!(zai_thinker_gpu_cutoff_rows(th), 300);
+        assert_eq!(cutoff_of(th), 300);
         assert_eq!(
             zai_thinker_set_gpu_cutoff_rows(ptr::null_mut(), 1),
             ZaiStatus::NullPointer
@@ -2098,7 +2130,7 @@ fn measured_cutoff_through_c_abi() {
             ZaiStatus::NullPointer
         );
         let mut eng = ptr::null_mut();
-        match zai_engine_create(ptr::null(), &mut eng) {
+        match zai_engine_create(ptr::null(), ptr::null(), &mut eng) {
             ZaiStatus::Ok => {}
             ZaiStatus::NoAdapter => {
                 if std::env::var("ZAI_REQUIRE_GPU").as_deref() == Ok("1") {
@@ -2115,11 +2147,7 @@ fn measured_cutoff_through_c_abi() {
             zai_engine_measure_cutoff(eng, ptr::null(), th, 1024, 3, &mut r),
             ZaiStatus::NullPointer
         );
-        assert_eq!(
-            zai_thinker_gpu_cutoff_rows(th),
-            300,
-            "a failed call changes nothing"
-        );
+        assert_eq!(cutoff_of(th), 300, "a failed call changes nothing");
         assert_eq!(
             zai_engine_measure_cutoff(eng, br, th, 1024, 3, &mut r),
             ZaiStatus::Ok,
@@ -2133,7 +2161,7 @@ fn measured_cutoff_through_c_abi() {
         assert!(r.cpu_ns[..5].iter().all(|&t| t > 0), "{r:?}");
         assert!(r.gpu_ns[..5].iter().all(|&t| t > 0), "{r:?}");
         assert_eq!(r.rows[5], 0);
-        assert_eq!(zai_thinker_gpu_cutoff_rows(th), r.cutoff_rows);
+        assert_eq!(cutoff_of(th), r.cutoff_rows);
         assert!(r.cutoff_rows == u32::MAX || r.rows[..5].contains(&r.cutoff_rows));
         // NULL report is fine.
         assert_eq!(
@@ -2335,9 +2363,13 @@ fn squads_through_c_abi() {
             "0 leads"
         );
         assert_eq!(zai_squads_set_leader(sq, 4, 0), ZaiStatus::InvalidArgument);
-        assert_eq!(zai_squads_leader_of(sq, 1), 0);
-        assert_eq!(zai_squads_leader_of(sq, 3), ZAI_NO_ID);
-        assert_eq!(zai_squads_leader_of(ptr::null(), 1), ZAI_NO_ID);
+        assert_eq!(leader_of(sq, 1), 0);
+        assert_eq!(leader_of(sq, 3), ZAI_NO_ID);
+        let mut v = 0u32;
+        assert_eq!(
+            zai_squads_leader_of(ptr::null(), 1, &mut v),
+            ZaiStatus::NullPointer
+        );
 
         // SAFETY: plain `#[repr(C)]` integers and floats.
         let mut cands: [ZaiNpcCandidates; 4] = std::mem::zeroed();
@@ -2388,7 +2420,7 @@ fn squads_through_c_abi() {
             "a failed call zeroes the report"
         );
         assert_eq!(zai_squads_clear(sq, 1), ZaiStatus::Ok);
-        assert_eq!(zai_squads_leader_of(sq, 1), ZAI_NO_ID);
+        assert_eq!(leader_of(sq, 1), ZAI_NO_ID);
         assert_eq!(zai_squads_clear(sq, 4), ZaiStatus::InvalidArgument);
         zai_squads_destroy(sq);
         zai_squads_destroy(ptr::null_mut());
@@ -2446,7 +2478,7 @@ fn styles_through_c_abi() {
         );
 
         let mut th: *mut ZaiThinker = ptr::null_mut();
-        assert_eq!(zai_thinker_create(br, 4, 4, &mut th), ZaiStatus::Ok);
+        assert_eq!(zai_thinker_create(br, 4, 4, 1, &mut th), ZaiStatus::Ok);
         // SAFETY: plain `#[repr(C)]` integers and floats.
         let mut cands: [ZaiNpcCandidates; 3] = std::mem::zeroed();
         for (i, c) in cands.iter_mut().enumerate() {
@@ -2613,7 +2645,7 @@ fn replay_log_through_c_abi() {
             ZaiStatus::Ok
         );
         let mut th: *mut ZaiThinker = ptr::null_mut();
-        assert_eq!(zai_thinker_create(br, 8, 0, &mut th), ZaiStatus::Ok);
+        assert_eq!(zai_thinker_create(br, 8, 0, 1, &mut th), ZaiStatus::Ok);
         let mut log: *mut ZaiReplay = ptr::null_mut();
         assert_eq!(
             zai_replay_create(br, ad, 16, 8, &mut log),
@@ -2972,7 +3004,7 @@ fn training_log_through_c_abi() {
 #[cfg(not(feature = "gpu"))]
 fn a_cpu_only_build_answers_gpu_calls_with_no_adapter() {
     let mut engine: *mut ZaiEngine = std::ptr::NonNull::dangling().as_ptr();
-    let st = unsafe { zai_engine_create(std::ptr::null(), &mut engine) };
+    let st = unsafe { zai_engine_create(std::ptr::null(), ptr::null(), &mut engine) };
     assert_eq!(st, ZaiStatus::NoAdapter);
     assert!(engine.is_null(), "the out handle is nulled");
     let msg = last_error();
