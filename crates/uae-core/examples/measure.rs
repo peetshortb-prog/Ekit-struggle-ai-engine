@@ -11,8 +11,9 @@
 //! * GPU warmup (`GpuEngine::warmup`): the first-dispatch hitch each kernel
 //!   pays before play, so a game knows what the load screen absorbs.
 //! * The measured CPU/GPU cutoff (`GpuEngine::measure_cutoff`): the batch
-//!   size from which one GPU pass of the brain graph beats the CPU thinker
-//!   on this machine, or "never".
+//!   size from which the GPU thinker (the layers on the GPU, the CPU's own
+//!   decision on its logits: the same three ids) beats the CPU thinker on
+//!   this machine, or "never".
 //!
 //! This is the GPU profile on its own. The build order's step 9 also asks
 //! for the same measurement beside a real-time game with a real crowd; that
@@ -246,7 +247,7 @@ fn main() {
                     c.runs
                 );
                 println!();
-                println!("| rows | CPU think_batch | GPU pass + action pick | GPU/CPU |");
+                println!("| rows | CPU think_batch | GPU thinker (same three ids) | GPU/CPU |");
                 println!("|---:|---:|---:|---:|");
                 for i in 0..c.sizes_measured as usize {
                     println!(

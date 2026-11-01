@@ -155,6 +155,10 @@ typedef struct UaeCrowd UaeCrowd;
 // Opaque engine handle (device + fixed GPU ring + pipelines).
 typedef struct UaeEngine UaeEngine;
 
+// Opaque GPU side of a CPU thinker (ABI 8): the brain's layers as a prepared
+// plan for a batch size, for `uae_thinker_think_gpu`.
+typedef struct UaeGpuThinker UaeGpuThinker;
+
 // Opaque graph-builder handle.
 typedef struct UaeGraph UaeGraph;
 
@@ -1476,6 +1480,65 @@ enum UaeStatus uae_engine_measure_cutoff(struct UaeEngine *engine,
                                          uint32_t max_rows,
                                          uint32_t runs,
                                          struct UaeCutoffReport *out_report);
+
+// The GPU profile that returns the same three ids (ABI 8): prepare `brain`'s
+// layers as a GPU plan for batches of up to `rows` rows (`1..=` what the ring
+// fits, see `uae_brain_max_batch`), with the staging buffers. Load time.
+// Then `uae_thinker_think_gpu` runs the layers on the GPU and everything that
+// decides (adapter, masks, switch cost, target terms, softmax, supervisor,
+// the verb/target/waypoint pick, the trace) on the CPU with the CPU thinker's
+// own code, so the three ids are `uae_thinker_think_cpu`'s except where two
+// verbs tie within the GPU's floating-point noise. One GPU pass per style
+// present in the batch. Use it from `uae_thinker_gpu_cutoff_rows` up, after
+// `uae_engine_measure_cutoff` measured this very path.
+//
+// # Safety
+// `engine` and `brain` live; `out` valid for a pointer write.
+enum UaeStatus uae_gpu_thinker_create(const struct UaeEngine *engine,
+                                      const struct UaeBrain *brain,
+                                      uint32_t rows,
+                                      struct UaeGpuThinker **out);
+
+// Destroy a GPU thinker. NULL is a no-op. (ABI 8)
+//
+// # Safety
+// `gpu_thinker` must be NULL or a live handle from `uae_gpu_thinker_create`.
+void uae_gpu_thinker_destroy(struct UaeGpuThinker *gpu_thinker);
+
+// Rows a GPU thinker was prepared for, and the GPU passes its last call
+// made (one per style present). Either output may be NULL. (ABI 8)
+//
+// # Safety
+// `gpu_thinker` live; non-NULL outputs valid for a write.
+enum UaeStatus uae_gpu_thinker_state(const struct UaeGpuThinker *gpu_thinker,
+                                     uint32_t *out_rows,
+                                     uint32_t *out_passes);
+
+// `uae_thinker_think_cpu` with the brain's layers on the GPU (ABI 8): same
+// arguments plus the engine and a `uae_gpu_thinker_create`d plan of at least
+// `batch_rows` rows; same report (`used_gpu = 1`, `measured_cpu_ns` the whole
+// call, GPU wait included), same traces, and the same three ids as the CPU
+// thinker except where two verbs tie within GPU floating-point noise. Blocks
+// for the GPU (one synchronous pass per style present); its own code
+// allocates nothing, wgpu's submission bookkeeping is what a plan run costs.
+//
+// # Safety
+// As `uae_thinker_think_cpu`; `engine` and `gpu_thinker` live handles used
+// by one thread.
+enum UaeStatus uae_thinker_think_gpu(struct UaeThinker *thinker,
+                                     const struct UaeBrain *brain,
+                                     struct UaeEngine *engine,
+                                     struct UaeGpuThinker *gpu_thinker,
+                                     uint64_t state_version,
+                                     const struct UaeAdapter *adapter,
+                                     struct UaeTensorView raw_or_features,
+                                     size_t row_stride,
+                                     const struct UaeNpcCandidates *candidates,
+                                     uint32_t batch_rows,
+                                     struct UaeDecision *out_decisions,
+                                     struct UaeTraceEntry *out_traces,
+                                     size_t max_traces_out,
+                                     struct UaeThinkReport *out_report);
 
 // Create a crowd cursor over `population` NPCs (at least 1) for
 // `uae_thinker_think_budget`: the round-robin position (starting at NPC 0)

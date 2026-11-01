@@ -3006,3 +3006,263 @@ fn styled_binding_runs_each_style_slice_on_the_gpu() {
         Err(CoreError::InvalidId(_))
     ));
 }
+
+/// The GPU profile returns the same three ids (rules). The layers run on the
+/// GPU, the decision on the CPU with the CPU thinker's code, so verb, target
+/// and waypoint are the CPU thinker's for every row whose top two verbs are
+/// not within the GPU's floating-point noise; those rows are counted.
+#[test]
+fn gpu_thinker_returns_the_cpu_thinkers_three_ids() {
+    use uae_core::gpu::GpuThinker;
+    use uae_core::{Brain, CpuThinker, Decision, NpcCandidates, ObservationAdapter, NO_ID};
+    let Some(mut eng) = engine(RingConfig::default()) else {
+        return;
+    };
+    // A generated role with hidden size, so the GPU has layers to run.
+    fn role(f: usize, a: usize) -> (String, String) {
+        let feats: Vec<String> = (0..f).map(|i| format!("f{i}")).collect();
+        let mut b = format!(
+            "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\nswitch_cost = 0.5\n\
+             safe_action = act0\nsurvive_action = act1\nfeatures = {}\ntarget_features = d0, d1, d2, d3\n\
+             styles = base, hot\n\n",
+            feats.join(", ")
+        );
+        for o in 0..a {
+            b.push_str(&format!(
+                "action act{o}\n  bias {:.2}\n",
+                (o % 3) as f32 * 0.1
+            ));
+            for (i, name) in feats.iter().enumerate() {
+                if (i + o) % 3 != 0 {
+                    b.push_str(&format!(
+                        "  feature {name} {:.2}\n",
+                        ((i * 7 + o * 3) % 11) as f32 / 5.0 - 1.0
+                    ));
+                }
+            }
+            b.push_str(&format!(
+                "  target d{} {:.2}\n",
+                o % 4,
+                if o % 2 == 0 { -0.5 } else { 0.3 }
+            ));
+        }
+        b.push_str("\nstyle hot\n  act1 bias 0.7\n  act2 feature f1 1.5\n");
+        let mut ad = String::from("schema_version = 1\n");
+        for name in &feats {
+            ad.push_str(&format!(
+                "map raw_{name} -> {name} scale=0.01 bias=0.0 default=0.5\n"
+            ));
+        }
+        (b, ad)
+    }
+    let sample = (
+        include_str!("../../../examples/sample_role.brain").to_owned(),
+        include_str!("../../../examples/sample_role.adapter").to_owned(),
+    );
+    let mut total_rows = 0usize;
+    let mut total_ties = 0usize;
+    for (name, (bt, at), rows) in [
+        ("sample role", sample, 1024u32),
+        ("role 32f x 16a", role(32, 16), 4096u32),
+    ] {
+        let brain = Brain::from_text(&bt).unwrap();
+        let adapter = ObservationAdapter::from_text(&at, &brain).unwrap();
+        let f = adapter.num_fields() as usize;
+        let a = brain.action_count() as usize;
+        let b = rows as usize;
+        let raw: Vec<f32> = (0..b * f)
+            .map(|i| {
+                if i % 97 == 5 {
+                    f32::INFINITY // a corrupt field: the row fails on both paths
+                } else {
+                    ((i * 37) % 101) as f32 * 0.7
+                }
+            })
+            .collect();
+        let cands: Vec<NpcCandidates> = (0..b)
+            .map(|r| {
+                let mut c = NpcCandidates {
+                    npc_id: r as u32,
+                    interrupt: u32::from(r % 17 == 3),
+                    trace_sample: u32::from(r % 4 == 0),
+                    style_id: (r % 3 == 0) as u32,
+                    last_verb_id: if r % 5 == 0 { NO_ID } else { (r % a) as u32 },
+                    target_mask: if r % 23 == 7 { 0 } else { 0b111 },
+                    waypoint_mask: 0b11,
+                    ..NpcCandidates::default()
+                };
+                c.target_ids = [70, 80, 90, 0, 0, 0, 0, 0];
+                c.target_scores = [0.1, (r % 3) as f32 * 0.4, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+                c.waypoint_ids = [50, 51, 0, 0, 0, 0, 0, 0];
+                c.waypoint_costs = [(r % 2) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                // Legal list: every verb except one, reversed; row 11 mod 29: nothing legal.
+                let legal: Vec<u32> = (0..a)
+                    .rev()
+                    .filter(|&v| v != (r % a) || r % 2 == 0)
+                    .map(|v| v as u32)
+                    .collect();
+                c.legal_count = if r % 29 == 11 { 0 } else { legal.len() as u32 };
+                c.legal_verbs[..legal.len()].copy_from_slice(&legal);
+                for (k, x) in c.target_features.iter_mut().enumerate() {
+                    *x = ((r + k) % 7) as f32 * 0.5;
+                }
+                c
+            })
+            .collect();
+        let prev = Decision {
+            verb_id: 1,
+            action_id: 1,
+            target_id: 3,
+            waypoint_id: 4,
+            score: 0.25,
+        };
+        let mut th = CpuThinker::new(&brain, rows, rows).unwrap();
+        let mut cpu = vec![prev; b];
+        let rc = th
+            .think_batch(&brain, 9, Some(&adapter), &raw, f, &cands, &mut cpu, rows)
+            .unwrap();
+        // The CPU's margin between its two best legal verbs, per row.
+        let mut margin = vec![f32::INFINITY; b];
+        for r in 0..b {
+            if let Some(sc) = th.row_scores(r as u32) {
+                let mut best = f32::NEG_INFINITY;
+                let mut second = f32::NEG_INFINITY;
+                let lc = cands[r].legal_count as usize;
+                for &v in &cands[r].legal_verbs[..lc] {
+                    let p = sc[v as usize];
+                    if p > best {
+                        second = best;
+                        best = p;
+                    } else if p > second {
+                        second = p;
+                    }
+                }
+                margin[r] = best - second;
+            }
+        }
+        let cpu_traces = th.traces().to_vec();
+        assert!(rc.rows_failed > 0 && rc.rows_no_legal > 0, "{rc:?}");
+
+        let mut gt = GpuThinker::new(&eng, &brain, rows).unwrap();
+        let mut gpu = vec![prev; b];
+        let rg = gt
+            .think_batch(
+                &mut eng,
+                &brain,
+                &mut th,
+                9,
+                Some(&adapter),
+                &raw,
+                f,
+                &cands,
+                &mut gpu,
+                rows,
+            )
+            .unwrap();
+        assert_eq!(rg.used_gpu, 1);
+        assert_eq!(gt.passes(), 2, "two styles present: two GPU passes");
+        assert_eq!(
+            (
+                rg.rows_processed,
+                rg.rows_failed,
+                rg.rows_no_legal,
+                rg.state_version
+            ),
+            (rc.rows_processed, rc.rows_failed, rc.rows_no_legal, 9)
+        );
+        let mut ties = 0usize;
+        for r in 0..b {
+            let (c, g) = (cpu[r], gpu[r]);
+            let same = (c.verb_id, c.action_id, c.target_id, c.waypoint_id)
+                == (g.verb_id, g.action_id, g.target_id, g.waypoint_id);
+            if !same {
+                assert!(
+                    margin[r] < 1e-3,
+                    "{name} row {r}: ids differ with a CPU margin of {}: cpu {c:?} gpu {g:?}",
+                    margin[r]
+                );
+                ties += 1;
+            } else {
+                assert!(
+                    (c.score - g.score).abs() < 1e-3,
+                    "{name} row {r}: {c:?} vs {g:?}"
+                );
+            }
+        }
+        // Traces carry the same ids too (same rows sampled, same reasons).
+        let gpu_traces = th.traces();
+        assert_eq!(gpu_traces.len(), cpu_traces.len());
+        for (t, u) in gpu_traces.iter().zip(&cpu_traces) {
+            assert_eq!((t.npc_id, t.style_id), (u.npc_id, u.style_id));
+            if margin[t.npc_id as usize] >= 1e-3 {
+                assert_eq!(
+                    (
+                        t.action_id,
+                        t.target_id,
+                        t.waypoint_id,
+                        t.reason,
+                        t.top_feature_id
+                    ),
+                    (
+                        u.action_id,
+                        u.target_id,
+                        u.waypoint_id,
+                        u.reason,
+                        u.top_feature_id
+                    )
+                );
+            }
+        }
+        println!(
+            "gpu thinker, {name}: {b} rows, {} GPU passes, {ties} rows differ (all CPU near-ties), gpu {:.3} ms vs cpu {:.3} ms",
+            gt.passes(),
+            rg.measured_cpu_ns as f64 / 1e6,
+            rc.measured_cpu_ns as f64 / 1e6
+        );
+        assert!(ties * 1000 <= b, "{name}: {ties} of {b} rows differ");
+        total_rows += b;
+        total_ties += ties;
+
+        // A smaller batch pads the plan; a bigger one is refused; a wrong brain too.
+        let mut small = vec![prev; 7];
+        gt.think_batch(
+            &mut eng,
+            &brain,
+            &mut th,
+            1,
+            Some(&adapter),
+            &raw[..7 * f],
+            f,
+            &cands[..7],
+            &mut small,
+            7,
+        )
+        .unwrap();
+        for r in 0..7 {
+            if margin[r] >= 1e-3 {
+                assert_eq!(
+                    (small[r].action_id, small[r].target_id),
+                    (cpu[r].action_id, cpu[r].target_id)
+                );
+            }
+        }
+        let mut gt_small = GpuThinker::new(&eng, &brain, 8).unwrap();
+        assert!(matches!(
+            gt_small.think_batch(
+                &mut eng,
+                &brain,
+                &mut th,
+                1,
+                Some(&adapter),
+                &raw[..9 * f],
+                f,
+                &cands[..9],
+                &mut gpu[..9],
+                9
+            ),
+            Err(uae_core::CoreError::CapacityExceeded(_))
+        ));
+        assert!(GpuThinker::new(&eng, &brain, 0).is_err());
+    }
+    println!("gpu thinker: {total_ties} of {total_rows} rows differ from the CPU thinker, all CPU near-ties");
+}

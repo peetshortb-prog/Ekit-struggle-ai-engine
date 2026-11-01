@@ -330,6 +330,12 @@ pub struct UaeEngine {
     inner: GpuEngine,
 }
 
+/// Opaque GPU side of a CPU thinker (ABI 8): the brain's layers as a prepared
+/// plan for a batch size, for `uae_thinker_think_gpu`.
+pub struct UaeGpuThinker {
+    inner: uae_core::gpu::GpuThinker,
+}
+
 /// Opaque graph-builder handle.
 pub struct UaeGraph {
     inner: Graph,
@@ -2864,7 +2870,7 @@ pub unsafe extern "C" fn uae_thinker_think_cpu(
             out_traces,
             max_traces_out,
             out_report,
-            None,
+            ThinkPath::Cpu,
         )
     })
 }
@@ -2922,12 +2928,21 @@ pub unsafe extern "C" fn uae_thinker_think_life(
             out_traces,
             max_traces_out,
             out_report,
-            Some((life, residents, pulse)),
+            ThinkPath::Life(life, residents, pulse),
         )
     })
 }
 
-/// Shared body of the two think entry points (checks, then the core call).
+/// Which thinker runs a `think_common` call.
+enum ThinkPath {
+    Cpu,
+    /// `uae_thinker_think_life`: the life table, the rows' residents, the pulse.
+    Life(*mut UaeLife, *const u32, u64),
+    /// `uae_thinker_think_gpu`: the engine and the prepared GPU thinker.
+    Gpu(*mut UaeEngine, *mut UaeGpuThinker),
+}
+
+/// Shared body of the think entry points (checks, then the core call).
 #[allow(clippy::too_many_arguments)]
 unsafe fn think_common(
     thinker: *mut UaeThinker,
@@ -2942,7 +2957,7 @@ unsafe fn think_common(
     out_traces: *mut UaeTraceEntry,
     max_traces_out: usize,
     out_report: *mut UaeThinkReport,
-    life: Option<(*mut UaeLife, *const u32, u64)>,
+    path: ThinkPath,
 ) -> Result<(), UaeStatus> {
     {
         if !out_report.is_null() {
@@ -3042,8 +3057,8 @@ unsafe fn think_common(
         let decs: &mut [Decision] =
             unsafe { std::slice::from_raw_parts_mut(out_decisions.cast::<Decision>(), b) };
 
-        let rep = match life {
-            None => th.inner.think_batch(
+        let rep = match path {
+            ThinkPath::Cpu => th.inner.think_batch(
                 &br.inner,
                 state_version,
                 ad,
@@ -3053,7 +3068,26 @@ unsafe fn think_common(
                 decs,
                 batch_rows,
             ),
-            Some((lp, residents, pulse)) => {
+            ThinkPath::Gpu(engine, gpu) => {
+                // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+                let e = unsafe { engine.as_mut() }
+                    .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+                let g = unsafe { gpu.as_mut() }
+                    .ok_or_else(|| fail(UaeStatus::NullPointer, "gpu_thinker is NULL"))?;
+                g.inner.think_batch(
+                    &mut e.inner,
+                    &br.inner,
+                    &mut th.inner,
+                    state_version,
+                    ad,
+                    ins[0],
+                    row_stride,
+                    cands,
+                    decs,
+                    batch_rows,
+                )
+            }
+            ThinkPath::Life(lp, residents, pulse) => {
                 // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
                 let lt = unsafe { lp.as_mut() }
                     .ok_or_else(|| fail(UaeStatus::NullPointer, "life is NULL"))?;
@@ -3718,6 +3752,137 @@ pub unsafe extern "C" fn uae_engine_measure_cutoff(
             unsafe { out_report.cast::<uae_core::gpu::CutoffReport>().write(r) };
         }
         Ok(())
+    })
+}
+
+/// The GPU profile that returns the same three ids (ABI 8): prepare `brain`'s
+/// layers as a GPU plan for batches of up to `rows` rows (`1..=` what the ring
+/// fits, see `uae_brain_max_batch`), with the staging buffers. Load time.
+/// Then `uae_thinker_think_gpu` runs the layers on the GPU and everything that
+/// decides (adapter, masks, switch cost, target terms, softmax, supervisor,
+/// the verb/target/waypoint pick, the trace) on the CPU with the CPU thinker's
+/// own code, so the three ids are `uae_thinker_think_cpu`'s except where two
+/// verbs tie within the GPU's floating-point noise. One GPU pass per style
+/// present in the batch. Use it from `uae_thinker_gpu_cutoff_rows` up, after
+/// `uae_engine_measure_cutoff` measured this very path.
+///
+/// # Safety
+/// `engine` and `brain` live; `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_gpu_thinker_create(
+    engine: *const UaeEngine,
+    brain: *const UaeBrain,
+    rows: u32,
+    out: *mut *mut UaeGpuThinker,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let e = unsafe { engine.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        let inner = uae_core::gpu::GpuThinker::new(&e.inner, &b.inner, rows).map_err(map_err)?;
+        let h = Box::into_raw(Box::new(UaeGpuThinker { inner }));
+        // SAFETY: as above.
+        unsafe { out.write(h) };
+        Ok(())
+    })
+}
+
+/// Destroy a GPU thinker. NULL is a no-op. (ABI 8)
+///
+/// # Safety
+/// `gpu_thinker` must be NULL or a live handle from `uae_gpu_thinker_create`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_gpu_thinker_destroy(gpu_thinker: *mut UaeGpuThinker) {
+    if gpu_thinker.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: from Box::into_raw; released once by contract.
+        drop(unsafe { Box::from_raw(gpu_thinker) });
+    }));
+}
+
+/// Rows a GPU thinker was prepared for, and the GPU passes its last call
+/// made (one per style present). Either output may be NULL. (ABI 8)
+///
+/// # Safety
+/// `gpu_thinker` live; non-NULL outputs valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_gpu_thinker_state(
+    gpu_thinker: *const UaeGpuThinker,
+    out_rows: *mut u32,
+    out_passes: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let g = unsafe { gpu_thinker.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "gpu_thinker is NULL"))?;
+        // SAFETY: each non-null output is valid for a write by contract.
+        unsafe {
+            if !out_rows.is_null() {
+                out_rows.write(g.inner.rows());
+            }
+            if !out_passes.is_null() {
+                out_passes.write(g.inner.passes());
+            }
+        }
+        Ok(())
+    })
+}
+
+/// `uae_thinker_think_cpu` with the brain's layers on the GPU (ABI 8): same
+/// arguments plus the engine and a `uae_gpu_thinker_create`d plan of at least
+/// `batch_rows` rows; same report (`used_gpu = 1`, `measured_cpu_ns` the whole
+/// call, GPU wait included), same traces, and the same three ids as the CPU
+/// thinker except where two verbs tie within GPU floating-point noise. Blocks
+/// for the GPU (one synchronous pass per style present); its own code
+/// allocates nothing, wgpu's submission bookkeeping is what a plan run costs.
+///
+/// # Safety
+/// As `uae_thinker_think_cpu`; `engine` and `gpu_thinker` live handles used
+/// by one thread.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_thinker_think_gpu(
+    thinker: *mut UaeThinker,
+    brain: *const UaeBrain,
+    engine: *mut UaeEngine,
+    gpu_thinker: *mut UaeGpuThinker,
+    state_version: u64,
+    adapter: *const UaeAdapter,
+    raw_or_features: UaeTensorView,
+    row_stride: usize,
+    candidates: *const UaeNpcCandidates,
+    batch_rows: u32,
+    out_decisions: *mut UaeDecision,
+    out_traces: *mut UaeTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut UaeThinkReport,
+) -> UaeStatus {
+    // SAFETY: forwarded caller contract.
+    guard(|| unsafe {
+        think_common(
+            thinker,
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+            ThinkPath::Gpu(engine, gpu_thinker),
+        )
     })
 }
 

@@ -153,6 +153,59 @@ int main(void) {
             printf(" -> cutoff %u", (unsigned)cr.cutoff_rows);
         }
         printf("\n");
+
+        /* The GPU profile returns the same three ids: the layers on the GPU,
+         * the decision on the CPU. Row for row the CPU thinker's verb, target
+         * and waypoint (a tie within GPU float noise could differ; none here). */
+        {
+            enum { GROWS = 300 };
+            static float gf[GROWS * 5];
+            static UaeNpcCandidates gc[GROWS];
+            static UaeDecision dcpu[GROWS], dgpu[GROWS];
+            UaeGpuThinker *gt = NULL;
+            UaeThinkReport rc, rg;
+            uint32_t gr, passes = 0, differ = 0;
+            memset(gc, 0, sizeof gc);
+            for (gr = 0; gr < GROWS; ++gr) {
+                uint32_t v;
+                for (v = 0; v < 5; ++v) gf[gr * 5 + v] = (float)((gr * 7 + v * 13) % 101) * 0.01f;
+                gc[gr].npc_id = gr;
+                gc[gr].interrupt = (gr % 11 == 4);
+                gc[gr].last_verb_id = gr % 4;
+                gc[gr].target_mask = 3u;
+                gc[gr].target_ids[1] = 44;
+                gc[gr].target_scores[1] = 0.6f;
+                gc[gr].waypoint_mask = 1u;
+                gc[gr].legal_count = 4;
+                for (v = 0; v < 4; ++v) gc[gr].legal_verbs[v] = 3 - v;
+                gc[gr].target_features[4] = (float)(gr % 5);
+            }
+            CHECK(uae_gpu_thinker_create(eng, brain, GROWS, &gt));
+            {
+                UaeTensorView fv;
+                fv.data = gf;
+                fv.len = GROWS * 5;
+                CHECK(uae_thinker_think_cpu(thinker, brain, 7, NULL, fv, 5, gc, GROWS, dcpu, NULL, 0, &rc));
+                CHECK(uae_thinker_think_gpu(thinker, brain, eng, gt, 7, NULL, fv, 5, gc, GROWS, dgpu, NULL, 0, &rg));
+            }
+            CHECK(uae_gpu_thinker_state(gt, NULL, &passes));
+            for (gr = 0; gr < GROWS; ++gr) {
+                if (dcpu[gr].action_id != dgpu[gr].action_id || dcpu[gr].target_id != dgpu[gr].target_id ||
+                    dcpu[gr].waypoint_id != dgpu[gr].waypoint_id || dcpu[gr].verb_id != dgpu[gr].verb_id)
+                    differ++;
+            }
+            if (rg.used_gpu != 1 || rg.rows_processed != rc.rows_processed || differ > GROWS / 100) {
+                fprintf(stderr, "gpu think: used_gpu %u, %u/%u rows processed, %u rows differ\n",
+                        (unsigned)rg.used_gpu, (unsigned)rg.rows_processed, (unsigned)rc.rows_processed,
+                        (unsigned)differ);
+                return 1;
+            }
+            printf("gpu think: %u rows, %u GPU passes, %u rows differ from the CPU thinker, "
+                   "cpu %.0f us gpu %.0f us\n",
+                   (unsigned)GROWS, (unsigned)passes, (unsigned)differ,
+                   (double)rc.measured_cpu_ns / 1e3, (double)rg.measured_cpu_ns / 1e3);
+            uae_gpu_thinker_destroy(gt);
+        }
         uae_thinker_destroy(thinker);
         uae_brain_destroy(brain);
     }

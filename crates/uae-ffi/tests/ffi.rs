@@ -1873,6 +1873,148 @@ fn measured_cutoff_through_c_abi() {
             uae_engine_measure_cutoff(eng, br, th, 64, 1, ptr::null_mut()),
             UaeStatus::Ok
         );
+
+        // The GPU profile returns the same three ids (ABI 8): the layers on
+        // the GPU, the decision on the CPU, row for row the CPU thinker's.
+        let mut gt: *mut UaeGpuThinker = ptr::null_mut();
+        assert_eq!(
+            uae_gpu_thinker_create(eng, br, 0, &mut gt),
+            UaeStatus::ShapeMismatch
+        );
+        assert!(gt.is_null());
+        assert_eq!(
+            uae_gpu_thinker_create(eng, br, 256, &mut gt),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let (mut grows, mut passes) = (0u32, 9u32);
+        assert_eq!(
+            uae_gpu_thinker_state(gt, &mut grows, &mut passes),
+            UaeStatus::Ok
+        );
+        assert_eq!((grows, passes), (256, 0));
+        const N: usize = 200;
+        let feats: Vec<f32> = (0..N * 5).map(|i| ((i * 37) % 101) as f32 * 0.01).collect();
+        // SAFETY: plain `#[repr(C)]` integers and floats.
+        let mut cands: [UaeNpcCandidates; N] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = i as u32;
+            c.interrupt = u32::from(i % 13 == 2);
+            c.last_verb_id = (i % 4) as u32;
+            c.target_mask = 0b11;
+            c.target_ids[1] = 44;
+            c.target_scores[1] = 0.6;
+            c.waypoint_mask = 1;
+            c.legal_count = 4;
+            c.legal_verbs[..4].copy_from_slice(&[3, 2, 1, 0]);
+            c.target_features[4] = (i % 5) as f32;
+        }
+        let mut cpu = [UaeDecision::default(); N];
+        let mut gpu = [UaeDecision::default(); N];
+        let mut rc = UaeThinkReport::default();
+        let mut rg = UaeThinkReport::default();
+        assert_eq!(
+            uae_thinker_think_cpu(
+                th,
+                br,
+                3,
+                ptr::null(),
+                view(&feats),
+                5,
+                cands.as_ptr(),
+                N as u32,
+                cpu.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rc
+            ),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_thinker_think_gpu(
+                th,
+                br,
+                eng,
+                gt,
+                3,
+                ptr::null(),
+                view(&feats),
+                5,
+                cands.as_ptr(),
+                N as u32,
+                gpu.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rg
+            ),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(
+            (rg.used_gpu, rg.state_version, rg.rows_processed),
+            (1, 3, rc.rows_processed)
+        );
+        assert_eq!(
+            uae_gpu_thinker_state(gt, &mut grows, &mut passes),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            passes, 2,
+            "two styles in the batch (steady + interrupt rows)"
+        );
+        for (c, g) in cpu.iter().zip(&gpu) {
+            assert_eq!(
+                (c.verb_id, c.action_id, c.target_id, c.waypoint_id),
+                (g.verb_id, g.action_id, g.target_id, g.waypoint_id)
+            );
+        }
+        // More rows than the plan, or a NULL engine, are refused and leave the decisions alone.
+        let mut big = [UaeDecision::default(); 257];
+        let bigc: Vec<UaeNpcCandidates> = (0..257).map(|_| cands[0]).collect();
+        let bigf = vec![0.5f32; 257 * 5];
+        assert_eq!(
+            uae_thinker_think_gpu(
+                th,
+                br,
+                eng,
+                gt,
+                3,
+                ptr::null(),
+                view(&bigf),
+                5,
+                bigc.as_ptr(),
+                257,
+                big.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rg
+            ),
+            UaeStatus::CapacityExceeded
+        );
+        assert_eq!(rg, UaeThinkReport::default());
+        assert_eq!(
+            uae_thinker_think_gpu(
+                th,
+                br,
+                ptr::null_mut(),
+                gt,
+                3,
+                ptr::null(),
+                view(&feats),
+                5,
+                cands.as_ptr(),
+                N as u32,
+                gpu.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rg
+            ),
+            UaeStatus::NullPointer
+        );
+        uae_gpu_thinker_destroy(gt);
+        uae_gpu_thinker_destroy(ptr::null_mut());
         uae_engine_destroy(eng);
         uae_thinker_destroy(th);
         uae_brain_destroy(br);
