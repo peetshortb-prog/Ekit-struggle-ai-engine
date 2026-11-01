@@ -362,6 +362,37 @@ down. Rust: `uae_remote::RemoteEngine`; C: `uae_remote_*` (example
 - *Respawn.* `respawn` / `uae_remote_respawn` starts a new host on the same mapping and re-sends
   every plan's stored graph, so plan ids stay valid; tickets from before return
   `InvalidTicket`.
+- *The whole pulse through the host (protocol 5, C ABI 8).* Not only the GPU engine: the CPU
+  thinker runs in `uae-host` too, and with it everything a strategy game's daily pulse needs, so
+  a mod whose engine forbids libraries from spawning threads or doing heavy work in its tick can
+  put the whole thing in the helper.
+  - *Threads.* `RemoteBrainOptions::threads` / `uae_remote_brain_load_file_threaded` give the
+    host's thinker worker threads (`0` = one per core of the host machine); the game process
+    spawns none. Same ids, scores and traces as one thread. `brain_threads` /
+    `uae_remote_brain_threads` says how many the host got.
+  - *Life.* `life_create` / `uae_remote_life_create` makes a resident table in the host;
+    `think_life` / `uae_remote_think_cpu_life` runs `think_batch_life` there;
+    `life_push_event`, `life_clear`, `life_info` are one small request each. The table is its
+    own slot, not tied to a brain slot, so a hot-swapped brain keeps thinking against the same
+    residents. After a host loss, `respawn` re-creates the table empty: residents start with no
+    goal and no memory (the goal clock picks new ones on the next pulse). A game that must not
+    lose goals to a host crash keeps them in-process.
+  - *Budget filler.* `think_budget` / `uae_remote_think_budget` walks a `CrowdCursor` /
+    `UaeCrowd` over the population in chunks of at most `max_batch`, each chunk one `think`.
+    The time it measures is the game's: the round trips included. Fixed-rows mode decides the
+    same NPCs with the same decisions as in-process; `apply_budget` / `uae_budget_apply` is the
+    in-process one.
+  - *Hot-swap.* `RemoteSlots` / `uae_remote_slots_*` keep a local `BrainSlots` for the stage
+    check (compatibility, held-out replay) and a second host brain slot for the staged pair;
+    `flip` sends nothing. A respawn re-loads both slots.
+  - *Already there.* Squads (`Squads::apply`), replay logs (`ReplayLog::record`) and training
+    logs work on the decisions and candidates the game holds, so they need no wire change.
+  - *Proof.* `crates/uae-remote/tests/remote.rs::pulse_through_the_host_matches_in_process`
+    runs six life pulses, a threaded brain, five fixed-rows budget frames with squads and
+    replay, a hot-swap and a host loss against the in-process functions: every id, score bit,
+    trace and replay file is identical. `remote_alloc.rs` shows the per-pulse calls (life think,
+    events, both budget modes, the flip) allocate nothing. `remote_loop.c` does the same from C
+    on Linux, macOS and Windows in CI.
 - *Limits.* GPU contention with the game is unchanged (it is the same GPU); a GPU device loss or
   driver reset can still affect the whole system, not just the host. A remote job costs two
   shared-memory copies plus the host's polling latency (idle sleep 200 us). A peer that truncates
@@ -551,7 +582,8 @@ action advance
   `uae-host`; `uae_remote_think_cpu` runs the same thinker there and returns
   the same ids bit for bit (`crates/uae-remote/tests/remote.rs`). Brains are
   re-loaded on `uae_remote_respawn`; a think is refused with `BUSY` while a
-  GPU job is in flight.
+  GPU job is in flight. Life, the budget filler, hot-swap and worker threads
+  go through the host too (protocol 5; see the helper-process section).
 
 - **Long-term life (step 3).** `goal <name>` blocks in the brain file
   (`feature`/`bias` lines for how attractive the goal is, `advance <action>
@@ -565,7 +597,7 @@ action advance
   progress, and the trace says `UAE_TRACE_REASON_RESUMED_GOAL` (unless the
   supervisor's interrupt or veto reason applies that pulse; a row with no legal
   verb leaves its resident alone) (`crates/uae-core/tests/life.rs`). CPU only, deterministic, no allocation
-  per call. Not yet through `uae-remote`.
+  per call. Through `uae-remote` as `uae_remote_life_*` / `uae_remote_think_cpu_life` (protocol 5).
 - **Hot-swap (step 4).** `uae_slots_create` copies the live brain + adapter
   into two slots, with a few held-out replay rows. `uae_slots_stage_files` /
   `uae_slots_stage_text` (off the tick and the pulse) parse the new pair,
@@ -575,7 +607,7 @@ action advance
   error and the live pair stays. `uae_slots_flip` at the pulse boundary
   makes the staged pair live (no allocation); `uae_slots_live` returns the
   handles to think with. Decisions, legal lists and `UaeLife` goals, plans
-  and memory survive a swap (`crates/uae-core/tests/swap.rs`). CPU only.
+  and memory survive a swap (`crates/uae-core/tests/swap.rs`). CPU only; through `uae-remote` as `RemoteSlots` / `uae_remote_slots_*`.
 
 Step 9 (measurement): see `MEASUREMENTS.md`. `cargo run --release -p uae-core --example measure`
 prints a Markdown report of this machine's CPU thinker (ns per decision, 1

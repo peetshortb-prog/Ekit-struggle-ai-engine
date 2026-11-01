@@ -1,5 +1,6 @@
 /* C game loop using the optional helper process (uae_remote_*, ABI 5;
- * the text-brain CPU thinker through the helper is ABI 7).
+ * the text-brain CPU thinker through the helper is ABI 7; the whole pulse
+ * through the helper - threads, life, budget filler, hot-swap - is ABI 8).
  * The GPU engine runs in a separate uae-host process; the loop submits a
  * job, polls it once per frame (never blocking) and reads it when done.
  * Midway the host is hard-killed (uae_remote_kill_host, as a driver crash
@@ -216,6 +217,152 @@ static int think_same(UaeRemote *r) {
     return 0;
 }
 
+/* The whole pulse through the host (protocol 5), checked against the
+ * in-process functions on the same inputs: a life table in the host, the
+ * budget filler in fixed-rows mode, a hot-swap, a thinker on the host's
+ * cores. Same ids, bit for bit. */
+#define PPOP 40u
+#define PBATCH 16u
+static float praw[PPOP * 5u];
+static UaeNpcCandidates pc[PPOP];
+static uint32_t presidents[PPOP];
+static UaeDecision pl[PPOP], pr[PPOP], pfl[PPOP], pfr[PPOP];
+static UaeTraceEntry ptl[PBATCH], ptr_[PBATCH];
+
+static int pulse_same(UaeRemote *r) {
+    const char *bp = "examples/sample_role.brain", *ap = "examples/sample_role.adapter";
+    UaeBrain *brain = NULL;
+    UaeAdapter *ad = NULL;
+    UaeThinker *th = NULL;
+    UaeLife *life = NULL;
+    UaeCrowd *cl = NULL, *cr = NULL;
+    UaeRemoteSlots *slots = NULL;
+    UaeTensorView fv;
+    UaeThinkReport lrep, rrep;
+    UaeBudgetReport lb, rb_;
+    UaeResidentInfo il, ir;
+    UaeStageReport sr;
+    uint32_t rb = 0, rlife = 0, threads = 0, live_brain = 0, flipped = 0, i, k;
+    uint64_t pulse;
+    memset(pc, 0, sizeof pc);
+    memset(pl, 0, sizeof pl);
+    for (i = 0; i < PPOP; ++i) {
+        for (k = 0; k < 5u; ++k) praw[i * 5u + k] = (float)((i * 7u + k * 13u) % 101u) * (k == 0 ? 1.0f : 0.1f);
+        pc[i].npc_id = 100u + i;
+        pc[i].last_verb_id = UAE_NO_ID;
+        pc[i].trace_sample = (i % 5u == 0u);
+        pc[i].target_ids[0] = 70;
+        pc[i].target_ids[1] = 80;
+        pc[i].target_scores[1] = 0.9f;
+        pc[i].target_mask = 3u;
+        pc[i].waypoint_ids[0] = 50;
+        pc[i].waypoint_mask = 1u;
+        pc[i].legal_count = 4u;
+        for (k = 0; k < 4u; ++k) pc[i].legal_verbs[k] = k;
+        presidents[i] = i;
+    }
+    fv.data = praw;
+    fv.len = PPOP * 5u;
+    CHECK(uae_brain_load_file(bp, &brain));
+    CHECK(uae_adapter_load_file(ap, brain, &ad));
+    CHECK(uae_thinker_create(brain, PBATCH, PBATCH, &th));
+    CHECK(uae_life_create(PPOP, &life));
+    CHECK(uae_remote_brain_load_file_threaded(r, bp, ap, PBATCH, PBATCH, 0, &rb));
+    CHECK(uae_remote_brain_threads(r, rb, &threads));
+    CHECK(uae_remote_life_create(r, PPOP, &rlife));
+    /* Life: four pulses in batches, an event on resident 3 between them. */
+    for (pulse = 0; pulse < 4u; ++pulse) {
+        if (pulse == 2u) {
+            CHECK(uae_life_push_event(life, 3u, 9u));
+            CHECK(uae_remote_life_push_event(r, rlife, 3u, 9u));
+        }
+        for (i = 0; i < PPOP; i += PBATCH) {
+            UaeTensorView rows;
+            uint32_t n = PPOP - i < PBATCH ? PPOP - i : PBATCH;
+            rows.data = praw + i * 5u;
+            rows.len = n * 5u;
+            CHECK(uae_thinker_think_life(th, brain, life, presidents + i, pulse, pulse, ad, rows, 5,
+                                         pc + i, n, pl + i, ptl, PBATCH, &lrep));
+            CHECK(uae_remote_think_cpu_life(r, rb, rlife, presidents + i, pulse, pulse, rows, pc + i,
+                                            n, pr + i, ptr_, PBATCH, &rrep));
+            if (rrep.trace_count != lrep.trace_count ||
+                memcmp(ptl, ptr_, rrep.trace_count * sizeof ptl[0]) != 0) {
+                fprintf(stderr, "remote life traces differ from in-process\n");
+                return 1;
+            }
+        }
+        if (memcmp(pl, pr, sizeof pl) != 0) {
+            fprintf(stderr, "remote life decisions differ from in-process (pulse %u)\n",
+                    (unsigned)pulse);
+            return 1;
+        }
+    }
+    CHECK(uae_life_info(life, 3u, &il));
+    CHECK(uae_remote_life_info(r, rlife, 3u, &ir));
+    if (memcmp(&il, &ir, sizeof il) != 0 || ir.memory_len != 1u) {
+        fprintf(stderr, "remote resident info differs from in-process\n");
+        return 1;
+    }
+    /* Budget filler, fixed rows: the same NPCs get the same decisions. */
+    CHECK(uae_crowd_create(PPOP, &cl));
+    CHECK(uae_crowd_create(PPOP, &cr));
+    CHECK(uae_crowd_set_fixed_rows(cl, 24u));
+    CHECK(uae_crowd_set_fixed_rows(cr, 24u));
+    memset(pl, 0, sizeof pl);
+    memcpy(pr, pl, sizeof pl);
+    for (pulse = 0; pulse < 3u; ++pulse) {
+        memcpy(pfl, pl, sizeof pl);
+        memcpy(pfr, pr, sizeof pr);
+        CHECK(uae_thinker_think_budget(th, brain, cl, 0, pulse, ad, fv, 5, pc, pfl, ptl, PBATCH, &lb));
+        CHECK(uae_remote_think_budget(r, rb, cr, 0, pulse, fv, pc, pfr, ptr_, PBATCH, &rb_));
+        if (lb.rows_decided != 24u || rb_.rows_decided != 24u || lb.first_row != rb_.first_row ||
+            lb.chunks != rb_.chunks || lb.trace_count != rb_.trace_count) {
+            fprintf(stderr, "remote budget report differs from in-process\n");
+            return 1;
+        }
+        CHECK(uae_budget_apply(&lb, pulse, pfl, pl, PPOP));
+        CHECK(uae_budget_apply(&rb_, pulse, pfr, pr, PPOP));
+        if (memcmp(pl, pr, sizeof pl) != 0) {
+            fprintf(stderr, "remote budget decisions differ from in-process\n");
+            return 1;
+        }
+    }
+    /* Hot-swap in the host: stage the same file (0 changed rows), flip. */
+    {
+        UaeTensorView rr;
+        rr.data = praw;
+        rr.len = 4u * 5u;
+        CHECK(uae_remote_slots_create(r, bp, ap, rr, 5, pc, 4u, PBATCH, PBATCH, 1u, &slots));
+        CHECK(uae_remote_slots_stage_files(r, slots, bp, ap, &sr));
+        CHECK(uae_remote_slots_flip(slots, &flipped));
+        CHECK(uae_remote_slots_live(slots, &live_brain, NULL));
+        if (flipped != 1u || sr.changed_rows != 0u || sr.replay_rows != 4u) {
+            fprintf(stderr, "remote hot-swap did not flip as expected\n");
+            return 1;
+        }
+        fv.len = PBATCH * 5u;
+        CHECK(uae_remote_think_cpu(r, live_brain, 9, fv, pc, PBATCH, pfr, ptr_, PBATCH, &rrep));
+        CHECK(uae_thinker_think_cpu(th, brain, 9, ad, fv, 5, pc, PBATCH, pfl, ptl, PBATCH, &lrep));
+        if (memcmp(pfl, pfr, PBATCH * sizeof pfl[0]) != 0) {
+            fprintf(stderr, "flipped remote brain differs from in-process\n");
+            return 1;
+        }
+        uae_remote_slots_destroy(r, slots);
+    }
+    CHECK(uae_remote_life_destroy(r, rlife));
+    CHECK(uae_remote_brain_unload(r, rb));
+    uae_crowd_destroy(cl);
+    uae_crowd_destroy(cr);
+    uae_life_destroy(life);
+    uae_thinker_destroy(th);
+    uae_adapter_destroy(ad);
+    uae_brain_destroy(brain);
+    printf("ok: remote pulse: life, budget filler and hot-swap through uae-host match in-process "
+           "(host thinker on %u thread%s)\n",
+           (unsigned)threads, threads == 1u ? "" : "s");
+    return 0;
+}
+
 int main(void) {
     UaeRemoteOptions o;
     UaeRemote *r = NULL;
@@ -241,6 +388,7 @@ int main(void) {
     CHECK(uae_remote_create(&o, &r));
     rc = run(r);
     if (rc == 0) rc = think_same(r);
+    if (rc == 0) rc = pulse_same(r);
     uae_remote_destroy(r);
     return rc;
 }

@@ -22,13 +22,15 @@ use uae_core::gpu::{
     AsyncTicket, ContextOptions, EngineOptions, GpuContext, GpuEngine, GpuPlan, PlanOptions,
     RingConfig,
 };
-use uae_core::{Brain, CoreError, CpuThinker, Decision, NpcCandidates, ObservationAdapter};
+use uae_core::{
+    Brain, CoreError, CpuThinker, Decision, LifeTable, NpcCandidates, ObservationAdapter,
+};
 
 use crate::proto::{
     cand_from_words, code, core_code, decision_from_words, decision_to_words, decode_prepare,
-    host_state, job_state, report_to_bytes, req, trace_to_words, Bindings, InitMsg, LoadBrainMsg,
-    Reader, ThinkLayout, CAND_WORDS, DECISION_WORDS, MAX_BINDINGS, MAX_BRAINS, MAX_PLANS,
-    TRACE_WORDS,
+    host_state, job_state, report_to_bytes, req, resident_to_bytes, trace_to_words, Bindings,
+    InitMsg, LifeMsg, LoadBrainMsg, Reader, ThinkLayout, ThinkMsg, CAND_WORDS, DECISION_WORDS,
+    MAX_BINDINGS, MAX_BRAINS, MAX_LIVES, MAX_PLANS, TRACE_WORDS,
 };
 use crate::shm::{Region, Shm};
 
@@ -58,6 +60,8 @@ struct HostBrain {
     words: Vec<u32>,
     cands: Vec<NpcCandidates>,
     decs: Vec<Decision>,
+    /// The rows' resident indices of a life `THINK`.
+    residents: Vec<u32>,
 }
 
 struct Job {
@@ -80,6 +84,9 @@ struct Host {
     budget: Duration,
     plans: Vec<Option<HostPlan>>,
     brains: Vec<Option<HostBrain>>,
+    /// Life tables; independent of the brain slots, so a hot-swapped brain
+    /// keeps thinking against the same residents.
+    lives: Vec<Option<LifeTable>>,
     job: Option<Job>,
     req_buf: Vec<u8>,
     fault: Fault,
@@ -133,6 +140,7 @@ pub fn host_main() -> i32 {
         budget: Duration::from_millis(1),
         plans: (0..MAX_PLANS).map(|_| None).collect(),
         brains: (0..MAX_BRAINS).map(|_| None).collect(),
+        lives: (0..MAX_LIVES).map(|_| None).collect(),
         job: None,
         req_buf: Vec::with_capacity(ctrl),
         fault,
@@ -215,13 +223,17 @@ impl Host {
             req::UNLOAD_BRAIN => self.unload_brain(),
             req::THINK => match self.think() {
                 Ok(rep) => {
-                    let h = self.shm.header();
-                    self.shm.write(Region::Response, 0, &rep);
-                    h.resp_status.store(code::OK, Ordering::Relaxed);
-                    h.resp_len.store(rep.len() as u32, Ordering::Relaxed);
-                    h.resp_seq.store(seq, Ordering::Release);
+                    self.respond_bytes(seq, &rep);
                     return true;
                 }
+                Err(e) => Err(e),
+            },
+            req::LIFE_CREATE => self.life_create(),
+            req::LIFE_DESTROY => self.life(seq, LifeOp::Destroy),
+            req::LIFE_EVENT => self.life(seq, LifeOp::Event),
+            req::LIFE_CLEAR => self.life(seq, LifeOp::Clear),
+            req::LIFE_INFO => match self.life(seq, LifeOp::Info) {
+                Ok(_) => return true,
                 Err(e) => Err(e),
             },
             req::SHUTDOWN => {
@@ -235,6 +247,15 @@ impl Host {
             Err((c, msg)) => self.respond(seq, c, &msg),
         }
         true
+    }
+
+    /// Answer with a binary payload.
+    fn respond_bytes(&self, seq: u64, payload: &[u8]) {
+        let h = self.shm.header();
+        self.shm.write(Region::Response, 0, payload);
+        h.resp_status.store(code::OK, Ordering::Relaxed);
+        h.resp_len.store(payload.len() as u32, Ordering::Relaxed);
+        h.resp_seq.store(seq, Ordering::Release);
     }
 
     fn engine(&mut self) -> Result<&mut GpuEngine, (u32, String)> {
@@ -410,7 +431,8 @@ impl Host {
                     "max_batch rows do not fit the shared data region".to_string(),
                 )
             })?;
-        let thinker = CpuThinker::new(&brain, m.max_batch, m.max_trace).map_err(core_err)?;
+        let thinker = CpuThinker::with_threads(&brain, m.max_batch, m.max_trace, m.threads)
+            .map_err(core_err)?;
         let word_cap = (rows * CAND_WORDS)
             .max(rows * DECISION_WORDS)
             .max(m.max_trace as usize * TRACE_WORDS);
@@ -426,18 +448,21 @@ impl Host {
             words: filled(word_cap, 0u32).ok_or_else(oom)?,
             cands: filled(rows, NpcCandidates::default()).ok_or_else(oom)?,
             decs: filled(rows, Decision::default()).ok_or_else(oom)?,
+            residents: filled(rows, 0u32).ok_or_else(oom)?,
             stride,
             max_trace: m.max_trace as usize,
             thinker,
             adapter,
             brain: brain.clone(),
         };
+        let threads = hb.thinker.threads();
         self.brains[id] = Some(hb);
         Ok(format!(
-            "{} {} {}",
+            "{} {} {} {}",
             brain.feature_count(),
             brain.action_count(),
-            stride
+            stride,
+            threads
         ))
     }
 
@@ -452,13 +477,54 @@ impl Host {
         Ok(String::new())
     }
 
+    /// `LIFE_CREATE`: a life table in slot `life_id`. Init-time; allocates.
+    fn life_create(&mut self) -> Result<String, (u32, String)> {
+        let m = LifeMsg::decode(&self.req_buf).map_err(proto_err)?;
+        let id = m.life_id as usize;
+        if id >= MAX_LIVES {
+            return Err((code::UNKNOWN_LIFE, "life id out of range".into()));
+        }
+        if m.b != 0 {
+            return Err(proto_err("reserved field not 0"));
+        }
+        self.lives[id] = Some(LifeTable::new(m.a).map_err(core_err)?);
+        Ok(String::new())
+    }
+
+    /// `LIFE_DESTROY`, `LIFE_EVENT`, `LIFE_CLEAR` or `LIFE_INFO` on a life
+    /// slot. `LIFE_INFO` writes its own (binary) response.
+    fn life(&mut self, seq: u64, op: LifeOp) -> Result<String, (u32, String)> {
+        let m = LifeMsg::decode(&self.req_buf).map_err(proto_err)?;
+        let id = m.life_id as usize;
+        if id >= MAX_LIVES {
+            return Err((code::UNKNOWN_LIFE, "life id out of range".into()));
+        }
+        if matches!(op, LifeOp::Destroy) {
+            self.lives[id] = None;
+            return Ok(String::new());
+        }
+        let Some(life) = self.lives[id].as_mut() else {
+            return Err((code::UNKNOWN_LIFE, "no such life table".into()));
+        };
+        match op {
+            LifeOp::Destroy => unreachable!(),
+            LifeOp::Event => life.push_event(m.a, m.b).map_err(core_err)?,
+            LifeOp::Clear => life.clear(m.a).map_err(core_err)?,
+            LifeOp::Info => {
+                let info = life.info(m.a).map_err(core_err)?;
+                let bytes = resident_to_bytes(&info);
+                self.respond_bytes(seq, &bytes);
+            }
+        }
+        Ok(String::new())
+    }
+
     /// One CPU-thinker batch over rows in the data region. Allocates nothing.
     fn think(&mut self) -> Result<[u8; crate::proto::REPORT_BYTES], (u32, String)> {
-        let mut r = Reader::new(&self.req_buf);
-        let id = r.u32().map_err(proto_err)? as usize;
-        let rows = r.u32().map_err(proto_err)? as usize;
-        let state_version = r.u64().map_err(proto_err)?;
-        r.finish().map_err(proto_err)?;
+        let m = ThinkMsg::decode(&self.req_buf).map_err(proto_err)?;
+        let id = m.brain_id as usize;
+        let rows = m.rows as usize;
+        let state_version = m.state_version;
         if self.job.is_some() {
             return Err((code::BUSY, "a GPU job is using the data region".into()));
         }
@@ -503,19 +569,43 @@ impl Host {
         for (i, d) in b.decs[..rows].iter_mut().enumerate() {
             *d = decision_from_words(&b.words[i * DECISION_WORDS..(i + 1) * DECISION_WORDS]);
         }
-        let rep = b
-            .thinker
-            .think_batch(
-                &b.brain,
-                state_version,
-                b.adapter.as_ref(),
-                &b.raw[..lay.raw_len],
-                b.stride,
-                &b.cands[..rows],
-                &mut b.decs[..rows],
-                rows as u32,
-            )
-            .map_err(core_err)?;
+        let rep = if let Some(lid) = m.life {
+            let Some(life) = self.lives.get_mut(lid as usize).and_then(Option::as_mut) else {
+                return Err((code::UNKNOWN_LIFE, "no such life table".into()));
+            };
+            if !read_words(lay.res_off, rows, &mut b.bytes, &mut b.words) {
+                return Err(proto_err("residents outside the data region"));
+            }
+            b.residents[..rows].copy_from_slice(&b.words[..rows]);
+            b.thinker
+                .think_batch_life(
+                    &b.brain,
+                    life,
+                    &b.residents[..rows],
+                    m.pulse,
+                    state_version,
+                    b.adapter.as_ref(),
+                    &b.raw[..lay.raw_len],
+                    b.stride,
+                    &b.cands[..rows],
+                    &mut b.decs[..rows],
+                    rows as u32,
+                )
+                .map_err(core_err)?
+        } else {
+            b.thinker
+                .think_batch(
+                    &b.brain,
+                    state_version,
+                    b.adapter.as_ref(),
+                    &b.raw[..lay.raw_len],
+                    b.stride,
+                    &b.cands[..rows],
+                    &mut b.decs[..rows],
+                    rows as u32,
+                )
+                .map_err(core_err)?
+        };
         let write_words = |off: usize, words: &[u32], bytes: &mut [u8]| {
             let bb = &mut bytes[..words.len() * 4];
             for (c, w) in bb.as_chunks_mut::<4>().0.iter_mut().zip(words) {
@@ -599,6 +689,14 @@ impl Host {
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum LifeOp {
+    Destroy,
+    Event,
+    Clear,
+    Info,
 }
 
 /// `n` copies of `v`, or `None` if the memory is not there.
