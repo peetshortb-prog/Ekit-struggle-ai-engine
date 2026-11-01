@@ -3226,3 +3226,115 @@ fn lint_through_c_abi() {
         ekt_brain_destroy(br);
     }
 }
+
+#[test]
+fn compact_rows_through_c_abi_refuse_bad_runs() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("examples/sample_role.brain")).unwrap();
+    // SAFETY: valid local buffers and handles throughout.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(text.as_ptr(), text.len(), &mut br),
+            EktStatus::Ok
+        );
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(ekt_thinker_create(br, 4, 0, 1, &mut th), EktStatus::Ok);
+        let feats = [1.0f32, 0.5, 0.2, 0.0, 0.0];
+        let fv = EktTensorView {
+            data: feats.as_ptr(),
+            len: feats.len(),
+        };
+        let legal = [0u32, 1, 2, 3];
+        let row = EktCompactRow {
+            npc_id: 1,
+            last_verb_id: EKT_NO_ID,
+            prev_verb_id: EKT_NO_ID,
+            legal_count: 4,
+            ..Default::default()
+        };
+        let think = |rows: &[EktCompactRow], legal: &[u32], d: &mut [EktDecision]| {
+            ekt_thinker_think_compact(
+                th,
+                br,
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+                1,
+                ptr::null(),
+                fv,
+                5,
+                rows.as_ptr(),
+                rows.len() as u32,
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+                if legal.is_empty() {
+                    ptr::null()
+                } else {
+                    legal.as_ptr()
+                },
+                legal.len(),
+                d.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+            )
+        };
+        let mut d = [EktDecision::default()];
+        // No targets, no waypoints (NULL with a count of 0): still decides.
+        assert_eq!(think(&[row], &legal, &mut d), EktStatus::Ok);
+        assert!((d[0].action_id as usize) < 4);
+        // A legal run past the end of the array.
+        let past = EktCompactRow {
+            first_legal: 2,
+            ..row
+        };
+        let before = d;
+        assert_eq!(think(&[past], &legal, &mut d), EktStatus::InvalidArgument);
+        assert_eq!(d[0].action_id, before[0].action_id, "nothing decided");
+        // More than 64 legal verbs.
+        let many = vec![0u32; 70];
+        let long = EktCompactRow {
+            legal_count: 65,
+            ..row
+        };
+        assert_eq!(think(&[long], &many, &mut d), EktStatus::CapacityExceeded);
+        // A reserved word.
+        let res = EktCompactRow {
+            reserved: [1, 0, 0, 0, 0, 0, 0],
+            ..row
+        };
+        assert_eq!(think(&[res], &legal, &mut d), EktStatus::InvalidArgument);
+        // A non-empty array given as NULL.
+        assert_eq!(
+            ekt_thinker_think_compact(
+                th,
+                br,
+                ptr::null_mut(),
+                ptr::null(),
+                0,
+                1,
+                ptr::null(),
+                fv,
+                5,
+                [row].as_ptr(),
+                1,
+                ptr::null(),
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+                4,
+                d.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+            ),
+            EktStatus::NullPointer
+        );
+        ekt_thinker_destroy(th);
+        ekt_brain_destroy(br);
+    }
+}
