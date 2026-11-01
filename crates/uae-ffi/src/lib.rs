@@ -65,8 +65,8 @@ use uae_core::gpu::{
     RingConfig, SliceOptions, DEFAULT_DISPATCH_CAP, DEFAULT_TICK_BUDGET, MAX_DISPATCH_CAP,
 };
 use uae_core::{
-    Brain, BrainSlots, CoreError, CpuThinker, CrowdCursor, Decision, Graph, LifeTable,
-    NpcCandidates, ObservationAdapter, ReplayLog, Shape, Squads, StageReport, TrainLog,
+    Brain, BrainSlots, BudgetShares, CoreError, CpuThinker, CrowdCursor, Decision, Graph,
+    LifeTable, NpcCandidates, ObservationAdapter, ReplayLog, Shape, Squads, StageReport, TrainLog,
     TrainOptions, ValueId, MAX_RANK,
 };
 
@@ -356,6 +356,12 @@ pub struct UaeReplay {
     inner: ReplayLog,
 }
 
+/// Opaque share table: one tick budget split across brains by weight, the
+/// split set as data at init (ABI 8).
+pub struct UaeShares {
+    inner: BudgetShares,
+}
+
 /// Opaque squad table: who follows whom in one population (ABI 7).
 pub struct UaeSquads {
     inner: Squads,
@@ -512,6 +518,26 @@ pub struct UaeCutoffReport {
     /// `rows[i]` rows (upload, dispatches, readback) plus the CPU action
     /// selection on its scores.
     pub gpu_ns: [u64; 8],
+}
+
+/// Where a share table's current frame stands (`uae_shares_report`, ABI 8).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UaeSharesReport {
+    /// Nanoseconds the frame began with.
+    pub budget_ns: u64,
+    /// Nanoseconds reported spent so far this frame.
+    pub spent_ns: u64,
+    /// Nanoseconds still unassigned.
+    pub remaining_ns: u64,
+    /// Brains that have reported this frame.
+    pub brains_done: u32,
+    /// `1` if the spent time exceeded the frame's budget.
+    pub overrun: u32,
+    /// Frames begun.
+    pub frames: u64,
+    /// Frames that overran.
+    pub overruns: u64,
 }
 
 /// What one `uae_squads_apply` did (ABI 7).
@@ -4274,6 +4300,224 @@ pub unsafe extern "C" fn uae_budget_apply_rows(
     })
 }
 
+/// Several brains share one tick budget; the split is data (ABI 8). One
+/// weight per brain (`count` of them, `1..=64`, each finite and `> 0`);
+/// combat brains get a larger weight than ambient ones. Each frame:
+/// `uae_shares_begin(frame_ns)`, then for every brain in index order
+/// `uae_shares_slice` (its nanoseconds: its share of what is left, so time an
+/// early brain did not use flows to the later ones and an overrun shrinks
+/// their slices, not the frame), the brain's `uae_thinker_think_budget` with
+/// that slice, and `uae_shares_spent` with the report's `spent_ns`. A slice of
+/// `0` means the frame is used up: skip that brain (or run it with fixed
+/// rows). Allocates here only.
+///
+/// # Safety
+/// `weights` valid for `count` reads; `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_shares_create(
+    weights: *const f32,
+    count: u32,
+    out: *mut *mut UaeShares,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        if weights.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "weights is NULL"));
+        }
+        if !weights.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "weights is misaligned"));
+        }
+        if count as usize > uae_core::MAX_SHARE_BRAINS {
+            return Err(fail(UaeStatus::ShapeMismatch, "count exceeds 64 brains"));
+        }
+        // SAFETY: non-null, aligned and valid for `count` reads by contract.
+        let w = unsafe { std::slice::from_raw_parts(weights, count as usize) };
+        let inner = BudgetShares::new(w).map_err(map_err)?;
+        let h = Box::into_raw(Box::new(UaeShares { inner }));
+        // SAFETY: as above.
+        unsafe { out.write(h) };
+        Ok(())
+    })
+}
+
+/// `uae_shares_create` from a text table: one `name weight` per line (`#`
+/// comments, blank lines), for example `"combat 3\nambient 1"`. Look a brain
+/// up with `uae_shares_id`. A bad line is a plain, line-numbered error. (ABI 8)
+///
+/// # Safety
+/// `text` valid for `text_len` bytes; `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_shares_load_text(
+    text: *const c_char,
+    text_len: usize,
+    out: *mut *mut UaeShares,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        if text.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "text is NULL"));
+        }
+        if text_len > isize::MAX as usize {
+            return Err(fail(UaeStatus::InvalidArgument, "text_len too large"));
+        }
+        // SAFETY: valid for `text_len` bytes by contract.
+        let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), text_len) };
+        let txt = std::str::from_utf8(bytes)
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "shares text is not UTF-8"))?;
+        let inner = BudgetShares::from_text(txt).map_err(map_err)?;
+        let h = Box::into_raw(Box::new(UaeShares { inner }));
+        // SAFETY: as above.
+        unsafe { out.write(h) };
+        Ok(())
+    })
+}
+
+/// Destroy a share table. NULL is a no-op. (ABI 8)
+///
+/// # Safety
+/// `shares` must be NULL or a live handle from `uae_shares_create` /
+/// `uae_shares_load_text`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_shares_destroy(shares: *mut UaeShares) {
+    if shares.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: from Box::into_raw; released once by contract.
+        drop(unsafe { Box::from_raw(shares) });
+    }));
+}
+
+/// Index of the brain named `name` (NUL-terminated) in a table from
+/// `uae_shares_load_text`; `UAE_STATUS_INVALID_ARGUMENT` if absent. (ABI 8)
+///
+/// # Safety
+/// `shares` live; `name` NUL-terminated; `out_id` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_shares_id(
+    shares: *const UaeShares,
+    name: *const c_char,
+    out_id: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { shares.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "shares is NULL"))?;
+        if name.is_null() || out_id.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "name or out_id is NULL"));
+        }
+        // SAFETY: NUL-terminated by contract.
+        let n = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(UaeStatus::InvalidArgument, "name is not UTF-8"))?;
+        let id = s
+            .inner
+            .id(n)
+            .ok_or_else(|| fail(UaeStatus::InvalidArgument, "no brain of that name"))?;
+        // SAFETY: non-null checked; valid by contract.
+        unsafe { write_out(out_id, id as u32) }
+    })
+}
+
+/// Start a frame of `budget_ns` (`> 0`). (ABI 8)
+///
+/// # Safety
+/// `shares` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_shares_begin(shares: *mut UaeShares, budget_ns: u64) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { shares.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "shares is NULL"))?;
+        s.inner.begin(budget_ns).map_err(map_err)
+    })
+}
+
+/// Nanoseconds for brain `brain` this frame (brains ask in index order, one
+/// per frame); `0` = sit this frame out. (ABI 8)
+///
+/// # Safety
+/// `shares` live; `out_ns` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_shares_slice(
+    shares: *const UaeShares,
+    brain: u32,
+    out_ns: *mut u64,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { shares.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "shares is NULL"))?;
+        if out_ns.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_ns is NULL"));
+        }
+        let ns = s.inner.slice(brain as usize).map_err(map_err)?;
+        // SAFETY: non-null checked; valid by contract.
+        unsafe { write_out(out_ns, ns) }
+    })
+}
+
+/// Record what brain `brain` spent (the budget report's `spent_ns`); it must
+/// be the brain whose slice was just taken. `*out_overrun` (may be NULL) is 1
+/// if the frame is now over budget. (ABI 8)
+///
+/// # Safety
+/// `shares` live; `out_overrun` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_shares_spent(
+    shares: *mut UaeShares,
+    brain: u32,
+    spent_ns: u64,
+    out_overrun: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { shares.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "shares is NULL"))?;
+        let over = s.inner.spent(brain as usize, spent_ns).map_err(map_err)?;
+        if !out_overrun.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { write_out(out_overrun, u32::from(over))? };
+        }
+        Ok(())
+    })
+}
+
+/// Where the current frame stands. (ABI 8)
+///
+/// # Safety
+/// `shares` live; `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_shares_report(
+    shares: *const UaeShares,
+    out: *mut UaeSharesReport,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { shares.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "shares is NULL"))?;
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        if !out.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "out is misaligned"));
+        }
+        let r = s.inner.report();
+        // SAFETY: non-null, aligned and writable by contract; same `#[repr(C)]`
+        // layout (const-asserted above).
+        unsafe { out.cast::<uae_core::SharesReport>().write(r) };
+        Ok(())
+    })
+}
+
 /// Create a squad table for `population` NPCs (at least 1), nobody following
 /// anyone. A follower copies its leader's decision and takes no row of
 /// thinking, on the CPU or the GPU: the visible crowd can be larger than the
@@ -4896,6 +5140,9 @@ const _: () = assert!(
 );
 const _: () = assert!(
     std::mem::size_of::<UaeResidentInfo>() == std::mem::size_of::<uae_core::ResidentInfo>()
+);
+const _: () = assert!(
+    std::mem::size_of::<UaeSharesReport>() == std::mem::size_of::<uae_core::SharesReport>()
 );
 const _: () = assert!(UAE_PLAN_LEN == uae_core::PLAN_LEN && UAE_MEMORY_LEN == uae_core::MEMORY_LEN);
 const _: () =
