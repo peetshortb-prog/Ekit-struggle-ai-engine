@@ -1323,7 +1323,6 @@ enum UaeStatus uae_decisions_apply(const struct UaeThinkReport *report,
 // `brain` must be a live handle; `out_plan_len` valid for a write.
 enum UaeStatus uae_brain_plan_len(const struct UaeBrain *brain, uint32_t *out_plan_len);
 
-
 // Look up a goal id (`0..goal_count`) by its NUL-terminated `name` from the
 // loaded brain file. Returns `UAE_STATUS_INVALID_ARGUMENT` if `name` is not a
 // goal in `brain`. (ABI 7)
