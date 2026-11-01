@@ -601,6 +601,7 @@ pub fn cand_to_words(c: &NpcCandidates, out: &mut [u32]) {
     c.target_features.iter().for_each(|&v| put(v.to_bits()));
     put(c.verb_age_pulses);
     put(c.prev_verb_id);
+    put(c.variety_seed);
     c.reserved.iter().for_each(|&v| put(v));
 }
 
@@ -650,7 +651,8 @@ pub fn cand_from_words(w: &[u32]) -> NpcCandidates {
     }
     c.verb_age_pulses = w[i];
     c.prev_verb_id = w[i + 1];
-    c.reserved.copy_from_slice(&w[i + 2..i + 6]);
+    c.variety_seed = w[i + 2];
+    c.reserved.copy_from_slice(&w[i + 3..i + 6]);
     c
 }
 

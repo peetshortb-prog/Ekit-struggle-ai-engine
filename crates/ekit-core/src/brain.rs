@@ -40,7 +40,7 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// Version 6 added `plan_len`. Version 7 added each goal's target weights.
 /// Version 8 added response curves. Version 9 added per-action
 /// `switch_cost` / `keep_bonus` and `consider` lines.
-pub const BRAIN_FORMAT_VERSION: u32 = 11;
+pub const BRAIN_FORMAT_VERSION: u32 = 12;
 
 /// Most playstyles one brain may author (`styles = ...`).
 pub const MAX_STYLES: usize = 8;
@@ -136,6 +136,9 @@ pub struct Remember {
     /// oldest of 8.
     pub fade: bool,
 }
+
+/// Most verbs `variety = N` may pick among.
+pub const MAX_VARIETY: u32 = 8;
 
 /// Most event names a brain may declare (`events = ...`).
 pub const MAX_EVENTS: usize = 64;
@@ -260,6 +263,10 @@ pub struct Brain {
     event_names: Vec<String>,
     /// `remember` lines, in file order.
     remembers: Vec<Remember>,
+    /// `variety = N`: with a non-zero `NpcCandidates::variety_seed`, pick
+    /// among the N most likely legal verbs, weighted by probability (1 = the
+    /// best, always).
+    variety: u32,
     /// Names of the per-target features (`0..=MAX_TARGET_FEATURES`).
     target_feature_names: Vec<String>,
     /// `[action_count * target_feature_count]` weights: how much each target
@@ -483,6 +490,7 @@ impl Brain {
             target_curves: Vec::new(),
             event_names: Vec::new(),
             remembers: Vec::new(),
+            variety: 1,
         })
     }
 
@@ -807,6 +815,20 @@ impl Brain {
         &self.remembers
     }
 
+    /// `variety = N` (1 = always the best verb).
+    pub fn variety(&self) -> u32 {
+        self.variety
+    }
+
+    /// The brain with `variety = n` (`1..=MAX_VARIETY`).
+    pub fn with_variety(mut self, n: u32) -> Result<Self> {
+        if n == 0 || n > MAX_VARIETY {
+            return Err(CoreError::InvalidBrain("variety must be 1 to 8"));
+        }
+        self.variety = n;
+        Ok(self)
+    }
+
     /// The brain with its event names and `remember` lines (used by the text
     /// parser and the binary reader; checked here).
     pub fn with_memory(
@@ -1117,6 +1139,9 @@ impl Brain {
             self.confidence_threshold
         ));
         s.push_str(&format!("switch_cost = {:?}\n", self.switch_cost));
+        if self.variety > 1 {
+            s.push_str(&format!("variety = {}\n", self.variety));
+        }
         if !self.goals.is_empty() {
             s.push_str(&format!("goal_weight = {:?}\n", self.goal_weight));
             s.push_str(&format!("plan_bonus = {:?}\n", self.plan_bonus));
@@ -1380,6 +1405,7 @@ impl Brain {
         let mut min_abi: (usize, u32) = (0, BRAIN_MAX_ABI_VERSION);
         let mut waypoint_slots: (usize, u32) = (0, MAX_WAYPOINTS as u32);
         let mut confidence_threshold: Option<(usize, f32)> = None;
+        let mut variety: u32 = 1;
         let mut switch_cost: f32 = 0.0;
         let mut safe_action_name: Option<(usize, String)> = None;
         let mut survive_action_name: Option<(usize, String)> = None;
@@ -1979,6 +2005,16 @@ impl Brain {
                     }
                     waypoint_slots = (ln, w);
                 }
+                "variety" => {
+                    let n: u32 = num(ln, key, val)?;
+                    if n == 0 || n > MAX_VARIETY {
+                        return Err(err(
+                            ln,
+                            format!("variety must be a whole number from 1 to {MAX_VARIETY}"),
+                        ));
+                    }
+                    variety = n;
+                }
                 "confidence_threshold" => {
                     let c: f32 = num(ln, key, val)?;
                     if !c.is_finite() || !(0.0..=1.0).contains(&c) {
@@ -2290,6 +2326,7 @@ impl Brain {
             .with_verb_rules(vs, vk, considers)
             .and_then(|b| b.with_verb_timing(mc, cd, target_curve_lines))
             .and_then(|b| b.with_memory(event_names, remember_lines))
+            .and_then(|b| b.with_variety(variety))
             .map_err(|e| err(last, format!("{e}")))?;
         if let Some((_, names)) = style_names {
             // Each further style is the default's slice with its overrides applied.
@@ -2454,6 +2491,7 @@ impl Brain {
             out.extend_from_slice(&m.weight.to_bits().to_le_bytes());
             out.extend_from_slice(&u32::from(m.fade).to_le_bytes());
         }
+        out.extend_from_slice(&self.variety.to_le_bytes());
         for name in &self.style_names {
             let b = name.as_bytes();
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
@@ -2739,6 +2777,7 @@ impl Brain {
                 });
             }
         }
+        let variety = if fmt_ver >= 12 { r.read_u32()? } else { 1 };
         if style_count == 0 || style_count as usize > MAX_STYLES {
             return Err(CoreError::InvalidBrain("style_count out of range"));
         }
@@ -2801,7 +2840,8 @@ impl Brain {
         let brain = brain
             .with_verb_rules(verb_switch, keep, considers)?
             .with_verb_timing(min_commit, cooldown, target_curves)?
-            .with_memory(event_names, remembers)?;
+            .with_memory(event_names, remembers)?
+            .with_variety(variety)?;
         let brain = brain.with_styles(
             style_names,
             interrupt_style,

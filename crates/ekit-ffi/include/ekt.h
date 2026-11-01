@@ -191,6 +191,8 @@ typedef enum EktTraceReason {
   // The best legal verb was under `confidence_threshold`; the supervisor
   // replaced it with `safe_action`.
   EKT_TRACE_REASON_SUPERVISOR_VETO = 5,
+  // `variety` picked another of the most likely legal verbs than the best.
+  EKT_TRACE_REASON_VARIED = 6,
 } EktTraceReason;
 
 // Opaque observation-adapter handle.
@@ -416,10 +418,16 @@ typedef struct EktNpcCandidates {
   // `cooldown` lines read it. Set it to `EKT_NO_ID` when unknown: `0` is a
   // verb.
   uint32_t prev_verb_id;
+  // Per-row seed for the brain's `variety = N`: 0 always picks the best
+  // verb; any other value picks among the N most likely legal verbs,
+  // weighted by probability, the same way on every machine. Send a value
+  // that changes per NPC and pulse (for example a hash of the match seed,
+  // the NPC and the pulse) to vary, or a constant to replay.
+  uint32_t variety_seed;
   // Reserved for fields added after the ABI freeze. Must be 0: a row with
   // a non-zero word fails (it keeps its last decision), so a game built
   // for a later version is never silently misread.
-  uint32_t reserved[4];
+  uint32_t reserved[3];
 } EktNpcCandidates;
 
 // Three-ID decision output for one NPC row.
@@ -532,7 +540,7 @@ typedef struct EktTraceEntry {
   // `target_features`) are not attributed: when a target decided the verb
   // this names the largest NPC feature or is `EKT_NO_ID`.
   uint32_t top_feature_id;
-  // `EktTraceReason` code (`0..=5`).
+  // `EktTraceReason` code (new codes may be added; treat unknown ones as "chosen").
   uint32_t reason;
   // Number of pulses the current goal has been active.
   uint32_t goal_age_pulses;

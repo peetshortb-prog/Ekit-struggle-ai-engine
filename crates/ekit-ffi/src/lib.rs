@@ -694,6 +694,8 @@ pub enum EktTraceReason {
     /// The best legal verb was under `confidence_threshold`; the supervisor
     /// replaced it with `safe_action`.
     SupervisorVeto = 5,
+    /// `variety` picked another of the most likely legal verbs than the best.
+    Varied = 6,
 }
 
 /// Three-ID decision output for one NPC row.
@@ -743,7 +745,7 @@ pub struct EktTraceEntry {
     /// `target_features`) are not attributed: when a target decided the verb
     /// this names the largest NPC feature or is `EKT_NO_ID`.
     pub top_feature_id: u32,
-    /// `EktTraceReason` code (`0..=5`).
+    /// `EktTraceReason` code (new codes may be added; treat unknown ones as "chosen").
     pub reason: u32,
     /// Number of pulses the current goal has been active.
     pub goal_age_pulses: u32,
@@ -811,10 +813,16 @@ pub struct EktNpcCandidates {
     /// `cooldown` lines read it. Set it to `EKT_NO_ID` when unknown: `0` is a
     /// verb.
     pub prev_verb_id: u32,
+    /// Per-row seed for the brain's `variety = N`: 0 always picks the best
+    /// verb; any other value picks among the N most likely legal verbs,
+    /// weighted by probability, the same way on every machine. Send a value
+    /// that changes per NPC and pulse (for example a hash of the match seed,
+    /// the NPC and the pulse) to vary, or a constant to replay.
+    pub variety_seed: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
     /// for a later version is never silently misread.
-    pub reserved: [u32; 4],
+    pub reserved: [u32; 3],
 }
 
 /// Summary of one `ekt_thinker_think_cpu` call, including self-timed CPU nanoseconds.
