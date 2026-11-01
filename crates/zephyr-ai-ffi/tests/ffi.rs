@@ -1166,6 +1166,44 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             ZaiStatus::InvalidArgument
         );
 
+        // Event lookup (ABI 10): the sample brain declares none; one that
+        // does names them in `events = ...` order.
+        let c_shot = CString::new("was_shot").unwrap();
+        let mut eid = 99u32;
+        assert_eq!(
+            zai_brain_event_id(br, c_shot.as_ptr(), &mut eid),
+            ZaiStatus::InvalidArgument
+        );
+        let text = std::fs::read_to_string(root.join("examples/sample_role.brain"))
+            .unwrap()
+            .replacen(
+                "target_features = distance, threat\n",
+                "target_features = distance, threat\nevents = heard_noise, was_shot\n",
+                1,
+            )
+            .replacen(
+                "action flee\n",
+                "action flee\n  remember was_shot 4.0 fade\n",
+                1,
+            );
+        let mut eb: *mut ZaiBrain = ptr::null_mut();
+        assert_eq!(
+            zai_brain_load(text.as_ptr(), text.len(), &mut eb),
+            ZaiStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(
+            zai_brain_event_id(eb, c_shot.as_ptr(), &mut eid),
+            ZaiStatus::Ok
+        );
+        assert_eq!(eid, 1);
+        assert_eq!(
+            zai_brain_event_id(eb, c_shot.as_ptr(), ptr::null_mut()),
+            ZaiStatus::NullPointer
+        );
+        zai_brain_destroy(eb);
+
         let mut fid = 99u32;
         let c_ammo = CString::new("ammo_ratio").unwrap();
         assert_eq!(
