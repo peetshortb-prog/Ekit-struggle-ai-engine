@@ -457,7 +457,38 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
   the shared file can make the other side fault on access (SIGBUS); only a same-user process can
   do that. Hosts are not sandboxed beyond running as the same user.
 
-## Brain file and CPU thinker (C ABI 11)
+## C ABI stability (C ABI 12)
+
+ABI 12 is the candidate for the 1.0 freeze: from 1.0 on, no struct in
+`zai.h` changes size and no function changes signature.
+
+- **Room to grow.** Every struct a game fills ends in reserved words that
+  must be 0 (`ZaiNpcCandidates.reserved[4]`, `reserved_tail[4]` on
+  `ZaiRingConfig`, `ZaiEngineOptions`, `ZaiSliceOptions`,
+  `ZaiRemoteOptions`); every report the library fills ends in reserved
+  words it writes as 0 (`reserved_tail[8]` on the reports,
+  `reserved_tail[4]` on `ZaiTraceEntry`). A later version gives a reserved
+  word a meaning, with 0 meaning the old behaviour. A non-zero input word
+  is refused (`ZAI_STATUS_INVALID_ARGUMENT` for options; for a candidate
+  row, the row fails and keeps its last decision; for a ticket,
+  `ZAI_STATUS_INVALID_TICKET`), so a game built against a later header is
+  never silently misread.
+- **Start from the defaults.** Fill option structs with their `*_default`
+  function (`zai_engine_options_default` is new) or `= {0}` / `memset`, then
+  set the fields you need. Setting fields one by one on an uninitialised
+  struct now fails, which is the point.
+- **One enum width.** `ZaiStatus` has a never-returned
+  `ZAI_STATUS_RESERVED_MAX = 0x7fffffff`, so it is 32 bits on every
+  compiler; treat a code you do not know as an error.
+- **Conventions in the header.** Return values, last-error rules, handle
+  lifetime, threads (a brain or adapter may be shared across threads; other
+  handles are used by one thread at a time) and ownership are at the top
+  of `zai.h`.
+- **Boolean outputs are `uint32_t`** (0 or 1) everywhere; the ticket and
+  remote poll flags were `int32_t`.
+- `ZaiDecision` (5 words, in every hot array) is frozen as it is.
+
+## Brain file and CPU thinker (C ABI 12)
 
 One text file per NPC role. It is a readable utility, not a weight matrix:
 each action's score is `bias + sum(feature * weight)`, and features not

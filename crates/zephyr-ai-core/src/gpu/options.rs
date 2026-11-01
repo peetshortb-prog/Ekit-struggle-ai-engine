@@ -193,6 +193,8 @@ pub struct CutoffReport {
     /// `rows[i]` rows (the layers on the GPU: upload, dispatches, readback;
     /// the CPU decision on the logits), one style present.
     pub gpu_ns: [u64; CUTOFF_SIZES],
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// The tick cost model's current estimates (see [`GpuEngine::tick`]).

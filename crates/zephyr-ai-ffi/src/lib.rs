@@ -103,7 +103,7 @@ pub const ZAI_MAX_TARGET_FEATURES: usize = 4;
 pub const ZAI_TARGET_FEATURE_SLOTS: usize = 128;
 
 /// ABI version; bumped on any breaking change.
-pub const ZAI_ABI_VERSION: u32 = 11;
+pub const ZAI_ABI_VERSION: u32 = 12;
 
 /// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 /// that slot. Never one of the game's own ids. (ABI 7)
@@ -183,6 +183,10 @@ pub enum ZaiStatus {
     /// A result was computed for a `state_version` the game has moved past.
     /// It was not applied; every NPC keeps its last decision. (ABI 7)
     StaleState = 14,
+    /// Never returned. It fixes the enum at 32 bits on every compiler (even
+    /// with `-fshort-enums`), so codes added after the freeze fit; treat any
+    /// code you do not know as an error. (ABI 12)
+    ReservedMax = 0x7fff_ffff,
 }
 
 /// Graph operation codes.
@@ -232,6 +236,9 @@ pub struct ZaiRingConfig {
     pub upload_bytes: u64,
     /// Readback staging bytes per slot.
     pub readback_bytes: u64,
+    /// Reserved for fields added after the ABI freeze. Must be 0 (the
+    /// `*_default` function and `{0}` both give 0).
+    pub reserved_tail: [u64; 4],
 }
 
 /// Engine options for `zai_engine_create_with_options`.
@@ -246,6 +253,9 @@ pub struct ZaiEngineOptions {
     pub reserved: u32,
     /// Max bytes one kernel binding window may cover; 0 = the device limit.
     pub max_binding_bytes: u64,
+    /// Reserved for fields added after the ABI freeze. Must be 0 (the
+    /// `*_default` function and `{0}` both give 0).
+    pub reserved_tail: [u64; 4],
 }
 
 /// How finely `zai_plan_create_sliced` cuts work into dispatches.
@@ -264,6 +274,9 @@ pub struct ZaiSliceOptions {
     /// accumulated in the output). A dispatch is never smaller than one tile
     /// and one K-step.
     pub max_matmul_macs: u64,
+    /// Reserved for fields added after the ABI freeze. Must be 0 (the
+    /// `*_default` function and `{0}` both give 0).
+    pub reserved_tail: [u64; 4],
 }
 
 /// What one `zai_engine_tick` call did.
@@ -297,6 +310,8 @@ pub struct ZaiTickReport {
     /// Engine-wide longest attributed dispatch of a capped plan so far, or
     /// `ZAI_NO_GPU_TIME`. (ABI 4)
     pub worst_dispatch_ns: u64,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// Read-only view of caller memory holding `len` floats.
@@ -331,8 +346,20 @@ pub struct ZaiTicket {
     pub generation: u64,
     /// Ring slot index.
     pub slot: u32,
-    /// Always 0; keeps the struct free of implicit padding.
+    /// Always 0 (a ticket with another value is `ZAI_STATUS_INVALID_TICKET`).
     pub reserved: u32,
+}
+
+/// A ticket the caller passed back: its reserved word must still be 0.
+#[cfg(feature = "gpu")]
+fn ticket_in(t: ZaiTicket) -> Result<AsyncTicket, ZaiStatus> {
+    if t.reserved != 0 {
+        return Err(fail(
+            ZaiStatus::InvalidTicket,
+            "ticket reserved word is not 0",
+        ));
+    }
+    Ok(t.into())
 }
 
 #[cfg(feature = "gpu")]
@@ -468,6 +495,8 @@ pub struct ZaiStageReport {
     pub brain_version: u32,
     /// Reserved, `0`.
     pub reserved: u32,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// What `zai_engine_warmup` ran (ABI 7). Index `g` of the time arrays is
@@ -487,6 +516,8 @@ pub struct ZaiWarmupReport {
     pub first_run_ns: [u64; 8],
     /// The same graphs run a second time (the steady-state cost).
     pub second_run_ns: [u64; 8],
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// What one `zai_thinker_think_budget` frame did (ABI 7).
@@ -521,6 +552,8 @@ pub struct ZaiBudgetReport {
     pub spent_ns: u64,
     /// The game's `state_version`, echoed for `zai_budget_apply`.
     pub state_version: u64,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// What `zai_engine_measure_cutoff` measured on this machine (ABI 7). Index
@@ -548,6 +581,8 @@ pub struct ZaiCutoffReport {
     /// (the layers on the GPU: upload, dispatches, readback; the CPU decision
     /// on the logits), one style present.
     pub gpu_ns: [u64; 8],
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// Where a share table's current frame stands (`zai_shares_report`, ABI 8).
@@ -568,6 +603,8 @@ pub struct ZaiSharesReport {
     pub frames: u64,
     /// Frames that overran.
     pub overruns: u64,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// What one `zai_squads_apply` did (ABI 7).
@@ -583,6 +620,8 @@ pub struct ZaiFollowReport {
     pub kept: u32,
     /// Reserved, `0`.
     pub reserved: u32,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// What `zai_replay_check_file` found (ABI 8).
@@ -604,6 +643,8 @@ pub struct ZaiReplayReport {
     pub dropped_before: u32,
     /// Wall-clock nanoseconds of the replay.
     pub wall_ns: u64,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// What `zai_train_file` did (ABI 8).
@@ -626,6 +667,8 @@ pub struct ZaiTrainReport {
     pub mean_reward: f32,
     /// Largest absolute change of one weight.
     pub max_abs_change: f32,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// Reason why a decision was selected or vetoed by the supervisor (ABI 7).
@@ -680,7 +723,7 @@ pub struct ZaiTraceEntry {
     /// Active long-term goal ID: from the resident table on the life path when
     /// the brain has goals (`ZAI_NO_ID` when none), else copied from the candidates.
     pub goal_id: u32,
-    /// Current step index (`0..4`) in the resident's 4-step plan.
+    /// Current step index (`0..ZAI_PLAN_LEN`) in the resident's plan.
     pub plan_step: u32,
     /// The brain's action id of the chosen verb (`0..action_count`).
     pub action_id: u32,
@@ -703,9 +746,11 @@ pub struct ZaiTraceEntry {
     /// The playstyle that scored this row: the row's `style_id`, or the
     /// brain's `interrupt_style` while the row's interrupt flag was up. (ABI 8)
     pub style_id: u32,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 4],
 }
 
-/// Per-NPC candidate targets (up to 8), candidate waypoints (up to 8), and supervisor flags (ABI 7).
+/// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags (ABI 7).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct ZaiNpcCandidates {
@@ -717,7 +762,7 @@ pub struct ZaiNpcCandidates {
     pub trace_sample: u32,
     /// Active long-term goal ID (copied into trace).
     pub goal_id: u32,
-    /// Active plan step `0..4` (copied into trace).
+    /// Active plan step `0..ZAI_PLAN_LEN` (copied into trace).
     pub plan_step: u32,
     /// Pulses spent on the active goal (copied into trace).
     pub goal_age_pulses: u32,
@@ -762,6 +807,10 @@ pub struct ZaiNpcCandidates {
     /// `cooldown` lines read it. Set it to `ZAI_NO_ID` when unknown: `0` is a
     /// verb. (ABI 10)
     pub prev_verb_id: u32,
+    /// Reserved for fields added after the ABI freeze. Must be 0: a row with
+    /// a non-zero word fails (it keeps its last decision), so a game built
+    /// for a later version is never silently misread.
+    pub reserved: [u32; 4],
 }
 
 /// Summary of one `zai_thinker_think_cpu` call, including self-timed CPU nanoseconds (ABI 7).
@@ -785,6 +834,8 @@ pub struct ZaiThinkReport {
     pub measured_cpu_ns: u64,
     /// The game's `state_version` this batch was computed for (echoed).
     pub state_version: u64,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 thread_local! {
@@ -906,7 +957,9 @@ pub extern "C" fn zai_status_str(status: i32) -> *const c_char {
 /// Copy the calling thread's last error message into `buf` (NUL-terminated,
 /// truncated to `buf_len - 1` bytes). Returns the full message length in bytes
 /// excluding the NUL, so a caller can retry with a larger buffer. `buf` may be
-/// NULL when `buf_len == 0`.
+/// NULL when `buf_len == 0`. The message is UTF-8. Every zai call that returns
+/// a `ZaiStatus` replaces it (a successful call clears it to ""), so read it
+/// right after the failing call, on the same thread. 0 means no message.
 ///
 /// # Safety
 /// `buf` must be NULL or valid for writes of `buf_len` bytes.
@@ -941,6 +994,7 @@ pub unsafe extern "C" fn zai_ring_config_default(out: *mut ZaiRingConfig) -> Zai
     guard(|| {
         let d = RingConfig::default();
         let c = ZaiRingConfig {
+            reserved_tail: Default::default(),
             frames_in_flight: d.frames_in_flight,
             max_dispatches: d.max_dispatches,
             arena_bytes: d.arena_bytes,
@@ -950,6 +1004,25 @@ pub unsafe extern "C" fn zai_ring_config_default(out: *mut ZaiRingConfig) -> Zai
         // SAFETY: forwarded caller contract.
         unsafe { write_out(out, c) }
     })
+}
+
+/// `ZaiRingConfig::reserved_tail` must be 0.
+fn ring_tail_ok(c: &ZaiRingConfig) -> Result<(), ZaiStatus> {
+    if c.reserved_tail != [0; 4] {
+        return Err(fail(ZaiStatus::InvalidArgument, "reserved_tail must be 0"));
+    }
+    Ok(())
+}
+
+/// Write the default `ZaiEngineOptions` (no GPU timing, the device's binding
+/// limit, reserved words 0) to `*out`. (ABI 12)
+///
+/// # Safety
+/// `out` must be valid for a write (NULL rejected).
+#[no_mangle]
+pub unsafe extern "C" fn zai_engine_options_default(out: *mut ZaiEngineOptions) -> ZaiStatus {
+    // SAFETY: forwarded caller contract.
+    guard(|| unsafe { write_out(out, ZaiEngineOptions::default()) })
 }
 
 /// Create a headless GPU engine. All GPU memory (the fixed ring) is allocated
@@ -985,6 +1058,7 @@ pub unsafe extern "C" fn zai_engine_create(
         } else {
             // SAFETY: non-null and points to a valid, initialised config by contract.
             let c = unsafe { &*config };
+            ring_tail_ok(c)?;
             RingConfig {
                 frames_in_flight: c.frames_in_flight,
                 arena_bytes: c.arena_bytes,
@@ -1035,6 +1109,7 @@ pub unsafe extern "C" fn zai_engine_create_with_options(
         } else {
             // SAFETY: non-null and points to a valid config by contract.
             let c = unsafe { &*config };
+            ring_tail_ok(c)?;
             RingConfig {
                 frames_in_flight: c.frames_in_flight,
                 arena_bytes: c.arena_bytes,
@@ -1049,7 +1124,7 @@ pub unsafe extern "C" fn zai_engine_create_with_options(
             // SAFETY: non-null and points to valid options by contract.
             unsafe { *options }
         };
-        if o.reserved != 0 {
+        if o.reserved != 0 || o.reserved_tail != [0; 4] {
             return Err(fail(ZaiStatus::InvalidArgument, "reserved must be 0"));
         }
         let timing = o.gpu_timing != 0;
@@ -1349,6 +1424,7 @@ pub unsafe extern "C" fn zai_slice_options_default(out: *mut ZaiSliceOptions) ->
     guard(|| {
         let d = SliceOptions::default();
         let s = ZaiSliceOptions {
+            reserved_tail: Default::default(),
             max_elementwise_elems: d.max_elementwise_elems,
             reserved: 0,
             max_matmul_macs: d.max_matmul_macs,
@@ -1422,7 +1498,7 @@ unsafe fn slice_options(slice: *const ZaiSliceOptions) -> Result<Option<SliceOpt
     }
     // SAFETY: non-null and valid by contract.
     let c = unsafe { *slice };
-    if c.reserved != 0 {
+    if c.reserved != 0 || c.reserved_tail != [0; 4] {
         return Err(fail(ZaiStatus::InvalidArgument, "reserved must be 0"));
     }
     Ok(Some(SliceOptions {
@@ -1882,7 +1958,7 @@ pub unsafe extern "C" fn zai_plan_submit(
 pub unsafe extern "C" fn zai_ticket_poll(
     engine: *mut ZaiEngine,
     ticket: ZaiTicket,
-    out_ready: *mut i32,
+    out_ready: *mut u32,
 ) -> ZaiStatus {
     #[cfg(not(feature = "gpu"))]
     {
@@ -1897,9 +1973,9 @@ pub unsafe extern "C" fn zai_ticket_poll(
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let e = unsafe { engine.as_mut() }
             .ok_or_else(|| fail(ZaiStatus::NullPointer, "engine is NULL"))?;
-        let ready = e.inner.poll_async(ticket.into()).map_err(map_err)?;
+        let ready = e.inner.poll_async(ticket_in(ticket)?).map_err(map_err)?;
         // SAFETY: forwarded caller contract.
-        unsafe { write_out(out_ready, i32::from(ready)) }
+        unsafe { write_out(out_ready, u32::from(ready)) }
     });
 }
 
@@ -1915,7 +1991,7 @@ pub unsafe extern "C" fn zai_ticket_wait(
     engine: *mut ZaiEngine,
     ticket: ZaiTicket,
     timeout_ns: u64,
-    out_ready: *mut i32,
+    out_ready: *mut u32,
 ) -> ZaiStatus {
     #[cfg(not(feature = "gpu"))]
     {
@@ -1930,11 +2006,11 @@ pub unsafe extern "C" fn zai_ticket_wait(
         let timeout = (timeout_ns != ZAI_WAIT_INFINITE).then(|| Duration::from_nanos(timeout_ns));
         let ready = e
             .inner
-            .wait_async(ticket.into(), timeout)
+            .wait_async(ticket_in(ticket)?, timeout)
             .map_err(map_err)?;
         if !out_ready.is_null() {
             // SAFETY: non-null and writable by contract.
-            unsafe { out_ready.write(i32::from(ready)) };
+            unsafe { out_ready.write(u32::from(ready)) };
         }
         Ok(())
     });
@@ -1979,7 +2055,7 @@ pub unsafe extern "C" fn zai_ticket_read(
         // SAFETY: forwarded caller contract.
         let mut outs = unsafe { bind_outputs(outputs, n_outputs) }?;
         e.inner
-            .read_async(&p.inner, ticket.into(), &mut outs[..n_outputs])
+            .read_async(&p.inner, ticket_in(ticket)?, &mut outs[..n_outputs])
             .map_err(map_err)
     });
 }
@@ -2005,7 +2081,7 @@ pub unsafe extern "C" fn zai_ticket_release(
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let e = unsafe { engine.as_mut() }
             .ok_or_else(|| fail(ZaiStatus::NullPointer, "engine is NULL"))?;
-        e.inner.release_async(ticket.into()).map_err(map_err)
+        e.inner.release_async(ticket_in(ticket)?).map_err(map_err)
     });
 }
 
@@ -2103,6 +2179,7 @@ pub unsafe extern "C" fn zai_engine_tick(
             .map_err(map_err)?;
         if !out_report.is_null() {
             let rep = ZaiTickReport {
+                reserved_tail: Default::default(),
                 dispatches: r.dispatches,
                 waiting_for_gpu: u32::from(r.waiting_for_gpu),
                 finished_submitting: u32::from(r.finished_submitting),
@@ -2239,7 +2316,7 @@ pub unsafe extern "C" fn zai_brain_info(
 }
 
 /// Compute the maximum NPC batch size (`batch_rows`) that fits inside `ring`
-/// (or `RingConfig::default()` when `ring` is NULL) without resizing the ring.
+/// (or the `zai_ring_config_default` ring when `ring` is NULL) without resizing the ring.
 /// Writes the result to `*out_max_batch`. (ABI 7)
 ///
 /// # Safety
@@ -2263,6 +2340,7 @@ pub unsafe extern "C" fn zai_brain_max_batch(
         } else {
             // SAFETY: non-null and valid by contract.
             let c = unsafe { &*ring };
+            ring_tail_ok(c)?;
             RingConfig {
                 frames_in_flight: c.frames_in_flight,
                 arena_bytes: c.arena_bytes,
@@ -3398,6 +3476,7 @@ unsafe fn think_common(
         }
         if !out_report.is_null() {
             let r = ZaiThinkReport {
+                reserved_tail: Default::default(),
                 rows_processed: rep.rows_processed,
                 rows_failed: rep.rows_failed,
                 rows_no_legal: rep.rows_no_legal,
@@ -3457,6 +3536,7 @@ pub unsafe extern "C" fn zai_decisions_apply(
             return Err(fail(ZaiStatus::InvalidArgument, "fresh overlaps live"));
         }
         let core_rep = zephyr_ai_core::ThinkReport {
+            reserved_tail: Default::default(),
             rows_processed: rep.rows_processed,
             rows_failed: rep.rows_failed,
             rows_no_legal: rep.rows_no_legal,
@@ -3759,6 +3839,7 @@ fn finish_stage(
         // SAFETY: non-null and writable by contract (alignment checked by the caller).
         unsafe {
             out_report.write(ZaiStageReport {
+                reserved_tail: Default::default(),
                 replay_rows: rep.replay_rows,
                 changed_rows: rep.changed_rows,
                 brain_version: rep.brain_version,
@@ -3979,6 +4060,7 @@ pub unsafe extern "C" fn zai_engine_warmup(
             // SAFETY: as above.
             unsafe {
                 out_report.write(ZaiWarmupReport {
+                    reserved_tail: Default::default(),
                     graphs: r.graphs,
                     dispatches: r.dispatches,
                     wall_ns: r.wall_ns,

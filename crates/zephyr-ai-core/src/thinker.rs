@@ -360,6 +360,8 @@ pub struct TraceEntry {
     /// The playstyle that scored this row: the row's `style_id`, or the
     /// brain's `interrupt_style` while the row's interrupt flag was up.
     pub style_id: u32,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 4],
 }
 
 /// Per-NPC candidate targets (up to 8), candidate waypoints (up to 8), and supervisor flags.
@@ -420,6 +422,10 @@ pub struct NpcCandidates {
     /// [`NO_ID`]. It ended `verb_age_pulses` pulses ago; the brain's
     /// `cooldown` lines read it. (ABI 10)
     pub prev_verb_id: u32,
+    /// Reserved for fields added after the ABI freeze. Must be 0: a row with
+    /// a non-zero word fails (it keeps its last decision), so a game built
+    /// for a later version is never silently misread.
+    pub reserved: [u32; 4],
 }
 
 impl Default for NpcCandidates {
@@ -444,6 +450,7 @@ impl Default for NpcCandidates {
             target_features: [0.0; TARGET_FEATURE_SLOTS],
             verb_age_pulses: 0,
             prev_verb_id: NO_ID,
+            reserved: [0; 4],
         }
     }
 }
@@ -470,6 +477,8 @@ pub struct ThinkReport {
     /// The game's `state_version` this batch was computed for (echoed from the call).
     /// [`apply_decisions`] refuses to apply the result once the game has moved on.
     pub state_version: u64,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// Copy `fresh` decisions into `live` only if the game is still at the
@@ -1431,7 +1440,7 @@ impl CpuThinker {
                 brain.expand_inputs(dst);
             }
             let lc = candidates[r].legal_count as usize;
-            let ok = ok && lc <= MAX_LEGAL_VERBS;
+            let ok = ok && lc <= MAX_LEGAL_VERBS && candidates[r].reserved == [0; 4];
             // Build the dense mask from the legal list (ids outside the brain are ignored).
             let mrow = &mut self.mask_buf[r * a..(r + 1) * a];
             mrow.fill(0.0);
@@ -1912,6 +1921,7 @@ impl CpuThinker {
                     brain.input_feature(top_col)
                 };
                 self.traces.push(TraceEntry {
+                    reserved_tail: Default::default(),
                     npc_id: cand.npc_id,
                     goal_id,
                     plan_step,
@@ -1929,6 +1939,7 @@ impl CpuThinker {
 
         let measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         Ok(ThinkReport {
+            reserved_tail: Default::default(),
             rows_processed,
             rows_failed,
             rows_no_legal,
@@ -2850,6 +2861,37 @@ mod tests {
             .unwrap();
         assert_eq!(d[0].action_id, 66, "v67..v69 are not legal");
         assert_eq!(d[0].verb_id, MAX_LEGAL_VERBS as u32 - 1);
+    }
+
+    #[test]
+    fn a_row_with_a_reserved_word_set_fails_instead_of_being_misread() {
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5, 100.0, 10.0, 5.0, 0.0, 0.5];
+        let mut future = cand(2);
+        future.reserved[3] = 1;
+        let kept = Decision {
+            verb_id: 9,
+            action_id: 9,
+            target_id: 9,
+            waypoint_id: 9,
+            score: 0.5,
+        };
+        let r = run(
+            &brain,
+            &raw,
+            &[1.0; 8],
+            &[cand(1), future],
+            &[Decision::default(), kept],
+            0,
+        );
+        assert_eq!(r.report.rows_processed, 1);
+        assert_eq!(r.report.rows_failed, 1);
+        assert_eq!(r.decisions[0].action_id, ADVANCE);
+        assert_eq!(
+            r.decisions[1].action_id, 9,
+            "the row keeps its last decision"
+        );
+        assert_eq!(r.report.reserved_tail, [0; 8]);
     }
 
     #[test]

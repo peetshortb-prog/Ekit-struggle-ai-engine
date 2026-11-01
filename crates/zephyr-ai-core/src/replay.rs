@@ -28,8 +28,9 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// records the ABI 10 candidate fields (`verb_age_pulses`, `prev_verb_id`);
 /// older files read them as `0` and `NO_ID`. Version 4 (ABI 11) stores
 /// 32 target slots and 64 legal verbs per row; older files (8 and 16) are
-/// widened on read, the new slots empty.
-pub const REPLAY_FORMAT_VERSION: u32 = 4;
+/// widened on read, the new slots empty. Version 5 (ABI 12) adds the
+/// candidates' reserved words (always 0); format 4 rows read without them.
+pub const REPLAY_FORMAT_VERSION: u32 = 5;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
@@ -39,8 +40,13 @@ const CAND_WORDS: usize = std::mem::size_of::<NpcCandidates>() / 4;
 /// verb clock) and of format 3 files (the same plus the clock).
 const CAND_WORDS_V2: usize = 91;
 const CAND_WORDS_V3: usize = 93;
+/// Candidate words of format 4 files: today's struct without `reserved`.
+const CAND_WORDS_V4: usize = CAND_WORDS - 4;
 const DEC_WORDS: usize = std::mem::size_of::<Decision>() / 4;
-const REPORT_WORDS: usize = std::mem::size_of::<ThinkReport>() / 4;
+/// Words of the recorded [`ThinkReport`]: its fields before `reserved_tail`
+/// (which is always 0 and not stored).
+const REPORT_WORDS: usize = 10;
+const _: () = assert!(std::mem::offset_of!(ThinkReport, reserved_tail) == REPORT_WORDS * 4);
 /// Record header words: marker, rows, row_stride, raw_len, state_version (2).
 const HEAD_WORDS: usize = 6;
 const RECORD_MARKER: u32 = 0x5245_4344; // "RECD"
@@ -79,6 +85,8 @@ pub struct ReplayReport {
     pub dropped_before: u32,
     /// Wall-clock nanoseconds of the replay.
     pub wall_ns: u64,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 impl ReplayLog {
@@ -255,7 +263,8 @@ fn dec_words(d: &Decision) -> &[u32] {
 
 fn report_words(r: &ThinkReport) -> &[u32] {
     // SAFETY: `ThinkReport` is `#[repr(C)]`: six `u32` then two `u64` at an
-    // 8-aligned offset, no padding; reading it as `u32` words is sound.
+    // 8-aligned offset, no padding, then the reserved tail; reading its first
+    // `REPORT_WORDS` words as `u32` is sound.
     unsafe { std::slice::from_raw_parts((r as *const ThinkReport).cast::<u32>(), REPORT_WORDS) }
 }
 
@@ -272,6 +281,18 @@ fn cand_from_words(w: &[u32], n: usize) -> NpcCandidates {
                 w[..CAND_WORDS].as_ptr(),
                 (&mut c as *mut NpcCandidates).cast::<u32>(),
                 CAND_WORDS,
+            );
+        }
+        return c;
+    }
+    if n == CAND_WORDS_V4 {
+        // SAFETY: as above, the struct's first `CAND_WORDS_V4` words (every
+        // field but the trailing `reserved`, which stays 0).
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                w[..n].as_ptr(),
+                (&mut c as *mut NpcCandidates).cast::<u32>(),
+                n,
             );
         }
         return c;
@@ -319,6 +340,7 @@ fn dec_from_words(w: &[u32]) -> Decision {
 
 fn report_from_words(w: &[u32]) -> ThinkReport {
     ThinkReport {
+        reserved_tail: Default::default(),
         rows_processed: w[0],
         rows_failed: w[1],
         rows_no_legal: w[2],
@@ -384,7 +406,8 @@ impl ReplayFile {
             1 => (1, 12, CAND_WORDS_V2),
             2 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V2),
             3 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V3),
-            4 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
+            4 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V4),
+            5 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
             _ => return Err(bad("unsupported format version")),
         };
         let brain_len = u32_at(h) as usize;

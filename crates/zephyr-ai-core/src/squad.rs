@@ -35,6 +35,8 @@ pub struct FollowReport {
     pub kept: u32,
     /// Reserved, `0`.
     pub reserved: u32,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 impl Squads {

@@ -25,7 +25,7 @@ use zephyr_ai_core::{CoreError, Graph, Op, Shape, ValueId, MAX_RANK};
 /// `"UAEHOST1"`.
 pub const MAGIC: u64 = 0x5541_4548_4f53_5431;
 /// Bumped on any change of the layout or the messages.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 /// Page size used for alignment of every region.
 pub const PAGE: usize = 4096;
 /// Bytes reserved for [`Header`].
@@ -551,8 +551,19 @@ use zephyr_ai_core::{
 };
 
 /// `u32` words of one [`NpcCandidates`] on the wire (field order of the struct).
-pub const CAND_WORDS: usize =
-    6 + 1 + 1 + 2 * MAX_TARGETS + 1 + 8 + 8 + 1 + 1 + MAX_LEGAL_VERBS + TARGET_FEATURE_SLOTS + 2;
+pub const CAND_WORDS: usize = 6
+    + 1
+    + 1
+    + 2 * MAX_TARGETS
+    + 1
+    + 8
+    + 8
+    + 1
+    + 1
+    + MAX_LEGAL_VERBS
+    + TARGET_FEATURE_SLOTS
+    + 2
+    + 4;
 /// `u32` words of one [`Decision`].
 pub const DECISION_WORDS: usize = 5;
 /// `u32` words of one [`TraceEntry`].
@@ -590,6 +601,7 @@ pub fn cand_to_words(c: &NpcCandidates, out: &mut [u32]) {
     c.target_features.iter().for_each(|&v| put(v.to_bits()));
     put(c.verb_age_pulses);
     put(c.prev_verb_id);
+    c.reserved.iter().for_each(|&v| put(v));
 }
 
 /// Decode candidates from `w` (`CAND_WORDS` words). Any bit pattern is a valid value.
@@ -638,6 +650,7 @@ pub fn cand_from_words(w: &[u32]) -> NpcCandidates {
     }
     c.verb_age_pulses = w[i];
     c.prev_verb_id = w[i + 1];
+    c.reserved.copy_from_slice(&w[i + 2..i + 6]);
     c
 }
 
@@ -681,6 +694,7 @@ pub fn trace_to_words(t: &TraceEntry, out: &mut [u32]) {
 /// Decode a trace entry from `w` (`TRACE_WORDS` words).
 pub fn trace_from_words(w: &[u32]) -> TraceEntry {
     TraceEntry {
+        reserved_tail: Default::default(),
         npc_id: w[0],
         goal_id: w[1],
         plan_step: w[2],
@@ -724,6 +738,7 @@ pub fn report_from_bytes(b: &[u8]) -> Result<ThinkReport, &'static str> {
     let u = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
     let q = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
     Ok(ThinkReport {
+        reserved_tail: Default::default(),
         rows_processed: u(0),
         rows_failed: u(1),
         rows_no_legal: u(2),
@@ -1075,10 +1090,14 @@ mod tests {
         assert_eq!(d.target_features, c.target_features);
         assert_eq!((d.verb_age_pulses, d.prev_verb_id), (12, 2));
         assert_eq!(CAND_WORDS * 4, std::mem::size_of::<NpcCandidates>());
-        assert_eq!(TRACE_WORDS * 4, std::mem::size_of::<TraceEntry>());
+        assert_eq!(
+            TRACE_WORDS * 4,
+            std::mem::offset_of!(TraceEntry, reserved_tail)
+        );
         assert_eq!(DECISION_WORDS * 4, std::mem::size_of::<Decision>());
 
         let rep = ThinkReport {
+            reserved_tail: Default::default(),
             rows_processed: 3,
             rows_failed: 1,
             rows_no_legal: 2,
