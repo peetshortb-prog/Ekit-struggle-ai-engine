@@ -678,6 +678,16 @@ action advance
   in the report. `ekt_decisions_apply` copies the result into the live
   decisions only while the versions still match; otherwise it returns
   `EKT_STATUS_STALE_STATE`.
+- **Composition: 30 roles, not 30 copies.** `include base.brain` pastes
+  another file's lines (path relative to the including file),
+  `const AGGRO = 1.5` names a number used as `$AGGRO`, and
+  `override action flank` changes an action declared earlier: a line with
+  the same key (`bias`, `feature cover_dist`, `target threat`, `min_commit`,
+  ...) replaces the old one, a new key is added.
+  `examples/roles/sniper.brain` is the sample rifleman with three actions
+  changed. Errors inside an included file name that file and line. Includes
+  need a file on disk (`ekt_brain_load_file`); `const` and `override` also
+  work on text.
 - **Variety.** `variety = 3` in a brain picks among the 3 most likely legal
   verbs, weighted by probability, instead of always the best, so a squad
   does not move as one. It needs a non-zero `variety_seed` in the row
