@@ -978,15 +978,17 @@ pub unsafe extern "C" fn uae_remote_slots_destroy(
     if slots.is_null() {
         return;
     }
-    // SAFETY: created by `Box::into_raw` in `uae_remote_slots_create`.
-    let s = unsafe { Box::from_raw(slots) };
-    if !remote.is_null() {
-        // SAFETY: live by contract.
-        let r = unsafe { &mut (*remote).inner };
-        if let Err(e) = s.inner.unload(r) {
-            set_last_error(&e.to_string());
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: created by `Box::into_raw` in `uae_remote_slots_create`.
+        let s = unsafe { Box::from_raw(slots) };
+        if !remote.is_null() {
+            // SAFETY: live by contract.
+            let r = unsafe { &mut (*remote).inner };
+            if let Err(e) = s.inner.unload(r) {
+                set_last_error(&e.to_string());
+            }
         }
-    }
+    }));
 }
 
 /// `uae_slots_stage_files` through the host: check the new pair against the

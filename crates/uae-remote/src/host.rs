@@ -30,7 +30,7 @@ use crate::proto::{
     cand_from_words, code, core_code, decision_from_words, decision_to_words, decode_prepare,
     host_state, job_state, report_to_bytes, req, resident_to_bytes, trace_to_words, Bindings,
     InitMsg, LifeMsg, LoadBrainMsg, Reader, ThinkLayout, ThinkMsg, CAND_WORDS, DECISION_WORDS,
-    MAX_BINDINGS, MAX_BRAINS, MAX_LIVES, MAX_PLANS, TRACE_WORDS,
+    MAX_BINDINGS, MAX_BRAINS, MAX_LIVES, MAX_PLANS, MAX_RESIDENTS, TRACE_WORDS,
 };
 use crate::shm::{Region, Shm};
 
@@ -487,6 +487,12 @@ impl Host {
         if m.b != 0 {
             return Err(proto_err("reserved field not 0"));
         }
+        if m.a == 0 || m.a > MAX_RESIDENTS {
+            return Err((
+                code::CAPACITY,
+                "max_residents must be 1..=MAX_RESIDENTS".into(),
+            ));
+        }
         self.lives[id] = Some(LifeTable::new(m.a).map_err(core_err)?);
         Ok(String::new())
     }
@@ -498,6 +504,14 @@ impl Host {
         let id = m.life_id as usize;
         if id >= MAX_LIVES {
             return Err((code::UNKNOWN_LIFE, "life id out of range".into()));
+        }
+        let reserved_ok = match op {
+            LifeOp::Destroy => m.a == 0 && m.b == 0,
+            LifeOp::Event => true,
+            LifeOp::Clear | LifeOp::Info => m.b == 0,
+        };
+        if !reserved_ok {
+            return Err(proto_err("reserved field not 0"));
         }
         if matches!(op, LifeOp::Destroy) {
             self.lives[id] = None;
