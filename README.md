@@ -1003,7 +1003,7 @@ C smoke tests: `crates/zephyr-ai-ffi/examples/c/smoke.c` (sync, plus the ABI 6 r
 
 ## Licence
 
-Copyright (c) 2026 Struggle.
+Copyright (c) 2026 Suah Peters.
 
 Licensed under either of
 
