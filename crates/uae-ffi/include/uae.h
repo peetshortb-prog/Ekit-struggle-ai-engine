@@ -174,6 +174,10 @@ typedef struct UaeRemoteSlots UaeRemoteSlots;
 // brain + adapter pair (ABI 8).
 typedef struct UaeReplay UaeReplay;
 
+// Opaque share table: one tick budget split across brains by weight, the
+// split set as data at init (ABI 8).
+typedef struct UaeShares UaeShares;
+
 // Opaque hot-swap slots: two brain + adapter pairs with a checked flip at a
 // pulse boundary (ABI 7).
 typedef struct UaeSlots UaeSlots;
@@ -523,6 +527,24 @@ typedef struct UaeBudgetReport {
   // The game's `state_version`, echoed for `uae_budget_apply`.
   uint64_t state_version;
 } UaeBudgetReport;
+
+// Where a share table's current frame stands (`uae_shares_report`, ABI 8).
+typedef struct UaeSharesReport {
+  // Nanoseconds the frame began with.
+  uint64_t budget_ns;
+  // Nanoseconds reported spent so far this frame.
+  uint64_t spent_ns;
+  // Nanoseconds still unassigned.
+  uint64_t remaining_ns;
+  // Brains that have reported this frame.
+  uint32_t brains_done;
+  // `1` if the spent time exceeded the frame's budget.
+  uint32_t overrun;
+  // Frames begun.
+  uint64_t frames;
+  // Frames that overran.
+  uint64_t overruns;
+} UaeSharesReport;
 
 // What one `uae_squads_apply` did (ABI 7).
 typedef struct UaeFollowReport {
@@ -1575,6 +1597,73 @@ enum UaeStatus uae_budget_apply(const struct UaeBudgetReport *report,
                                 const struct UaeDecision *fresh,
                                 struct UaeDecision *live,
                                 uint32_t rows);
+
+// Several brains share one tick budget; the split is data (ABI 8). One
+// weight per brain (`count` of them, `1..=64`, each finite and `> 0`);
+// combat brains get a larger weight than ambient ones. Each frame:
+// `uae_shares_begin(frame_ns)`, then for every brain in index order
+// `uae_shares_slice` (its nanoseconds: its share of what is left, so time an
+// early brain did not use flows to the later ones and an overrun shrinks
+// their slices, not the frame), the brain's `uae_thinker_think_budget` with
+// that slice, and `uae_shares_spent` with the report's `spent_ns`. A slice of
+// `0` means the frame is used up: skip that brain (or run it with fixed
+// rows). Allocates here only.
+//
+// # Safety
+// `weights` valid for `count` reads; `out` valid for a pointer write.
+enum UaeStatus uae_shares_create(const float *weights, uint32_t count, struct UaeShares **out);
+
+// `uae_shares_create` from a text table: one `name weight` per line (`#`
+// comments, blank lines), for example `"combat 3\nambient 1"`. Look a brain
+// up with `uae_shares_id`. A bad line is a plain, line-numbered error. (ABI 8)
+//
+// # Safety
+// `text` valid for `text_len` bytes; `out` valid for a pointer write.
+enum UaeStatus uae_shares_load_text(const char *text, size_t text_len, struct UaeShares **out);
+
+// Destroy a share table. NULL is a no-op. (ABI 8)
+//
+// # Safety
+// `shares` must be NULL or a live handle from `uae_shares_create` /
+// `uae_shares_load_text`.
+void uae_shares_destroy(struct UaeShares *shares);
+
+// Index of the brain named `name` (NUL-terminated) in a table from
+// `uae_shares_load_text`; `UAE_STATUS_INVALID_ARGUMENT` if absent. (ABI 8)
+//
+// # Safety
+// `shares` live; `name` NUL-terminated; `out_id` valid for a write.
+enum UaeStatus uae_shares_id(const struct UaeShares *shares, const char *name, uint32_t *out_id);
+
+// Start a frame of `budget_ns` (`> 0`). (ABI 8)
+//
+// # Safety
+// `shares` must be a live handle.
+enum UaeStatus uae_shares_begin(struct UaeShares *shares, uint64_t budget_ns);
+
+// Nanoseconds for brain `brain` this frame (brains ask in index order, one
+// per frame); `0` = sit this frame out. (ABI 8)
+//
+// # Safety
+// `shares` live; `out_ns` valid for a write.
+enum UaeStatus uae_shares_slice(const struct UaeShares *shares, uint32_t brain, uint64_t *out_ns);
+
+// Record what brain `brain` spent (the budget report's `spent_ns`); it must
+// be the brain whose slice was just taken. `*out_overrun` (may be NULL) is 1
+// if the frame is now over budget. (ABI 8)
+//
+// # Safety
+// `shares` live; `out_overrun` NULL or valid for a write.
+enum UaeStatus uae_shares_spent(struct UaeShares *shares,
+                                uint32_t brain,
+                                uint64_t spent_ns,
+                                uint32_t *out_overrun);
+
+// Where the current frame stands. (ABI 8)
+//
+// # Safety
+// `shares` live; `out` valid for a write.
+enum UaeStatus uae_shares_report(const struct UaeShares *shares, struct UaeSharesReport *out);
 
 // Create a squad table for `population` NPCs (at least 1), nobody following
 // anyone. A follower copies its leader's decision and takes no row of
