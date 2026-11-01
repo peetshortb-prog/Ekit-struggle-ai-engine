@@ -49,6 +49,14 @@
 //!   under the action mask and confidence-threshold supervisor.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+// A reduced build (no `gpu`, no `remote`) keeps every entry point and type
+// so the header stays one; the helpers that serve only the compiled-out
+// bodies then go unused, and the early `return` of each stub becomes the
+// tail of its function.
+#![cfg_attr(
+    not(all(feature = "gpu", feature = "remote")),
+    allow(unused_imports, dead_code, clippy::needless_return)
+)]
 
 mod remote;
 pub use remote::*;
@@ -60,9 +68,11 @@ use std::path::Path;
 use std::ptr;
 use std::time::Duration;
 
+#[cfg(feature = "gpu")]
+use uae_core::gpu::{AsyncTicket, ContextOptions, GpuContext, GpuEngine, GpuPlan};
 use uae_core::gpu::{
-    AsyncTicket, ContextOptions, EngineOptions, GpuContext, GpuEngine, GpuPlan, PlanOptions,
-    RingConfig, SliceOptions, DEFAULT_DISPATCH_CAP, DEFAULT_TICK_BUDGET, MAX_DISPATCH_CAP,
+    EngineOptions, PlanOptions, RingConfig, SliceOptions, DEFAULT_DISPATCH_CAP,
+    DEFAULT_TICK_BUDGET, MAX_DISPATCH_CAP,
 };
 use uae_core::{
     Brain, BrainSlots, BudgetShares, CoreError, CpuThinker, CrowdCursor, Decision, Graph,
@@ -324,6 +334,7 @@ pub struct UaeTicket {
     pub reserved: u32,
 }
 
+#[cfg(feature = "gpu")]
 impl From<UaeTicket> for AsyncTicket {
     fn from(t: UaeTicket) -> Self {
         AsyncTicket {
@@ -336,12 +347,14 @@ impl From<UaeTicket> for AsyncTicket {
 
 /// Opaque engine handle (device + fixed GPU ring + pipelines).
 pub struct UaeEngine {
+    #[cfg(feature = "gpu")]
     inner: GpuEngine,
 }
 
 /// Opaque GPU side of a CPU thinker (ABI 8): the brain's layers as a prepared
 /// plan for a batch size, for `uae_thinker_think_gpu`.
 pub struct UaeGpuThinker {
+    #[cfg(feature = "gpu")]
     inner: uae_core::gpu::GpuThinker,
 }
 
@@ -352,6 +365,7 @@ pub struct UaeGraph {
 
 /// Opaque compiled-plan handle.
 pub struct UaePlan {
+    #[cfg(feature = "gpu")]
     inner: GpuPlan,
 }
 
@@ -798,6 +812,17 @@ fn map_err(e: CoreError) -> UaeStatus {
     }
 }
 
+/// The status every GPU entry point returns in a build without the `gpu`
+/// cargo feature: the header and the symbols are the same, only the device
+/// is missing.
+#[cfg(not(feature = "gpu"))]
+fn not_built_gpu() -> UaeStatus {
+    fail(
+        UaeStatus::NoAdapter,
+        "this uae_ffi was built without GPU support (cargo feature `gpu`)",
+    )
+}
+
 fn fail(status: UaeStatus, msg: &str) -> UaeStatus {
     set_last_error(msg);
     status
@@ -929,7 +954,17 @@ pub unsafe extern "C" fn uae_engine_create(
     config: *const UaeRingConfig,
     out: *mut *mut UaeEngine,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (config, out);
+        if !out.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out.write(ptr::null_mut()) };
+        }
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if out.is_null() {
             return Err(fail(UaeStatus::NullPointer, "out is NULL"));
         }
@@ -953,7 +988,7 @@ pub unsafe extern "C" fn uae_engine_create(
         // SAFETY: as above.
         unsafe { out.write(handle) };
         Ok(())
-    })
+    });
 }
 
 /// `uae_engine_create` with options. `options` may be NULL for defaults
@@ -969,7 +1004,17 @@ pub unsafe extern "C" fn uae_engine_create_with_options(
     options: *const UaeEngineOptions,
     out: *mut *mut UaeEngine,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (config, options, out);
+        if !out.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out.write(ptr::null_mut()) };
+        }
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if out.is_null() {
             return Err(fail(UaeStatus::NullPointer, "out is NULL"));
         }
@@ -1016,7 +1061,7 @@ pub unsafe extern "C" fn uae_engine_create_with_options(
         // SAFETY: as above.
         unsafe { out.write(handle) };
         Ok(())
-    })
+    });
 }
 
 /// Destroy an engine. NULL is a no-op.
@@ -1046,13 +1091,19 @@ pub unsafe extern "C" fn uae_engine_buffer_creations(
     engine: *const UaeEngine,
     out: *mut u64,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, out);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL is rejected; liveness is the caller's contract.
         let e = unsafe { engine.as_ref() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
         // SAFETY: forwarded caller contract.
         unsafe { write_out(out, e.inner.buffer_creations()) }
-    })
+    });
 }
 
 /// Create an empty graph.
@@ -1061,7 +1112,17 @@ pub unsafe extern "C" fn uae_engine_buffer_creations(
 /// `out` must be valid for a pointer write.
 #[no_mangle]
 pub unsafe extern "C" fn uae_graph_create(out: *mut *mut UaeGraph) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = out;
+        if !out.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out.write(ptr::null_mut()) };
+        }
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         let h = Box::into_raw(Box::new(UaeGraph {
             inner: Graph::new(),
         }));
@@ -1070,7 +1131,7 @@ pub unsafe extern "C" fn uae_graph_create(out: *mut *mut UaeGraph) -> UaeStatus 
             // SAFETY: `h` was just produced by Box::into_raw and never shared.
             drop(unsafe { Box::from_raw(h) });
         })
-    })
+    });
 }
 
 /// Destroy a graph. NULL is a no-op.
@@ -1102,7 +1163,13 @@ pub unsafe extern "C" fn uae_graph_input(
     rank: usize,
     out_value: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (graph, dims, rank, out_value);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let g = unsafe { graph.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "graph is NULL"))?;
@@ -1118,7 +1185,7 @@ pub unsafe extern "C" fn uae_graph_input(
         let v = g.inner.input(shape).map_err(map_err)?;
         // SAFETY: forwarded caller contract.
         unsafe { write_out(out_value, v.0) }
-    })
+    });
 }
 
 /// Append `op(a, b)` and write the result value id to `*out_value`.
@@ -1135,7 +1202,13 @@ pub unsafe extern "C" fn uae_graph_op(
     b: u32,
     out_value: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (graph, op, a, b, out_value);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let g = unsafe { graph.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "graph is NULL"))?;
@@ -1155,7 +1228,7 @@ pub unsafe extern "C" fn uae_graph_op(
         .map_err(map_err)?;
         // SAFETY: forwarded caller contract.
         unsafe { write_out(out_value, v.0) }
-    })
+    });
 }
 
 /// Append the one-operand op `op(a)` (`UAE_OP_RELU`, `UAE_OP_SOFTMAX`,
@@ -1172,7 +1245,13 @@ pub unsafe extern "C" fn uae_graph_unary(
     a: u32,
     out_value: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (graph, op, a, out_value);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let g = unsafe { graph.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "graph is NULL"))?;
@@ -1186,7 +1265,7 @@ pub unsafe extern "C" fn uae_graph_unary(
         let v = g.inner.unary(op, ValueId(a)).map_err(map_err)?;
         // SAFETY: forwarded caller contract.
         unsafe { write_out(out_value, v.0) }
-    })
+    });
 }
 
 /// Mark a value as an output (outputs are bound in marking order).
@@ -1195,12 +1274,18 @@ pub unsafe extern "C" fn uae_graph_unary(
 /// `graph` must be a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn uae_graph_mark_output(graph: *mut UaeGraph, value: u32) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (graph, value);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let g = unsafe { graph.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "graph is NULL"))?;
         g.inner.mark_output(ValueId(value)).map_err(map_err)
-    })
+    });
 }
 
 /// Compile `graph` for `engine`. The graph is copied; it may be destroyed or
@@ -1214,7 +1299,17 @@ pub unsafe extern "C" fn uae_plan_create(
     graph: *const UaeGraph,
     out: *mut *mut UaePlan,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, graph, out);
+        if !out.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out.write(ptr::null_mut()) };
+        }
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if out.is_null() {
             return Err(fail(UaeStatus::NullPointer, "out is NULL"));
         }
@@ -1231,7 +1326,7 @@ pub unsafe extern "C" fn uae_plan_create(
         // SAFETY: as above.
         unsafe { out.write(h) };
         Ok(())
-    })
+    });
 }
 
 /// Fill `out` with the default slice options (65536 elements per
@@ -1272,7 +1367,17 @@ pub unsafe extern "C" fn uae_plan_create_sliced(
     slice: *const UaeSliceOptions,
     out: *mut *mut UaePlan,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, graph, slice, out);
+        if !out.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out.write(ptr::null_mut()) };
+        }
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if out.is_null() {
             return Err(fail(UaeStatus::NullPointer, "out is NULL"));
         }
@@ -1294,7 +1399,7 @@ pub unsafe extern "C" fn uae_plan_create_sliced(
         // SAFETY: as above.
         unsafe { out.write(h) };
         Ok(())
-    })
+    });
 }
 
 /// `UaeSliceOptions` -> `SliceOptions` (`None` for NULL).
@@ -1342,7 +1447,17 @@ pub unsafe extern "C" fn uae_plan_create_capped(
     cap_ns: u64,
     out: *mut *mut UaePlan,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, graph, slice, cap_ns, out);
+        if !out.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out.write(ptr::null_mut()) };
+        }
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if out.is_null() {
             return Err(fail(UaeStatus::NullPointer, "out is NULL"));
         }
@@ -1369,7 +1484,7 @@ pub unsafe extern "C" fn uae_plan_create_capped(
         // SAFETY: as above.
         unsafe { out.write(h) };
         Ok(())
-    })
+    });
 }
 
 /// Set `*out_within` to 1 if every dispatch of `plan` is still estimated to
@@ -1385,7 +1500,13 @@ pub unsafe extern "C" fn uae_plan_within_cap(
     plan: *const UaePlan,
     out_within: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, plan, out_within);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness is the caller's contract.
         let e = unsafe { engine.as_ref() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
@@ -1395,7 +1516,7 @@ pub unsafe extern "C" fn uae_plan_within_cap(
         let v = u32::from(e.inner.plan_within_cap(&p.inner));
         // SAFETY: forwarded caller contract.
         unsafe { write_out(out_within, v) }
-    })
+    });
 }
 
 /// Dispatch-cap watchdog counters: dispatches of capped plans whose measured
@@ -1412,7 +1533,13 @@ pub unsafe extern "C" fn uae_engine_cap_stats(
     out_overruns: *mut u64,
     out_worst_dispatch_ns: *mut u64,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, out_overruns, out_worst_dispatch_ns);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness is the caller's contract.
         let e = unsafe { engine.as_ref() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
@@ -1425,7 +1552,7 @@ pub unsafe extern "C" fn uae_engine_cap_stats(
             unsafe { out_worst_dispatch_ns.write(ns_or_none(e.inner.worst_dispatch_ns())) };
         }
         Ok(())
-    })
+    });
 }
 
 fn ns_or_none(ns: Option<f64>) -> u64 {
@@ -1489,7 +1616,13 @@ pub unsafe extern "C" fn uae_plan_run(
     outputs: *const UaeTensorViewMut,
     n_outputs: usize,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, plan, inputs, n_inputs, outputs, n_outputs);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let e = unsafe { engine.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
@@ -1570,7 +1703,7 @@ pub unsafe extern "C" fn uae_plan_run(
         e.inner
             .run(&p.inner, &ins[..n_inputs], &mut outs[..n_outputs])
             .map_err(map_err)
-    })
+    });
 }
 
 // ------------------------------------------------------------------ async
@@ -1693,7 +1826,13 @@ pub unsafe extern "C" fn uae_plan_submit(
     n_inputs: usize,
     out_ticket: *mut UaeTicket,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, plan, inputs, n_inputs, out_ticket);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if out_ticket.is_null() {
             return Err(fail(UaeStatus::NullPointer, "out_ticket is NULL"));
         }
@@ -1720,7 +1859,7 @@ pub unsafe extern "C" fn uae_plan_submit(
         // SAFETY: as above.
         unsafe { out_ticket.write(ticket) };
         Ok(())
-    })
+    });
 }
 
 /// Non-blocking check: `*out_ready` is set to 1 if the frame's results can be
@@ -1735,7 +1874,13 @@ pub unsafe extern "C" fn uae_ticket_poll(
     ticket: UaeTicket,
     out_ready: *mut i32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, ticket, out_ready);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if out_ready.is_null() {
             return Err(fail(UaeStatus::NullPointer, "out_ready is NULL"));
         }
@@ -1745,7 +1890,7 @@ pub unsafe extern "C" fn uae_ticket_poll(
         let ready = e.inner.poll_async(ticket.into()).map_err(map_err)?;
         // SAFETY: forwarded caller contract.
         unsafe { write_out(out_ready, i32::from(ready)) }
-    })
+    });
 }
 
 /// Block until the frame is readable or `timeout_ns` nanoseconds pass
@@ -1762,7 +1907,13 @@ pub unsafe extern "C" fn uae_ticket_wait(
     timeout_ns: u64,
     out_ready: *mut i32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, ticket, timeout_ns, out_ready);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let e = unsafe { engine.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
@@ -1776,7 +1927,7 @@ pub unsafe extern "C" fn uae_ticket_wait(
             unsafe { out_ready.write(i32::from(ready)) };
         }
         Ok(())
-    })
+    });
 }
 
 /// Copy a finished frame's outputs into `outputs` and free its ring slot.
@@ -1802,7 +1953,13 @@ pub unsafe extern "C" fn uae_ticket_read(
     outputs: *const UaeTensorViewMut,
     n_outputs: usize,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, plan, ticket, outputs, n_outputs);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let e = unsafe { engine.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
@@ -1814,7 +1971,7 @@ pub unsafe extern "C" fn uae_ticket_read(
         e.inner
             .read_async(&p.inner, ticket.into(), &mut outs[..n_outputs])
             .map_err(map_err)
-    })
+    });
 }
 
 /// Discard a frame without reading it. Its ring slot is reused once the GPU
@@ -1828,12 +1985,18 @@ pub unsafe extern "C" fn uae_ticket_release(
     engine: *mut UaeEngine,
     ticket: UaeTicket,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, ticket);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness/exclusivity is the caller's contract.
         let e = unsafe { engine.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "engine is NULL"))?;
         e.inner.release_async(ticket.into()).map_err(map_err)
-    })
+    });
 }
 
 // --------------------------------------------------------------- budgeted
@@ -1858,7 +2021,13 @@ pub unsafe extern "C" fn uae_plan_submit_budgeted(
     n_inputs: usize,
     out_ticket: *mut UaeTicket,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, plan, inputs, n_inputs, out_ticket);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if out_ticket.is_null() {
             return Err(fail(UaeStatus::NullPointer, "out_ticket is NULL"));
         }
@@ -1885,7 +2054,7 @@ pub unsafe extern "C" fn uae_plan_submit_budgeted(
         // SAFETY: as above.
         unsafe { out_ticket.write(ticket) };
         Ok(())
-    })
+    });
 }
 
 /// Call once per game frame. Never blocks on the GPU. If the previous slice
@@ -1904,7 +2073,13 @@ pub unsafe extern "C" fn uae_engine_tick(
     budget_ns: u64,
     out_report: *mut UaeTickReport,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, budget_ns, out_report);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if !out_report.is_null() {
             // SAFETY: non-null and writable by contract.
             unsafe { out_report.write(UaeTickReport::default()) };
@@ -1934,7 +2109,7 @@ pub unsafe extern "C" fn uae_engine_tick(
             unsafe { out_report.write(rep) };
         }
         Ok(())
-    })
+    });
 }
 
 const _: () = assert!(DEFAULT_TICK_BUDGET.as_nanos() == UAE_DEFAULT_TICK_BUDGET_NS as u128);
@@ -2974,6 +3149,7 @@ enum ThinkPath {
     /// `uae_thinker_think_life`: the life table, the rows' residents, the pulse.
     Life(*mut UaeLife, *const u32, u64),
     /// `uae_thinker_think_gpu`: the engine and the prepared GPU thinker.
+    #[cfg(feature = "gpu")]
     Gpu(*mut UaeEngine, *mut UaeGpuThinker),
 }
 
@@ -3103,6 +3279,7 @@ unsafe fn think_common(
                 decs,
                 batch_rows,
             ),
+            #[cfg(feature = "gpu")]
             ThinkPath::Gpu(engine, gpu) => {
                 // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
                 let e = unsafe { engine.as_mut() }
@@ -3730,7 +3907,13 @@ pub unsafe extern "C" fn uae_engine_warmup(
     engine: *mut UaeEngine,
     out_report: *mut UaeWarmupReport,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, out_report);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if !out_report.is_null() {
             if !out_report.is_aligned() {
                 return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
@@ -3755,7 +3938,7 @@ pub unsafe extern "C" fn uae_engine_warmup(
             };
         }
         Ok(())
-    })
+    });
 }
 
 /// Measure, on this machine, the batch size from which `uae_thinker_think_gpu`
@@ -3788,7 +3971,13 @@ pub unsafe extern "C" fn uae_engine_measure_cutoff(
     runs: u32,
     out_report: *mut UaeCutoffReport,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, brain, thinker, max_rows, runs, out_report);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if !out_report.is_null() {
             if !out_report.is_aligned() {
                 return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
@@ -3812,7 +4001,7 @@ pub unsafe extern "C" fn uae_engine_measure_cutoff(
             unsafe { out_report.cast::<uae_core::gpu::CutoffReport>().write(r) };
         }
         Ok(())
-    })
+    });
 }
 
 /// The GPU profile that returns the same three ids (ABI 8): prepare `brain`'s
@@ -3835,7 +4024,17 @@ pub unsafe extern "C" fn uae_gpu_thinker_create(
     rows: u32,
     out: *mut *mut UaeGpuThinker,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (engine, brain, rows, out);
+        if !out.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out.write(ptr::null_mut()) };
+        }
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         if out.is_null() {
             return Err(fail(UaeStatus::NullPointer, "out is NULL"));
         }
@@ -3851,7 +4050,7 @@ pub unsafe extern "C" fn uae_gpu_thinker_create(
         // SAFETY: as above.
         unsafe { out.write(h) };
         Ok(())
-    })
+    });
 }
 
 /// Destroy a GPU thinker. NULL is a no-op. (ABI 8)
@@ -3880,7 +4079,13 @@ pub unsafe extern "C" fn uae_gpu_thinker_state(
     out_rows: *mut u32,
     out_passes: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (gpu_thinker, out_rows, out_passes);
+        return not_built_gpu();
+    }
+    #[cfg(feature = "gpu")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness is caller contract.
         let g = unsafe { gpu_thinker.as_ref() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "gpu_thinker is NULL"))?;
@@ -3894,7 +4099,7 @@ pub unsafe extern "C" fn uae_gpu_thinker_state(
             }
         }
         Ok(())
-    })
+    });
 }
 
 /// `uae_thinker_think_cpu` with the brain's layers on the GPU (ABI 8): same
@@ -3926,8 +4131,29 @@ pub unsafe extern "C" fn uae_thinker_think_gpu(
     max_traces_out: usize,
     out_report: *mut UaeThinkReport,
 ) -> UaeStatus {
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = (
+            thinker,
+            brain,
+            engine,
+            gpu_thinker,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+        );
+        return not_built_gpu();
+    }
     // SAFETY: forwarded caller contract.
-    guard(|| unsafe {
+    #[cfg(feature = "gpu")]
+    return guard(|| unsafe {
         think_common(
             thinker,
             brain,
@@ -3943,7 +4169,7 @@ pub unsafe extern "C" fn uae_thinker_think_gpu(
             out_report,
             ThinkPath::Gpu(engine, gpu_thinker),
         )
-    })
+    });
 }
 
 /// Create a crowd cursor over `population` NPCs (at least 1) for
