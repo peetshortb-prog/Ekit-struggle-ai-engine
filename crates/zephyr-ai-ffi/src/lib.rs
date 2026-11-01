@@ -84,25 +84,26 @@ use zephyr_ai_core::{
 /// (bindings are kept in fixed stack arrays so the call never allocates).
 pub const ZAI_MAX_BINDINGS: usize = 16;
 
-/// Maximum candidate targets nominated per NPC row (ABI 7).
-pub const ZAI_MAX_TARGETS: usize = 8;
+/// Maximum candidate targets nominated per NPC row (was 8 before ABI 11).
+pub const ZAI_MAX_TARGETS: usize = 32;
 
 /// Maximum candidate waypoints nominated per NPC row (ABI 7).
 pub const ZAI_MAX_WAYPOINTS: usize = 8;
 
-/// Maximum verbs in one NPC's legal list (`ZaiNpcCandidates::legal_verbs`, ABI 7).
-pub const ZAI_MAX_LEGAL_VERBS: usize = 16;
+/// Maximum verbs in one NPC's legal list (`ZaiNpcCandidates::legal_verbs`;
+/// was 16 before ABI 11).
+pub const ZAI_MAX_LEGAL_VERBS: usize = 64;
 
 /// Maximum per-target features a brain may declare (ABI 7).
 pub const ZAI_MAX_TARGET_FEATURES: usize = 4;
 
 /// Floats in `ZaiNpcCandidates::target_features`: `ZAI_MAX_TARGETS *
 /// ZAI_MAX_TARGET_FEATURES`; feature `k` of target slot `t` is at
-/// `t * ZAI_MAX_TARGET_FEATURES + k` (ABI 7).
-pub const ZAI_TARGET_FEATURE_SLOTS: usize = 32;
+/// `t * ZAI_MAX_TARGET_FEATURES + k` (ABI 7; 128 since ABI 11).
+pub const ZAI_TARGET_FEATURE_SLOTS: usize = 128;
 
 /// ABI version; bumped on any breaking change.
-pub const ZAI_ABI_VERSION: u32 = 10;
+pub const ZAI_ABI_VERSION: u32 = 11;
 
 /// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 /// that slot. Never one of the game's own ids. (ABI 7)

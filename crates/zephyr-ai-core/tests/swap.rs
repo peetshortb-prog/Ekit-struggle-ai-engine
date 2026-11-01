@@ -29,8 +29,8 @@ fn cand(npc: u32, interrupt: bool) -> NpcCandidates {
         waypoint_mask: 0b1,
         ..NpcCandidates::default()
     };
-    c.target_ids = [70, 80, 0, 0, 0, 0, 0, 0];
-    c.target_scores = [0.1, 0.9, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    c.target_ids[..2].copy_from_slice(&[70, 80]);
+    c.target_scores[..2].copy_from_slice(&[0.1, 0.9]);
     c.waypoint_ids[0] = 5;
     c.legal_count = 4;
     c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);

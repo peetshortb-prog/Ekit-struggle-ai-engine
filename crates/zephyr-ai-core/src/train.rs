@@ -26,8 +26,9 @@ use crate::thinker::{Decision, NpcCandidates, ObservationAdapter};
 
 /// File magic: `UAETRN01`.
 pub const TRAIN_MAGIC: u64 = 0x3130_4e52_5445_4155;
-/// Format version of the training file.
-pub const TRAIN_FORMAT_VERSION: u32 = 1;
+/// Format version of the training file. Version 2 (ABI 11) stores 64 legal
+/// verbs per row; version 1 files (16) are still read.
+pub const TRAIN_FORMAT_VERSION: u32 = 2;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_TRAIN_BYTES: usize = 1 << 30;
 
@@ -326,9 +327,13 @@ impl TrainFile {
         if u64::from_le_bytes(buf[..8].try_into().unwrap()) != TRAIN_MAGIC {
             return Err(bad("bad magic"));
         }
-        if u32_at(8) != TRAIN_FORMAT_VERSION {
-            return Err(bad("unsupported format version"));
-        }
+        // Legal-list words per row: 16 in format 1, MAX_LEGAL_VERBS since.
+        let legal_words = match u32_at(8) {
+            1 => 16,
+            TRAIN_FORMAT_VERSION => MAX_LEGAL_VERBS,
+            _ => return Err(bad("unsupported format version")),
+        };
+        let head_words = 9 + legal_words;
         let brain_len = u32_at(12) as usize;
         let n_rows = u32_at(16) as usize;
         let dropped_before = u32_at(20);
@@ -344,7 +349,7 @@ impl TrainFile {
         if body.len() != words * 4 {
             return Err(bad("row bytes do not match the header"));
         }
-        let row_words = ROW_HEAD_WORDS + f;
+        let row_words = head_words + f;
         if !words.is_multiple_of(row_words) || words / row_words != n_rows {
             return Err(bad("row count does not match the header"));
         }
@@ -363,12 +368,9 @@ impl TrainFile {
                 target_id: r[4],
                 waypoint_id: r[5],
                 style_id: r[6],
-                legal: r[9..9 + (r[7] as usize).min(MAX_LEGAL_VERBS)].to_vec(),
+                legal: r[9..9 + (r[7] as usize).min(legal_words)].to_vec(),
                 reward: f32::from_bits(r[8]),
-                features: r[ROW_HEAD_WORDS..]
-                    .iter()
-                    .map(|&b| f32::from_bits(b))
-                    .collect(),
+                features: r[head_words..].iter().map(|&b| f32::from_bits(b)).collect(),
             })
             .collect();
         Ok(Self {
