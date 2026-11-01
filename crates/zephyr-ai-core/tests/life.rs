@@ -498,3 +498,109 @@ fn a_goal_aims_at_the_target_its_weights_prefer() {
         }
     }
 }
+
+/// The sample brain with two events and `remember` lines on flee and hold_cover.
+fn remembering() -> String {
+    BRAIN
+        .replacen(
+            "target_features = distance, threat\n",
+            "target_features = distance, threat\nevents = was_shot, heard_noise\n",
+            1,
+        )
+        .replacen(
+            "action flee\n",
+            "action flee\n  remember was_shot 12.0\n",
+            1,
+        )
+        .replacen(
+            "action hold_cover\n",
+            "action hold_cover\n  remember heard_noise 3.0 fade\n",
+            1,
+        )
+}
+
+#[test]
+fn a_remembered_event_moves_the_decision_until_it_is_forgotten() {
+    let text = remembering();
+    let mut w = World::new(&text);
+    assert_eq!(w.brain.event_id("was_shot"), Some(0));
+    assert_eq!(w.brain.event_id("heard_noise"), Some(1));
+    assert_eq!(w.brain.remembers().len(), 2);
+    let flee = w.brain.verb_id("flee").unwrap();
+
+    let (d, _, _) = w.pulse(1, CALM, false);
+    assert_ne!(d.action_id, flee, "nothing remembered yet");
+
+    w.life.push_event(3, 0).unwrap(); // was_shot
+    let (d, _, _) = w.pulse(2, CALM, false);
+    assert_eq!(d.action_id, flee, "a soldier who was shot runs");
+
+    // Eight later events push it out of the 8-event memory.
+    for _ in 0..MEMORY_LEN {
+        w.life.push_event(3, 99).unwrap();
+    }
+    let (d, _, _) = w.pulse(3, CALM, false);
+    assert_ne!(d.action_id, flee, "forgotten");
+}
+
+#[test]
+fn fade_weighs_a_recent_event_more_than_an_old_one() {
+    let text = remembering();
+    let hold_score = |events: &[u32]| {
+        let mut w = World::new(&text);
+        for &e in events {
+            w.life.push_event(3, e).unwrap();
+        }
+        w.pulse(1, CALM, false);
+        w.th.row_scores(0).unwrap()[w.brain.verb_id("hold_cover").unwrap() as usize]
+    };
+    let none = hold_score(&[]);
+    let old = hold_score(&[1, 99, 99, 99, 99, 99, 99, 99]);
+    let fresh = hold_score(&[99, 99, 99, 99, 99, 99, 99, 1]);
+    assert!(none < old && old < fresh, "{none} < {old} < {fresh}");
+}
+
+#[test]
+fn memory_lines_round_trip_and_name_their_mistakes() {
+    let brain = Brain::from_text(&remembering()).unwrap();
+    assert_eq!(Brain::from_text(&brain.to_text().unwrap()).unwrap(), brain);
+    assert_eq!(Brain::from_bytes(&brain.to_bytes()).unwrap(), brain);
+    // Without the life table the lines change nothing.
+    let plain = Brain::from_text(BRAIN).unwrap();
+    let ad = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
+    let decide = |b: &Brain| {
+        let mut th = CpuThinker::new(b, 1, 0).unwrap();
+        let mut d = [Decision::default()];
+        th.think_batch(b, 0, Some(&ad), &CALM, 5, &[cand(false)], &mut d, 1)
+            .unwrap();
+        d[0]
+    };
+    assert_eq!(decide(&brain), decide(&plain));
+
+    for (from, to, want) in [
+        (
+            "action flee\n",
+            "action flee\n  remember nothing 1.0\n",
+            "unknown event 'nothing'",
+        ),
+        (
+            "action flee\n",
+            "action flee\n  remember was_shot 1.0 loud\n",
+            "expected 'remember",
+        ),
+        (
+            "action flee\n",
+            "action flee\n  remember was_shot 1\n  remember was_shot 2\n",
+            "remembered twice",
+        ),
+        (
+            "goal take_hill\n",
+            "goal take_hill\n  remember was_shot 1\n",
+            "inside an 'action' block",
+        ),
+    ] {
+        let text = remembering().replacen(from, to, 1);
+        let e = Brain::from_text(&text).unwrap_err().to_string();
+        assert!(e.contains(want), "{to:?}: {e}");
+    }
+}

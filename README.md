@@ -542,11 +542,32 @@ action advance
   ```
 
   Whole pulses, 0 to 1,000,000.
+- **Memory the brain reads (life path).** The game already pushes events
+  into each resident's memory (`zai_life_push_event`, last 8 kept). A brain
+  can now name them and react: `events = was_shot, heard_noise, ally_died`
+  in the header (ids in that order; `zai_brain_event_id` looks one up), and
+  `remember <event> <weight> [fade]` inside an action adds the weight while
+  the event is among the resident's last 8. With `fade` the weight shrinks
+  as newer events arrive (`1` for the newest, `1/8` for the oldest), so a
+  soldier shot a moment ago is jumpier than one shot long ago:
+
+  ```text
+  events = was_shot, heard_noise, ally_died
+  action flee
+    remember was_shot 3.0 fade
+    remember ally_died 1.5
+  action hold_cover
+    remember heard_noise 1.0 fade
+  ```
+
+  Read by `zai_thinker_think_life` only (the table holds the memory); a plain
+  `zai_thinker_think_cpu` call ignores these lines. Up to 64 events and 256
+  `remember` lines. Brain format 11.
 - **Curves on target lines.** `target <name> <weight> curve <kind> ...`
   reshapes a target feature before it is weighed, so "threat above 1 does
   not matter more" is `target threat -1.0 curve clamp lo=0 hi=1`. Action
   target lines only (a goal's target line stays plain). Brain format 10;
-  format-9 binaries still load.
+  format-9 binaries still load (and format 10 under format 11).
 - **Checker.** `zai_brain_check_file` / `zai_adapter_check_file` return
   `ZAI_STATUS_INVALID_ARGUMENT` and leave a plain message in
   `zai_last_error_message`, for example `brain line 29: unknown feature 'mana'`.
