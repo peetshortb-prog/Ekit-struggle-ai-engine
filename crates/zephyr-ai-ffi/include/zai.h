@@ -52,7 +52,7 @@
 #define ZAI_TARGET_FEATURE_SLOTS 128
 
 // ABI version; bumped on any breaking change.
-#define ZAI_ABI_VERSION 12
+#define ZAI_ABI_VERSION 13
 
 // `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 // that slot. Never one of the game's own ids. (ABI 7)
@@ -78,10 +78,10 @@
 // `ZaiTickReport::previous_slice_gpu_ns` value meaning "not measured".
 #define ZAI_NO_GPU_TIME 18446744073709551615ull
 
-// Per-dispatch GPU time cap of `zai_plan_create_sliced`: 2 ms.
+// Per-dispatch GPU time cap of a sliced plan created with `cap_ns` 0: 2 ms.
 #define ZAI_DEFAULT_DISPATCH_CAP_NS 2000000
 
-// Largest `cap_ns` `zai_plan_create_capped` accepts: 100 ms, far below the
+// Largest `cap_ns` `zai_plan_create` accepts: 100 ms, far below the
 // 2 s default GPU timeout (TDR) of Windows.
 #define ZAI_MAX_DISPATCH_CAP_NS 100000000
 
@@ -252,7 +252,7 @@ typedef struct ZaiRingConfig {
   uint64_t reserved_tail[4];
 } ZaiRingConfig;
 
-// Engine options for `zai_engine_create_with_options`.
+// Engine options for `zai_engine_create`.
 typedef struct ZaiEngineOptions {
   // Non-zero: time every frame and tick slice with GPU timestamp queries
   // when the adapter supports them (needed for the tick cost model to
@@ -267,7 +267,7 @@ typedef struct ZaiEngineOptions {
   uint64_t reserved_tail[4];
 } ZaiEngineOptions;
 
-// How finely `zai_plan_create_sliced` cuts work into dispatches.
+// How finely `zai_plan_create` cuts work into dispatches.
 typedef struct ZaiSliceOptions {
   // Max elements per element-wise dispatch (>= 1). Row ops (ReLU, softmax,
   // reductions) use it as their cap in units of rows x (columns rounded up
@@ -756,24 +756,18 @@ enum ZaiStatus zai_ring_config_default(struct ZaiRingConfig *out);
 enum ZaiStatus zai_engine_options_default(struct ZaiEngineOptions *out);
 
 // Create a headless GPU engine. All GPU memory (the fixed ring) is allocated
-// here. `config` may be NULL for defaults. On success `*out` receives the
-// handle; on failure `*out` is set to NULL.
-//
-// # Safety
-// `config` must be NULL or point to a valid `ZaiRingConfig`; `out` must be
-// valid for a pointer write.
-enum ZaiStatus zai_engine_create(const struct ZaiRingConfig *config, struct ZaiEngine **out);
-
-// `zai_engine_create` with options. `options` may be NULL for defaults
-// (no GPU timing). With `gpu_timing` set, the device is created with
-// timestamp queries when the adapter has them; otherwise timing is off.
+// here. `config` may be NULL for the `zai_ring_config_default` ring and
+// `options` NULL for `zai_engine_options_default`. With `gpu_timing` set, the
+// device is created with timestamp queries when the adapter has them;
+// otherwise timing is off. On success `*out` receives the handle; on failure
+// `*out` is set to NULL.
 //
 // # Safety
 // `config` and `options` must be NULL or point to valid structs; `out` must
 // be valid for a pointer write.
-enum ZaiStatus zai_engine_create_with_options(const struct ZaiRingConfig *config,
-                                              const struct ZaiEngineOptions *options,
-                                              struct ZaiEngine **out);
+enum ZaiStatus zai_engine_create(const struct ZaiRingConfig *config,
+                                 const struct ZaiEngineOptions *options,
+                                 struct ZaiEngine **out);
 
 // Destroy an engine. NULL is a no-op.
 //
@@ -843,13 +837,39 @@ enum ZaiStatus zai_graph_unary(struct ZaiGraph *graph,
 // `graph` must be a live handle.
 enum ZaiStatus zai_graph_mark_output(struct ZaiGraph *graph, uint32_t value);
 
-// Compile `graph` for `engine`. The graph is copied; it may be destroyed or
-// modified afterwards. On failure `*out` is set to NULL.
+// Compile `graph` (tiled matmul) into a plan, the same rule as
+// `zai_remote_plan_create`:
+// * `slice` NULL and `cap_ns` 0: one dispatch per op (fastest whole-frame
+//   runs with `zai_plan_run` / `zai_plan_submit`);
+// * `slice` set and `cap_ns` 0: every op cut into small dispatches (see
+//   `ZaiSliceOptions`) under the default per-dispatch cap
+//   `ZAI_DEFAULT_DISPATCH_CAP_NS`, so `zai_engine_tick` can spread it over
+//   frames;
+// * `cap_ns` > 0: no single dispatch is *estimated* to run longer than
+//   `cap_ns` of GPU time, also applying the work caps of `slice` if set.
+//
+// Element-wise ops are chunked; matmuls are split by rows, then columns,
+// then K (partial sums accumulated in the output); a tiled matmul whose
+// smallest block cannot fit uses the naive kernel. Every plan works with
+// every execution path (`zai_plan_run`, `zai_plan_submit`,
+// `zai_plan_submit_budgeted`). Results are bit-identical to the one-dispatch
+// plan unless a matmul is split along K (then equal to rounding).
+//
+// Estimates use the engine's conservative cost model at creation time.
+// This bounds estimates, it does not preempt the GPU (see the crate notes
+// on the dispatch cap). Errors: `ZAI_STATUS_INVALID_ARGUMENT` if `cap_ns`
+// is above `ZAI_MAX_DISPATCH_CAP_NS`; `ZAI_STATUS_CAPACITY_EXCEEDED` if an
+// op cannot be split under the cap (or would need more than
+// `max_dispatches` dispatches). (ABI 13: replaces `zai_plan_create_sliced`
+// and `zai_plan_create_capped`.)
 //
 // # Safety
-// `engine` and `graph` must be live handles; `out` valid for a pointer write.
+// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
+// valid for a pointer write.
 enum ZaiStatus zai_plan_create(const struct ZaiEngine *engine,
                                const struct ZaiGraph *graph,
+                               const struct ZaiSliceOptions *slice,
+                               uint64_t cap_ns,
                                struct ZaiPlan **out);
 
 // Fill `out` with the default slice options (65536 elements per
@@ -858,47 +878,6 @@ enum ZaiStatus zai_plan_create(const struct ZaiEngine *engine,
 // # Safety
 // `out` must be NULL or valid for a write of `ZaiSliceOptions`.
 enum ZaiStatus zai_slice_options_default(struct ZaiSliceOptions *out);
-
-// Compile `graph` like `zai_plan_create`, but cut every op into small
-// dispatches (see `ZaiSliceOptions`; NULL = defaults) so
-// `zai_engine_tick` can spread it over frames in budget-sized slices, under
-// the default per-dispatch cap `ZAI_DEFAULT_DISPATCH_CAP_NS` (same as
-// `zai_plan_create_capped(engine, graph, slice, ZAI_DEFAULT_DISPATCH_CAP_NS,
-// out)` with non-NULL `slice`). The plan also works with `zai_plan_run` /
-// `zai_plan_submit`. Results are bit-identical to the unsliced plan unless
-// a matmul is split along K (then equal to rounding).
-//
-// # Safety
-// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
-// valid for a pointer write.
-enum ZaiStatus zai_plan_create_sliced(const struct ZaiEngine *engine,
-                                      const struct ZaiGraph *graph,
-                                      const struct ZaiSliceOptions *slice,
-                                      struct ZaiPlan **out);
-
-// Compile `graph` (tiled matmul) so that no single dispatch is *estimated*
-// to run longer than `cap_ns` of GPU time, optionally also applying the
-// work caps of `slice` (NULL = only the time cap). Element-wise ops are
-// chunked; matmuls are split by rows, then columns, then K (partial sums
-// accumulated in the output); a tiled matmul whose smallest block cannot
-// fit uses the naive kernel. The plan works with every execution path
-// (`zai_plan_run`, `zai_plan_submit`, `zai_plan_submit_budgeted`).
-//
-// Estimates use the engine's conservative cost model at creation time.
-// This bounds estimates, it does not preempt the GPU (see the crate notes
-// on the dispatch cap). Errors: `ZAI_STATUS_INVALID_ARGUMENT` if `cap_ns`
-// is 0 or above `ZAI_MAX_DISPATCH_CAP_NS`; `ZAI_STATUS_CAPACITY_EXCEEDED`
-// if an op cannot be split under the cap (or would need more than
-// `max_dispatches` dispatches). (ABI 4)
-//
-// # Safety
-// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
-// valid for a pointer write.
-enum ZaiStatus zai_plan_create_capped(const struct ZaiEngine *engine,
-                                      const struct ZaiGraph *graph,
-                                      const struct ZaiSliceOptions *slice,
-                                      uint64_t cap_ns,
-                                      struct ZaiPlan **out);
 
 // Set `*out_within` to 1 if every dispatch of `plan` is still estimated to
 // fit the cap it was created under (always 1 for uncapped plans), else 0:
@@ -1099,8 +1078,7 @@ enum ZaiStatus zai_brain_max_batch(const struct ZaiBrain *brain,
 
 // Build the batched compute graph for `batch_rows` NPC rows (`>= 1`) and write
 // the new `ZaiGraph` handle to `*out_graph` (destroy with `zai_graph_destroy`).
-// The resulting graph can be compiled with `zai_plan_create`,
-// `zai_plan_create_sliced`, `zai_plan_create_capped`, or
+// The resulting graph can be compiled with `zai_plan_create` or
 // `zai_remote_plan_create`. (ABI 7)
 //
 // # Safety
@@ -1262,7 +1240,7 @@ enum ZaiStatus zai_adapter_load_file(const char *path,
 // # Safety
 // `text` must be valid for `len` byte reads; `brain` a live handle; `out`
 // valid for a pointer write.
-enum ZaiStatus zai_adapter_load_text(const uint8_t *text,
+enum ZaiStatus zai_adapter_load_text(const char *text,
                                      size_t len,
                                      const struct ZaiBrain *brain,
                                      struct ZaiAdapter **out);
@@ -1283,52 +1261,42 @@ void zai_adapter_destroy(struct ZaiAdapter *adapter);
 // Create a pre-allocated deterministic CPU thinker workspace for `brain`
 // supporting up to `max_batch` rows and `max_trace` sampled trace records per
 // call. Both must be at most 16777216 (`1 << 24`); a larger value returns
-// `ZAI_STATUS_CAPACITY_EXCEEDED` without allocating. (ABI 7)
-//
-// # Safety
-// `brain` must be a live handle; `out` valid for a pointer write.
-enum ZaiStatus zai_thinker_create(const struct ZaiBrain *brain,
-                                  uint32_t max_batch,
-                                  uint32_t max_trace,
-                                  struct ZaiThinker **out);
-
-// `zai_thinker_create` with `threads` threads deciding each
-// `zai_thinker_think_cpu` call: `0` = one per available core (at most 64),
-// `1` = the calling thread only, exactly like `zai_thinker_create`.
+// `ZAI_STATUS_CAPACITY_EXCEEDED` without allocating. `threads` threads decide
+// each `zai_thinker_think_cpu` call: `1` = the calling thread only, `0` = one
+// per available core (at most 64).
 //
 // The `threads - 1` worker threads are started here, once, and park between
 // calls; a think call wakes them and waits for them, but never starts a
 // thread and never allocates. A batch below 512 rows stays on the calling
 // thread. Decisions, report and traces are bit-identical to one thread.
 // `zai_thinker_think_life` always runs on the calling thread. If the game
-// forbids a library's own threads, pass `1` (or use `zai_thinker_create`).
+// forbids a library's own threads, pass `1`.
 // `zai_thinker_destroy` stops and joins the workers. (ABI 7)
 //
 // # Safety
 // `brain` must be a live handle; `out` valid for a pointer write.
-enum ZaiStatus zai_thinker_create_threaded(const struct ZaiBrain *brain,
-                                           uint32_t max_batch,
-                                           uint32_t max_trace,
-                                           uint32_t threads,
-                                           struct ZaiThinker **out);
+enum ZaiStatus zai_thinker_create(const struct ZaiBrain *brain,
+                                  uint32_t max_batch,
+                                  uint32_t max_trace,
+                                  uint32_t threads,
+                                  struct ZaiThinker **out);
 
 // Threads that decide each `zai_thinker_think_cpu` call: 1 plus the worker
-// threads (0 for a NULL handle). (ABI 7)
+// threads. (ABI 7; a status since ABI 13)
 //
 // # Safety
-// `thinker` must be NULL or a live handle.
-uint32_t zai_thinker_threads(const struct ZaiThinker *thinker);
+// `thinker` must be a live handle; `out_threads` valid for a write.
+enum ZaiStatus zai_thinker_threads(const struct ZaiThinker *thinker, uint32_t *out_threads);
 
 // The batch size from which `zai_thinker_think_cpu` callers should send a
 // batch to the GPU instead: `batch_rows >= cutoff`. `UINT32_MAX` (the
-// default, and for a NULL handle) means never. Set by
-// `zai_engine_measure_cutoff`, or by `zai_thinker_set_gpu_cutoff_rows`.
-// The thinker itself never submits GPU work; this is the measured advice.
-// (ABI 7)
+// default) means never. Set by `zai_engine_measure_cutoff`, or by
+// `zai_thinker_set_gpu_cutoff_rows`. The thinker itself never submits GPU
+// work; this is the measured advice. (ABI 7; a status since ABI 13)
 //
 // # Safety
-// `thinker` must be NULL or a live handle.
-uint32_t zai_thinker_gpu_cutoff_rows(const struct ZaiThinker *thinker);
+// `thinker` must be a live handle; `out_rows` valid for a write.
+enum ZaiStatus zai_thinker_gpu_cutoff_rows(const struct ZaiThinker *thinker, uint32_t *out_rows);
 
 // Set the GPU cutoff by hand (for example from a value a previous run of
 // `zai_engine_measure_cutoff` saved to disk). `UINT32_MAX` = never. (ABI 7)
@@ -1558,9 +1526,9 @@ enum ZaiStatus zai_slots_stage_files(struct ZaiSlots *slots,
 // `slots` must be a live handle used by one thread; each text valid for
 // its length in byte reads; `out_report` NULL or valid for a write.
 enum ZaiStatus zai_slots_stage_text(struct ZaiSlots *slots,
-                                    const uint8_t *brain_text,
+                                    const char *brain_text,
                                     size_t brain_len,
-                                    const uint8_t *adapter_text,
+                                    const char *adapter_text,
                                     size_t adapter_len,
                                     struct ZaiStageReport *out_report);
 
@@ -1966,12 +1934,15 @@ enum ZaiStatus zai_squads_set_leader(struct ZaiSquads *squads, uint32_t follower
 // `squads` must be a live handle.
 enum ZaiStatus zai_squads_clear(struct ZaiSquads *squads, uint32_t npc);
 
-// The leader `npc` follows, or `ZAI_NO_ID` (also for a NULL handle or an
-// index out of range). A follower is a row the think list can skip. (ABI 7)
+// The leader `npc` follows, or `ZAI_NO_ID` if it follows no one. A follower
+// is a row the think list can skip. `ZAI_STATUS_INVALID_ARGUMENT` for an
+// `npc` out of range. (ABI 7; a status since ABI 13)
 //
 // # Safety
-// `squads` must be NULL or a live handle.
-uint32_t zai_squads_leader_of(const struct ZaiSquads *squads, uint32_t npc);
+// `squads` must be a live handle; `out_leader` valid for a write.
+enum ZaiStatus zai_squads_leader_of(const struct ZaiSquads *squads,
+                                    uint32_t npc,
+                                    uint32_t *out_leader);
 
 // Copy each leader's decision onto its followers. `candidates` and
 // `decisions` hold the whole population (`population` rows). Call it after
@@ -2167,7 +2138,7 @@ void zai_remote_destroy(struct ZaiRemote *remote);
 
 // Compile `graph` in the host (tiled matmul). `slice` NULL and `cap_ns` 0:
 // one dispatch per op; `slice` set and `cap_ns` 0: sliced under the default
-// 2 ms dispatch cap; `cap_ns` > 0: capped (see `zai_plan_create_capped`).
+// 2 ms dispatch cap; `cap_ns` > 0: capped (see `zai_plan_create`).
 // Init-time call: blocks up to `request_timeout_ns`. The graph may be
 // destroyed afterwards; the plan id stays valid across respawns.
 //
@@ -2252,7 +2223,19 @@ enum ZaiStatus zai_remote_kill_host(struct ZaiRemote *remote);
 // `ZAI_STATUS_INVALID_ARGUMENT` with the plain, line-numbered message in
 // `zai_last_error_message`. `ZAI_STATUS_INVALID_ARGUMENT` also when the rows
 // do not fit `data_bytes`. Init-time call. `*out_brain` stays valid across
-// `zai_remote_respawn`. (ABI 7)
+// `zai_remote_respawn`.
+//
+// `threads` sizes the host thinker's worker threads: 1 = single-threaded, 0
+// = one per core of the host machine, n = n (capped like
+// `zai_thinker_create`). The threads live in the helper process, so a game
+// whose engine forbids libraries from spawning threads in the tick still
+// gets a multi-core thinker; same ids, scores and traces as one thread.
+//
+// `gpu_rows` (`1..=max_batch`; `0` = none) also prepares a GPU thinker in the
+// host, so `zai_remote_think_gpu` runs the brain's layers on the host's GPU
+// with the same three ids. The helper owns the GPU; the game process never
+// touches it. (ABI 13: replaces `zai_remote_brain_load_file_threaded` and
+// `_gpu`.)
 //
 // # Safety
 // `remote` live; `brain_path` a valid C string; `adapter_path` NULL or a
@@ -2262,41 +2245,9 @@ enum ZaiStatus zai_remote_brain_load_file(struct ZaiRemote *remote,
                                           const char *adapter_path,
                                           uint32_t max_batch,
                                           uint32_t max_trace,
+                                          uint32_t threads,
+                                          uint32_t gpu_rows,
                                           uint32_t *out_brain);
-
-// `zai_remote_brain_load_file` with the host thinker's worker threads:
-// `threads` 1 = single-threaded, 0 = one per core of the host machine, n =
-// n (capped like `zai_thinker_create_threaded`). The threads live in the
-// helper process, so a game whose engine forbids libraries from spawning
-// threads in the tick still gets a multi-core thinker. Same ids, scores and
-// traces as one thread. (ABI 8, protocol 5)
-//
-// # Safety
-// As `zai_remote_brain_load_file`.
-enum ZaiStatus zai_remote_brain_load_file_threaded(struct ZaiRemote *remote,
-                                                   const char *brain_path,
-                                                   const char *adapter_path,
-                                                   uint32_t max_batch,
-                                                   uint32_t max_trace,
-                                                   uint32_t threads,
-                                                   uint32_t *out_brain);
-
-// `zai_remote_brain_load_file_threaded` plus a GPU thinker in the host:
-// `gpu_rows` (`1..=max_batch`; `0` = none) prepares `zai_gpu_thinker_create`
-// there, so `zai_remote_think_gpu` runs the brain's layers on the host's GPU
-// with the same three ids. The helper owns the GPU; the game process never
-// touches it. (ABI 9, protocol 7)
-//
-// # Safety
-// As `zai_remote_brain_load_file`.
-enum ZaiStatus zai_remote_brain_load_file_gpu(struct ZaiRemote *remote,
-                                              const char *brain_path,
-                                              const char *adapter_path,
-                                              uint32_t max_batch,
-                                              uint32_t max_trace,
-                                              uint32_t threads,
-                                              uint32_t gpu_rows,
-                                              uint32_t *out_brain);
 
 // Threads the host's thinker runs `brain` on (`zai_thinker_threads` of the
 // host's thinker). (ABI 8)
@@ -2307,11 +2258,12 @@ enum ZaiStatus zai_remote_brain_threads(struct ZaiRemote *remote,
                                         uint32_t brain,
                                         uint32_t *out_threads);
 
-// Free a brain in the host. Init-time call. (ABI 7)
+// Free a brain in the host. Init-time call. (ABI 7; was
+// `zai_remote_brain_unload` before ABI 13)
 //
 // # Safety
 // `remote` must be a live handle.
-enum ZaiStatus zai_remote_brain_unload(struct ZaiRemote *remote, uint32_t brain);
+enum ZaiStatus zai_remote_brain_destroy(struct ZaiRemote *remote, uint32_t brain);
 
 // `zai_thinker_think_cpu` in the host: same arguments (the row stride and
 // adapter were fixed by `zai_remote_brain_load_file`), same ids, scores and
@@ -2343,7 +2295,7 @@ enum ZaiStatus zai_remote_think_cpu(struct ZaiRemote *remote,
 
 // `zai_thinker_think_gpu` in the host: `zai_remote_think_cpu` with the brain's
 // layers on the host's GPU (the slot's GPU thinker from
-// `zai_remote_brain_load_file_gpu`, `batch_rows <= gpu_rows`), the same three
+// `gpu_rows` of `zai_remote_brain_load_file`, `batch_rows <= gpu_rows`), the same three
 // ids except where two verbs tie within GPU float noise; `used_gpu = 1`.
 // (ABI 9, protocol 7)
 //
@@ -2451,7 +2403,7 @@ enum ZaiStatus zai_remote_life_info(struct ZaiRemote *remote,
 
 // Hot-swap slots through the host (`zai_slots_create` + the host): load the
 // live pair from files into a host brain slot sized by `max_batch`,
-// `max_trace` and `threads` (as `zai_remote_brain_load_file_threaded`) and
+// `max_trace` and `threads` (as `zai_remote_brain_load_file`) and
 // keep a copy here with the held-out replay rows for the stage check. The
 // game thinks with `zai_remote_slots_live`. Init-time call. (ABI 8)
 //
@@ -2472,13 +2424,15 @@ enum ZaiStatus zai_remote_slots_create(struct ZaiRemote *remote,
                                        struct ZaiRemoteSlots **out);
 
 // Free the slots. With a live `remote`, both host brain slots are unloaded
-// first (init-time call); with `remote` NULL only the local copy is freed
-// (after the remote handle is gone). NULL `slots` is a no-op. (ABI 8)
+// first (init-time call) and an unload failure is returned (the slots are
+// freed either way); with `remote` NULL only the local copy is freed (after
+// the remote handle is gone). NULL `slots` is a no-op. (ABI 8; returns a
+// status since ABI 13)
 //
 // # Safety
 // `slots` must be NULL or a handle from `zai_remote_slots_create` not freed
 // before; `remote` NULL or the live handle the slots were created on.
-void zai_remote_slots_destroy(struct ZaiRemote *remote, struct ZaiRemoteSlots *slots);
+enum ZaiStatus zai_remote_slots_destroy(struct ZaiRemote *remote, struct ZaiRemoteSlots *slots);
 
 // `zai_slots_stage_files` through the host: check the new pair against the
 // live one here (compatibility, held-out replay) and, if it passes, load it

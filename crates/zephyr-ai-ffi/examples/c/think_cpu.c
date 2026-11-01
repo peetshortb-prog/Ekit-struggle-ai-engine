@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
     /* Parse and check off the decision path, once, at load. */
     CHECK(zai_brain_load_file(brain_path, &brain));
     CHECK(zai_adapter_load_file(adapter_path, brain, &adapter));
-    CHECK(zai_thinker_create(brain, ROWS, ROWS, &thinker));
+    CHECK(zai_thinker_create(brain, ROWS, ROWS, 1, &thinker));
     /* Verb ids come from names, so reordering the file cannot break the mod. */
     CHECK(zai_brain_verb_id(brain, "flank", &flank));
     CHECK(zai_brain_verb_id(brain, "flee", &flee));
@@ -416,7 +416,7 @@ int main(int argc, char **argv) {
         ZaiThinker *single = NULL, *threaded = NULL;
         ZaiThinkReport r1, rn;
         ZaiTensorView fv;
-        uint32_t threads;
+        uint32_t threads = 0, single_threads = 0;
 
         memset(cand, 0, sizeof cand);
         for (r = 0; r < CROWD; ++r) {
@@ -441,14 +441,15 @@ int main(int argc, char **argv) {
         memset(many, 0, sizeof many);
         fv.data = raw;
         fv.len = CROWD * FIELDS;
-        CHECK(zai_thinker_create(brain, CROWD, 0, &single));
-        CHECK(zai_thinker_create_threaded(brain, CROWD, 0, 4, &threaded));
-        threads = zai_thinker_threads(threaded);
+        CHECK(zai_thinker_create(brain, CROWD, 0, 1, &single));
+        CHECK(zai_thinker_create(brain, CROWD, 0, 4, &threaded));
+        CHECK(zai_thinker_threads(threaded, &threads));
+        CHECK(zai_thinker_threads(single, &single_threads));
         CHECK(zai_thinker_think_cpu(single, brain, 1, adapter, fv, FIELDS, cand, CROWD, one,
                                     NULL, 0, &r1));
         CHECK(zai_thinker_think_cpu(threaded, brain, 1, adapter, fv, FIELDS, cand, CROWD, many,
                                     NULL, 0, &rn));
-        if (threads != 4 || zai_thinker_threads(single) != 1 ||
+        if (threads != 4 || single_threads != 1 ||
             memcmp(one, many, sizeof one) != 0 || rn.rows_processed != CROWD ||
             r1.rows_processed != rn.rows_processed) {
             fprintf(stderr, "threads: %u threads, %u rows, decisions %s\n", (unsigned)threads,

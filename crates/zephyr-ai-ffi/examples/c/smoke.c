@@ -63,9 +63,9 @@ static int row_ops(ZaiEngine *eng, int sliced) {
         CHECK(zai_slice_options_default(&so)); /* every reserved word 0 */
         so.max_elementwise_elems = 64; /* one padded row per dispatch */
         so.max_matmul_macs = 65536;
-        CHECK(zai_plan_create_sliced(eng, g, &so, &plan));
+        CHECK(zai_plan_create(eng, g, &so, 0, &plan));
     } else {
-        CHECK(zai_plan_create(eng, g, &plan));
+        CHECK(zai_plan_create(eng, g, NULL, 0, &plan));
     }
     zai_graph_destroy(g);
     {
@@ -123,7 +123,7 @@ int main(void) {
     uint64_t before = 0, after = 0;
     int i;
 
-    CHECK(zai_engine_create(NULL, &eng));
+    CHECK(zai_engine_create(NULL, NULL, &eng));
     CHECK(zai_engine_buffer_creations(eng, &before));
     CHECK(zai_graph_create(&g));
     CHECK(zai_graph_input(g, da, 2, &a));
@@ -132,7 +132,7 @@ int main(void) {
     CHECK(zai_graph_op(g, ZAI_OP_MATMUL, a, b, &ab));
     CHECK(zai_graph_op(g, ZAI_OP_ADD, ab, c, &y));
     CHECK(zai_graph_mark_output(g, y));
-    CHECK(zai_plan_create(eng, g, &plan));
+    CHECK(zai_plan_create(eng, g, NULL, 0, &plan));
     zai_graph_destroy(g);
 
     {

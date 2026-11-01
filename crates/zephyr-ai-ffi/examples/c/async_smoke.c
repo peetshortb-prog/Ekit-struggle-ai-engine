@@ -74,7 +74,7 @@ int main(void) {
     int have_prev = 0, i, polls = 0, waits = 0;
     uint32_t ready = 0;
 
-    CHECK(zai_engine_create(NULL, &eng));
+    CHECK(zai_engine_create(NULL, NULL, &eng));
     CHECK(zai_engine_buffer_creations(eng, &before));
     CHECK(zai_graph_create(&g));
     CHECK(zai_graph_input(g, da, 2, &a));
@@ -83,7 +83,7 @@ int main(void) {
     CHECK(zai_graph_op(g, ZAI_OP_MATMUL, a, b, &ab));
     CHECK(zai_graph_op(g, ZAI_OP_ADD, ab, c, &y));
     CHECK(zai_graph_mark_output(g, y));
-    CHECK(zai_plan_create(eng, g, &plan));
+    CHECK(zai_plan_create(eng, g, NULL, 0, &plan));
     zai_graph_destroy(g);
 
     {

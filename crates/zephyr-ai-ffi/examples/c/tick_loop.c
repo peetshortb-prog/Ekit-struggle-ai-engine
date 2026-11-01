@@ -104,7 +104,7 @@ int main(void) {
     memset(&eo, 0, sizeof eo);
     memset(&r, 0, sizeof r); /* MSVC C4701: read after the loop */
     eo.gpu_timing = 1; /* calibrate the cost model when timestamps exist */
-    CHECK(zai_engine_create_with_options(NULL, &eo, &eng));
+    CHECK(zai_engine_create(NULL, &eo, &eng));
     CHECK(zai_engine_buffer_creations(eng, &before));
     /* At load, before play: run every pipeline once so the first tick is not
      * the first dispatch of any of them (where a driver may compile). */
@@ -127,19 +127,20 @@ int main(void) {
         ZaiBrain *brain = NULL;
         ZaiThinker *thinker = NULL;
         ZaiCutoffReport cr;
-        uint32_t k;
+        uint32_t k, cutoff = 0;
         memset(&cr, 0, sizeof cr);
         CHECK(zai_brain_load_file("examples/sample_role.brain", &brain));
-        CHECK(zai_thinker_create(brain, 4096, 0, &thinker));
-        if (zai_thinker_gpu_cutoff_rows(thinker) != UINT32_MAX) {
+        CHECK(zai_thinker_create(brain, 4096, 0, 1, &thinker));
+        CHECK(zai_thinker_gpu_cutoff_rows(thinker, &cutoff));
+        if (cutoff != UINT32_MAX) {
             fprintf(stderr, "cutoff: a fresh thinker must never use the GPU\n");
             return 1;
         }
         CHECK(zai_engine_measure_cutoff(eng, brain, thinker, 2048, 3, &cr));
-        if (cr.sizes_measured == 0 || cr.cutoff_rows != zai_thinker_gpu_cutoff_rows(thinker)) {
+        CHECK(zai_thinker_gpu_cutoff_rows(thinker, &cutoff));
+        if (cr.sizes_measured == 0 || cr.cutoff_rows != cutoff) {
             fprintf(stderr, "cutoff: %u sizes, report %u, thinker %u\n",
-                    (unsigned)cr.sizes_measured, (unsigned)cr.cutoff_rows,
-                    (unsigned)zai_thinker_gpu_cutoff_rows(thinker));
+                    (unsigned)cr.sizes_measured, (unsigned)cr.cutoff_rows, (unsigned)cutoff);
             return 1;
         }
         printf("cutoff: GPU from %s rows (ring fits %u);",
@@ -222,19 +223,18 @@ int main(void) {
     CHECK(zai_slice_options_default(&so));
     so.max_elementwise_elems = 2048; /* small slices for CPU rasterizers */
     so.max_matmul_macs = 32768;
-    /* A cap of 0 or above ZAI_MAX_DISPATCH_CAP_NS is an argument error; one
-     * nanosecond cannot fit any dispatch. */
-    EXPECT(zai_plan_create_capped(eng, g, &so, 0, &plan), ZAI_STATUS_INVALID_ARGUMENT);
-    EXPECT(zai_plan_create_capped(eng, g, &so, ZAI_MAX_DISPATCH_CAP_NS + 1u, &plan),
+    /* A cap above ZAI_MAX_DISPATCH_CAP_NS is an argument error (0 means the
+     * default cap); one nanosecond cannot fit any dispatch. */
+    EXPECT(zai_plan_create(eng, g, &so, ZAI_MAX_DISPATCH_CAP_NS + 1u, &plan),
            ZAI_STATUS_INVALID_ARGUMENT);
-    EXPECT(zai_plan_create_capped(eng, g, &so, 1, &plan), ZAI_STATUS_CAPACITY_EXCEEDED);
-    CHECK(zai_plan_create_capped(eng, g, &so, CAP_NS, &plan));
+    EXPECT(zai_plan_create(eng, g, &so, 1, &plan), ZAI_STATUS_CAPACITY_EXCEEDED);
+    CHECK(zai_plan_create(eng, g, &so, CAP_NS, &plan));
     CHECK(zai_plan_within_cap(eng, plan, &within));
     if (!within) {
         fprintf(stderr, "fresh capped plan not within its cap\n");
         return 1;
     }
-    CHECK(zai_plan_create(eng, g, &whole));
+    CHECK(zai_plan_create(eng, g, NULL, 0, &whole));
     zai_graph_destroy(g);
 
     ins[0].data = av; ins[0].len = M * K;
