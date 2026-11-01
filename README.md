@@ -547,8 +547,10 @@ action advance
   0 rows differ. Life goals stay on the CPU path, as the rules say. Its own code
   allocates nothing per call; what remains is wgpu's per-submission bookkeeping,
   exactly what a plain run of the plan costs (`tests/tick_alloc.rs`: two passes,
-  twice a plain run, nothing more). Not yet through `uae-remote` (the host runs
-  the CPU thinker).
+  twice a plain run, nothing more). Hot-swap works on it unchanged: the GPU
+  thinker uploads the live brain's weights every call, so a flipped pair is live
+  on the next call (`tests/gpu.rs::gpu_thinker_follows_a_hot_swap`). Not yet
+  through `uae-remote` (the host runs the CPU thinker).
 - **Squad followers (step 6).** `uae_squads_create(population, &squads)` and
   `uae_squads_set_leader(squads, follower, leader)`: a follower copies its
   leader's verb, target, waypoint and score (`uae_squads_apply` after the
