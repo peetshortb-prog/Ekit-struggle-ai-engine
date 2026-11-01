@@ -38,8 +38,9 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// `action_count * target_feature_count` target weights). Version 4 added the
 /// long-term goals (`goal` blocks, `interrupt_goal`, `goal_weight`, `plan_bonus`).
 /// Version 6 added `plan_len`. Version 7 added each goal's target weights.
-/// Version 8 added response curves.
-pub const BRAIN_FORMAT_VERSION: u32 = 8;
+/// Version 8 added response curves. Version 9 added per-action
+/// `switch_cost` / `keep_bonus` and `consider` lines.
+pub const BRAIN_FORMAT_VERSION: u32 = 9;
 
 /// Most playstyles one brain may author (`styles = ...`).
 pub const MAX_STYLES: usize = 8;
@@ -89,6 +90,21 @@ fn plain_name(s: &str) -> bool {
 
 /// One parsed `action` block: name, bias, and `(feature index, weight)` terms.
 type ActionBlock = (String, f32, Vec<(usize, f32)>);
+
+/// A `consider <feature> curve <kind> ...` line of an action: the curve of
+/// the feature, clamped to `[0, 1]`, multiplies the action's probability.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Consider {
+    /// Action id the factor applies to.
+    pub action: u32,
+    /// Feature id it reads (one of the game's features, not a curve column).
+    pub feature: u32,
+    /// The response; its value is clamped to `[0, 1]`.
+    pub kind: CurveKind,
+}
+
+/// Most `consider` lines one brain may declare.
+pub const MAX_CONSIDERS: usize = 256;
 
 /// A `goal` block while it is being parsed.
 struct GoalBlock {
@@ -185,6 +201,14 @@ pub struct Brain {
     survive_action_id: u32,
     /// Utility subtracted from every action except the NPC's current one.
     switch_cost: f32,
+    /// Per action: its own `switch_cost` (paid to switch *to* it), replacing
+    /// the global one for that action; `None` = the global one.
+    verb_switch_cost: Vec<Option<f32>>,
+    /// Per action: added to its score while it is the NPC's current verb.
+    keep_bonus: Vec<f32>,
+    /// `consider` lines: per action, factors in `[0, 1]` that multiply its
+    /// probability; a factor of 0 vetoes the action for that row.
+    considers: Vec<Consider>,
     /// Names of the per-target features (`0..=MAX_TARGET_FEATURES`).
     target_feature_names: Vec<String>,
     /// `[action_count * target_feature_count]` weights: how much each target
@@ -400,6 +424,9 @@ impl Brain {
             interrupt_style: NO_ID,
             style_weights: Vec::new(),
             style_target_weights: Vec::new(),
+            verb_switch_cost: vec![None; action_count as usize],
+            keep_bonus: vec![0.0; action_count as usize],
+            considers: Vec::new(),
         })
     }
 
@@ -558,6 +585,79 @@ impl Brain {
     /// Utility subtracted from every action except the NPC's current one.
     pub fn switch_cost(&self) -> f32 {
         self.switch_cost
+    }
+
+    /// What switching *to* `action` costs: its own `switch_cost` line, or
+    /// the global [`Brain::switch_cost`].
+    pub fn verb_switch_cost(&self, action: usize) -> f32 {
+        self.verb_switch_cost
+            .get(action)
+            .copied()
+            .flatten()
+            .unwrap_or(self.switch_cost)
+    }
+
+    /// `action`'s own `switch_cost` line, if it has one.
+    pub fn verb_switch_cost_override(&self, action: usize) -> Option<f32> {
+        self.verb_switch_cost.get(action).copied().flatten()
+    }
+
+    /// Added to `action`'s score while it is the NPC's current verb.
+    pub fn keep_bonus(&self, action: usize) -> f32 {
+        self.keep_bonus.get(action).copied().unwrap_or(0.0)
+    }
+
+    /// `true` if any action has its own `switch_cost` or a `keep_bonus`.
+    pub fn has_verb_switching(&self) -> bool {
+        self.verb_switch_cost.iter().any(Option::is_some)
+            || self.keep_bonus.iter().any(|&k| k != 0.0)
+    }
+
+    /// The `consider` lines, in file order.
+    pub fn considers(&self) -> &[Consider] {
+        &self.considers
+    }
+
+    /// The brain with per-action switching and `consider` lines (used by the
+    /// text parser and the binary reader; checked here).
+    pub fn with_verb_rules(
+        mut self,
+        verb_switch_cost: Vec<Option<f32>>,
+        keep_bonus: Vec<f32>,
+        considers: Vec<Consider>,
+    ) -> Result<Self> {
+        let a = self.action_count() as usize;
+        let ok = |v: f32| v.is_finite() && v.abs() <= MAX_UTILITY_WEIGHT;
+        if verb_switch_cost.len() != a || keep_bonus.len() != a {
+            return Err(CoreError::InvalidBrain(
+                "per-action rules do not match the actions",
+            ));
+        }
+        if verb_switch_cost
+            .iter()
+            .flatten()
+            .any(|&v| !ok(v) || v < 0.0)
+            || keep_bonus.iter().any(|&v| !ok(v) || v < 0.0)
+        {
+            return Err(CoreError::InvalidBrain(
+                "switch_cost and keep_bonus must be finite and >= 0",
+            ));
+        }
+        if considers.len() > MAX_CONSIDERS {
+            return Err(CoreError::InvalidBrain("too many consider lines"));
+        }
+        for c in &considers {
+            if c.action as usize >= a || c.feature >= self.feature_count() {
+                return Err(CoreError::InvalidBrain(
+                    "consider names an action or feature the brain lacks",
+                ));
+            }
+            c.kind.validate()?;
+        }
+        self.verb_switch_cost = verb_switch_cost;
+        self.keep_bonus = keep_bonus;
+        self.considers = considers;
+        Ok(self)
     }
 
     /// Names of the per-target features, in the order the game fills
@@ -891,6 +991,19 @@ impl Brain {
                     s.push_str(&format!("  target {tname} {tw:?}\n"));
                 }
             }
+            for c in self.considers.iter().filter(|c| c.action as usize == o) {
+                s.push_str(&format!(
+                    "  consider {} curve {}\n",
+                    self.feature_names[c.feature as usize],
+                    c.kind.to_text()
+                ));
+            }
+            if let Some(v) = self.verb_switch_cost[o] {
+                s.push_str(&format!("  switch_cost {v:?}\n"));
+            }
+            if self.keep_bonus[o] != 0.0 {
+                s.push_str(&format!("  keep_bonus {:?}\n", self.keep_bonus[o]));
+            }
         }
         for st in 1..self.style_count {
             let sw = self.layer_weights_styled(st, 0).unwrap();
@@ -1003,6 +1116,10 @@ impl Brain {
         const BLOB: &str = "an unlabeled weight matrix is not allowed; write 'action <name>' blocks with 'feature <name> <weight>' lines";
         // Response curves seen so far; column `feats.len() + i` is `curves[i]`.
         let mut curves: Vec<Curve> = Vec::new();
+        // Per-action rules: (action, value) and consider lines.
+        let mut verb_switch: Vec<(usize, f32)> = Vec::new();
+        let mut verb_keep: Vec<(usize, f32)> = Vec::new();
+        let mut considers: Vec<Consider> = Vec::new();
         // Resolve `<name> <weight> [curve <kind> <params>]` to (input column, weight).
         fn feature_term<'a>(
             ln: usize,
@@ -1417,6 +1534,67 @@ impl Brain {
                     target_terms.push((ai, k, wv));
                     continue;
                 }
+                "consider" => {
+                    let Some(ai) = actions.len().checked_sub(1).filter(|_| !in_goal) else {
+                        return Err(err(ln, "'consider' line must be inside an 'action' block"));
+                    };
+                    let feats = feature_names
+                        .as_ref()
+                        .ok_or_else(|| err(ln, "put 'features = ...' before the first action"))?;
+                    let (Some(fname), Some("curve")) = (words.next(), words.next()) else {
+                        return Err(err(
+                            ln,
+                            "expected 'consider <feature> curve <kind> ...', e.g. 'consider noise_heard curve step at=0.2'",
+                        ));
+                    };
+                    let fi = feats
+                        .iter()
+                        .position(|f| f == fname)
+                        .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
+                    let kind = CurveKind::parse_words(words.by_ref()).map_err(|m| err(ln, m))?;
+                    if considers.len() >= MAX_CONSIDERS {
+                        return Err(err(ln, format!("more than {MAX_CONSIDERS} consider lines")));
+                    }
+                    considers.push(Consider {
+                        action: ai as u32,
+                        feature: fi as u32,
+                        kind,
+                    });
+                    continue;
+                }
+                "switch_cost" | "keep_bonus" if !line.contains('=') => {
+                    let Some(ai) = actions.len().checked_sub(1).filter(|_| !in_goal) else {
+                        let hint = if head == "switch_cost" {
+                            " (the global setting is 'switch_cost = <number>')"
+                        } else {
+                            ""
+                        };
+                        return Err(err(
+                            ln,
+                            format!("'{head} <number>' belongs in an 'action' block{hint}"),
+                        ));
+                    };
+                    let (Some(t), None) = (words.next(), words.next()) else {
+                        return Err(err(ln, format!("expected '{head} <number>'")));
+                    };
+                    let v = utility(ln, head, num(ln, head, t)?)?;
+                    if v < 0.0 {
+                        return Err(err(ln, format!("{head} must be 0 or more")));
+                    }
+                    let list = if head == "switch_cost" {
+                        &mut verb_switch
+                    } else {
+                        &mut verb_keep
+                    };
+                    if list.iter().any(|&(a2, _)| a2 == ai) {
+                        return Err(err(
+                            ln,
+                            format!("action '{}' has two {head} lines", actions[ai].0),
+                        ));
+                    }
+                    list.push((ai, v));
+                    continue;
+                }
                 "bias" => {
                     let (Some(btxt), None) = (words.next(), words.next()) else {
                         return Err(err(ln, "expected 'bias <number>'"));
@@ -1767,6 +1945,17 @@ impl Brain {
         brain.goal_weight = goal_weight;
         brain.plan_bonus = plan_bonus;
         brain.plan_len = plan_len;
+        let mut vs = vec![None; a];
+        for (ai, v) in verb_switch {
+            vs[ai] = Some(v);
+        }
+        let mut vk = vec![0.0f32; a];
+        for (ai, v) in verb_keep {
+            vk[ai] = v;
+        }
+        let mut brain = brain
+            .with_verb_rules(vs, vk, considers)
+            .map_err(|e| err(last, format!("{e}")))?;
         if let Some((_, names)) = style_names {
             // Each further style is the default's slice with its overrides applied.
             let base_w = brain.weights.clone();
@@ -1894,6 +2083,18 @@ impl Brain {
             }
             out.extend_from_slice(&g.complete_at.to_bits().to_le_bytes());
             out.extend_from_slice(&g.deadline.to_le_bytes());
+        }
+        for o in 0..self.action_names.len() {
+            let v = self.verb_switch_cost[o];
+            out.extend_from_slice(&u32::from(v.is_some()).to_le_bytes());
+            out.extend_from_slice(&v.unwrap_or(0.0).to_bits().to_le_bytes());
+            out.extend_from_slice(&self.keep_bonus[o].to_bits().to_le_bytes());
+        }
+        out.extend_from_slice(&(self.considers.len() as u32).to_le_bytes());
+        for c in &self.considers {
+            out.extend_from_slice(&c.action.to_le_bytes());
+            out.extend_from_slice(&c.feature.to_le_bytes());
+            c.kind.encode(&mut out);
         }
         for name in &self.style_names {
             let b = name.as_bytes();
@@ -2076,6 +2277,41 @@ impl Brain {
             });
         }
 
+        let mut verb_switch = Vec::with_capacity(n_actions);
+        let mut keep = Vec::with_capacity(n_actions);
+        for _ in 0..n_actions {
+            let has = r.read_u32()?;
+            let v = f32::from_bits(r.read_u32()?);
+            verb_switch.push(match has {
+                0 => None,
+                1 => Some(v),
+                _ => return Err(CoreError::InvalidBrain("bad per-action switch_cost flag")),
+            });
+            keep.push(f32::from_bits(r.read_u32()?));
+        }
+        let n_considers = r.read_u32()? as usize;
+        if n_considers > MAX_CONSIDERS {
+            return Err(CoreError::InvalidBrain("too many consider lines"));
+        }
+        let mut considers = Vec::with_capacity(n_considers);
+        for _ in 0..n_considers {
+            let action = r.read_u32()?;
+            let feature = r.read_u32()?;
+            let tag = r.read_u32()?;
+            let n = r.read_u32()? as usize;
+            if n > 2 * MAX_CURVE_POINTS {
+                return Err(CoreError::InvalidBrain("malformed consider curve"));
+            }
+            let mut params = Vec::with_capacity(n);
+            for _ in 0..n {
+                params.push(f32::from_bits(r.read_u32()?));
+            }
+            considers.push(Consider {
+                action,
+                feature,
+                kind: CurveKind::decode(tag, &params)?,
+            });
+        }
         if style_count == 0 || style_count as usize > MAX_STYLES {
             return Err(CoreError::InvalidBrain("style_count out of range"));
         }
@@ -2135,6 +2371,7 @@ impl Brain {
         brain.goal_weight = goal_weight;
         brain.plan_bonus = plan_bonus;
         brain.plan_len = plan_len;
+        let brain = brain.with_verb_rules(verb_switch, keep, considers)?;
         let brain = brain.with_styles(
             style_names,
             interrupt_style,

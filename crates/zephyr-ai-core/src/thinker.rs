@@ -530,6 +530,8 @@ pub struct CpuThinker {
     scored_rows: u32,
     /// Per row: the verb the brain scored highest before the mask (for the trace).
     raw_top: Vec<u32>,
+    /// `[max_batch * action_count]` `consider` factors of the last call.
+    gate: Vec<f32>,
     /// Pre-allocated single-row hidden activations `[MAX_BRAIN_LAYERS * max_dim]` for trace attribution.
     attr_acts: Vec<f32>,
     /// Pre-allocated single-row backward sensitivity ping-pong `[2 * max_dim]` for trace attribution.
@@ -625,6 +627,7 @@ impl CpuThinker {
             row_style: try_filled(b, 0u8)?,
             scored_rows: 0,
             raw_top: try_filled(b, 0u32)?,
+            gate: try_filled(mul(b, a)?, 1.0f32)?,
             attr_acts: try_filled(mul(crate::brain::MAX_BRAIN_LAYERS, max_dim)?, 0.0f32)?,
             attr_grad: try_filled(mul(2, max_dim)?, 0.0f32)?,
             max_dim,
@@ -1475,9 +1478,10 @@ impl CpuThinker {
                 }
             }
         }
-        // Switch cost: every verb except the one the NPC is doing pays it.
-        let switch_cost = brain.switch_cost();
-        if switch_cost > 0.0 {
+        // Switch cost: every verb except the one the NPC is doing pays what
+        // switching to it costs (its own `switch_cost` line, else the global
+        // one); the current verb gets its `keep_bonus`.
+        if brain.switch_cost() > 0.0 || brain.has_verb_switching() {
             for (r, cand) in candidates.iter().enumerate() {
                 let last = cand.last_verb_id as usize;
                 if cand.last_verb_id == NO_ID || last >= a {
@@ -1485,7 +1489,15 @@ impl CpuThinker {
                 }
                 for (col, l) in self.logits[r * a..(r + 1) * a].iter_mut().enumerate() {
                     if col != last {
-                        *l -= switch_cost;
+                        let c = brain.verb_switch_cost(col);
+                        if c > 0.0 {
+                            *l -= c;
+                        }
+                    } else {
+                        let k = brain.keep_bonus(col);
+                        if k > 0.0 {
+                            *l += k;
+                        }
                     }
                 }
             }
@@ -1586,6 +1598,36 @@ impl CpuThinker {
                 }
             }
         }
+        // `consider` lines: each multiplies its verb's probability by its
+        // curve of a feature, clamped to [0, 1]. A factor of 0 is a veto: the
+        // verb is treated as not legal for that row, like a masked verb.
+        let considers = brain.considers();
+        let gated = !considers.is_empty();
+        if gated {
+            for r in 0..b {
+                let g = &mut self.gate[r * a..(r + 1) * a];
+                g.fill(1.0);
+                if !self.row_valid[r] {
+                    continue;
+                }
+                let row_feats = &self.feat_buf[r * f..(r + 1) * f];
+                for c in considers {
+                    let x = row_feats[c.feature as usize];
+                    let v = c.kind.apply(x);
+                    let v = if v.is_finite() {
+                        v.clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    g[c.action as usize] *= v;
+                }
+                for (m, &gv) in self.mask_buf[r * a..(r + 1) * a].iter_mut().zip(g.iter()) {
+                    if gv <= 0.0 {
+                        *m = 0.0;
+                    }
+                }
+            }
+        }
         // Remember the brain's own favourite, then take masked verbs out of the
         // softmax entirely (logit -inf), so a masked verb far ahead cannot
         // underflow every legal probability to zero.
@@ -1605,6 +1647,26 @@ impl CpuThinker {
             }
         }
         cpu::softmax_rows(&self.logits[..out_len], &mut self.probs[..out_len], a)?;
+        if gated {
+            // Apply the factors and renormalise (sum in f64, as softmax does).
+            for r in 0..b {
+                let g = &self.gate[r * a..(r + 1) * a];
+                if g.iter().all(|&v| v == 1.0) {
+                    continue;
+                }
+                let p = &mut self.probs[r * a..(r + 1) * a];
+                let mut sum = 0.0f64;
+                for (pv, &gv) in p.iter_mut().zip(g) {
+                    *pv *= gv;
+                    sum += f64::from(*pv);
+                }
+                if sum > 0.0 {
+                    for pv in p.iter_mut() {
+                        *pv = (f64::from(*pv) / sum) as f32;
+                    }
+                }
+            }
+        }
         self.scored_rows = batch_rows;
 
         // 3. Supervisor veto, target/waypoint selection, and sampled trace recording.
@@ -1657,18 +1719,24 @@ impl CpuThinker {
             let legal_best_prob = conf(legal_best_prob);
 
             let waypoint_id = select_waypoint(cand, wp_slots);
-            let has_legal_target = (cand.target_mask & 0xFF) != 0;
 
-            let safe_legal =
-                row_mask[safe_id].is_finite() && row_mask[safe_id] > 0.0 && has_legal_target;
+            // The supervisor's own verbs only need to be legal: a forced
+            // survive or safe action with no target nominated gets no target.
+            let safe_legal = row_mask[safe_id].is_finite() && row_mask[safe_id] > 0.0;
             let decided = if cand.interrupt != 0 {
-                let surv_legal = row_mask[survive_id].is_finite()
-                    && row_mask[survive_id] > 0.0
-                    && has_legal_target;
+                let surv_legal = row_mask[survive_id].is_finite() && row_mask[survive_id] > 0.0;
                 if surv_legal {
                     Some((
                         survive_id as u32,
                         conf(row_probs[survive_id]),
+                        TraceReason::Interrupt,
+                    ))
+                } else if safe_legal {
+                    // No survive verb allowed: the safe verb, never the
+                    // utility winner (which may be a charge).
+                    Some((
+                        safe_id as u32,
+                        conf(row_probs[safe_id]),
                         TraceReason::Interrupt,
                     ))
                 } else {
@@ -2298,7 +2366,9 @@ mod tests {
         // All features are zero: hold_cover won on its bias, so no feature is named.
         assert_eq!(r.traces[1].top_feature_id, NO_ID);
 
-        // With no legal target the safe fallback is not allowed and no target id is invented.
+        // With no legal target the safe fallback still applies (decision
+        // version 3: the supervisor's verbs only need to be legal), and no
+        // target id is invented.
         let r = run(
             &brain,
             &raw[..5],
@@ -2307,7 +2377,8 @@ mod tests {
             &[Decision::default()],
             0,
         );
-        assert_eq!(r.decisions[0].action_id, ADVANCE);
+        assert_eq!(r.decisions[0].action_id, HOLD);
+        assert_eq!(r.traces[0].reason, TraceReason::SupervisorVeto as u32);
         assert_eq!(r.decisions[0].target_id, NO_ID);
         assert_eq!(r.decisions[0].waypoint_id, 501);
     }
@@ -2332,6 +2403,179 @@ mod tests {
                 .unwrap();
         let after = run(&edited, &raw, &mask, &[cand(1)], &[Decision::default()], 0);
         assert_eq!(after.decisions[0].action_id, FLANK);
+    }
+
+    /// The sample brain with extra lines after `action advance`'s target line.
+    fn advance_with(lines: &str) -> Brain {
+        Brain::from_text(&BRAIN.replacen(
+            "  target distance -0.5\n",
+            &format!("  target distance -0.5\n{lines}"),
+            1,
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn consider_vetoes_and_scales_a_verb() {
+        // Advance wins this row on its own.
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
+        let mask = [1.0; 4];
+        let base = run(
+            &Brain::from_text(BRAIN).unwrap(),
+            &raw,
+            &mask,
+            &[cand(1)],
+            &[Decision::default()],
+            0,
+        );
+        assert_eq!(base.decisions[0].action_id, ADVANCE);
+
+        // cover_dist is 1.0 here; a step at 2 maps it to 0: a veto.
+        let vetoed = advance_with("  consider cover_dist curve step at=2.0\n");
+        let r = run(&vetoed, &raw, &mask, &[cand(1)], &[Decision::default()], 0);
+        assert_ne!(
+            r.decisions[0].action_id, ADVANCE,
+            "a gate of 0 removes the verb"
+        );
+
+        // A flat 0.5 curve halves advance's chance before renormalising, so
+        // its score drops.
+        let halved = advance_with("  consider cover_dist curve points 0:0.5 5:0.5\n");
+        let r = run(&halved, &raw, &mask, &[cand(1)], &[Decision::default()], 0);
+        if r.decisions[0].action_id == ADVANCE {
+            assert!(r.decisions[0].score < base.decisions[0].score);
+        }
+
+        // Two considers multiply; a gate of exactly 1 changes nothing.
+        let one = advance_with("  consider hp_ratio curve clamp lo=0.0 hi=1.0\n");
+        let r = run(&one, &raw, &mask, &[cand(1)], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].action_id, ADVANCE);
+        assert_eq!(
+            r.decisions[0].score.to_bits(),
+            base.decisions[0].score.to_bits()
+        );
+    }
+
+    #[test]
+    fn per_verb_switch_cost_and_keep_bonus() {
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
+        let mask = [1.0; 4];
+        let mut flanking = cand(1);
+        flanking.last_verb_id = FLANK;
+
+        // Global switch_cost 1.5 keeps a flanking NPC flanking; advance's own
+        // switch_cost 0 overrides it, so advance wins again.
+        let free = advance_with("  switch_cost 0\n");
+        assert_eq!(free.verb_switch_cost(ADVANCE as usize), 0.0);
+        assert_eq!(free.verb_switch_cost(FLANK as usize), 1.5);
+        let r = run(&free, &raw, &mask, &[flanking], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].action_id, ADVANCE);
+
+        // No global switch cost: a keep bonus alone holds the current verb.
+        let no_cost = BRAIN.replace("switch_cost = 1.5", "switch_cost = 0.0");
+        let sticky = Brain::from_text(&no_cost.replacen(
+            "  target threat -1.0\n",
+            "  target threat -1.0\n  keep_bonus 2.0\n",
+            1,
+        ))
+        .unwrap();
+        assert_eq!(sticky.keep_bonus(FLANK as usize), 2.0);
+        let fresh = run(&sticky, &raw, &mask, &[cand(1)], &[Decision::default()], 0);
+        assert_eq!(
+            fresh.decisions[0].action_id, ADVANCE,
+            "the bonus only helps the current verb"
+        );
+        let kept = run(&sticky, &raw, &mask, &[flanking], &[Decision::default()], 0);
+        assert_eq!(kept.decisions[0].action_id, FLANK);
+    }
+
+    #[test]
+    fn interrupt_falls_back_to_safe_when_survive_is_illegal() {
+        let brain = Brain::from_text(BRAIN).unwrap();
+        // Advance would win; the interrupt forces flee, which is not legal.
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
+        let mask = [1.0, 1.0, 1.0, 0.0];
+        let mut c = cand(1);
+        c.interrupt = 1;
+        let r = run(&brain, &raw, &mask, &[c], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].action_id, HOLD);
+        assert_eq!(r.traces[0].reason, TraceReason::Interrupt as u32);
+
+        // Neither flee nor hold_cover legal: the best legal verb.
+        let mask = [0.0, 1.0, 1.0, 0.0];
+        let r = run(&brain, &raw, &mask, &[c], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].action_id, ADVANCE);
+
+        // Survive with no target nominated still applies, with no target.
+        let mut lone = c;
+        lone.target_mask = 0;
+        let r = run(&brain, &raw, &[1.0; 4], &[lone], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].action_id, FLEE);
+        assert_eq!(r.decisions[0].target_id, NO_ID);
+    }
+
+    #[test]
+    fn verb_rules_round_trip_through_text_and_binary() {
+        let text = BRAIN
+            .replacen(
+                "  target distance -0.5\n",
+                "  target distance -0.5\n  consider ammo_ratio curve clamp lo=0.0 hi=0.4\n  consider threat_level curve logistic mid=1.5 k=-4\n  switch_cost 0.25\n",
+                1,
+            )
+            .replacen("action flee\n", "action flee\n  keep_bonus 0.5\n", 1);
+        let brain = Brain::from_text(&text).unwrap();
+        assert_eq!(brain.considers().len(), 2);
+        assert_eq!(brain.considers()[1].action, ADVANCE);
+        assert_eq!(
+            brain.verb_switch_cost_override(ADVANCE as usize),
+            Some(0.25)
+        );
+        assert_eq!(brain.verb_switch_cost_override(FLANK as usize), None);
+        assert_eq!(brain.keep_bonus(FLEE as usize), 0.5);
+
+        let again = Brain::from_text(&brain.to_text().unwrap()).unwrap();
+        assert_eq!(again, brain);
+        let back = Brain::from_bytes(&brain.to_bytes()).unwrap();
+        assert_eq!(back, brain);
+    }
+
+    #[test]
+    fn verb_rule_mistakes_name_their_line() {
+        let cases: [(&str, &str, &str); 5] = [
+            (
+                "  target distance -0.5\n",
+                "  target distance -0.5\n  consider nonsense curve clamp lo=0 hi=1\n",
+                "unknown feature 'nonsense'",
+            ),
+            (
+                "  target distance -0.5\n",
+                "  target distance -0.5\n  switch_cost -1\n",
+                "switch_cost must be 0 or more",
+            ),
+            (
+                "  target distance -0.5\n",
+                "  target distance -0.5\n  keep_bonus 1\n  keep_bonus 2\n",
+                "two keep_bonus lines",
+            ),
+            (
+                "  target distance -0.5\n",
+                "  target distance -0.5\n  consider hp_ratio\n",
+                "",
+            ),
+            (
+                "goal take_hill\n  bias 1.0\n",
+                "goal take_hill\n  bias 1.0\n  consider hp_ratio curve step at=0.5\n",
+                "inside an 'action' block",
+            ),
+        ];
+        for (from, to, want) in cases {
+            let text = BRAIN.replacen(from, to, 1);
+            // The mistake is always the last line of the edit.
+            let bad_line = text[..text.find(to).unwrap()].lines().count() + to.lines().count();
+            let (line, msg) = syntax_line(Brain::from_text(&text).unwrap_err());
+            assert!(msg.contains(want), "{to:?}: {msg}");
+            assert_eq!(line, bad_line, "{to:?}: {msg}");
+        }
     }
 
     #[test]
