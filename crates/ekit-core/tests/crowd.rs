@@ -297,10 +297,12 @@ fn several_brains_share_one_frame_budget() {
     let mut cb = CrowdCursor::new(30_000).unwrap();
     let mut sum_a = 0u64;
     let mut sum_b = 0u64;
+    let (mut offered_a, mut offered_b) = (0u64, 0u64);
     for _ in 0..20 {
         shares.begin(2_000_000).unwrap();
         let sa = shares.slice(combat).unwrap();
         assert_eq!(sa, 1_500_000, "3 of 4 shares of 2 ms");
+        offered_a += sa;
         let ra = th
             .think_budget(
                 &brain,
@@ -317,6 +319,7 @@ fn several_brains_share_one_frame_budget() {
         shares.spent(combat, ra.spent_ns).unwrap();
         let sb = shares.slice(ambient).unwrap();
         assert_eq!(sb, 2_000_000u64.saturating_sub(ra.spent_ns));
+        offered_b += sb;
         if sb > 0 {
             let rb = th
                 .think_budget(
@@ -345,7 +348,14 @@ fn several_brains_share_one_frame_budget() {
         r.overruns
     );
     assert_eq!(r.frames, 20);
-    assert!(sum_a > sum_b, "the larger share decides more NPCs");
+    // The split is in time, so assert on time: how many NPCs that time buys
+    // depends on the machine's load (a busy CI runner can stall one slice),
+    // so the NPC counts above are printed, not compared.
+    assert!(
+        offered_a > 2 * offered_b,
+        "combat was offered {offered_a} ns, ambient {offered_b} ns"
+    );
+    assert!(sum_a > 0 && sum_b > 0, "both roles decided NPCs");
 }
 
 #[test]

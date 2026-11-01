@@ -749,12 +749,12 @@ impl CpuThinker {
 
     /// Every verb's score for `row` of the most recent call: the softmax
     /// probability of each brain action (`action_count()` values, by action
-    /// id), before the legal mask. The decision's `score` is the chosen
-    /// verb's value divided by the sum over the legal verbs. This is what a
-    /// trace viewer draws as score bars. `None` for a row the call did not
-    /// score in this workspace: a row past the batch, a failed row (kept
-    /// decision), or any row of a call that ran on worker threads (use a
-    /// one-thread thinker to inspect).
+    /// id); a verb outside the legal list scores 0. The decision's `score` is
+    /// the chosen verb's value divided by the sum over the legal verbs. This
+    /// is what a trace viewer draws as score bars. `None` for a row the call
+    /// did not score in this workspace: a row past the batch, a failed row or
+    /// a row with no legal verb (both keep their decision), or any row of a
+    /// call that ran on worker threads (use a one-thread thinker to inspect).
     pub fn row_scores(&self, row: u32) -> Option<&[f32]> {
         if row >= self.scored_rows || !self.row_valid[row as usize] {
             return None;
@@ -1851,6 +1851,9 @@ impl CpuThinker {
             let Some((chosen_verb, chosen_score, reason)) = decided else {
                 rows_no_legal += 1;
                 remap_kept(&mut out_decisions[r], cand);
+                // Every verb was masked, so the softmax had nothing to share
+                // out: the row was not scored (`row_scores` answers `None`).
+                self.row_valid[r] = false;
                 continue;
             };
             rows_processed += 1;
@@ -1868,6 +1871,7 @@ impl CpuThinker {
                 rows_processed -= 1;
                 rows_no_legal += 1;
                 remap_kept(&mut out_decisions[r], cand);
+                self.row_valid[r] = false;
                 continue;
             };
             let verb_slot = verb_slot as u32;
@@ -2467,6 +2471,39 @@ mod tests {
         assert_eq!(r.traces[0].reason, TraceReason::SupervisorVeto as u32);
         assert_eq!(r.decisions[0].target_id, NO_ID);
         assert_eq!(r.decisions[0].waypoint_id, 501);
+    }
+
+    #[test]
+    fn a_row_with_no_legal_verb_has_no_scores() {
+        // Found by fuzzing: with every verb masked the softmax had nothing to
+        // share out and `row_scores` returned NaN for each verb.
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let adapter = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5, 100.0, 10.0, 5.0, 0.0, 0.5];
+        let mut none = cand(2);
+        legal(&mut none, &[]);
+        let mut out_of_range = cand(3);
+        legal(&mut out_of_range, &[77]);
+        for empty in [none, out_of_range] {
+            let mut thinker = CpuThinker::new(&brain, 2, 2).unwrap();
+            let mut d = [Decision::default(); 2];
+            let rep = thinker
+                .think_batch(
+                    &brain,
+                    1,
+                    Some(&adapter),
+                    &raw,
+                    5,
+                    &[cand(1), empty],
+                    &mut d,
+                    2,
+                )
+                .unwrap();
+            assert_eq!(rep.rows_no_legal, 1);
+            let p = thinker.row_scores(0).unwrap();
+            assert!(p.iter().all(|x| x.is_finite()), "{p:?}");
+            assert_eq!(thinker.row_scores(1), None);
+        }
     }
 
     #[test]
