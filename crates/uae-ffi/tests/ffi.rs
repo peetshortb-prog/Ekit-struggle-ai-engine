@@ -1931,6 +1931,22 @@ fn measured_cutoff_through_c_abi() {
             ),
             UaeStatus::Ok
         );
+        // The CPU's margin between its two best verbs per row: a GPU id may
+        // differ only where that margin is within float noise (a real GPU's
+        // sums are not bit-identical to the CPU's).
+        let mut margin = [f32::INFINITY; N];
+        for (r, m) in margin.iter_mut().enumerate() {
+            let mut sc = [0f32; 4];
+            let mut n = 0usize;
+            assert_eq!(
+                uae_thinker_row_scores(th, r as u32, sc.as_mut_ptr(), 4, &mut n),
+                UaeStatus::Ok
+            );
+            if n == 4 {
+                sc.sort_by(|a, b| b.partial_cmp(a).unwrap());
+                *m = sc[0] - sc[1];
+            }
+        }
         assert_eq!(
             uae_thinker_think_gpu(
                 th,
@@ -1964,12 +1980,20 @@ fn measured_cutoff_through_c_abi() {
             passes, 2,
             "two styles in the batch (steady + interrupt rows)"
         );
-        for (c, g) in cpu.iter().zip(&gpu) {
-            assert_eq!(
-                (c.verb_id, c.action_id, c.target_id, c.waypoint_id),
-                (g.verb_id, g.action_id, g.target_id, g.waypoint_id)
-            );
+        let mut differ = 0;
+        for (r, (c, g)) in cpu.iter().zip(&gpu).enumerate() {
+            if (c.verb_id, c.action_id, c.target_id, c.waypoint_id)
+                != (g.verb_id, g.action_id, g.target_id, g.waypoint_id)
+            {
+                assert!(
+                    margin[r] < 1e-3,
+                    "row {r}: {c:?} vs {g:?}, CPU margin {}",
+                    margin[r]
+                );
+                differ += 1;
+            }
         }
+        assert!(differ <= N / 50, "{differ} of {N} rows differ");
         // More rows than the plan, or a NULL engine, are refused and leave the decisions alone.
         let mut big = [UaeDecision::default(); 257];
         let bigc: Vec<UaeNpcCandidates> = (0..257).map(|_| cands[0]).collect();
