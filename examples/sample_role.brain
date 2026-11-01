@@ -16,7 +16,8 @@
 # goal. While it is active every action's score also gets
 #   goal_weight * advance <action>   (+ plan_bonus for the plan's next step).
 # A goal is picked by   bias + sum(feature * weight),   is done at
-# complete_at progress, and is dropped after deadline pulses. While the game
+# complete_at progress, and is dropped after deadline pulses. A goal's own
+# 'target <feature> <weight>' lines pick the target it is aimed at. While the game
 # raises an interrupt the resident switches to interrupt_goal; when it clears,
 # the old goal comes back with its progress.
 # Styles (optional): 'styles = steady, aggressive' names the playstyles; the

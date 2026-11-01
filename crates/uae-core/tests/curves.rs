@@ -179,8 +179,14 @@ fn curve_errors_name_the_line() {
         "  feature threat_level 1.5\n",
         "  feature threat_level 1.5 curve sigmoid mid=0.5 k=1\n",
     );
+    // The line of the curved feature line, whatever the sample file grows to.
+    let line = BRAIN
+        .lines()
+        .position(|l| l == "  feature threat_level 1.5")
+        .unwrap()
+        + 1;
     assert!(
-        e.starts_with("brain line 73:") && e.contains("unknown curve 'sigmoid'"),
+        e.starts_with(&format!("brain line {line}:")) && e.contains("unknown curve 'sigmoid'"),
         "{e}"
     );
     let e = bad(
