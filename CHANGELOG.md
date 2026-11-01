@@ -11,6 +11,9 @@
   a feature by another feature the game supplies per NPC (`bravery`,
   `caution`), so one brain plays many personalities. Brain format 13 (older
   binary brains still load).
+- `ekt_brain_name` / `ekt_brain_name_count`: every name a brain holds (verbs,
+  features, styles, target features, events, goals, input columns) by kind
+  and index, so a binding can name a decision's `action_id`.
 
 ## 0.1.0 (first public release)
 

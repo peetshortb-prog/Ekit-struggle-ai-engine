@@ -121,6 +121,22 @@ pub const EKT_PLAN_LEN: usize = 8;
 /// Fixed number of remembered events per resident.
 pub const EKT_MEMORY_LEN: usize = 8;
 
+/// `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
+pub const EKT_NAME_FEATURE: u32 = 0;
+/// `ekt_brain_name` kinds: verbs (actions), by brain action id.
+pub const EKT_NAME_VERB: u32 = 1;
+/// `ekt_brain_name` kinds: playstyles (`0..style_count`).
+pub const EKT_NAME_STYLE: u32 = 2;
+/// `ekt_brain_name` kinds: target features (`target_features = ...`).
+pub const EKT_NAME_TARGET_FEATURE: u32 = 3;
+/// `ekt_brain_name` kinds: events (`events = ...`).
+pub const EKT_NAME_EVENT: u32 = 4;
+/// `ekt_brain_name` kinds: goals (`goal <name>` blocks).
+pub const EKT_NAME_GOAL: u32 = 5;
+/// `ekt_brain_name` kinds: input columns as a brain file writes them: the
+/// features, then each curve or `times` column (`threat_level curve step at=0.5`).
+pub const EKT_NAME_INPUT: u32 = 6;
+
 /// `EktResidentInfo::deadline_pulse` value meaning "no deadline".
 pub const EKT_NO_DEADLINE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
@@ -2796,6 +2812,94 @@ pub unsafe extern "C" fn ekt_brain_feature_name(
             }
         }
         Ok(())
+    })
+}
+
+/// The names of one kind (`EKT_NAME_*`) in `brain`, as a list:
+/// `ekt_brain_name_count` writes how many there are, and `ekt_brain_name`
+/// copies the NUL-terminated name at `index` into `buf` (up to `buf_len`
+/// bytes, always NUL-terminated when `buf_len > 0`; `*out_len`, if non-NULL,
+/// is the full length excluding NUL). A verb's index is its brain action id,
+/// so `ekt_brain_name(brain, EKT_NAME_VERB, decision.action_id, ...)` names a
+/// decision. An unknown kind or an index past the count is
+/// `EKT_STATUS_INVALID_ARGUMENT`.
+///
+/// # Safety
+/// `brain` must be a live handle; `out_count` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_brain_name_count(
+    brain: *const EktBrain,
+    kind: u32,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        if out_count.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_count is NULL"));
+        }
+        let n = brain_names(&b.inner, kind)?.len();
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_count.write(n as u32) };
+        Ok(())
+    })
+}
+
+/// See `ekt_brain_name_count`.
+///
+/// # Safety
+/// `brain` must be a live handle; `buf` valid for `buf_len` writes (NULL allowed
+/// when `buf_len == 0`); `out_len` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_brain_name(
+    brain: *const EktBrain,
+    kind: u32,
+    index: u32,
+    buf: *mut c_char,
+    buf_len: usize,
+    out_len: *mut usize,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        let names = brain_names(&b.inner, kind)?;
+        let name = names
+            .get(index as usize)
+            .ok_or_else(|| fail(EktStatus::InvalidArgument, "index out of range"))?;
+        let bytes = name.as_bytes();
+        if !out_len.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_len.write(bytes.len()) };
+        }
+        if buf_len > 0 {
+            if buf.is_null() {
+                return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+            }
+            let n = bytes.len().min(buf_len - 1);
+            // SAFETY: `buf` is non-null and valid for `buf_len` writes.
+            unsafe {
+                ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
+                buf.add(n).write(0);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The names of one `EKT_NAME_*` kind.
+fn brain_names(b: &Brain, kind: u32) -> Result<std::borrow::Cow<'_, [String]>, EktStatus> {
+    use std::borrow::Cow;
+    Ok(match kind {
+        EKT_NAME_FEATURE => Cow::Borrowed(b.feature_names()),
+        EKT_NAME_VERB => Cow::Borrowed(b.action_names()),
+        EKT_NAME_STYLE => Cow::Borrowed(b.style_names()),
+        EKT_NAME_TARGET_FEATURE => Cow::Borrowed(b.target_feature_names()),
+        EKT_NAME_EVENT => Cow::Borrowed(b.event_names()),
+        EKT_NAME_GOAL => Cow::Owned(b.goals().iter().map(|g| g.name.clone()).collect()),
+        EKT_NAME_INPUT => Cow::Owned((0..b.input_count()).map(|c| b.input_label(c)).collect()),
+        _ => return Err(fail(EktStatus::InvalidArgument, "unknown name kind")),
     })
 }
 

@@ -3114,3 +3114,63 @@ fn explain_row_through_c_abi() {
         ekt_brain_destroy(br);
     }
 }
+
+#[test]
+fn brain_names_through_c_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("examples/sample_role.brain")).unwrap();
+    // SAFETY: valid local buffers and handles throughout.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(text.as_ptr(), text.len(), &mut br),
+            EktStatus::Ok
+        );
+        let name = |kind: u32, i: u32| {
+            let mut buf = [0 as std::ffi::c_char; 64];
+            let mut len = 0usize;
+            let st = ekt_brain_name(br, kind, i, buf.as_mut_ptr(), buf.len(), &mut len);
+            (
+                st,
+                std::ffi::CStr::from_ptr(buf.as_ptr())
+                    .to_string_lossy()
+                    .into_owned(),
+                len,
+            )
+        };
+        let count = |kind: u32| {
+            let mut n = 0u32;
+            assert_eq!(ekt_brain_name_count(br, kind, &mut n), EktStatus::Ok);
+            n
+        };
+        assert_eq!(count(EKT_NAME_VERB), 4);
+        assert_eq!(count(EKT_NAME_FEATURE), 5);
+        assert_eq!(count(EKT_NAME_TARGET_FEATURE), 2);
+        assert_eq!(count(EKT_NAME_STYLE), 2);
+        assert_eq!(count(EKT_NAME_GOAL), 3);
+        assert_eq!(count(EKT_NAME_INPUT), 5);
+        let mut flank = 0u32;
+        assert_eq!(
+            ekt_brain_verb_id(br, c"flank".as_ptr(), &mut flank),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            name(EKT_NAME_VERB, flank),
+            (EktStatus::Ok, "flank".into(), 5)
+        );
+        assert_eq!(name(EKT_NAME_FEATURE, 0).1, "hp_ratio");
+        assert_eq!(name(EKT_NAME_TARGET_FEATURE, 1).1, "threat");
+        assert_eq!(name(EKT_NAME_STYLE, 1).1, "aggressive");
+        assert_eq!(name(EKT_NAME_VERB, 4).0, EktStatus::InvalidArgument);
+        assert_eq!(name(99, 0).0, EktStatus::InvalidArgument);
+        // Short buffers are cut and NUL-terminated; out_len is the full length.
+        let mut small = [1 as std::ffi::c_char; 3];
+        let mut len = 0usize;
+        assert_eq!(
+            ekt_brain_name(br, EKT_NAME_VERB, flank, small.as_mut_ptr(), 3, &mut len),
+            EktStatus::Ok
+        );
+        assert_eq!((small[2], len), (0, 5));
+        ekt_brain_destroy(br);
+    }
+}
