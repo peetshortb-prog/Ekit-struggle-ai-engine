@@ -26,16 +26,19 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// version ([`crate::dmath::DECISION_MATH_VERSION`]) after the format
 /// version; version 1 files are still read, as math version 1. Version 3
 /// records the ABI 10 candidate fields (`verb_age_pulses`, `prev_verb_id`);
-/// older files read them as `0` and `NO_ID`.
-pub const REPLAY_FORMAT_VERSION: u32 = 3;
+/// older files read them as `0` and `NO_ID`. Version 4 (ABI 11) stores
+/// 32 target slots and 64 legal verbs per row; older files (8 and 16) are
+/// widened on read, the new slots empty.
+pub const REPLAY_FORMAT_VERSION: u32 = 4;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
 /// `u32` words of one [`NpcCandidates`] / [`Decision`] / [`ThinkReport`].
 const CAND_WORDS: usize = std::mem::size_of::<NpcCandidates>() / 4;
-/// Candidate words of format 1 and 2 files (before `verb_age_pulses` and
-/// `prev_verb_id`, which are the struct's last two fields).
-const CAND_WORDS_V2: usize = CAND_WORDS - 2;
+/// Candidate words of format 1 and 2 files (8 targets, 16 legal verbs, no
+/// verb clock) and of format 3 files (the same plus the clock).
+const CAND_WORDS_V2: usize = 91;
+const CAND_WORDS_V3: usize = 93;
 const DEC_WORDS: usize = std::mem::size_of::<Decision>() / 4;
 const REPORT_WORDS: usize = std::mem::size_of::<ThinkReport>() / 4;
 /// Record header words: marker, rows, row_stride, raw_len, state_version (2).
@@ -256,16 +259,50 @@ fn report_words(r: &ThinkReport) -> &[u32] {
     unsafe { std::slice::from_raw_parts((r as *const ThinkReport).cast::<u32>(), REPORT_WORDS) }
 }
 
-/// Candidates from the first `n` words (`CAND_WORDS`, or `CAND_WORDS_V2`
-/// for an older file: the missing tail keeps its default).
+/// Candidates from one row of `n` words: `CAND_WORDS` (this format), or
+/// `CAND_WORDS_V2` / `CAND_WORDS_V3` for an older file, widened field by
+/// field (8 target slots of 32, 16 legal verbs of 64; the rest empty).
 fn cand_from_words(w: &[u32], n: usize) -> NpcCandidates {
-    let n = n.min(CAND_WORDS);
-    let w = &w[..n];
     let mut c = NpcCandidates::default();
-    // SAFETY: as `cand_words`, writing the struct's first `n <= CAND_WORDS`
-    // words from `w`; any bit pattern is a valid value.
-    unsafe {
-        std::ptr::copy_nonoverlapping(w.as_ptr(), (&mut c as *mut NpcCandidates).cast::<u32>(), n);
+    if n == CAND_WORDS {
+        // SAFETY: as `cand_words`, writing every word of the struct from
+        // `w`; any bit pattern is a valid value.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                w[..CAND_WORDS].as_ptr(),
+                (&mut c as *mut NpcCandidates).cast::<u32>(),
+                CAND_WORDS,
+            );
+        }
+        return c;
+    }
+    let f = |i: usize| f32::from_bits(w[i]);
+    c.npc_id = w[0];
+    c.interrupt = w[1];
+    c.trace_sample = w[2];
+    c.goal_id = w[3];
+    c.plan_step = w[4];
+    c.goal_age_pulses = w[5];
+    c.style_id = w[6];
+    c.last_verb_id = w[7];
+    for t in 0..8 {
+        c.target_ids[t] = w[8 + t];
+        c.target_scores[t] = f(16 + t);
+    }
+    c.target_mask = w[24] & 0xff;
+    for p in 0..8 {
+        c.waypoint_ids[p] = w[25 + p];
+        c.waypoint_costs[p] = f(33 + p);
+    }
+    c.waypoint_mask = w[41];
+    c.legal_count = w[42];
+    c.legal_verbs[..16].copy_from_slice(&w[43..59]);
+    for k in 0..32 {
+        c.target_features[k] = f(59 + k);
+    }
+    if n == CAND_WORDS_V3 {
+        c.verb_age_pulses = w[91];
+        c.prev_verb_id = w[92];
     }
     c
 }
@@ -346,7 +383,8 @@ impl ReplayFile {
         let (math_version, h, cw) = match u32_at(8) {
             1 => (1, 12, CAND_WORDS_V2),
             2 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V2),
-            3 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
+            3 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V3),
+            4 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
             _ => return Err(bad("unsupported format version")),
         };
         let brain_len = u32_at(h) as usize;

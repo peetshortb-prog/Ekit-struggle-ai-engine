@@ -217,9 +217,9 @@ fn a_trained_brain_earns_more_and_installs_only_through_hot_swap() {
 fn the_training_ring_keeps_the_latest_rows_and_records_nothing_per_call() {
     let brain = Brain::from_text(BRAIN).unwrap();
     let ad = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
-    // Room for 10 rows of (9 + 16 + 2) words.
-    let mut log = TrainLog::new(&brain, 10 * 27 * 4).unwrap();
-    assert!(TrainLog::new(&brain, 26 * 4).is_err());
+    // Room for 10 rows of (9 + 64 + 2) words.
+    let mut log = TrainLog::new(&brain, 10 * 75 * 4).unwrap();
+    assert!(TrainLog::new(&brain, 74 * 4).is_err());
     let cs = cands(4, 0);
     let raw = [80.0f32, 0.2, 80.0, 0.2, 80.0, 0.2, 80.0, 0.2];
     let dec = vec![
