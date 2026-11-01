@@ -22,6 +22,7 @@ pub mod brain;
 pub mod cpu;
 pub mod crowd;
 pub mod curve;
+pub mod dmath;
 pub mod error;
 pub mod gpu;
 pub mod graph;

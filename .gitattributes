@@ -2,3 +2,6 @@
 # files out as CRLF unless told otherwise.
 *.brain text eol=lf
 *.adapter text eol=lf
+
+# Replay files are binary: never convert line endings (Windows checkouts).
+*.uaereplay binary

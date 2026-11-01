@@ -160,7 +160,8 @@ pub fn softmax_rows(a: &[f32], out: &mut [f32], cols: usize) -> Result<()> {
         // converts to f64 exactly), so results are bit-identical.
         let mut s = 0.0f64;
         for (o, &x) in orow.iter_mut().zip(row) {
-            let e = (x - m).exp();
+            // The engine's own exp: the same bits on every platform.
+            let e = crate::dmath::exp(x - m);
             *o = e;
             s += f64::from(e);
         }
