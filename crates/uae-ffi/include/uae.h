@@ -1486,6 +1486,70 @@ enum UaeStatus uae_engine_measure_cutoff(struct UaeEngine *engine,
 // `out` valid for a pointer write.
 enum UaeStatus uae_crowd_create(uint32_t population, struct UaeCrowd **out);
 
+// Create a crowd cursor in priority mode (ABI 8): each frame decides the
+// NPCs with the highest `priority + starvation_boost * frames_since_think`
+// instead of walking round-robin. At most `max_rows` NPCs per frame
+// (`1..`), gathered into a scratch of `max_rows` rows of `row_stride` raw
+// floats (the stride `uae_thinker_think_budget` will be given; the brain's
+// feature count when no adapter is used). Every priority starts at 0, the
+// boost at 1.0 per frame. The age term guarantees that the same near NPCs
+// cannot eat every frame: an NPC waiting is reached within a bounded number
+// of frames whatever the others' priorities. Same priorities, same ages,
+// same rows: fixed-rows mode stays repeatable. `uae_thinker_think_budget`
+// and `uae_remote_think_budget` take it unchanged; the report's `first_row`
+// is `UINT32_MAX`, and the frame is applied with `uae_budget_apply_rows` and
+// `uae_crowd_decided_rows`. Allocates here only.
+//
+// # Safety
+// `out` must be valid for a pointer write.
+enum UaeStatus uae_crowd_create_prioritized(uint32_t population,
+                                            uint32_t max_rows,
+                                            size_t row_stride,
+                                            struct UaeCrowd **out);
+
+// Set one NPC's priority (any finite number, the game's units: camera,
+// combat, quest ...). Priority mode only. Allocates nothing. (ABI 8)
+//
+// # Safety
+// `crowd` must be a live handle.
+enum UaeStatus uae_crowd_set_priority(struct UaeCrowd *crowd, uint32_t row, float priority);
+
+// Set every NPC's priority from `priorities` (`population` floats). A
+// non-finite value refuses the whole call. Allocates nothing. (ABI 8)
+//
+// # Safety
+// `crowd` live; `priorities` valid for its `len` reads.
+enum UaeStatus uae_crowd_set_priorities(struct UaeCrowd *crowd, struct UaeTensorView priorities);
+
+// Priority units added per frame an NPC waits (finite, `>= 0`; default 1.0).
+// `0` turns starvation protection off: pure priority order. (ABI 8)
+//
+// # Safety
+// `crowd` must be a live handle.
+enum UaeStatus uae_crowd_set_starvation_boost(struct UaeCrowd *crowd, float boost_per_frame);
+
+// One NPC's priority and frames since it was last decided (both 0 outside
+// priority mode or out of range). Either output may be NULL. (ABI 8)
+//
+// # Safety
+// `crowd` live; non-NULL outputs valid for a write.
+enum UaeStatus uae_crowd_priority_state(const struct UaeCrowd *crowd,
+                                        uint32_t row,
+                                        float *out_priority,
+                                        uint32_t *out_frames_since_think);
+
+// The rows the last priority frame decided, most important first
+// (`report.rows_decided` of them): `*out_rows` points into the cursor and
+// stays valid until the next frame or the cursor's destruction;
+// `*out_count` is their number (0 outside priority mode or before the first
+// frame). Feed them to `uae_budget_apply_rows`. (ABI 8)
+//
+// # Safety
+// `crowd` live; `out_rows` and `out_count` valid for a write.
+enum UaeStatus uae_crowd_decided_rows(const struct UaeCrowd *crowd,
+                                      const uint32_t **out_rows,
+                                      uint32_t *out_count);
+
 // Destroy a crowd cursor. NULL is a no-op. (ABI 7)
 //
 // # Safety
@@ -1575,6 +1639,23 @@ enum UaeStatus uae_budget_apply(const struct UaeBudgetReport *report,
                                 const struct UaeDecision *fresh,
                                 struct UaeDecision *live,
                                 uint32_t rows);
+
+// `uae_budget_apply` for a priority frame: copy the NPCs in `decided_rows`
+// (`row_count` of them, from `uae_crowd_decided_rows`; must equal
+// `report->rows_decided`) from `fresh` into `live` (both `rows` long, the
+// population), only while the game is still at `report->state_version`. A
+// row out of range refuses the whole call before anything is copied. (ABI 8)
+//
+// # Safety
+// `report` valid for a read; `decided_rows` valid for `row_count` reads;
+// `fresh` and `live` valid for `rows` reads / writes and not overlapping.
+enum UaeStatus uae_budget_apply_rows(const struct UaeBudgetReport *report,
+                                     uint64_t current_state_version,
+                                     const uint32_t *decided_rows,
+                                     uint32_t row_count,
+                                     const struct UaeDecision *fresh,
+                                     struct UaeDecision *live,
+                                     uint32_t rows);
 
 // Create a squad table for `population` NPCs (at least 1), nobody following
 // anyone. A follower copies its leader's decision and takes no row of
