@@ -40,7 +40,7 @@ static A: Counting = Counting;
 
 fn main() {
     think_batch_allocates_nothing();
-    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget, squads.apply, replay record and training record allocate nothing");
+    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, replay record and training record allocate nothing");
 }
 
 fn think_batch_allocates_nothing() {
@@ -219,6 +219,8 @@ fn think_batch_allocates_nothing() {
     // chunks, wrapping, traces gathered; nothing allocated.
     let mut cur = uae_core::CrowdCursor::new(BIG as u32).unwrap();
     let mut small = CpuThinker::new(&brain, 300, 64).unwrap();
+    let mut pcur = uae_core::CrowdCursor::with_priority(BIG as u32, 700, fields).unwrap();
+    let prios: Vec<f32> = (0..BIG).map(|i| (i % 13) as f32).collect();
     let before = ALLOCS.load(Ordering::Relaxed);
     for pulse in 0..50u64 {
         let r = small
@@ -257,6 +259,29 @@ fn think_batch_allocates_nothing() {
             r.chunks == 3 || r.chunks == 4,
             "3 chunks of 300, or 4 when wrapping"
         );
+    }
+    // Priority mode: select, gather, chunks, scatter, in both modes.
+    for pulse in 0..20u64 {
+        pcur.set_priorities(&prios).unwrap();
+        pcur.set_priority(5, 99.0).unwrap();
+        // Alternate budgeted and fixed-rows frames.
+        pcur.set_fixed_rows(if pulse % 2 == 0 { 0 } else { 700 });
+        let r = small
+            .think_budget(
+                &brain,
+                &mut pcur,
+                if pulse % 2 == 0 { 200_000 } else { 0 },
+                pulse,
+                Some(&adapter),
+                &raw_big,
+                fields,
+                &cands_big,
+                &mut out_big,
+            )
+            .unwrap();
+        assert!(r.rows_decided >= 1 && r.first_row == u32::MAX);
+        uae_core::apply_budget_rows(&r, pulse, pcur.decided_rows(), &out_big, &mut fresh_big)
+            .unwrap();
     }
     let after = ALLOCS.load(Ordering::Relaxed);
     assert_eq!(

@@ -3770,6 +3770,177 @@ pub unsafe extern "C" fn uae_crowd_create(population: u32, out: *mut *mut UaeCro
     })
 }
 
+/// Create a crowd cursor in priority mode (ABI 8): each frame decides the
+/// NPCs with the highest `priority + starvation_boost * frames_since_think`
+/// instead of walking round-robin. At most `max_rows` NPCs per frame
+/// (`1..`), gathered into a scratch of `max_rows` rows of `row_stride` raw
+/// floats (the stride `uae_thinker_think_budget` will be given; the brain's
+/// feature count when no adapter is used). Every priority starts at 0, the
+/// boost at 1.0 per frame. The age term guarantees that the same near NPCs
+/// cannot eat every frame: an NPC waiting is reached within a bounded number
+/// of frames (about `(highest priority - its own) / boost`, while priorities
+/// stay within ~2^24 boost units of each other). Same priorities, same ages,
+/// same rows: fixed-rows mode stays repeatable. `uae_thinker_think_budget`
+/// and `uae_remote_think_budget` take it unchanged; the report's `first_row`
+/// is `UINT32_MAX`, and the frame is applied with `uae_budget_apply_rows` and
+/// `uae_crowd_decided_rows`. Allocates here only.
+///
+/// # Safety
+/// `out` must be valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_create_prioritized(
+    population: u32,
+    max_rows: u32,
+    row_stride: usize,
+    out: *mut *mut UaeCrowd,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        let c = CrowdCursor::with_priority(population, max_rows, row_stride).map_err(map_err)?;
+        let handle = Box::into_raw(Box::new(UaeCrowd { inner: c }));
+        // SAFETY: as above.
+        unsafe { out.write(handle) };
+        Ok(())
+    })
+}
+
+/// Set one NPC's priority (any finite number, the game's units: camera,
+/// combat, quest ...). Priority mode only. Allocates nothing. (ABI 8)
+///
+/// # Safety
+/// `crowd` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_set_priority(
+    crowd: *mut UaeCrowd,
+    row: u32,
+    priority: f32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let c = unsafe { crowd.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "crowd is NULL"))?;
+        c.inner.set_priority(row, priority).map_err(map_err)
+    })
+}
+
+/// Set every NPC's priority from `priorities` (`population` floats). A
+/// non-finite value refuses the whole call. Allocates nothing. (ABI 8)
+///
+/// # Safety
+/// `crowd` live; `priorities` valid for its `len` reads.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_set_priorities(
+    crowd: *mut UaeCrowd,
+    priorities: UaeTensorView,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let c = unsafe { crowd.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "crowd is NULL"))?;
+        let one = [priorities];
+        // SAFETY: valid 1-element stack array; caller contract on the view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        c.inner.set_priorities(ins[0]).map_err(map_err)
+    })
+}
+
+/// Priority units added per frame an NPC waits (finite, `>= 0`; default 1.0).
+/// `0` turns starvation protection off: pure priority order. (ABI 8)
+///
+/// # Safety
+/// `crowd` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_set_starvation_boost(
+    crowd: *mut UaeCrowd,
+    boost_per_frame: f32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let c = unsafe { crowd.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "crowd is NULL"))?;
+        c.inner
+            .set_starvation_boost(boost_per_frame)
+            .map_err(map_err)
+    })
+}
+
+/// One NPC's priority and frames since it was last decided (both 0 outside
+/// priority mode or out of range). Either output may be NULL. (ABI 8)
+///
+/// # Safety
+/// `crowd` live; non-NULL outputs valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_priority_state(
+    crowd: *const UaeCrowd,
+    row: u32,
+    out_priority: *mut f32,
+    out_frames_since_think: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let c = unsafe { crowd.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "crowd is NULL"))?;
+        // SAFETY: each non-null output is valid for a write by contract.
+        unsafe {
+            if !out_priority.is_null() {
+                out_priority.write(c.inner.priority(row));
+            }
+            if !out_frames_since_think.is_null() {
+                out_frames_since_think.write(c.inner.frames_since_think(row));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The rows the last priority frame decided, most important first
+/// (`report.rows_decided` of them): `*out_rows` points into the cursor and
+/// stays valid until the next frame or the cursor's destruction;
+/// `*out_count` is their number (0, with `*out_rows` NULL, outside priority
+/// mode or before the first frame). Feed them to `uae_budget_apply_rows`.
+/// (ABI 8)
+///
+/// # Safety
+/// `crowd` live; `out_rows` and `out_count` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_crowd_decided_rows(
+    crowd: *const UaeCrowd,
+    out_rows: *mut *const u32,
+    out_count: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        if out_rows.is_null() || out_count.is_null() {
+            return Err(fail(
+                UaeStatus::NullPointer,
+                "out_rows or out_count is NULL",
+            ));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe {
+            out_rows.write(ptr::null());
+            out_count.write(0);
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let c = unsafe { crowd.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "crowd is NULL"))?;
+        let rows = c.inner.decided_rows();
+        // SAFETY: as above.
+        unsafe {
+            out_rows.write(if rows.is_empty() {
+                ptr::null()
+            } else {
+                rows.as_ptr()
+            });
+            out_count.write(rows.len() as u32);
+        }
+        Ok(())
+    })
+}
+
 /// Destroy a crowd cursor. NULL is a no-op. (ABI 7)
 ///
 /// # Safety
@@ -4068,6 +4239,64 @@ pub unsafe extern "C" fn uae_budget_apply(
         let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
         let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
         uae_core::apply_budget(&core_rep, current_state_version, f, l).map_err(map_err)
+    })
+}
+
+/// `uae_budget_apply` for a priority frame: copy the NPCs in `decided_rows`
+/// (`row_count` of them, from `uae_crowd_decided_rows`; must equal
+/// `report->rows_decided`) from `fresh` into `live` (both `rows` long, the
+/// population), only while the game is still at `report->state_version`. A
+/// row out of range refuses the whole call before anything is copied. (ABI 8)
+///
+/// # Safety
+/// `report` valid for a read; `decided_rows` valid for `row_count` reads;
+/// `fresh` and `live` valid for `rows` reads / writes and not overlapping.
+#[no_mangle]
+pub unsafe extern "C" fn uae_budget_apply_rows(
+    report: *const UaeBudgetReport,
+    current_state_version: u64,
+    decided_rows: *const u32,
+    row_count: u32,
+    fresh: *const UaeDecision,
+    live: *mut UaeDecision,
+    rows: u32,
+) -> UaeStatus {
+    guard(|| {
+        if report.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "report is NULL"));
+        }
+        if !report.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "report is misaligned"));
+        }
+        if fresh.is_null() || live.is_null() || decided_rows.is_null() {
+            return Err(fail(
+                UaeStatus::NullPointer,
+                "fresh, live or decided_rows is NULL",
+            ));
+        }
+        if !fresh.is_aligned() || !live.is_aligned() || !decided_rows.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "a buffer is misaligned"));
+        }
+        let n = rows as usize;
+        let words = n * (std::mem::size_of::<UaeDecision>() / 4);
+        let live_r = byte_range(live as usize, words)?;
+        if overlaps(byte_range(fresh as usize, words)?, live_r)
+            || overlaps(
+                byte_range(decided_rows as usize, row_count as usize)?,
+                live_r,
+            )
+        {
+            return Err(fail(UaeStatus::InvalidArgument, "an input overlaps live"));
+        }
+        // SAFETY: non-null, aligned and readable by contract; `UaeBudgetReport`
+        // and `BudgetReport` share their `#[repr(C)]` layout.
+        let core_rep: uae_core::BudgetReport =
+            unsafe { ptr::read(report.cast::<uae_core::BudgetReport>()) };
+        // SAFETY: non-null, aligned, non-overlapping and valid by contract.
+        let dr = unsafe { std::slice::from_raw_parts(decided_rows, row_count as usize) };
+        let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
+        let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
+        uae_core::apply_budget_rows(&core_rep, current_state_version, dr, f, l).map_err(map_err)
     })
 }
 
