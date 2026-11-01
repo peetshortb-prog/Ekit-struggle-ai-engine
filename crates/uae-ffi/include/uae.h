@@ -61,6 +61,15 @@
 // 2 s default GPU timeout (TDR) of Windows.
 #define UAE_MAX_DISPATCH_CAP_NS 100000000
 
+// `UaeRemoteOptions::gpu_mode`: the host needs a GPU (ABI 9).
+#define UAE_REMOTE_GPU_REQUIRED 0
+
+// `UaeRemoteOptions::gpu_mode`: the host uses a GPU if it finds one (ABI 9).
+#define UAE_REMOTE_GPU_OPTIONAL 1
+
+// `UaeRemoteOptions::gpu_mode`: the host never touches the GPU (ABI 9).
+#define UAE_REMOTE_GPU_OFF 2
+
 // Result code of every C entry point.
 typedef enum UaeStatus {
   // Success.
@@ -626,6 +635,14 @@ typedef struct UaeRemoteOptions {
   // `$UAE_HOST_PATH`, else `uae-host` next to the executable or in its
   // parent directory.
   const char *host_path;
+  // `UAE_REMOTE_GPU_REQUIRED` (0, the default: no adapter fails
+  // `uae_remote_create` with `UAE_STATUS_NO_ADAPTER`),
+  // `UAE_REMOTE_GPU_OPTIONAL` (1: use the GPU if there is one) or
+  // `UAE_REMOTE_GPU_OFF` (2: never touch it). Without a GPU the helper
+  // serves the CPU thinker, life, hot-swap and the budget filler; plans,
+  // jobs and GPU brains answer `UAE_STATUS_NO_ADAPTER`;
+  // `uae_remote_has_gpu` says which. (ABI 9)
+  uint32_t gpu_mode;
 } UaeRemoteOptions;
 
 #ifdef __cplusplus
@@ -2109,6 +2126,13 @@ enum UaeStatus uae_remote_read(struct UaeRemote *remote,
 // `remote` must be a live handle.
 enum UaeStatus uae_remote_check(struct UaeRemote *remote);
 
+// Whether the host has a GPU engine (`gpu_mode` and what the machine has).
+// `0`: the helper runs CPU-only. (ABI 9)
+//
+// # Safety
+// `remote` live; `out_has_gpu` valid for a write.
+enum UaeStatus uae_remote_has_gpu(struct UaeRemote *remote, uint32_t *out_has_gpu);
+
 // Stop the old host if needed, start a new one, re-create every plan and
 // re-load every brain (plan and brain ids stay valid). If one fails the rest
 // are still tried and the first error is returned.
@@ -2161,6 +2185,23 @@ enum UaeStatus uae_remote_brain_load_file_threaded(struct UaeRemote *remote,
                                                    uint32_t threads,
                                                    uint32_t *out_brain);
 
+// `uae_remote_brain_load_file_threaded` plus a GPU thinker in the host:
+// `gpu_rows` (`1..=max_batch`; `0` = none) prepares `uae_gpu_thinker_create`
+// there, so `uae_remote_think_gpu` runs the brain's layers on the host's GPU
+// with the same three ids. The helper owns the GPU; the game process never
+// touches it. (ABI 9, protocol 7)
+//
+// # Safety
+// As `uae_remote_brain_load_file`.
+enum UaeStatus uae_remote_brain_load_file_gpu(struct UaeRemote *remote,
+                                              const char *brain_path,
+                                              const char *adapter_path,
+                                              uint32_t max_batch,
+                                              uint32_t max_trace,
+                                              uint32_t threads,
+                                              uint32_t gpu_rows,
+                                              uint32_t *out_brain);
+
 // Threads the host's thinker runs `brain` on (`uae_thinker_threads` of the
 // host's thinker). (ABI 8)
 //
@@ -2194,6 +2235,25 @@ enum UaeStatus uae_remote_brain_unload(struct UaeRemote *remote, uint32_t brain)
 // `max_traces_out` writes; `out_report` NULL or valid for a write. Output
 // buffers must not overlap any input.
 enum UaeStatus uae_remote_think_cpu(struct UaeRemote *remote,
+                                    uint32_t brain,
+                                    uint64_t state_version,
+                                    struct UaeTensorView raw_or_features,
+                                    const struct UaeNpcCandidates *candidates,
+                                    uint32_t batch_rows,
+                                    struct UaeDecision *out_decisions,
+                                    struct UaeTraceEntry *out_traces,
+                                    size_t max_traces_out,
+                                    struct UaeThinkReport *out_report);
+
+// `uae_thinker_think_gpu` in the host: `uae_remote_think_cpu` with the brain's
+// layers on the host's GPU (the slot's GPU thinker from
+// `uae_remote_brain_load_file_gpu`, `batch_rows <= gpu_rows`), the same three
+// ids except where two verbs tie within GPU float noise; `used_gpu = 1`.
+// (ABI 9, protocol 7)
+//
+// # Safety
+// As `uae_remote_think_cpu`.
+enum UaeStatus uae_remote_think_gpu(struct UaeRemote *remote,
                                     uint32_t brain,
                                     uint64_t state_version,
                                     struct UaeTensorView raw_or_features,

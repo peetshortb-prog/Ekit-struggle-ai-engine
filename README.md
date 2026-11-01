@@ -385,6 +385,19 @@ down. Rust: `uae_remote::RemoteEngine`; C: `uae_remote_*` (example
   - *Hot-swap.* `RemoteSlots` / `uae_remote_slots_*` keep a local `BrainSlots` for the stage
     check (compatibility, held-out replay) and a second host brain slot for the staged pair;
     `flip` sends nothing. A respawn re-loads both slots.
+  - *The GPU thinker in the host (protocol 7).* `RemoteBrainOptions::gpu_rows` /
+    `uae_remote_brain_load_file_gpu` prepare a `GpuThinker` for the slot in the host, and
+    `think_gpu` / `uae_remote_think_gpu` run the brain's layers on the helper's GPU with the
+    CPU thinker's decision on the logits: the same three ids, `used_gpu = 1`. The helper owns
+    the GPU, so a game whose engine forbids a library from touching the GPU still gets it.
+    Refused with `Busy` while a GPU job is in flight, like `think`; not with life (goals stay
+    on the CPU path).
+  - *No GPU needed (protocol 7).* `RemoteOptions::gpu` / `UaeRemoteOptions.gpu_mode`:
+    `Required` (the default, as before), `Optional` (use a GPU if the machine has one) or `Off`
+    (never touch it). Without a GPU the helper serves the CPU thinker, life, hot-swap and the
+    budget filler; plans, jobs and GPU brains answer `NO_ADAPTER`; `has_gpu` /
+    `uae_remote_has_gpu` says which. A server or a build machine with no adapter runs the daily
+    pulse in the helper all the same.
   - *Already there.* Squads (`Squads::apply`), replay logs (`ReplayLog::record`) and training
     logs work on the decisions and candidates the game holds, so they need no wire change.
   - *Proof.* `crates/uae-remote/tests/remote.rs::pulse_through_the_host_matches_in_process`
@@ -549,8 +562,9 @@ action advance
   exactly what a plain run of the plan costs (`tests/tick_alloc.rs`: two passes,
   twice a plain run, nothing more). Hot-swap works on it unchanged: the GPU
   thinker uploads the live brain's weights every call, so a flipped pair is live
-  on the next call (`tests/gpu.rs::gpu_thinker_follows_a_hot_swap`). Not yet
-  through `uae-remote` (the host runs the CPU thinker).
+  on the next call (`tests/gpu.rs::gpu_thinker_follows_a_hot_swap`). Through
+  `uae-remote` as `think_gpu` / `uae_remote_think_gpu` (the slot's GPU thinker,
+  `gpu_rows` at load).
 - **Squad followers (step 6).** `uae_squads_create(population, &squads)` and
   `uae_squads_set_leader(squads, follower, leader)`: a follower copies its
   leader's verb, target, waypoint and score (`uae_squads_apply` after the

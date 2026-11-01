@@ -41,7 +41,7 @@ use uae_core::{Decision, NpcCandidates, TraceEntry};
 use uae_remote::proto::code;
 #[cfg(feature = "remote")]
 use uae_remote::{
-    PrepareOpts, RemoteBrain, RemoteBrainOptions, RemoteEngine, RemoteError, RemoteLife,
+    GpuMode, PrepareOpts, RemoteBrain, RemoteBrainOptions, RemoteEngine, RemoteError, RemoteLife,
     RemoteOptions, RemotePlan, RemoteSlots, RemoteTicket,
 };
 
@@ -52,7 +52,8 @@ use super::{
 use super::{
     fail, guard, UaeBudgetReport, UaeCrowd, UaeDecision, UaeEngineOptions, UaeGraph,
     UaeNpcCandidates, UaeResidentInfo, UaeRingConfig, UaeSliceOptions, UaeStageReport, UaeStatus,
-    UaeTensorView, UaeTensorViewMut, UaeThinkReport, UaeTraceEntry,
+    UaeTensorView, UaeTensorViewMut, UaeThinkReport, UaeTraceEntry, UAE_REMOTE_GPU_OFF,
+    UAE_REMOTE_GPU_OPTIONAL, UAE_REMOTE_GPU_REQUIRED,
 };
 
 /// The status every `uae_remote_*` entry point returns in a build without
@@ -102,6 +103,14 @@ pub struct UaeRemoteOptions {
     /// `$UAE_HOST_PATH`, else `uae-host` next to the executable or in its
     /// parent directory.
     pub host_path: *const c_char,
+    /// `UAE_REMOTE_GPU_REQUIRED` (0, the default: no adapter fails
+    /// `uae_remote_create` with `UAE_STATUS_NO_ADAPTER`),
+    /// `UAE_REMOTE_GPU_OPTIONAL` (1: use the GPU if there is one) or
+    /// `UAE_REMOTE_GPU_OFF` (2: never touch it). Without a GPU the helper
+    /// serves the CPU thinker, life, hot-swap and the budget filler; plans,
+    /// jobs and GPU brains answer `UAE_STATUS_NO_ADAPTER`;
+    /// `uae_remote_has_gpu` says which. (ABI 9)
+    pub gpu_mode: u32,
 }
 
 #[cfg(feature = "remote")]
@@ -152,6 +161,7 @@ fn defaults() -> UaeRemoteOptions {
         request_timeout_ns: ns(o.request_timeout),
         heartbeat_timeout_ns: ns(o.heartbeat_timeout),
         host_path: ptr::null(),
+        gpu_mode: UAE_REMOTE_GPU_REQUIRED,
     }
 }
 
@@ -208,6 +218,17 @@ pub unsafe extern "C" fn uae_remote_create(
         if o.engine.reserved != 0 {
             return Err(fail(UaeStatus::InvalidArgument, "reserved must be 0"));
         }
+        let gpu = match o.gpu_mode {
+            UAE_REMOTE_GPU_REQUIRED => GpuMode::Required,
+            UAE_REMOTE_GPU_OPTIONAL => GpuMode::Optional,
+            UAE_REMOTE_GPU_OFF => GpuMode::Off,
+            _ => {
+                return Err(fail(
+                    UaeStatus::InvalidArgument,
+                    "gpu_mode must be 0, 1 or 2",
+                ))
+            }
+        };
         let data_bytes = usize::try_from(o.data_bytes)
             .map_err(|_| fail(UaeStatus::InvalidArgument, "data_bytes too large"))?;
         let host_path = if o.host_path.is_null() {
@@ -230,6 +251,7 @@ pub unsafe extern "C" fn uae_remote_create(
                 max_dispatches: o.ring.max_dispatches,
             },
             gpu_timing: o.engine.gpu_timing != 0,
+            gpu,
             max_binding_bytes: (o.engine.max_binding_bytes != 0)
                 .then_some(o.engine.max_binding_bytes),
             data_bytes,
@@ -459,6 +481,27 @@ pub unsafe extern "C" fn uae_remote_check(remote: *mut UaeRemote) -> UaeStatus {
     });
 }
 
+/// Whether the host has a GPU engine (`gpu_mode` and what the machine has).
+/// `0`: the helper runs CPU-only. (ABI 9)
+///
+/// # Safety
+/// `remote` live; `out_has_gpu` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_has_gpu(
+    remote: *mut UaeRemote,
+    out_has_gpu: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        if out_has_gpu.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_has_gpu is NULL"));
+        }
+        // SAFETY: non-null checked; valid by contract.
+        unsafe { write_out(out_has_gpu, u32::from(r.has_gpu())) }
+    })
+}
+
 /// Stop the old host if needed, start a new one, re-create every plan and
 /// re-load every brain (plan and brain ids stay valid). If one fails the rest
 /// are still tried and the first error is returned.
@@ -629,6 +672,59 @@ pub unsafe extern "C" fn uae_remote_brain_load_file_threaded(
                     max_batch,
                     max_trace,
                     threads,
+                    gpu_rows: 0,
+                },
+            )
+            .map_err(map_remote)?;
+        // SAFETY: non-null checked; valid by contract.
+        unsafe { write_out(out_brain, b.id()) }
+    })
+}
+
+/// `uae_remote_brain_load_file_threaded` plus a GPU thinker in the host:
+/// `gpu_rows` (`1..=max_batch`; `0` = none) prepares `uae_gpu_thinker_create`
+/// there, so `uae_remote_think_gpu` runs the brain's layers on the host's GPU
+/// with the same three ids. The helper owns the GPU; the game process never
+/// touches it. (ABI 9, protocol 7)
+///
+/// # Safety
+/// As `uae_remote_brain_load_file`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_remote_brain_load_file_gpu(
+    remote: *mut UaeRemote,
+    brain_path: *const c_char,
+    adapter_path: *const c_char,
+    max_batch: u32,
+    max_trace: u32,
+    threads: u32,
+    gpu_rows: u32,
+    out_brain: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        if brain_path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "brain_path is NULL"));
+        }
+        if out_brain.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_brain is NULL"));
+        }
+        let brain = read_text(brain_path, "brain")?;
+        let adapter = if adapter_path.is_null() {
+            None
+        } else {
+            Some(read_text(adapter_path, "adapter")?)
+        };
+        let b = r
+            .load_brain_with(
+                &brain,
+                adapter.as_deref(),
+                &RemoteBrainOptions {
+                    max_batch,
+                    max_trace,
+                    threads,
+                    gpu_rows,
                 },
             )
             .map_err(map_remote)?;
@@ -766,6 +862,60 @@ pub unsafe extern "C" fn uae_remote_think_cpu(
         unsafe { write_think_report(out_report, &rep, n) };
         Ok(())
     });
+}
+
+/// `uae_thinker_think_gpu` in the host: `uae_remote_think_cpu` with the brain's
+/// layers on the host's GPU (the slot's GPU thinker from
+/// `uae_remote_brain_load_file_gpu`, `batch_rows <= gpu_rows`), the same three
+/// ids except where two verbs tie within GPU float noise; `used_gpu = 1`.
+/// (ABI 9, protocol 7)
+///
+/// # Safety
+/// As `uae_remote_think_cpu`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_remote_think_gpu(
+    remote: *mut UaeRemote,
+    brain: u32,
+    state_version: u64,
+    raw_or_features: UaeTensorView,
+    candidates: *const UaeNpcCandidates,
+    batch_rows: u32,
+    out_decisions: *mut UaeDecision,
+    out_traces: *mut UaeTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut UaeThinkReport,
+) -> UaeStatus {
+    guard(|| {
+        reset_think_report(out_report)?;
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        // SAFETY: caller contract on every buffer.
+        let rows = unsafe {
+            think_rows(
+                raw_or_features,
+                candidates,
+                batch_rows as usize,
+                out_decisions,
+                out_traces,
+                max_traces_out,
+                ptr::null(),
+            )?
+        };
+        let (rep, n) = r
+            .think_gpu(
+                RemoteBrain::from_id(brain),
+                state_version,
+                rows.raw,
+                rows.cands,
+                rows.decs,
+                rows.traces,
+            )
+            .map_err(map_remote)?;
+        // SAFETY: NULL or valid by contract (alignment checked above).
+        unsafe { write_think_report(out_report, &rep, n) };
+        Ok(())
+    })
 }
 
 /// `uae_thinker_think_life` in the host: `uae_remote_think_cpu` on the
@@ -1187,6 +1337,7 @@ pub unsafe extern "C" fn uae_remote_slots_create(
                 max_batch,
                 max_trace,
                 threads,
+                gpu_rows: 0,
             },
         )
         .map_err(map_remote)?;

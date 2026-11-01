@@ -23,7 +23,7 @@ pub mod shm;
 pub mod swap;
 
 pub use client::{
-    LostReason, PrepareOpts, RemoteBrain, RemoteBrainOptions, RemoteEngine, RemoteError,
+    GpuMode, LostReason, PrepareOpts, RemoteBrain, RemoteBrainOptions, RemoteEngine, RemoteError,
     RemoteLife, RemoteOptions, RemotePlan, RemoteTicket,
 };
 pub use swap::RemoteSlots;

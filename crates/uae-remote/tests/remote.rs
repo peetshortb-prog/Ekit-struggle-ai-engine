@@ -19,8 +19,8 @@ use uae_core::{Graph, Shape};
 use uae_remote::client::LostReason;
 use uae_remote::proto::{code, req, ThinkMsg, THINK_MSG_BYTES};
 use uae_remote::{
-    PrepareOpts, RemoteBrainOptions, RemoteEngine, RemoteError, RemoteOptions, RemoteSlots,
-    RemoteTicket,
+    GpuMode, PrepareOpts, RemoteBrainOptions, RemoteEngine, RemoteError, RemoteOptions,
+    RemoteSlots, RemoteTicket,
 };
 
 /// A raw `THINK` request for `brain` over `rows` rows (no life).
@@ -31,6 +31,7 @@ fn think_msg(brain: u32, rows: u32) -> [u8; THINK_MSG_BYTES] {
         state_version: 0,
         life: None,
         pulse: 0,
+        gpu: false,
     }
     .encode()
 }
@@ -1046,6 +1047,7 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
         max_batch: 4,
         max_trace: 0,
         threads: 1,
+        gpu_rows: 0,
         brain_text: "weights = [ 1.0 ]".into(),
         adapter_text: None,
     }
@@ -1157,6 +1159,7 @@ fn pulse_through_the_host_matches_in_process() {
         max_batch: BATCH as u32,
         max_trace: BATCH as u32,
         threads: 1,
+        gpu_rows: 0,
     };
     let rb = r
         .load_brain_with(brain_txt, Some(adapter_txt), &opts)
@@ -1261,6 +1264,124 @@ fn pulse_through_the_host_matches_in_process() {
     assert!(goals > POP / 2, "most residents hold a goal: {goals}");
     assert_eq!(r.life_info(life, 9).unwrap().memory_len, 1);
     assert_eq!(r.life_info(life, 150).unwrap().memory_len, 0, "cleared");
+
+    // ---- the GPU thinker in the helper: the layers on the host's GPU, the
+    // same three ids (a flip only on a near-tie; none on lavapipe).
+    let rb_gpu = r
+        .load_brain_with(
+            brain_txt,
+            Some(adapter_txt),
+            &RemoteBrainOptions {
+                gpu_rows: BATCH as u32,
+                ..opts
+            },
+        )
+        .unwrap();
+    {
+        let raw = raw_at(8);
+        let cands = cands_at(8);
+        let mut a = vec![Decision::default(); BATCH];
+        let mut b = vec![Decision::default(); BATCH];
+        let (rc, _) = r
+            .think(
+                rb,
+                4,
+                &raw[..BATCH * fields],
+                &cands[..BATCH],
+                &mut a,
+                &mut tr_l,
+            )
+            .unwrap();
+        let (rg, _) = r
+            .think_gpu(
+                rb_gpu,
+                4,
+                &raw[..BATCH * fields],
+                &cands[..BATCH],
+                &mut b,
+                &mut tr_r,
+            )
+            .unwrap();
+        assert_eq!(
+            (rg.used_gpu, rg.rows_processed, rg.rows_failed),
+            (1, rc.rows_processed, rc.rows_failed)
+        );
+        let differ = a
+            .iter()
+            .zip(&b)
+            .filter(|(x, y)| {
+                (x.action_id, x.target_id, x.waypoint_id)
+                    != (y.action_id, y.target_id, y.waypoint_id)
+            })
+            .count();
+        println!("remote gpu think: {differ} of {BATCH} rows differ from the host's CPU thinker");
+        assert!(differ <= BATCH / 50, "{differ} rows differ");
+        // Without a GPU thinker, or past its rows, or with life: refused.
+        assert!(matches!(
+            r.think_gpu(
+                rb,
+                4,
+                &raw[..BATCH * fields],
+                &cands[..BATCH],
+                &mut b,
+                &mut []
+            ),
+            Err(RemoteError::Host {
+                code: code::INVALID_ARGUMENT,
+                ..
+            })
+        ));
+        let mut big = vec![Decision::default(); BATCH + 1];
+        assert!(matches!(
+            r.think_gpu(
+                rb_gpu,
+                4,
+                &raw[..(BATCH + 1) * fields],
+                &cands[..BATCH + 1],
+                &mut big,
+                &mut []
+            ),
+            Err(RemoteError::Host {
+                code: code::CAPACITY,
+                ..
+            })
+        ));
+        let mut m = ThinkMsg {
+            brain_id: rb_gpu.id(),
+            rows: 1,
+            state_version: 0,
+            life: None,
+            pulse: 0,
+            gpu: true,
+        }
+        .encode();
+        m[16] = 3; // gpu + life
+        assert!(matches!(
+            r.debug_raw_request(req::THINK, &m, m.len() as u32),
+            Err(RemoteError::Host {
+                code: code::PROTOCOL,
+                ..
+            })
+        ));
+        // The host refuses a GPU think on a slot without one, too.
+        let m = ThinkMsg {
+            brain_id: rb.id(),
+            rows: 1,
+            state_version: 0,
+            life: None,
+            pulse: 0,
+            gpu: true,
+        }
+        .encode();
+        assert!(matches!(
+            r.debug_raw_request(req::THINK, &m, m.len() as u32),
+            Err(RemoteError::Host {
+                code: code::INVALID_ARGUMENT,
+                ..
+            })
+        ));
+    }
+    r.unload_brain(rb_gpu).unwrap();
 
     // ---- threads in the helper give the same bits as one thread.
     {
@@ -1621,6 +1742,7 @@ fn pulse_through_the_host_matches_in_process() {
         state_version: 0,
         life: Some(15),
         pulse: 0,
+        gpu: false,
     }
     .encode();
     assert!(matches!(
@@ -1679,4 +1801,125 @@ fn pulse_through_the_host_matches_in_process() {
     slots.unload(&mut r).unwrap();
     r.unload_brain(rb_mt).unwrap();
     r.unload_brain(rb).unwrap();
+}
+
+/// A host without a GPU (`GpuMode::Off`, or `Optional` on a machine with no
+/// adapter) serves the CPU thinker and the pulse, and answers `NO_ADAPTER`
+/// to anything that needs the GPU. This test needs no adapter at all.
+#[test]
+fn a_cpu_only_host_serves_the_pulse_without_a_gpu() {
+    use uae_core::{Decision, NpcCandidates, TraceEntry};
+    let _g = serial();
+    let opts = RemoteOptions {
+        host_path: Some(host_path()),
+        gpu: GpuMode::Off,
+        ..long_opts()
+    };
+    let mut r = RemoteEngine::spawn(opts).expect("a CPU-only host starts on any machine");
+    assert!(!r.has_gpu());
+    assert_eq!(r.adapter(), "none (CPU only)");
+    // GPU work is refused with NO_ADAPTER, not a crash or a hang.
+    let mut g = Graph::new();
+    let a = g.input(Shape::matrix(4, 4).unwrap()).unwrap();
+    let y = g.add(a, a).unwrap();
+    g.mark_output(y).unwrap();
+    assert!(matches!(
+        r.prepare(
+            &g,
+            PrepareOpts {
+                matmul: MatmulKernel::Tiled,
+                slice: None,
+                cap_ns: 0
+            }
+        ),
+        Err(RemoteError::Host {
+            code: code::NO_ADAPTER,
+            ..
+        })
+    ));
+    let brain_txt = include_str!("../../../examples/sample_role.brain");
+    let adapter_txt = include_str!("../../../examples/sample_role.adapter");
+    assert!(matches!(
+        r.load_brain_with(
+            brain_txt,
+            Some(adapter_txt),
+            &RemoteBrainOptions {
+                max_batch: 16,
+                gpu_rows: 16,
+                ..RemoteBrainOptions::default()
+            }
+        ),
+        Err(RemoteError::Host {
+            code: code::NO_ADAPTER,
+            ..
+        })
+    ));
+    // The CPU thinker, life and a respawn all work without a GPU.
+    let rb = r
+        .load_brain_with(
+            brain_txt,
+            Some(adapter_txt),
+            &RemoteBrainOptions {
+                max_batch: 16,
+                max_trace: 16,
+                threads: 0,
+                gpu_rows: 0,
+            },
+        )
+        .unwrap();
+    let life = r.life_create(16).unwrap();
+    let raw: Vec<f32> = (0..16 * 5).map(|i| (i % 9) as f32 * 7.0).collect();
+    let cands: Vec<NpcCandidates> = (0..16)
+        .map(|i| {
+            let mut c = NpcCandidates {
+                npc_id: i,
+                trace_sample: 1,
+                target_mask: 1,
+                waypoint_mask: 1,
+                legal_count: 4,
+                ..NpcCandidates::default()
+            };
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+            c
+        })
+        .collect();
+    let residents: Vec<u32> = (0..16).collect();
+    let mut dec = vec![Decision::default(); 16];
+    let mut tr = vec![TraceEntry::default(); 16];
+    let (rep, n) = r
+        .think_life(rb, life, &residents, 1, 1, &raw, &cands, &mut dec, &mut tr)
+        .unwrap();
+    assert_eq!((rep.rows_processed, rep.used_gpu, n), (16, 0, 16));
+    assert!(matches!(
+        r.think_gpu(rb, 1, &raw, &cands, &mut dec, &mut tr),
+        Err(RemoteError::Host {
+            code: code::INVALID_ARGUMENT,
+            ..
+        })
+    ));
+    r.kill_host();
+    let t0 = Instant::now();
+    while r.check().is_ok() {
+        assert!(t0.elapsed() < LOSS_BOUND);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.respawn().unwrap();
+    assert!(!r.has_gpu());
+    let (rep, _) = r
+        .think_life(rb, life, &residents, 2, 2, &raw, &cands, &mut dec, &mut tr)
+        .unwrap();
+    assert_eq!(rep.rows_processed, 16);
+    // Optional: whatever this machine has, the host starts.
+    drop(r);
+    let r = RemoteEngine::spawn(RemoteOptions {
+        host_path: Some(host_path()),
+        gpu: GpuMode::Optional,
+        ..long_opts()
+    })
+    .unwrap();
+    println!(
+        "optional-GPU host: has_gpu {} (adapter {})",
+        r.has_gpu(),
+        r.adapter()
+    );
 }
