@@ -406,7 +406,7 @@ fn async_submit_poll_read_through_c_abi() {
         );
 
         // Non-blocking poll until ready, then read.
-        let mut ready = -1;
+        let mut ready = u32::MAX;
         let mut polls = 0u64;
         loop {
             assert_eq!(zai_ticket_poll(eng, t0, &mut ready), ZaiStatus::Ok);
@@ -503,7 +503,7 @@ fn async_submit_poll_read_through_c_abi() {
             zai_plan_submit(eng, plan, ins2.as_ptr(), 3, &mut t2),
             ZaiStatus::Ok
         );
-        ready = -1;
+        ready = u32::MAX;
         assert_eq!(zai_ticket_wait(eng, t2, 0, &mut ready), ZaiStatus::Ok);
         assert!(ready == 0 || ready == 1);
         assert_eq!(zai_ticket_release(eng, t2), ZaiStatus::Ok);
@@ -586,6 +586,7 @@ fn budgeted_tick_loop_through_c_abi() {
             ZaiStatus::NullPointer
         );
         let mut so = ZaiSliceOptions {
+            reserved_tail: Default::default(),
             max_elementwise_elems: 0,
             reserved: 7,
             max_matmul_macs: 0,
@@ -597,6 +598,7 @@ fn budgeted_tick_loop_through_c_abi() {
         );
         let mut eng = ptr::null_mut();
         let bad = ZaiEngineOptions {
+            reserved_tail: Default::default(),
             gpu_timing: 1,
             reserved: 1,
             max_binding_bytes: 0,
@@ -654,6 +656,7 @@ fn budgeted_tick_loop_through_c_abi() {
         );
         assert!(plan.is_null());
         so = ZaiSliceOptions {
+            reserved_tail: Default::default(),
             max_elementwise_elems: 512,
             reserved: 0,
             max_matmul_macs: 64 * 64 * 40,
@@ -983,6 +986,7 @@ fn brain_through_c_abi() {
         assert!((thresh - 0.55).abs() < 1e-6);
 
         let ring = ZaiRingConfig {
+            reserved_tail: Default::default(),
             frames_in_flight: 2,
             max_dispatches: 64,
             arena_bytes: 8 * 1024,
@@ -1291,6 +1295,7 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             target_features: [0.0; ZAI_TARGET_FEATURE_SLOTS],
             verb_age_pulses: 0,
             prev_verb_id: ZAI_NO_ID,
+            reserved: [0; 4],
         };
         let mut c1 = base_cand;
         c1.legal_count = 4;
@@ -1483,6 +1488,7 @@ fn hot_swap_through_c_abi() {
         target_features: [0.0; ZAI_TARGET_FEATURE_SLOTS],
         verb_age_pulses: 0,
         prev_verb_id: ZAI_NO_ID,
+        reserved: [0; 4],
     };
     c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
 
@@ -2741,10 +2747,10 @@ fn replay_log_through_c_abi() {
 struct ReplayProbe;
 impl ReplayProbe {
     fn find_after_decision(bytes: &[u8]) -> usize {
-        // Header (format 4): magic 8, version 4, math version 4, brain_len 4,
+        // Header (format 5): magic 8, version 4, math version 4, brain_len 4,
         // ad_len 4, records 4, dropped 4, words 4.
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
-        assert_eq!(u32_at(8), 4, "replay format");
+        assert_eq!(u32_at(8), 5, "replay format");
         let brain_len = u32_at(16);
         let ad_len = u32_at(20);
         let words_off = 36 + brain_len + ad_len;

@@ -87,7 +87,7 @@ int main(void) {
     uint64_t max_dispatch_ns = 0, overruns = 0, worst_ns = 0;
     unsigned i, frames = 0, slices = 0, dispatches = 0, timed = 0, game_runs = 0;
     uint32_t within = 0;
-    int ready = 0;
+    uint32_t ready = 0;
     float worst = 0.0f, worst_whole = 0.0f;
     static float same[M * N];
 

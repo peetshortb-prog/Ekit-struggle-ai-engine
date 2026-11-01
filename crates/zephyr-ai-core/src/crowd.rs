@@ -111,6 +111,8 @@ pub struct BudgetReport {
     pub spent_ns: u64,
     /// The game's `state_version`, echoed for `apply_decisions`.
     pub state_version: u64,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// `n` copies of `v`, or `None` if the memory is not there.

@@ -46,7 +46,7 @@ pub const BRAIN_FORMAT_VERSION: u32 = 11;
 pub const MAX_STYLES: usize = 8;
 
 /// Highest C ABI version supported by this build of `zephyr-ai-core`.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 11;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 12;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside

@@ -60,8 +60,8 @@ static int row_ops(ZaiEngine *eng, int sliced) {
     }
     if (sliced) {
         ZaiSliceOptions so;
+        CHECK(zai_slice_options_default(&so)); /* every reserved word 0 */
         so.max_elementwise_elems = 64; /* one padded row per dispatch */
-        so.reserved = 0;
         so.max_matmul_macs = 65536;
         CHECK(zai_plan_create_sliced(eng, g, &so, &plan));
     } else {

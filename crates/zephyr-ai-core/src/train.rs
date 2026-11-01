@@ -73,6 +73,8 @@ pub struct TrainReport {
     pub mean_reward: f32,
     /// Largest absolute change of one weight.
     pub max_abs_change: f32,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// Settings for [`train`].
