@@ -439,14 +439,21 @@ pub fn train(brain: &Brain, file: &TrainFile, opts: TrainOptions) -> Result<(Bra
         return Ok((brain.clone(), rep));
     }
     rep.mean_reward = usable.iter().map(|r| r.reward).sum::<f32>() / usable.len() as f32;
+    // The log holds the game's features; the weights are over the brain's
+    // inputs (features then response-curve columns), so each row is expanded
+    // as the thinker expands it.
+    let e = brain.input_count() as usize;
+    let mut xrow = vec![0.0f32; e];
     for _ in 0..opts.passes {
         for row in &usable {
+            xrow[..f].copy_from_slice(&row.features);
+            brain.expand_inputs(&mut xrow);
             let s = row.style_id as usize * base_len;
-            let (w, b) = all[s..s + base_len].split_at_mut(f * a);
+            let (w, b) = all[s..s + base_len].split_at_mut(e * a);
             let o = row.action_id as usize;
             // The chosen verb's score, and how far it is from what the row earned.
             let mut u = b[o];
-            for (k, &x) in row.features.iter().enumerate() {
+            for (k, &x) in xrow.iter().enumerate() {
                 u += w[k * a + o] * x;
             }
             let err = row.reward - u;
@@ -455,10 +462,10 @@ pub fn train(brain: &Brain, file: &TrainFile, opts: TrainOptions) -> Result<(Bra
             }
             // Normalised step: the same error moves a score by `lr * err`
             // whatever the feature scale.
-            let norm = 1.0 + row.features.iter().map(|x| x * x).sum::<f32>();
+            let norm = 1.0 + xrow.iter().map(|x| x * x).sum::<f32>();
             let step = opts.learning_rate * err / norm;
             b[o] += step;
-            for (k, &x) in row.features.iter().enumerate() {
+            for (k, &x) in xrow.iter().enumerate() {
                 w[k * a + o] += step * x;
             }
         }
