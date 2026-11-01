@@ -1015,7 +1015,7 @@ impl RemoteEngine {
     /// except where two verbs tie within GPU float noise). The brain must have
     /// been loaded with [`RemoteBrainOptions::gpu_rows`] `>= rows`. The
     /// helper owns the GPU, so the game process never touches it. Refused
-    /// with `Busy` while a GPU job is in flight, like `think`. (protocol 6)
+    /// with `Busy` while a GPU job is in flight, like `think`. (protocol 7)
     pub fn think_gpu(
         &mut self,
         brain: RemoteBrain,

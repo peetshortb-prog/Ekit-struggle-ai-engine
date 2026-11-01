@@ -527,7 +527,7 @@ pub unsafe extern "C" fn uae_remote_brain_load_file_threaded(
 /// `gpu_rows` (`1..=max_batch`; `0` = none) prepares `uae_gpu_thinker_create`
 /// there, so `uae_remote_think_gpu` runs the brain's layers on the host's GPU
 /// with the same three ids. The helper owns the GPU; the game process never
-/// touches it. (ABI 9, protocol 6)
+/// touches it. (ABI 9, protocol 7)
 ///
 /// # Safety
 /// As `uae_remote_brain_load_file`.
@@ -681,7 +681,7 @@ pub unsafe extern "C" fn uae_remote_think_cpu(
 /// layers on the host's GPU (the slot's GPU thinker from
 /// `uae_remote_brain_load_file_gpu`, `batch_rows <= gpu_rows`), the same three
 /// ids except where two verbs tie within GPU float noise; `used_gpu = 1`.
-/// (ABI 9, protocol 6)
+/// (ABI 9, protocol 7)
 ///
 /// # Safety
 /// As `uae_remote_think_cpu`.
