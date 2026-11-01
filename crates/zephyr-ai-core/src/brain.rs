@@ -45,7 +45,9 @@ pub const BRAIN_FORMAT_VERSION: u32 = 11;
 /// Most playstyles one brain may author (`styles = ...`).
 pub const MAX_STYLES: usize = 8;
 
-/// Highest C ABI version supported by this build of `zephyr-ai-core`.
+/// Highest brain `min_abi` level this build reads. It continues the
+/// pre-release C ABI numbering and is not `ZAI_ABI_VERSION` (1 since 1.0):
+/// it only says which brain-file features a brain needs.
 pub const BRAIN_MAX_ABI_VERSION: u32 = 13;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`

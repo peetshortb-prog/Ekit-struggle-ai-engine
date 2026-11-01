@@ -73,7 +73,7 @@ pub struct ZaiRemote {
     inner: RemoteEngine,
 }
 
-/// Opaque hot-swap slots of a brain in the host (ABI 8, protocol 5).
+/// Opaque hot-swap slots of a brain in the host.
 pub struct ZaiRemoteSlots {
     #[cfg(feature = "remote")]
     inner: RemoteSlots,
@@ -109,7 +109,7 @@ pub struct ZaiRemoteOptions {
     /// `ZAI_REMOTE_GPU_OFF` (2: never touch it). Without a GPU the helper
     /// serves the CPU thinker, life, hot-swap and the budget filler; plans,
     /// jobs and GPU brains answer `ZAI_STATUS_NO_ADAPTER`;
-    /// `zai_remote_has_gpu` says which. (ABI 9)
+    /// `zai_remote_has_gpu` says which.
     pub gpu_mode: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0
     /// (`zai_remote_options_default` gives 0).
@@ -491,7 +491,7 @@ pub unsafe extern "C" fn zai_remote_check(remote: *mut ZaiRemote) -> ZaiStatus {
 }
 
 /// Whether the host has a GPU engine (`gpu_mode` and what the machine has).
-/// `0`: the helper runs CPU-only. (ABI 9)
+/// `0`: the helper runs CPU-only.
 ///
 /// # Safety
 /// `remote` live; `out_has_gpu` valid for a write.
@@ -592,8 +592,7 @@ fn read_text(path: *const c_char, what: &str) -> Result<String, ZaiStatus> {
 /// `gpu_rows` (`1..=max_batch`; `0` = none) also prepares a GPU thinker in the
 /// host, so `zai_remote_think_gpu` runs the brain's layers on the host's GPU
 /// with the same three ids. The helper owns the GPU; the game process never
-/// touches it. (ABI 13: replaces `zai_remote_brain_load_file_threaded` and
-/// `_gpu`.)
+/// touches it.
 ///
 /// # Safety
 /// `remote` live; `brain_path` a valid C string; `adapter_path` NULL or a
@@ -661,7 +660,7 @@ pub unsafe extern "C" fn zai_remote_brain_load_file(
 }
 
 /// Threads the host's thinker runs `brain` on (`zai_thinker_threads` of the
-/// host's thinker). (ABI 8)
+/// host's thinker).
 ///
 /// # Safety
 /// `remote` live; `out_threads` valid for a write.
@@ -691,8 +690,7 @@ pub unsafe extern "C" fn zai_remote_brain_threads(
     });
 }
 
-/// Free a brain in the host. Init-time call. (ABI 7; was
-/// `zai_remote_brain_unload` before ABI 13)
+/// Free a brain in the host. Init-time call.
 ///
 /// # Safety
 /// `remote` must be a live handle.
@@ -721,7 +719,7 @@ pub unsafe extern "C" fn zai_remote_brain_destroy(remote: *mut ZaiRemote, brain:
 /// `ZAI_STATUS_PROTOCOL_ERROR` and nothing is written. Waits for the host's answer, bounded by `request_timeout_ns`;
 /// `ZAI_STATUS_BUSY` while a GPU job is in flight; `ZAI_STATUS_HOST_LOST` if
 /// the host died. Allocates nothing on success. `out_decisions` is in/out.
-/// Feed `*out_report` to `zai_decisions_apply`. (ABI 7)
+/// Feed `*out_report` to `zai_decisions_apply`.
 ///
 /// # Safety
 /// `remote` live; views valid for their `len` reads; `candidates` valid for
@@ -796,7 +794,6 @@ pub unsafe extern "C" fn zai_remote_think_cpu(
 /// layers on the host's GPU (the slot's GPU thinker from
 /// `gpu_rows` of `zai_remote_brain_load_file`, `batch_rows <= gpu_rows`), the same three
 /// ids except where two verbs tie within GPU float noise; `used_gpu = 1`.
-/// (ABI 9, protocol 7)
 ///
 /// # Safety
 /// As `zai_remote_think_cpu`.
@@ -866,8 +863,7 @@ pub unsafe extern "C" fn zai_remote_think_gpu(
 /// `zai_thinker_think_life` in the host: `zai_remote_think_cpu` on the
 /// life path against life table `life` (`zai_remote_life_create`).
 /// `residents[r]` is row `r`'s resident, `pulse` the game's sim pulse. Same
-/// ids, scores and traces as in-process on the same table history. (ABI 8,
-/// protocol 5)
+/// ids, scores and traces as in-process on the same table history.
 ///
 /// # Safety
 /// As `zai_remote_think_cpu`; `residents` valid for `batch_rows` reads.
@@ -954,7 +950,7 @@ pub unsafe extern "C" fn zai_remote_think_cpu_life(
 /// measured is the game's: the round trips included. Traces of all chunks
 /// are written to `out_traces` in row order (`trace_count` says how many).
 /// Feed `*out_report` to `zai_budget_apply`. Same decisions as the in-process
-/// filler in fixed-rows mode. Allocates nothing on success. (ABI 8, protocol 5)
+/// filler in fixed-rows mode. Allocates nothing on success.
 ///
 /// # Safety
 /// `remote` and `crowd` live and not aliased during the call; buffers as
@@ -1042,7 +1038,7 @@ pub unsafe extern "C" fn zai_remote_think_budget(
 /// Create a life table of `max_residents` residents in the host
 /// (`zai_life_create` there). Init-time call. Independent of the brain slots,
 /// like `ZaiLife` is of a brain: a hot-swapped brain keeps thinking against
-/// the same residents. Re-created empty by `zai_remote_respawn`. (ABI 8)
+/// the same residents. Re-created empty by `zai_remote_respawn`.
 ///
 /// # Safety
 /// `remote` live; `out_life` valid for a write.
@@ -1070,7 +1066,7 @@ pub unsafe extern "C" fn zai_remote_life_create(
     });
 }
 
-/// Free a life table in the host. Init-time call. (ABI 8)
+/// Free a life table in the host. Init-time call.
 ///
 /// # Safety
 /// `remote` must be a live handle.
@@ -1091,7 +1087,7 @@ pub unsafe extern "C" fn zai_remote_life_destroy(remote: *mut ZaiRemote, life: u
 }
 
 /// `zai_life_push_event` in the host: one small request, answered before it
-/// returns. Allocates nothing on success. (ABI 8)
+/// returns. Allocates nothing on success.
 ///
 /// # Safety
 /// `remote` must be a live handle.
@@ -1116,7 +1112,7 @@ pub unsafe extern "C" fn zai_remote_life_push_event(
     });
 }
 
-/// `zai_life_clear` in the host. (ABI 8)
+/// `zai_life_clear` in the host.
 ///
 /// # Safety
 /// `remote` must be a live handle.
@@ -1140,7 +1136,7 @@ pub unsafe extern "C" fn zai_remote_life_clear(
     });
 }
 
-/// `zai_life_info` in the host: the resident's snapshot into `*out`. (ABI 8)
+/// `zai_life_info` in the host: the resident's snapshot into `*out`.
 ///
 /// # Safety
 /// `remote` live; `out` valid for a write.
@@ -1192,7 +1188,7 @@ pub unsafe extern "C" fn zai_remote_life_info(
 /// live pair from files into a host brain slot sized by `max_batch`,
 /// `max_trace` and `threads` (as `zai_remote_brain_load_file`) and
 /// keep a copy here with the held-out replay rows for the stage check. The
-/// game thinks with `zai_remote_slots_live`. Init-time call. (ABI 8)
+/// game thinks with `zai_remote_slots_live`. Init-time call.
 ///
 /// # Safety
 /// `remote` live; paths NUL-terminated; `replay_raw` valid for its `len`
@@ -1296,8 +1292,7 @@ pub unsafe extern "C" fn zai_remote_slots_create(
 /// Free the slots. With a live `remote`, both host brain slots are unloaded
 /// first (init-time call) and an unload failure is returned (the slots are
 /// freed either way); with `remote` NULL only the local copy is freed (after
-/// the remote handle is gone). NULL `slots` is a no-op. (ABI 8; returns a
-/// status since ABI 13)
+/// the remote handle is gone). NULL `slots` is a no-op.
 ///
 /// # Safety
 /// `slots` must be NULL or a handle from `zai_remote_slots_create` not freed
@@ -1333,7 +1328,7 @@ pub unsafe extern "C" fn zai_remote_slots_destroy(
 /// `zai_slots_stage_files` through the host: check the new pair against the
 /// live one here (compatibility, held-out replay) and, if it passes, load it
 /// into the host's inactive slot. Off the tick and off the pulse. On any
-/// error nothing is staged and the live slot is untouched. (ABI 8)
+/// error nothing is staged and the live slot is untouched.
 ///
 /// # Safety
 /// `remote` and `slots` live; paths NUL-terminated; `out_report` NULL or
@@ -1395,7 +1390,7 @@ pub unsafe extern "C" fn zai_remote_slots_stage_files(
 
 /// `zai_slots_flip` through the host: at a pulse boundary, make the staged
 /// pair live. `*out_flipped` is 1 if it flipped, 0 if nothing was staged.
-/// Sends nothing; allocates nothing. (ABI 8)
+/// Sends nothing; allocates nothing.
 ///
 /// # Safety
 /// `slots` live; `out_flipped` NULL or valid for a write.
@@ -1424,7 +1419,7 @@ pub unsafe extern "C" fn zai_remote_slots_flip(
 }
 
 /// The host brain slot the game thinks with (changes at every flip) and the
-/// number of flips so far. (ABI 8)
+/// number of flips so far.
 ///
 /// # Safety
 /// `slots` live; `out_brain` valid for a write; `out_generation` NULL or
