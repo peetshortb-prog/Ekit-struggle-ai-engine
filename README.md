@@ -503,14 +503,35 @@ action advance
   add or drop curves (the thinker's rows are sized for the maximum); a
   `GpuThinker` is built for one input width and refuses a brain with another
   (`ShapeMismatch`), so create a new one after such a swap. Brain format 8.
+- **Consider gates (vetoes).** A `consider <feature> curve <kind> ...` line
+  inside an action multiplies that verb's chance by the curve's value
+  (clamped to 0..1) after softmax, then the row is renormalised. A value of 0
+  is a veto: the verb is treated as not legal for that row, so it can never
+  win, not even through `safe_action`. Several considers on one action
+  multiply. This is the classic "infinite axis" rule a designer reaches for
+  when a weight cannot say "never charge with no ammo":
+
+  ```text
+  action advance
+    feature goal_progress 2.0
+    consider ammo_ratio curve points 0:0 0.4:1    # no ammo: never; full chance from 40%
+    consider hp_ratio curve step at=0.25          # under a quarter health: never
+  ```
+
+  A gate of exactly 1 changes nothing, bit for bit. At most 256 considers.
+- **Per-verb commitment.** Inside an action, `switch_cost <n>` replaces the
+  global `switch_cost` for switching *to* that verb (so `flee` can be cheap
+  to start while `reload` is expensive), and `keep_bonus <n>` adds to the
+  verb while it is the NPC's `last_verb_id` (so a started `heal` is
+  finished). Both are 0 or more. Brain format 9.
 - **Checker.** `zai_brain_check_file` / `zai_adapter_check_file` return
   `ZAI_STATUS_INVALID_ARGUMENT` and leave a plain message in
   `zai_last_error_message`, for example `brain line 29: unknown feature 'mana'`.
   An unlabeled `weights = [...]` block and a binary blob on the file path are
   refused. A text brain compiles to one linear layer, so the same file builds
   the GPU graph (`zai_brain_build_graph`). The graph path takes only features
-  and a dense mask: it does not apply `target_features`, `target` weights or
-  `switch_cost`, so for those use the CPU thinker.
+  and a dense mask: it does not apply `target_features`, `target` weights,
+  `switch_cost`, `keep_bonus` or `consider` lines, so for those use the CPU thinker.
 - **Adapter.** `examples/sample_role.adapter` maps game fields onto features
   (`map health -> hp_ratio scale=0.01 bias=0.0 default=1.0`). Send `NaN` for a
   missing field and its default is used. A row of the wrong length, or one
@@ -523,10 +544,15 @@ action advance
   targets (each with up to 4 `target_features`) and 8 waypoints. Every legal
   verb is scored against every legal target (`target <feature> <weight>`
   lines), and each verb aims at its own best target.
-- **Supervisor (CPU rules).** A verb that is not in the legal list never wins. A winner under
-  `confidence_threshold` (measured among the legal verbs) becomes
-  `safe_action` if that verb is legal. An interrupt forces `survive_action`.
-  `switch_cost` is taken off every verb except `last_verb_id`.
+- **Supervisor (CPU rules).** A verb that is not in the legal list (or that
+  a consider vetoed) never wins. A winner under `confidence_threshold`
+  (measured among the legal verbs) becomes `safe_action` if that verb is
+  legal. An interrupt forces `survive_action`; if the game made survive
+  illegal it falls back to `safe_action`, and only if both are illegal to the
+  best legal verb. The supervisor's own verbs need only be legal: forced with
+  no target nominated, they come back with `target_id = ZAI_NO_ID`.
+  `switch_cost` is taken off every verb except `last_verb_id`. These rules
+  are decision-math version 3.
 - **No legal option.** A row with no legal verb keeps its last decision
   (`rows_no_legal`). A target or waypoint slot with nothing legal returns
   `ZAI_NO_ID`.

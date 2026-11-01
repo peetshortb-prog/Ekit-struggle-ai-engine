@@ -15,10 +15,13 @@
 //! silently failing to match. Golden replays recorded on one platform are
 //! re-decided bit for bit on the others in CI (`tests/golden.rs`).
 
-/// Version of the decision function's math. `1`: the platform's `exp`
-/// (replay files before this module). `2`: [`exp`] here. Bumped whenever any
-/// change could alter a decision's bits for the same inputs.
-pub const DECISION_MATH_VERSION: u32 = 2;
+/// Version of the decision function. `1`: the platform's `exp` (replay
+/// files before this module). `2`: [`exp`] here. `3`: the supervisor falls
+/// back to the safe action when an interrupt's survive action is not legal,
+/// forces safe and survive actions with no target nominated, and the brain
+/// gained `consider`, per-action `switch_cost` and `keep_bonus`. Bumped
+/// whenever any change could alter a decision's bits for the same inputs.
+pub const DECISION_MATH_VERSION: u32 = 3;
 
 const LOG2E: f32 = std::f32::consts::LOG2_E;
 // ln(2) split so that `k * LN2_HI` is exact for every |k| <= 128: LN2_HI has

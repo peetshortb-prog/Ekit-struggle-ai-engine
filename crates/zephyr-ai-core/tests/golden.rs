@@ -27,7 +27,7 @@ const PULSES: u64 = 12;
 
 /// FNV-1a over every recorded decision's bits, oldest first: one number that
 /// any platform can compare.
-const GOLDEN_DIGEST: u64 = 0xa533_b751_6835_8f37;
+const GOLDEN_DIGEST: u64 = 0x2085_7905_d62f_95c1;
 
 fn golden_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/battle.uaereplay")
@@ -45,8 +45,26 @@ fn curved_brain() -> Brain {
             "action flank\n  feature hp_ratio 0.5\n  feature ammo_ratio 1.0\n  feature cover_dist 1.5\n",
             "action flank\n  feature hp_ratio 0.5 curve points 0:0 0.4:0.2 0.7:1 1:1\n  feature ammo_ratio 1.0 curve step at=0.3\n  feature cover_dist 1.5\n",
             1,
+        )
+        // Decision version 3 language: a consider gate (ammo vetoes and
+        // ramps advancing up to full by 40% ammo), a per-verb switch cost and a keep bonus.
+        .replacen(
+            "  target distance -0.5\n",
+            "  target distance -0.5\n  consider ammo_ratio curve points 0:0 0.4:1\n  switch_cost 0.5\n",
+            1,
+        )
+        .replacen(
+            "action hold_cover\n  bias 0.5\n",
+            "action hold_cover\n  bias 0.5\n  keep_bonus 0.75\n",
+            1,
         );
     let brain = Brain::from_text(&text).unwrap();
+    assert_eq!(
+        brain.considers().len(),
+        1,
+        "the sample brain changed; update the consider edit"
+    );
+    assert!(brain.has_verb_switching());
     assert_eq!(
         brain.curves().len(),
         4,
