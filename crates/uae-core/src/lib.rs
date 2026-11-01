@@ -35,7 +35,10 @@ pub mod thinker;
 pub mod train;
 
 pub use brain::{Brain, GoalDef, MAX_LEGAL_VERBS, MAX_TARGET_FEATURES, NO_ID, PLAN_LEN};
-pub use crowd::{apply_budget, BudgetReport, CrowdCursor, FIRST_FRAME_ROWS};
+pub use crowd::{
+    apply_budget, apply_budget_rows, BudgetReport, CrowdCursor, DEFAULT_STARVATION_BOOST,
+    FIRST_FRAME_ROWS,
+};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
