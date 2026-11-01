@@ -1193,6 +1193,25 @@ uint32_t uae_thinker_gpu_cutoff_rows(const struct UaeThinker *thinker);
 // `thinker` must be a live handle.
 enum UaeStatus uae_thinker_set_gpu_cutoff_rows(struct UaeThinker *thinker, uint32_t cutoff);
 
+// Every verb's score for `row` of the most recent `uae_thinker_think_cpu` /
+// `uae_thinker_think_budget` call on this thinker: the softmax probability of
+// each brain action, `action_count` floats by action id, written to `out`
+// (`max_out` must hold them all). The decision's `score` is the chosen
+// verb's value divided by the sum over the legal verbs: this is what a trace
+// viewer draws as score bars. `UAE_STATUS_INVALID_ARGUMENT` for a row the
+// call did not score here: past the batch, a failed row (kept decision), or
+// any row of a thinker with more than one thread (inspect with a one-thread
+// thinker). Writes `*out_count` (may be NULL). (ABI 8)
+//
+// # Safety
+// `thinker` must be a live handle; `out` valid for `max_out` writes;
+// `out_count` NULL or valid for a write.
+enum UaeStatus uae_thinker_row_scores(const struct UaeThinker *thinker,
+                                      uint32_t row,
+                                      float *out,
+                                      size_t max_out,
+                                      size_t *out_count);
+
 // Destroy a CPU thinker handle. NULL is a no-op. (ABI 7)
 //
 // # Safety
