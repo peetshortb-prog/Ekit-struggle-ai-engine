@@ -111,6 +111,9 @@ pub struct ZaiRemoteOptions {
     /// jobs and GPU brains answer `ZAI_STATUS_NO_ADAPTER`;
     /// `zai_remote_has_gpu` says which. (ABI 9)
     pub gpu_mode: u32,
+    /// Reserved for fields added after the ABI freeze. Must be 0
+    /// (`zai_remote_options_default` gives 0).
+    pub reserved_tail: [u64; 4],
 }
 
 #[cfg(feature = "remote")]
@@ -147,7 +150,9 @@ fn defaults() -> ZaiRemoteOptions {
     let o = RemoteOptions::default();
     let ns = |d: Duration| d.as_nanos().min(u64::MAX as u128) as u64;
     ZaiRemoteOptions {
+        reserved_tail: Default::default(),
         ring: ZaiRingConfig {
+            reserved_tail: Default::default(),
             frames_in_flight: o.ring.frames_in_flight,
             max_dispatches: o.ring.max_dispatches,
             arena_bytes: o.ring.arena_bytes,
@@ -215,7 +220,11 @@ pub unsafe extern "C" fn zai_remote_create(
             // SAFETY: non-null and valid by contract.
             unsafe { *options }
         };
-        if o.engine.reserved != 0 {
+        if o.engine.reserved != 0
+            || o.engine.reserved_tail != [0; 4]
+            || o.ring.reserved_tail != [0; 4]
+            || o.reserved_tail != [0; 4]
+        {
             return Err(fail(ZaiStatus::InvalidArgument, "reserved must be 0"));
         }
         let gpu = match o.gpu_mode {
@@ -409,7 +418,7 @@ pub unsafe extern "C" fn zai_remote_submit(
 pub unsafe extern "C" fn zai_remote_poll(
     remote: *mut ZaiRemote,
     ticket: u64,
-    out_ready: *mut i32,
+    out_ready: *mut u32,
 ) -> ZaiStatus {
     #[cfg(not(feature = "remote"))]
     {
@@ -425,7 +434,7 @@ pub unsafe extern "C" fn zai_remote_poll(
         }
         let ready = r.poll(RemoteTicket::from_raw(ticket)).map_err(map_remote)?;
         // SAFETY: non-null checked; valid by contract.
-        unsafe { write_out(out_ready, ready as i32) }
+        unsafe { write_out(out_ready, u32::from(ready)) }
     });
 }
 
@@ -1476,6 +1485,7 @@ pub unsafe extern "C" fn zai_remote_slots_stage_files(
             // SAFETY: as above.
             unsafe {
                 out_report.write(ZaiStageReport {
+                    reserved_tail: Default::default(),
                     replay_rows: rep.replay_rows,
                     changed_rows: rep.changed_rows,
                     brain_version: rep.brain_version,
@@ -1688,6 +1698,7 @@ unsafe fn write_think_report(
         return;
     }
     let o = ZaiThinkReport {
+        reserved_tail: Default::default(),
         rows_processed: rep.rows_processed,
         rows_failed: rep.rows_failed,
         rows_no_legal: rep.rows_no_legal,

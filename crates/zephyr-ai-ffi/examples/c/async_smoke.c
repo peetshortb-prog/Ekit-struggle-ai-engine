@@ -71,7 +71,8 @@ int main(void) {
     float out[4] = {0};
     uint64_t before = 0, after = 0;
     ZaiTicket prev = {0, 0, 0, 0}, t = {0, 0, 0, 0}, extra = {0, 0, 0, 0};
-    int have_prev = 0, i, ready = 0, polls = 0, waits = 0;
+    int have_prev = 0, i, polls = 0, waits = 0;
+    uint32_t ready = 0;
 
     CHECK(zai_engine_create(NULL, &eng));
     CHECK(zai_engine_buffer_creations(eng, &before));

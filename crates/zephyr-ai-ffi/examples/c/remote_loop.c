@@ -100,7 +100,7 @@ static int run(ZaiRemote *r) {
 
     for (frame = 0; frame < MAX_FRAMES && jobs_done < JOBS; ++frame) {
         ZaiStatus s;
-        int ready = 0;
+        uint32_t ready = 0;
         /* ... the game's own per-frame work would go here ... */
         if (!in_flight) {
             memset(got, 0, sizeof got);
@@ -411,6 +411,13 @@ int main(void) {
     }
     CHECK(zai_remote_options_default(&o));
     o.heartbeat_timeout_ns = 2000000000u; /* 2 s */
+    /* Reserved words must be 0: a struct from a later header is refused, not misread. */
+    o.reserved_tail[0] = 1;
+    if (zai_remote_create(&o, &r) != ZAI_STATUS_INVALID_ARGUMENT || r != NULL) {
+        fprintf(stderr, "remote options with a reserved word set were accepted\n");
+        return 1;
+    }
+    o.reserved_tail[0] = 0;
     CHECK(zai_remote_create(&o, &r));
     rc = run(r);
     if (rc == 0) rc = think_same(r);

@@ -36,6 +36,8 @@ pub struct SharesReport {
     pub frames: u64,
     /// Frames that overran.
     pub overruns: u64,
+    /// Reserved for fields added after the ABI freeze; always written as 0.
+    pub reserved_tail: [u32; 8],
 }
 
 /// One tick budget split across brains by weight. See the module docs.
@@ -217,6 +219,7 @@ impl BudgetShares {
     /// Where the current frame stands.
     pub fn report(&self) -> SharesReport {
         SharesReport {
+            reserved_tail: Default::default(),
             budget_ns: self.budget,
             spent_ns: self.spent,
             remaining_ns: self.remaining,

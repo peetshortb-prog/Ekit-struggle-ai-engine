@@ -6,6 +6,29 @@
 #include <stddef.h>
 #include <stdint.h>
 
+// Zephyr AI engine C ABI. Conventions that hold for every function:
+//
+// * Return value: every function that can fail returns a ZaiStatus;
+//   ZAI_STATUS_OK (0) is success. Treat any code you do not know as an error.
+// * Errors: on failure a UTF-8 message is kept per thread; read it with
+//   zai_last_error_message right after the failing call (the next call
+//   replaces it).
+// * Handles: created by *_create / *_load, released by *_destroy (or the
+//   documented unload). Destroying NULL is a no-op; using a handle after
+//   destroying it, or destroying it twice, is undefined behaviour.
+// * Threads: handles are not internally synchronised. A handle may be
+//   created on one thread and used on another, but never from two threads
+//   at once; give each thread its own thinker. A ZaiBrain or ZaiAdapter is
+//   read-only once loaded and may be shared by thinkers on several threads.
+// * Ownership: the library never keeps a pointer the caller passed after
+//   the call returns, and never frees caller memory. Pointers it returns
+//   (zai_status_str) are static.
+// * Growth: structs end in reserved words that must be 0 (inputs) or are
+//   written as 0 (outputs). Later versions give them meaning with 0 as the
+//   old behaviour, so a struct never changes size. Check
+//   zai_abi_version() == ZAI_ABI_VERSION at startup.
+// * No Rust panic crosses the boundary: it becomes ZAI_STATUS_PANIC.
+
 // Maximum number of inputs or outputs `zai_plan_run` accepts per call
 // (bindings are kept in fixed stack arrays so the call never allocates).
 #define ZAI_MAX_BINDINGS 16
@@ -29,7 +52,7 @@
 #define ZAI_TARGET_FEATURE_SLOTS 128
 
 // ABI version; bumped on any breaking change.
-#define ZAI_ABI_VERSION 11
+#define ZAI_ABI_VERSION 12
 
 // `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 // that slot. Never one of the game's own ids. (ABI 7)
@@ -109,6 +132,10 @@ typedef enum ZaiStatus {
   // A result was computed for a `state_version` the game has moved past.
   // It was not applied; every NPC keeps its last decision. (ABI 7)
   ZAI_STATUS_STALE_STATE = 14,
+  // Never returned. It fixes the enum at 32 bits on every compiler (even
+  // with `-fshort-enums`), so codes added after the freeze fit; treat any
+  // code you do not know as an error. (ABI 12)
+  ZAI_STATUS_RESERVED_MAX = 2147483647,
 } ZaiStatus;
 
 // Graph operation codes.
@@ -220,6 +247,9 @@ typedef struct ZaiRingConfig {
   uint64_t upload_bytes;
   // Readback staging bytes per slot.
   uint64_t readback_bytes;
+  // Reserved for fields added after the ABI freeze. Must be 0 (the
+  // `*_default` function and `{0}` both give 0).
+  uint64_t reserved_tail[4];
 } ZaiRingConfig;
 
 // Engine options for `zai_engine_create_with_options`.
@@ -232,6 +262,9 @@ typedef struct ZaiEngineOptions {
   uint32_t reserved;
   // Max bytes one kernel binding window may cover; 0 = the device limit.
   uint64_t max_binding_bytes;
+  // Reserved for fields added after the ABI freeze. Must be 0 (the
+  // `*_default` function and `{0}` both give 0).
+  uint64_t reserved_tail[4];
 } ZaiEngineOptions;
 
 // How finely `zai_plan_create_sliced` cuts work into dispatches.
@@ -248,6 +281,9 @@ typedef struct ZaiSliceOptions {
   // accumulated in the output). A dispatch is never smaller than one tile
   // and one K-step.
   uint64_t max_matmul_macs;
+  // Reserved for fields added after the ABI freeze. Must be 0 (the
+  // `*_default` function and `{0}` both give 0).
+  uint64_t reserved_tail[4];
 } ZaiSliceOptions;
 
 // Read-only view of caller memory holding `len` floats.
@@ -276,7 +312,7 @@ typedef struct ZaiTicket {
   uint64_t generation;
   // Ring slot index.
   uint32_t slot;
-  // Always 0; keeps the struct free of implicit padding.
+  // Always 0 (a ticket with another value is `ZAI_STATUS_INVALID_TICKET`).
   uint32_t reserved;
 } ZaiTicket;
 
@@ -309,9 +345,11 @@ typedef struct ZaiTickReport {
   // Engine-wide longest attributed dispatch of a capped plan so far, or
   // `ZAI_NO_GPU_TIME`. (ABI 4)
   uint64_t worst_dispatch_ns;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[8];
 } ZaiTickReport;
 
-// Per-NPC candidate targets (up to 8), candidate waypoints (up to 8), and supervisor flags (ABI 7).
+// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags (ABI 7).
 typedef struct ZaiNpcCandidates {
   // Game-side NPC identifier.
   uint32_t npc_id;
@@ -321,7 +359,7 @@ typedef struct ZaiNpcCandidates {
   uint32_t trace_sample;
   // Active long-term goal ID (copied into trace).
   uint32_t goal_id;
-  // Active plan step `0..4` (copied into trace).
+  // Active plan step `0..ZAI_PLAN_LEN` (copied into trace).
   uint32_t plan_step;
   // Pulses spent on the active goal (copied into trace).
   uint32_t goal_age_pulses;
@@ -366,6 +404,10 @@ typedef struct ZaiNpcCandidates {
   // `cooldown` lines read it. Set it to `ZAI_NO_ID` when unknown: `0` is a
   // verb. (ABI 10)
   uint32_t prev_verb_id;
+  // Reserved for fields added after the ABI freeze. Must be 0: a row with
+  // a non-zero word fails (it keeps its last decision), so a game built
+  // for a later version is never silently misread.
+  uint32_t reserved[4];
 } ZaiNpcCandidates;
 
 // Three-ID decision output for one NPC row (ABI 7).
@@ -395,7 +437,7 @@ typedef struct ZaiTraceEntry {
   // Active long-term goal ID: from the resident table on the life path when
   // the brain has goals (`ZAI_NO_ID` when none), else copied from the candidates.
   uint32_t goal_id;
-  // Current step index (`0..4`) in the resident's 4-step plan.
+  // Current step index (`0..ZAI_PLAN_LEN`) in the resident's plan.
   uint32_t plan_step;
   // The brain's action id of the chosen verb (`0..action_count`).
   uint32_t action_id;
@@ -418,6 +460,8 @@ typedef struct ZaiTraceEntry {
   // The playstyle that scored this row: the row's `style_id`, or the
   // brain's `interrupt_style` while the row's interrupt flag was up. (ABI 8)
   uint32_t style_id;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[4];
 } ZaiTraceEntry;
 
 // Summary of one `zai_thinker_think_cpu` call, including self-timed CPU nanoseconds (ABI 7).
@@ -439,6 +483,8 @@ typedef struct ZaiThinkReport {
   uint64_t measured_cpu_ns;
   // The game's `state_version` this batch was computed for (echoed).
   uint64_t state_version;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[8];
 } ZaiThinkReport;
 
 // Snapshot of one resident's long-term life (ABI 7).
@@ -477,6 +523,8 @@ typedef struct ZaiStageReport {
   uint32_t brain_version;
   // Reserved, `0`.
   uint32_t reserved;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[8];
 } ZaiStageReport;
 
 // What `zai_engine_warmup` ran (ABI 7). Index `g` of the time arrays is
@@ -494,6 +542,8 @@ typedef struct ZaiWarmupReport {
   uint64_t first_run_ns[8];
   // The same graphs run a second time (the steady-state cost).
   uint64_t second_run_ns[8];
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[8];
 } ZaiWarmupReport;
 
 // What `zai_engine_measure_cutoff` measured on this machine (ABI 7). Index
@@ -519,6 +569,8 @@ typedef struct ZaiCutoffReport {
   // (the layers on the GPU: upload, dispatches, readback; the CPU decision
   // on the logits), one style present.
   uint64_t gpu_ns[8];
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[8];
 } ZaiCutoffReport;
 
 // What one `zai_thinker_think_budget` frame did (ABI 7).
@@ -551,6 +603,8 @@ typedef struct ZaiBudgetReport {
   uint64_t spent_ns;
   // The game's `state_version`, echoed for `zai_budget_apply`.
   uint64_t state_version;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[8];
 } ZaiBudgetReport;
 
 // Where a share table's current frame stands (`zai_shares_report`, ABI 8).
@@ -569,6 +623,8 @@ typedef struct ZaiSharesReport {
   uint64_t frames;
   // Frames that overran.
   uint64_t overruns;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[8];
 } ZaiSharesReport;
 
 // What one `zai_squads_apply` did (ABI 7).
@@ -582,6 +638,8 @@ typedef struct ZaiFollowReport {
   uint32_t kept;
   // Reserved, `0`.
   uint32_t reserved;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[8];
 } ZaiFollowReport;
 
 // What `zai_replay_check_file` found (ABI 8).
@@ -601,6 +659,8 @@ typedef struct ZaiReplayReport {
   uint32_t dropped_before;
   // Wall-clock nanoseconds of the replay.
   uint64_t wall_ns;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[8];
 } ZaiReplayReport;
 
 // What `zai_train_file` did (ABI 8).
@@ -621,6 +681,8 @@ typedef struct ZaiTrainReport {
   float mean_reward;
   // Largest absolute change of one weight.
   float max_abs_change;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint32_t reserved_tail[8];
 } ZaiTrainReport;
 
 // Settings for `zai_remote_create`. Fill with `zai_remote_options_default`.
@@ -653,6 +715,9 @@ typedef struct ZaiRemoteOptions {
   // jobs and GPU brains answer `ZAI_STATUS_NO_ADAPTER`;
   // `zai_remote_has_gpu` says which. (ABI 9)
   uint32_t gpu_mode;
+  // Reserved for fields added after the ABI freeze. Must be 0
+  // (`zai_remote_options_default` gives 0).
+  uint64_t reserved_tail[4];
 } ZaiRemoteOptions;
 
 #ifdef __cplusplus
@@ -669,7 +734,9 @@ const char *zai_status_str(int32_t status);
 // Copy the calling thread's last error message into `buf` (NUL-terminated,
 // truncated to `buf_len - 1` bytes). Returns the full message length in bytes
 // excluding the NUL, so a caller can retry with a larger buffer. `buf` may be
-// NULL when `buf_len == 0`.
+// NULL when `buf_len == 0`. The message is UTF-8. Every zai call that returns
+// a `ZaiStatus` replaces it (a successful call clears it to ""), so read it
+// right after the failing call, on the same thread. 0 means no message.
 //
 // # Safety
 // `buf` must be NULL or valid for writes of `buf_len` bytes.
@@ -680,6 +747,13 @@ size_t zai_last_error_message(char *buf, size_t buf_len);
 // # Safety
 // `out` must be NULL or valid for a write of `ZaiRingConfig`.
 enum ZaiStatus zai_ring_config_default(struct ZaiRingConfig *out);
+
+// Write the default `ZaiEngineOptions` (no GPU timing, the device's binding
+// limit, reserved words 0) to `*out`. (ABI 12)
+//
+// # Safety
+// `out` must be valid for a write (NULL rejected).
+enum ZaiStatus zai_engine_options_default(struct ZaiEngineOptions *out);
 
 // Create a headless GPU engine. All GPU memory (the fixed ring) is allocated
 // here. `config` may be NULL for defaults. On success `*out` receives the
@@ -906,7 +980,7 @@ enum ZaiStatus zai_plan_submit(struct ZaiEngine *engine,
 // `engine` must be a live handle; `out_ready` valid for a write.
 enum ZaiStatus zai_ticket_poll(struct ZaiEngine *engine,
                                struct ZaiTicket ticket,
-                               int32_t *out_ready);
+                               uint32_t *out_ready);
 
 // Block until the frame is readable or `timeout_ns` nanoseconds pass
 // (`ZAI_WAIT_INFINITE` = no limit). `*out_ready` is 1 if ready, 0 on
@@ -918,7 +992,7 @@ enum ZaiStatus zai_ticket_poll(struct ZaiEngine *engine,
 enum ZaiStatus zai_ticket_wait(struct ZaiEngine *engine,
                                struct ZaiTicket ticket,
                                uint64_t timeout_ns,
-                               int32_t *out_ready);
+                               uint32_t *out_ready);
 
 // Copy a finished frame's outputs into `outputs` and free its ring slot.
 // Outputs are bound positionally like `zai_plan_run` and must not overlap
@@ -1013,7 +1087,7 @@ enum ZaiStatus zai_brain_info(const struct ZaiBrain *brain,
                               float *out_confidence_threshold);
 
 // Compute the maximum NPC batch size (`batch_rows`) that fits inside `ring`
-// (or `RingConfig::default()` when `ring` is NULL) without resizing the ring.
+// (or the `zai_ring_config_default` ring when `ring` is NULL) without resizing the ring.
 // Writes the result to `*out_max_batch`. (ABI 7)
 //
 // # Safety
@@ -2129,7 +2203,7 @@ enum ZaiStatus zai_remote_submit(struct ZaiRemote *remote,
 //
 // # Safety
 // `remote` live; `out_ready` valid for a write.
-enum ZaiStatus zai_remote_poll(struct ZaiRemote *remote, uint64_t ticket, int32_t *out_ready);
+enum ZaiStatus zai_remote_poll(struct ZaiRemote *remote, uint64_t ticket, uint32_t *out_ready);
 
 // Copy a finished job's outputs and retire the ticket. Never waits:
 // `ZAI_STATUS_NOT_READY` if unfinished.
