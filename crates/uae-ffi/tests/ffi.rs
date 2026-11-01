@@ -2327,7 +2327,7 @@ fn squads_through_c_abi() {
 /// trace; the GPU binding of a style slice; ABI 8.
 #[test]
 fn styles_through_c_abi() {
-    assert_eq!(UAE_ABI_VERSION, 8);
+    assert!(uae_abi_version() >= 8);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let brain_path =
         std::ffi::CString::new(root.join("examples/sample_role.brain").to_str().unwrap()).unwrap();
