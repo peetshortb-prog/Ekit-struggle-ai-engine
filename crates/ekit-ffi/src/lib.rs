@@ -437,6 +437,9 @@ pub struct EktTrain {
 /// Opaque deterministic CPU thinker handle.
 pub struct EktThinker {
     inner: CpuThinker,
+    /// Full rows `ekt_thinker_think_compact` expands into: allocated once, at
+    /// the first compact call, for `max_batch` rows.
+    compact: Vec<NpcCandidates>,
 }
 
 /// Opaque crowd cursor: round-robin position and adaptive row cap over one
@@ -823,6 +826,72 @@ pub struct EktNpcCandidates {
     /// a non-zero word fails (it keeps its last decision), so a game built
     /// for a later version is never silently misread.
     pub reserved: [u32; 3],
+}
+
+/// One NPC of a compact batch (`ekt_thinker_think_compact`): the scalar
+/// fields of `EktNpcCandidates`, and where the row's targets, waypoints and
+/// legal verbs start in the batch's flat arrays. 96 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EktCompactRow {
+    /// Game-side NPC identifier.
+    pub npc_id: u32,
+    /// Non-zero while an interrupt forces `survive_action`.
+    pub interrupt: u32,
+    /// Non-zero to trace this row.
+    pub trace_sample: u32,
+    /// Game-tracked goal id (copied into the trace).
+    pub goal_id: u32,
+    /// Game-tracked plan step (copied into the trace).
+    pub plan_step: u32,
+    /// Pulses on the goal (copied into the trace).
+    pub goal_age_pulses: u32,
+    /// Playstyle id (`ekt_brain_style_id`).
+    pub style_id: u32,
+    /// Brain action id of what the NPC is doing now, or `EKT_NO_ID`.
+    pub last_verb_id: u32,
+    /// Pulses on `last_verb_id`.
+    pub verb_age_pulses: u32,
+    /// The verb before `last_verb_id`, or `EKT_NO_ID`.
+    pub prev_verb_id: u32,
+    /// Seed for the brain's `variety`.
+    pub variety_seed: u32,
+    /// Index of the row's first target in the targets array.
+    pub first_target: u32,
+    /// Number of targets (`0..=EKT_MAX_TARGETS`); every one listed is legal.
+    pub target_count: u32,
+    /// Index of the row's first waypoint in the waypoints array.
+    pub first_waypoint: u32,
+    /// Number of waypoints (`0..=EKT_MAX_WAYPOINTS`); every one listed is legal.
+    pub waypoint_count: u32,
+    /// Index of the row's first legal verb in the legal-verbs array.
+    pub first_legal: u32,
+    /// Number of legal verbs (`0..=EKT_MAX_LEGAL_VERBS`; 0 keeps the last decision).
+    pub legal_count: u32,
+    /// Reserved for fields added after the ABI freeze. Must be 0.
+    pub reserved: [u32; 7],
+}
+
+/// One nominated target of a compact row. 24 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EktCompactTarget {
+    /// Game target id.
+    pub id: u32,
+    /// Game score for it (as `EktNpcCandidates::target_scores`).
+    pub score: f32,
+    /// Its target features, in the brain's `target_features` order.
+    pub features: [f32; EKT_MAX_TARGET_FEATURES],
+}
+
+/// One candidate waypoint of a compact row. 8 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EktCompactWaypoint {
+    /// Game waypoint id.
+    pub id: u32,
+    /// Movement cost (lower wins).
+    pub cost: f32,
 }
 
 /// Summary of one `ekt_thinker_think_cpu` call, including self-timed CPU nanoseconds.
@@ -2955,7 +3024,10 @@ pub unsafe extern "C" fn ekt_thinker_create(
             .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
         let t =
             CpuThinker::with_threads(&b.inner, max_batch, max_trace, threads).map_err(map_err)?;
-        let handle = Box::into_raw(Box::new(EktThinker { inner: t }));
+        let handle = Box::into_raw(Box::new(EktThinker {
+            inner: t,
+            compact: Vec::new(),
+        }));
         // SAFETY: as above.
         unsafe { out.write(handle) };
         Ok(())
@@ -3330,6 +3402,156 @@ pub unsafe extern "C" fn ekt_thinker_think_life(
             out_report,
             ThinkPath::Life(life, residents, pulse),
         )
+    })
+}
+
+/// `ekt_thinker_think_cpu` (or, with `life`, `ekt_thinker_think_life`) on
+/// a compact batch: each NPC is one `EktCompactRow` (96 bytes) whose
+/// targets, waypoints and legal verbs are runs of the flat `targets`,
+/// `waypoints` and `legal_verbs` arrays, instead of a 1,156-byte
+/// `EktNpcCandidates` with 32 target slots. Every listed target and
+/// waypoint is legal. The batch decides bit for bit as the same rows written
+/// in full. A row whose run is longer than its limit or past the end of its
+/// array, or with a non-zero reserved word, fails the whole call
+/// (`EKT_STATUS_CAPACITY_EXCEEDED` or `EKT_STATUS_INVALID_ARGUMENT`) before
+/// anything is decided.
+///
+/// The first compact call on a thinker allocates its expansion buffer once
+/// (`max_batch` full rows); later calls allocate nothing. `life` NULL is
+/// the plain call (`residents` and `pulse` ignored).
+///
+/// # Safety
+/// As `ekt_thinker_think_cpu` / `ekt_thinker_think_life`; `rows` valid for
+/// `batch_rows` reads; `targets`, `waypoints` and `legal_verbs` valid for
+/// their counts (NULL allowed for a count of 0).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_thinker_think_compact(
+    thinker: *mut EktThinker,
+    brain: *const EktBrain,
+    life: *mut EktLife,
+    residents: *const u32,
+    pulse: u64,
+    state_version: u64,
+    adapter: *const EktAdapter,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    rows: *const EktCompactRow,
+    batch_rows: u32,
+    targets: *const EktCompactTarget,
+    target_count: usize,
+    waypoints: *const EktCompactWaypoint,
+    waypoint_count: usize,
+    legal_verbs: *const u32,
+    legal_count: usize,
+    out_decisions: *mut EktDecision,
+    out_traces: *mut EktTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut EktThinkReport,
+) -> EktStatus {
+    guard(|| {
+        /// A caller array as a slice: NULL is allowed for a count of 0.
+        ///
+        /// # Safety
+        /// `p` valid for `n` reads when `n > 0`.
+        unsafe fn arr<'a, T, U>(p: *const T, n: usize, what: &str) -> Result<&'a [U], EktStatus> {
+            if n == 0 {
+                return Ok(&[]);
+            }
+            if p.is_null() {
+                return Err(fail(EktStatus::NullPointer, what));
+            }
+            if !p.is_aligned() {
+                return Err(fail(EktStatus::InvalidArgument, what));
+            }
+            // SAFETY: non-null, aligned, valid for `n` reads by contract; `T`
+            // and `U` have identical `#[repr(C)]` layout (asserted below).
+            Ok(unsafe { std::slice::from_raw_parts(p.cast::<U>(), n) })
+        }
+        let max = {
+            // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+            let th = unsafe { thinker.as_ref() }
+                .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+            th.inner.max_batch() as usize
+        };
+        if batch_rows == 0 {
+            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        if batch_rows as usize > max {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "batch_rows exceeds CpuThinker::max_batch",
+            ));
+        }
+        let b = batch_rows as usize;
+        // SAFETY: caller contract on each array and its count.
+        let (rs, ts, ws, ls) = unsafe {
+            (
+                arr::<EktCompactRow, ekit_core::compact::CompactRow>(
+                    rows,
+                    b,
+                    "rows is NULL or misaligned",
+                )?,
+                arr::<EktCompactTarget, ekit_core::compact::CompactTarget>(
+                    targets,
+                    target_count,
+                    "targets is NULL or misaligned",
+                )?,
+                arr::<EktCompactWaypoint, ekit_core::compact::CompactWaypoint>(
+                    waypoints,
+                    waypoint_count,
+                    "waypoints is NULL or misaligned",
+                )?,
+                arr::<u32, u32>(
+                    legal_verbs,
+                    legal_count,
+                    "legal_verbs is NULL or misaligned",
+                )?,
+            )
+        };
+        // The expansion buffer is taken out of the thinker for the call, so the
+        // full rows never alias the thinker think_common borrows.
+        // SAFETY: non-null (checked above); exclusivity is caller contract.
+        let mut buf = std::mem::take(unsafe { &mut (*thinker).compact });
+        if buf.len() < max {
+            buf.try_reserve_exact(max - buf.len()).map_err(|_| {
+                fail(
+                    EktStatus::CapacityExceeded,
+                    "not enough memory for the compact rows",
+                )
+            })?;
+            buf.resize(max, NpcCandidates::default());
+        }
+        let result = ekit_core::compact::expand(rs, ts, ws, ls, &mut buf[..b])
+            .map_err(map_err)
+            .and_then(|()| {
+                let path = if life.is_null() {
+                    ThinkPath::Cpu
+                } else {
+                    ThinkPath::Life(life, residents, pulse)
+                };
+                // SAFETY: forwarded caller contract; `buf` holds `b` full rows.
+                unsafe {
+                    think_common(
+                        thinker,
+                        brain,
+                        state_version,
+                        adapter,
+                        raw_or_features,
+                        row_stride,
+                        buf.as_ptr().cast::<EktNpcCandidates>(),
+                        batch_rows,
+                        out_decisions,
+                        out_traces,
+                        max_traces_out,
+                        out_report,
+                        path,
+                    )
+                }
+            });
+        // SAFETY: as above.
+        unsafe { (*thinker).compact = buf };
+        result
     })
 }
 
@@ -5779,6 +6001,14 @@ const _: () =
     assert!(std::mem::size_of::<EktNpcCandidates>() == std::mem::size_of::<NpcCandidates>());
 const _: () =
     assert!(std::mem::size_of::<EktTraceEntry>() == std::mem::size_of::<ekit_core::TraceEntry>());
+const _: () = assert!(
+    std::mem::size_of::<EktCompactRow>() == std::mem::size_of::<ekit_core::compact::CompactRow>()
+        && std::mem::size_of::<EktCompactTarget>()
+            == std::mem::size_of::<ekit_core::compact::CompactTarget>()
+        && std::mem::size_of::<EktCompactWaypoint>()
+            == std::mem::size_of::<ekit_core::compact::CompactWaypoint>()
+        && std::mem::size_of::<EktCompactRow>() == 96
+);
 const _: () = assert!(
     EKT_MAX_LEGAL_VERBS == ekit_core::MAX_LEGAL_VERBS
         && EKT_MAX_TARGET_FEATURES == ekit_core::MAX_TARGET_FEATURES

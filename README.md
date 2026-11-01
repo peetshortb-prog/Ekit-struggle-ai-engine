@@ -670,6 +670,19 @@ action advance
   (`map health -> hp_ratio scale=0.01 bias=0.0 default=1.0`). Send `NaN` for a
   missing field and its default is used. A row of the wrong length, or one
   containing an infinite value, fails that row only.
+- **Compact rows.** `EktNpcCandidates` is fixed-size (32 target slots with
+  their features, 8 waypoints, 64 legal verbs: 1,156 bytes) so a game can
+  fill an array without allocating. Most NPCs nominate a few targets, so
+  `ekt_thinker_think_compact` takes the batch as four flat arrays instead:
+  one 96-byte `EktCompactRow` per NPC (the scalar fields, and where its runs
+  start), then every row's `EktCompactTarget`s (24 bytes), `EktCompactWaypoint`s
+  (8 bytes) and legal verbs back to back. An NPC with 3 targets, 2 waypoints
+  and 6 legal verbs is 208 bytes; every listed target and waypoint is legal.
+  It decides bit for bit as the same rows in full, with or without a life
+  table (`life` NULL is the plain call). A run past its array or over its
+  limit fails the call before anything is decided. The first compact call
+  on a thinker allocates its expansion buffer once. Rust:
+  `ekit_core::compact::expand` writes the full rows.
 - **Decision.** `ekt_thinker_think_cpu` returns `verb_id`, `target_id` and
   `waypoint_id` per NPC. Each NPC's row carries its legal list
   (`legal_verbs`, `legal_count`, brain ids from `ekt_brain_verb_id`);

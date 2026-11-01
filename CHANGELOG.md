@@ -11,6 +11,9 @@
   a feature by another feature the game supplies per NPC (`bravery`,
   `caution`), so one brain plays many personalities. Brain format 13 (older
   binary brains still load).
+- `ekt_thinker_think_compact`: a batch as flat arrays of 96-byte rows plus
+  only the targets, waypoints and legal verbs each NPC has (208 bytes for an
+  NPC with 3 targets instead of 1,156), deciding bit for bit as full rows.
 
 ## 0.1.0 (first public release)
 

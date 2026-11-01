@@ -151,6 +151,56 @@ int main(int argc, char **argv) {
             fprintf(stderr, "unexpected decisions\n");
             return 1;
         }
+        /* The same three NPCs in compact rows: 2 targets and 2 waypoints each
+         * instead of 32 and 8 slots, and the same decisions bit for bit. */
+        {
+            EktCompactRow crow[ROWS];
+            EktCompactTarget ctgt[ROWS * 2];
+            EktCompactWaypoint cwp[ROWS * 2];
+            uint32_t clegal[ROWS * EKT_MAX_LEGAL_VERBS];
+            EktDecision cfresh[ROWS];
+            EktThinkReport crep;
+            uint32_t nl = 0, k;
+            memset(crow, 0, sizeof crow);
+            memset(ctgt, 0, sizeof ctgt);
+            for (r = 0; r < ROWS; ++r) {
+                crow[r].npc_id = cand[r].npc_id;
+                crow[r].interrupt = cand[r].interrupt;
+                crow[r].trace_sample = 1;
+                crow[r].last_verb_id = EKT_NO_ID;
+                crow[r].prev_verb_id = EKT_NO_ID;
+                crow[r].first_target = r * 2;
+                crow[r].target_count = 2;
+                crow[r].first_waypoint = r * 2;
+                crow[r].waypoint_count = 2;
+                crow[r].first_legal = nl;
+                crow[r].legal_count = cand[r].legal_count;
+                for (k = 0; k < cand[r].legal_count; ++k) clegal[nl++] = cand[r].legal_verbs[k];
+                for (k = 0; k < 2; ++k) {
+                    ctgt[r * 2 + k].id = cand[r].target_ids[k];
+                    ctgt[r * 2 + k].score = cand[r].target_scores[k];
+                    memcpy(ctgt[r * 2 + k].features,
+                           &cand[r].target_features[k * EKT_MAX_TARGET_FEATURES],
+                           sizeof ctgt[0].features);
+                    cwp[r * 2 + k].id = cand[r].waypoint_ids[k];
+                    cwp[r * 2 + k].cost = cand[r].waypoint_costs[k];
+                }
+            }
+            memcpy(cfresh, live, sizeof cfresh);
+            CHECK(ekt_thinker_think_compact(thinker, brain, NULL, NULL, 0, state_version,
+                                            adapter, fv, FIELDS, crow, ROWS, ctgt, ROWS * 2,
+                                            cwp, ROWS * 2, clegal, nl, cfresh, NULL, 0, &crep));
+            for (r = 0; r < ROWS; ++r) {
+                if (memcmp(&cfresh[r], &fresh[r], sizeof fresh[r]) != 0) {
+                    fprintf(stderr, "compact row %u decided differently\n", (unsigned)r);
+                    return 1;
+                }
+            }
+            printf("compact rows: same %u decisions from %u bytes instead of %u\n",
+                   (unsigned)ROWS,
+                   (unsigned)(sizeof crow + sizeof ctgt + sizeof cwp + nl * sizeof(uint32_t)),
+                   (unsigned)sizeof cand);
+        }
         /* Why did row 0 flank? Every term behind every verb, for a debugger. */
         {
             EktExplainVerb ev[8];
