@@ -1,7 +1,7 @@
 # Measurements (build-order step 9)
 
 Only numbers from a run are written here, with the machine that ran them.
-`cargo run --release -p uae-core --example measure` prints the first two
+`cargo run --release -p zephyr-ai-core --example measure` prints the first two
 sections for any machine; `crowd_vs_script` prints the third. CI posts both
 from its Linux (lavapipe, software) and macOS (Apple GPU) runners on every run.
 
@@ -31,7 +31,7 @@ Measured CPU/GPU cutoff (CPU `think_batch` vs one GPU pass of the brain graph pl
 | 32f x 16a | 4096 | 1.21 ms | 1.07 ms | **GPU from 4096 rows** |
 | 32f x 16a | 8192 | 2.58 ms | 1.55 ms | |
 
-The first real cutoff: on this GPU a 32x16 brain pays off from about 4096 NPCs a frame; a 5x4 brain never does within 8192. The engine sets this at load (`uae_engine_measure_cutoff`); a fresh thinker's cutoff is "never".
+The first real cutoff: on this GPU a 32x16 brain pays off from about 4096 NPCs a frame; a 5x4 brain never does within 8192. The engine sets this at load (`zai_engine_measure_cutoff`); a fresh thinker's cutoff is "never".
 
 ## 2. Sandbox, 2 cores, llvmpipe (software GPU), 2026-10-31
 
