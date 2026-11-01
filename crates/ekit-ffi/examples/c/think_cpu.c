@@ -151,6 +151,27 @@ int main(int argc, char **argv) {
             fprintf(stderr, "unexpected decisions\n");
             return 1;
         }
+        /* Why did row 0 flank? Every term behind every verb, for a debugger. */
+        {
+            EktExplainVerb ev[8];
+            EktExplainTerm et[64];
+            EktExplainReport er;
+            uint32_t v;
+            CHECK(ekt_explain_row(brain, adapter, fields, FIELDS, &cand[0], live[0], NULL, 0, 0,
+                                  ev, 8, et, 64, &er));
+            if (er.decision.action_id != fresh[0].action_id) {
+                fprintf(stderr, "explain: decision differs from the thinker's\n");
+                return 1;
+            }
+            for (v = 0; v < er.verb_count; ++v) {
+                printf("  explain verb %u: logit %.3f = bias %.3f + %u feature terms + target %.3f"
+                       " + switch %.3f; p %.3f%s\n",
+                       (unsigned)ev[v].action_id, (double)ev[v].logit, (double)ev[v].bias,
+                       (unsigned)ev[v].term_count, (double)ev[v].target_term,
+                       (double)ev[v].switch_term, (double)ev[v].probability,
+                       ev[v].legal ? "" : " (not legal)");
+            }
+        }
         /* The world moved on before we read the result: it is not applied. */
         if (ekt_decisions_apply(&rep, state_version + 1, fresh, live, ROWS) !=
                 EKT_STATUS_STALE_STATE ||

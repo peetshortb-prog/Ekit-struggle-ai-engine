@@ -24,6 +24,7 @@ pub mod crowd;
 pub mod curve;
 pub mod dmath;
 pub mod error;
+pub mod explain;
 pub mod gpu;
 pub mod graph;
 pub mod life;

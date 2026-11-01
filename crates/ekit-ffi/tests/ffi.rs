@@ -3017,3 +3017,98 @@ fn a_cpu_only_build_answers_gpu_calls_with_no_adapter() {
     // Destroying a NULL handle is still a no-op.
     unsafe { ekt_engine_destroy(std::ptr::null_mut()) };
 }
+
+/// `ekt_explain_row`: the numbers a decision debugger draws, through C.
+#[test]
+fn explain_row_through_c_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let brain_text = std::fs::read_to_string(root.join("examples/showcase_soldier.brain")).unwrap();
+    let adapter_text = std::fs::read_to_string(root.join("examples/sample_role.adapter")).unwrap();
+    // SAFETY: valid local buffers and handles throughout.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(brain_text.as_ptr(), brain_text.len(), &mut br),
+            EktStatus::Ok
+        );
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_text(
+                adapter_text.as_ptr().cast(),
+                adapter_text.len(),
+                br,
+                &mut ad
+            ),
+            EktStatus::Ok
+        );
+        let mut c: EktNpcCandidates = std::mem::zeroed();
+        c.last_verb_id = EKT_NO_ID;
+        c.prev_verb_id = EKT_NO_ID;
+        c.target_ids[0] = 70;
+        c.target_mask = 1;
+        c.waypoint_mask = 0;
+        c.legal_count = 4;
+        c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+        let raw = [100.0f32, 10.0, 5.0, 0.0, 0.5];
+        let prev = EktDecision::default();
+        let mut rep = EktExplainReport::default();
+        // Too little room: the counts come back with CAPACITY_EXCEEDED.
+        assert_eq!(
+            ekt_explain_row(
+                br,
+                ad,
+                raw.as_ptr(),
+                5,
+                &c,
+                prev,
+                ptr::null(),
+                0,
+                0,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                0,
+                &mut rep
+            ),
+            EktStatus::CapacityExceeded
+        );
+        assert_eq!(rep.verb_count, 4);
+        let mut verbs = vec![EktExplainVerb::default(); rep.verb_count as usize];
+        let mut terms = vec![EktExplainTerm::default(); rep.term_count as usize];
+        assert_eq!(
+            ekt_explain_row(
+                br,
+                ad,
+                raw.as_ptr(),
+                5,
+                &c,
+                prev,
+                ptr::null(),
+                0,
+                0,
+                verbs.as_mut_ptr(),
+                verbs.len(),
+                terms.as_mut_ptr(),
+                terms.len(),
+                &mut rep
+            ),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let total: f32 = verbs.iter().map(|v| v.probability).sum();
+        assert!((total - 1.0).abs() < 1e-5);
+        let won = verbs
+            .iter()
+            .max_by(|a, b| a.probability.total_cmp(&b.probability))
+            .unwrap();
+        assert_eq!(rep.decision.action_id, won.action_id);
+        // advance (1): `feature ammo_ratio 2.0` at 10 rounds is +2.0.
+        let adv = &verbs[1];
+        let mine = &terms[adv.first_term as usize..(adv.first_term + adv.term_count) as usize];
+        assert!(mine.iter().any(|t| t.input == 1 && t.contribution == 2.0));
+        assert_eq!(adv.reserved_tail, [0; 4]);
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(br);
+    }
+}

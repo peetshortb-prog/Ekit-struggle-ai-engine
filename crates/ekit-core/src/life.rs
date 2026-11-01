@@ -122,7 +122,7 @@ pub struct ResidentInfo {
 }
 
 /// The fixed resident table. See the module docs.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct LifeTable {
     goal: Vec<u32>,
     target: Vec<u32>,
