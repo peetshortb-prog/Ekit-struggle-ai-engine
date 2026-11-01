@@ -22,8 +22,8 @@ fn court(interrupt: bool, verbs: usize) -> NpcCandidates {
         waypoint_mask: 0,
         ..NpcCandidates::default()
     };
-    c.target_ids = [501, 502, 0, 0, 0, 0, 0, 0];
-    c.target_scores = [0.2, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    c.target_ids[..2].copy_from_slice(&[501, 502]);
+    c.target_scores[..2].copy_from_slice(&[0.2, 0.1]);
     // Court 501: distant and weaker; court 502: close and stronger.
     c.target_features[0] = 0.7;
     c.target_features[1] = 0.6;

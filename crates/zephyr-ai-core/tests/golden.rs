@@ -136,7 +136,7 @@ fn record_battle() -> (Vec<u8>, Vec<Decision>) {
                 waypoint_mask: 0b11,
                 ..NpcCandidates::default()
             };
-            c.target_ids = [11, 12, 13, 0, 0, 0, 0, 0];
+            c.target_ids[..3].copy_from_slice(&[11, 12, 13]);
             for t in 0..3 {
                 c.target_scores[t] = rnd();
                 c.target_features[t * 4] = 1.0 + rnd() * 9.0;
@@ -243,6 +243,29 @@ fn a_replay_from_the_previous_format_still_re_decides_bit_for_bit() {
     assert_eq!(
         digest(file.records.iter().flat_map(|r| &r.after)),
         0x2085_7905_d62f_95c1
+    );
+}
+
+/// The golden battle as recorded with ABI 10 (replay format 3: 8 target
+/// slots, 16 legal verbs, the verb clock): widened on read to ABI 11's 32
+/// and 64, it must re-decide exactly, to today's digest.
+#[test]
+fn a_replay_from_abi_10_is_widened_and_re_decides_bit_for_bit() {
+    let path = golden_path().with_file_name("battle-format3.uaereplay");
+    let bytes = std::fs::read(&path).expect("tests/golden/battle-format3.uaereplay");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 3);
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    assert!(file.brain.has_verb_timing());
+    assert!(file
+        .records
+        .iter()
+        .flat_map(|r| &r.candidates)
+        .any(|c| c.verb_age_pulses > 0 && c.prev_verb_id != NO_ID));
+    let rep = file.replay().unwrap();
+    assert_eq!(rep.mismatched_records, 0);
+    assert_eq!(
+        digest(file.records.iter().flat_map(|r| &r.after)),
+        GOLDEN_DIGEST
     );
 }
 

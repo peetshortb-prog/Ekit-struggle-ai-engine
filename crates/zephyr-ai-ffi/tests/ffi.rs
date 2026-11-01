@@ -1267,18 +1267,27 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             goal_age_pulses: 40,
             style_id: 0,
             last_verb_id: ZAI_NO_ID,
-            target_ids: [11, 22, 33, 0, 0, 0, 0, 0],
-            target_scores: [0.1, 0.95, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0],
+            target_ids: {
+                let mut a = [0; ZAI_MAX_TARGETS];
+                a[..3].copy_from_slice(&[11, 22, 33]);
+                a
+            },
+            target_scores: {
+                let mut a = [0.0; ZAI_MAX_TARGETS];
+                a[..3].copy_from_slice(&[0.1, 0.95, 0.4]);
+                a
+            },
             target_mask: 0b111,
             waypoint_ids: [700, 701, 702, 0, 0, 0, 0, 0],
             waypoint_costs: [8.0, 1.5, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             waypoint_mask: 0b111,
             // Row 0: flee (3) is not in the list.
             legal_count: 3,
-            legal_verbs: [
-                0, 1, 2, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID,
-                ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID,
-            ],
+            legal_verbs: {
+                let mut v = [ZAI_NO_ID; ZAI_MAX_LEGAL_VERBS];
+                v[..3].copy_from_slice(&[0, 1, 2]);
+                v
+            },
             target_features: [0.0; ZAI_TARGET_FEATURE_SLOTS],
             verb_age_pulses: 0,
             prev_verb_id: ZAI_NO_ID,
@@ -1459,7 +1468,11 @@ fn hot_swap_through_c_abi() {
         goal_age_pulses: 0,
         style_id: 0,
         last_verb_id: ZAI_NO_ID,
-        target_ids: [8, 0, 0, 0, 0, 0, 0, 0],
+        target_ids: {
+            let mut a = [0; ZAI_MAX_TARGETS];
+            a[..1].copy_from_slice(&[8]);
+            a
+        },
         target_scores: [0.0; ZAI_MAX_TARGETS],
         target_mask: 1,
         waypoint_ids: [51, 0, 0, 0, 0, 0, 0, 0],
@@ -2728,10 +2741,10 @@ fn replay_log_through_c_abi() {
 struct ReplayProbe;
 impl ReplayProbe {
     fn find_after_decision(bytes: &[u8]) -> usize {
-        // Header (format 3): magic 8, version 4, math version 4, brain_len 4,
+        // Header (format 4): magic 8, version 4, math version 4, brain_len 4,
         // ad_len 4, records 4, dropped 4, words 4.
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
-        assert_eq!(u32_at(8), 3, "replay format");
+        assert_eq!(u32_at(8), 4, "replay format");
         let brain_len = u32_at(16);
         let ad_len = u32_at(20);
         let words_off = 36 + brain_len + ad_len;

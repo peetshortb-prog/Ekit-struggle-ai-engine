@@ -857,8 +857,8 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
                 waypoint_mask: 0b11,
                 ..NpcCandidates::default()
             };
-            c.target_ids = [7, 8, 9, 0, 0, 0, 0, 0];
-            c.target_scores = [0.1, (r % 3) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+            c.target_ids[..3].copy_from_slice(&[7, 8, 9]);
+            c.target_scores[..3].copy_from_slice(&[0.1, (r % 3) as f32, 0.5]);
             c.waypoint_ids = [50, 51, 0, 0, 0, 0, 0, 0];
             c.waypoint_costs = [(r % 2) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
             // The legal list for this row (row 9: nothing legal), in reverse order
@@ -1115,8 +1115,8 @@ fn pulse_through_the_host_matches_in_process() {
                     waypoint_mask: 0b11,
                     ..NpcCandidates::default()
                 };
-                c.target_ids = [70, 80, 90, 0, 0, 0, 0, 0];
-                c.target_scores = [0.1, (r % 3) as f32 * 0.4, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+                c.target_ids[..3].copy_from_slice(&[70, 80, 90]);
+                c.target_scores[..3].copy_from_slice(&[0.1, (r % 3) as f32 * 0.4, 0.5]);
                 c.waypoint_ids = [50, 51, 0, 0, 0, 0, 0, 0];
                 c.waypoint_costs = [(r % 2) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                 c.legal_count = verbs as u32;

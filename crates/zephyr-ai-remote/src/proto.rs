@@ -25,7 +25,7 @@ use zephyr_ai_core::{CoreError, Graph, Op, Shape, ValueId, MAX_RANK};
 /// `"UAEHOST1"`.
 pub const MAGIC: u64 = 0x5541_4548_4f53_5431;
 /// Bumped on any change of the layout or the messages.
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 /// Page size used for alignment of every region.
 pub const PAGE: usize = 4096;
 /// Bytes reserved for [`Header`].
@@ -546,12 +546,13 @@ impl Bindings {
 // ------------------------------------------------------------- thinker
 
 use zephyr_ai_core::{
-    Decision, NpcCandidates, ThinkReport, TraceEntry, MAX_LEGAL_VERBS, TARGET_FEATURE_SLOTS,
+    Decision, NpcCandidates, ThinkReport, TraceEntry, MAX_LEGAL_VERBS, MAX_TARGETS,
+    TARGET_FEATURE_SLOTS,
 };
 
 /// `u32` words of one [`NpcCandidates`] on the wire (field order of the struct).
 pub const CAND_WORDS: usize =
-    6 + 1 + 1 + 8 + 8 + 1 + 8 + 8 + 1 + 1 + MAX_LEGAL_VERBS + TARGET_FEATURE_SLOTS + 2;
+    6 + 1 + 1 + 2 * MAX_TARGETS + 1 + 8 + 8 + 1 + 1 + MAX_LEGAL_VERBS + TARGET_FEATURE_SLOTS + 2;
 /// `u32` words of one [`Decision`].
 pub const DECISION_WORDS: usize = 5;
 /// `u32` words of one [`TraceEntry`].
