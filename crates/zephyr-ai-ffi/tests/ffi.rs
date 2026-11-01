@@ -1242,6 +1242,8 @@ fn cpu_thinker_and_text_files_through_c_abi() {
                 ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID, ZAI_NO_ID,
             ],
             target_features: [0.0; ZAI_TARGET_FEATURE_SLOTS],
+            verb_age_pulses: 0,
+            prev_verb_id: ZAI_NO_ID,
         };
         let mut c1 = base_cand;
         c1.legal_count = 4;
@@ -1428,6 +1430,8 @@ fn hot_swap_through_c_abi() {
         legal_count: 4,
         legal_verbs: [ZAI_NO_ID; ZAI_MAX_LEGAL_VERBS],
         target_features: [0.0; ZAI_TARGET_FEATURE_SLOTS],
+        verb_age_pulses: 0,
+        prev_verb_id: ZAI_NO_ID,
     };
     c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
 
@@ -2686,10 +2690,10 @@ fn replay_log_through_c_abi() {
 struct ReplayProbe;
 impl ReplayProbe {
     fn find_after_decision(bytes: &[u8]) -> usize {
-        // Header (format 2): magic 8, version 4, math version 4, brain_len 4,
+        // Header (format 3): magic 8, version 4, math version 4, brain_len 4,
         // ad_len 4, records 4, dropped 4, words 4.
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
-        assert_eq!(u32_at(8), 2, "replay format");
+        assert_eq!(u32_at(8), 3, "replay format");
         let brain_len = u32_at(16);
         let ad_len = u32_at(20);
         let words_off = 36 + brain_len + ad_len;

@@ -457,7 +457,7 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
   the shared file can make the other side fault on access (SIGBUS); only a same-user process can
   do that. Hosts are not sandboxed beyond running as the same user.
 
-## Brain file and CPU thinker (C ABI 9)
+## Brain file and CPU thinker (C ABI 10)
 
 One text file per NPC role. It is a readable utility, not a weight matrix:
 each action's score is `bias + sum(feature * weight)`, and features not
@@ -523,7 +523,30 @@ action advance
   global `switch_cost` for switching *to* that verb (so `flee` can be cheap
   to start while `reload` is expensive), and `keep_bonus <n>` adds to the
   verb while it is the NPC's `last_verb_id` (so a started `heal` is
-  finished). Both are 0 or more. Brain format 9.
+  finished). Both are 0 or more.
+- **Commitment timing (C ABI 10).** Inside an action, `min_commit <pulses>`
+  keeps an NPC on that verb until it has run that long (every other verb is
+  illegal for the row meanwhile), and `cooldown <pulses>` keeps the verb out
+  for that long after the NPC left it, unless it is the only legal verb.
+  Neither applies while the interrupt flag is up. They read the game's verb
+  clock, two `ZaiNpcCandidates` fields: `verb_age_pulses` (pulses on
+  `last_verb_id`, `0` the pulse it started) and `prev_verb_id` (the verb
+  before it, `ZAI_NO_ID` if none). A brain without these lines ignores both
+  fields, so a game that does not track them loses nothing:
+
+  ```text
+  action reload
+    min_commit 3        # a reload is never cut short
+  action charge
+    cooldown 10         # no charge again within 10 pulses of the last one
+  ```
+
+  Whole pulses, 0 to 1,000,000.
+- **Curves on target lines.** `target <name> <weight> curve <kind> ...`
+  reshapes a target feature before it is weighed, so "threat above 1 does
+  not matter more" is `target threat -1.0 curve clamp lo=0 hi=1`. Action
+  target lines only (a goal's target line stays plain). Brain format 10;
+  format-9 binaries still load.
 - **Checker.** `zai_brain_check_file` / `zai_adapter_check_file` return
   `ZAI_STATUS_INVALID_ARGUMENT` and leave a plain message in
   `zai_last_error_message`, for example `brain line 29: unknown feature 'mana'`.
@@ -578,8 +601,10 @@ action advance
   styles, interrupts, rows with nothing legal) and CI re-decides it on all
   three operating systems against one digest. Every replay file carries the
   decision-math version it was decided with (`DECISION_MATH_VERSION`, replay
-  format 2); a file from other math says so instead of silently failing to
-  match. Format-1 files still load, as math version 1. No GPU, no network,
+  format 2 and later); a file from other math says so instead of silently
+  failing to match. Replay format 3 (ABI 10) also records the verb clock;
+  older files still load (format 1 as math version 1) and CI re-decides the
+  last format-2 golden battle too (`tests/golden/battle-format2.uaereplay`). No GPU, no network,
   and no heap allocation per call (`crates/zephyr-ai-core/tests/thinker_alloc.rs`).
   The report carries the CPU time the call measured. What this buys a game:
   a replay from a player's PC reproduces on the developer's, lockstep

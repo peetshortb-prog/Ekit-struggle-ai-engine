@@ -25,7 +25,7 @@ use zephyr_ai_core::{CoreError, Graph, Op, Shape, ValueId, MAX_RANK};
 /// `"UAEHOST1"`.
 pub const MAGIC: u64 = 0x5541_4548_4f53_5431;
 /// Bumped on any change of the layout or the messages.
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 /// Page size used for alignment of every region.
 pub const PAGE: usize = 4096;
 /// Bytes reserved for [`Header`].
@@ -551,7 +551,7 @@ use zephyr_ai_core::{
 
 /// `u32` words of one [`NpcCandidates`] on the wire (field order of the struct).
 pub const CAND_WORDS: usize =
-    6 + 1 + 1 + 8 + 8 + 1 + 8 + 8 + 1 + 1 + MAX_LEGAL_VERBS + TARGET_FEATURE_SLOTS;
+    6 + 1 + 1 + 8 + 8 + 1 + 8 + 8 + 1 + 1 + MAX_LEGAL_VERBS + TARGET_FEATURE_SLOTS + 2;
 /// `u32` words of one [`Decision`].
 pub const DECISION_WORDS: usize = 5;
 /// `u32` words of one [`TraceEntry`].
@@ -587,6 +587,8 @@ pub fn cand_to_words(c: &NpcCandidates, out: &mut [u32]) {
     put(c.legal_count);
     c.legal_verbs.iter().for_each(|&v| put(v));
     c.target_features.iter().for_each(|&v| put(v.to_bits()));
+    put(c.verb_age_pulses);
+    put(c.prev_verb_id);
 }
 
 /// Decode candidates from `w` (`CAND_WORDS` words). Any bit pattern is a valid value.
@@ -633,6 +635,8 @@ pub fn cand_from_words(w: &[u32]) -> NpcCandidates {
         *v = f32::from_bits(w[i]);
         i += 1;
     }
+    c.verb_age_pulses = w[i];
+    c.prev_verb_id = w[i + 1];
     c
 }
 
@@ -1040,6 +1044,8 @@ mod tests {
             plan_step: 2,
             goal_age_pulses: 9,
             last_verb_id: u32::MAX,
+            verb_age_pulses: 12,
+            prev_verb_id: 2,
             target_mask: 0b101,
             waypoint_mask: 0b11,
             ..NpcCandidates::default()
@@ -1066,6 +1072,7 @@ mod tests {
             (c.legal_count, c.legal_verbs)
         );
         assert_eq!(d.target_features, c.target_features);
+        assert_eq!((d.verb_age_pulses, d.prev_verb_id), (12, 2));
         assert_eq!(CAND_WORDS * 4, std::mem::size_of::<NpcCandidates>());
         assert_eq!(TRACE_WORDS * 4, std::mem::size_of::<TraceEntry>());
         assert_eq!(DECISION_WORDS * 4, std::mem::size_of::<Decision>());

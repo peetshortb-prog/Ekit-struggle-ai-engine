@@ -412,6 +412,14 @@ pub struct NpcCandidates {
     /// feature `k` (in the brain's `target_features` order) of target slot `t`.
     /// The brain scores every legal verb against every legal target with them.
     pub target_features: [f32; TARGET_FEATURE_SLOTS],
+    /// Pulses the NPC has been doing `last_verb_id` (`0` = it started this
+    /// pulse). Read by the brain's `min_commit` and `cooldown` lines; a brain
+    /// without them ignores it. (ABI 10)
+    pub verb_age_pulses: u32,
+    /// The verb the NPC did before `last_verb_id`, as a brain action id, or
+    /// [`NO_ID`]. It ended `verb_age_pulses` pulses ago; the brain's
+    /// `cooldown` lines read it. (ABI 10)
+    pub prev_verb_id: u32,
 }
 
 impl Default for NpcCandidates {
@@ -434,6 +442,8 @@ impl Default for NpcCandidates {
             legal_count: 0,
             legal_verbs: [NO_ID; MAX_LEGAL_VERBS],
             target_features: [0.0; TARGET_FEATURE_SLOTS],
+            verb_age_pulses: 0,
+            prev_verb_id: NO_ID,
         }
     }
 }
@@ -522,6 +532,9 @@ pub struct CpuThinker {
     /// verb `v` owns `tw_pairs[v * MAX_TARGET_FEATURES..][..tw_len[v]]`.
     /// Rebuilt at the start of every call (the brain may change between calls).
     tw_pairs: Vec<(u8, f32)>,
+    /// Beside each `tw_pairs` entry: the index of its target-line curve in
+    /// `Brain::target_curves`, or `u16::MAX` for a plain line.
+    tw_curve: Vec<u16>,
     tw_len: Vec<u8>,
     /// Effective style of each row of the current call (`[max_batch]`).
     row_style: Vec<u8>,
@@ -623,6 +636,7 @@ impl CpuThinker {
                 mul(mul(MAX_STYLES, a)?, MAX_TARGET_FEATURES)?,
                 (0u8, 0.0f32),
             )?,
+            tw_curve: try_filled(mul(mul(MAX_STYLES, a)?, MAX_TARGET_FEATURES)?, u16::MAX)?,
             tw_len: try_filled(mul(MAX_STYLES, a)?, 0u8)?,
             row_style: try_filled(b, 0u8)?,
             scored_rows: 0,
@@ -1528,7 +1542,13 @@ impl CpuThinker {
                     .enumerate()
                 {
                     if wk != 0.0 {
-                        self.tw_pairs[sv * MAX_TARGET_FEATURES + n as usize] = (k as u8, wk);
+                        let i = sv * MAX_TARGET_FEATURES + n as usize;
+                        self.tw_pairs[i] = (k as u8, wk);
+                        self.tw_curve[i] = brain
+                            .target_curves()
+                            .iter()
+                            .position(|c| c.action as usize == v && c.target_feature as usize == k)
+                            .map_or(u16::MAX, |p| p as u16);
                         n += 1;
                     }
                 }
@@ -1569,6 +1589,8 @@ impl CpuThinker {
                     continue;
                 }
                 let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                let pcurves = &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                let tcurves = brain.target_curves();
                 *slot = u8::MAX;
                 let mut best = f32::NEG_INFINITY;
                 let mut bits = legal_slots;
@@ -1578,8 +1600,19 @@ impl CpuThinker {
                     let mut term = cand.target_scores[t];
                     let tfs =
                         &cand.target_features[t * MAX_TARGET_FEATURES..][..MAX_TARGET_FEATURES];
-                    for &(k, wk) in pairs {
-                        term += wk * tfs[k as usize];
+                    if tcurves.is_empty() {
+                        for &(k, wk) in pairs {
+                            term += wk * tfs[k as usize];
+                        }
+                    } else {
+                        for (&(k, wk), &ci) in pairs.iter().zip(pcurves) {
+                            let x = tfs[k as usize];
+                            let x = match tcurves.get(ci as usize) {
+                                Some(c) => c.kind.apply(x),
+                                None => x,
+                            };
+                            term += wk * x;
+                        }
                     }
                     // A non-finite term ranks last but the slot stays selectable.
                     let term = if term.is_finite() {
@@ -1624,6 +1657,43 @@ impl CpuThinker {
                 for (m, &gv) in self.mask_buf[r * a..(r + 1) * a].iter_mut().zip(g.iter()) {
                     if gv <= 0.0 {
                         *m = 0.0;
+                    }
+                }
+            }
+        }
+        // `min_commit` / `cooldown` lines, read against the game's verb clock.
+        // A verb held by `min_commit` makes every other verb illegal for the
+        // row; a verb left fewer than `cooldown` pulses ago is illegal unless
+        // it is the only legal verb. Neither applies while the interrupt flag
+        // is up: survival comes first.
+        if brain.has_verb_timing() {
+            for (r, cand) in candidates.iter().enumerate().take(b) {
+                if !self.row_valid[r] || cand.interrupt != 0 {
+                    continue;
+                }
+                let m = &mut self.mask_buf[r * a..(r + 1) * a];
+                let legal = |m: &[f32], v: usize| m[v].is_finite() && m[v] > 0.0;
+                let age = cand.verb_age_pulses;
+                let prev = cand.prev_verb_id as usize;
+                if cand.prev_verb_id != NO_ID
+                    && prev < a
+                    && cand.prev_verb_id != cand.last_verb_id
+                    && age < brain.cooldown(prev)
+                    && legal(m, prev)
+                    && (0..a).any(|v| v != prev && legal(m, v))
+                {
+                    m[prev] = 0.0;
+                }
+                let last = cand.last_verb_id as usize;
+                if cand.last_verb_id != NO_ID
+                    && last < a
+                    && age < brain.min_commit(last)
+                    && legal(m, last)
+                {
+                    for (v, mv) in m.iter_mut().enumerate() {
+                        if v != last {
+                            *mv = 0.0;
+                        }
                     }
                 }
             }
@@ -2576,6 +2646,167 @@ mod tests {
             assert!(msg.contains(want), "{to:?}: {msg}");
             assert_eq!(line, bad_line, "{to:?}: {msg}");
         }
+    }
+
+    /// The sample brain with extra lines after `action flank`'s target line.
+    fn flank_with(lines: &str) -> Brain {
+        Brain::from_text(&BRAIN.replacen(
+            "  target threat -1.0\n",
+            &format!("  target threat -1.0\n{lines}"),
+            1,
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn min_commit_holds_the_current_verb_until_it_has_run_long_enough() {
+        // Advance wins this row; the NPC is flanking, and switching is free.
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
+        let mask = [1.0; 4];
+        let free = BRAIN.replace("switch_cost = 1.5", "switch_cost = 0.0");
+        let brain = Brain::from_text(&free.replacen(
+            "  target threat -1.0\n",
+            "  target threat -1.0\n  min_commit 3\n",
+            1,
+        ))
+        .unwrap();
+        assert_eq!(brain.min_commit(FLANK as usize), 3);
+        let mut c = cand(1);
+        c.last_verb_id = FLANK;
+        for (age, want) in [(0, FLANK), (2, FLANK), (3, ADVANCE), (40, ADVANCE)] {
+            c.verb_age_pulses = age;
+            let r = run(&brain, &raw, &mask, &[c], &[Decision::default()], 0);
+            assert_eq!(r.decisions[0].action_id, want, "age {age}");
+        }
+        // Not legal any more: the commitment ends.
+        c.verb_age_pulses = 0;
+        let r = run(
+            &brain,
+            &raw,
+            &[1.0, 1.0, 0.0, 1.0],
+            &[c],
+            &[Decision::default()],
+            0,
+        );
+        assert_eq!(r.decisions[0].action_id, ADVANCE);
+        // The interrupt overrides it.
+        c.interrupt = 1;
+        let r = run(&brain, &raw, &mask, &[c], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].action_id, FLEE);
+    }
+
+    #[test]
+    fn cooldown_keeps_a_verb_out_after_the_npc_left_it() {
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
+        let mask = [1.0; 4];
+        let free = BRAIN.replace("switch_cost = 1.5", "switch_cost = 0.0");
+        let brain = Brain::from_text(&free.replacen(
+            "  target distance -0.5\n",
+            "  target distance -0.5\n  cooldown 4\n",
+            1,
+        ))
+        .unwrap();
+        assert_eq!(brain.cooldown(ADVANCE as usize), 4);
+        // Left advance for flank 1 pulse ago: advance is cooling down.
+        let mut c = cand(1);
+        c.last_verb_id = FLANK;
+        c.prev_verb_id = ADVANCE;
+        c.verb_age_pulses = 1;
+        let r = run(&brain, &raw, &mask, &[c], &[Decision::default()], 0);
+        assert_ne!(r.decisions[0].action_id, ADVANCE);
+        // After 4 pulses it may win again.
+        c.verb_age_pulses = 4;
+        let r = run(&brain, &raw, &mask, &[c], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].action_id, ADVANCE);
+        // The only legal verb is never cooled out.
+        c.verb_age_pulses = 0;
+        let r = run(
+            &brain,
+            &raw,
+            &[0.0, 1.0, 0.0, 0.0],
+            &[c],
+            &[Decision::default()],
+            0,
+        );
+        assert_eq!(r.decisions[0].action_id, ADVANCE);
+        // A brain without timing lines ignores the clock entirely.
+        let plain = Brain::from_text(&free).unwrap();
+        c.verb_age_pulses = 1;
+        let r = run(&plain, &raw, &mask, &[c], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].action_id, ADVANCE);
+    }
+
+    #[test]
+    fn a_curve_on_a_target_line_changes_which_target_a_verb_aims_at() {
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
+        let only_flank = [0.0, 0.0, 1.0, 0.0];
+        let mut c = cand(1);
+        // Game scores 0.2 / 0.9 / 0.5; threat 0.8 / 5.0 / 1.5.
+        for (t, threat) in [0.8f32, 5.0, 1.5].into_iter().enumerate() {
+            c.target_features[t * MAX_TARGET_FEATURES + 1] = threat;
+        }
+        let plain = Brain::from_text(BRAIN).unwrap();
+        let r = run(&plain, &raw, &only_flank, &[c], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].target_id, 10, "0.2 - 0.8 beats 0.9 - 5.0");
+        // Threat above 1 no longer counts: target 20 (0.9 - 1.0) wins.
+        let capped = Brain::from_text(&BRAIN.replacen(
+            "  target threat -1.0\n",
+            "  target threat -1.0 curve clamp lo=0.0 hi=1.0\n",
+            1,
+        ))
+        .unwrap();
+        assert_eq!(capped.target_curves().len(), 1);
+        let r = run(&capped, &raw, &only_flank, &[c], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].target_id, 20);
+    }
+
+    #[test]
+    fn timing_and_target_curves_round_trip_and_name_their_mistakes() {
+        let brain = flank_with("  min_commit 2\n  cooldown 5\n");
+        let brain = Brain::from_text(&brain.to_text().unwrap().replacen(
+            "  target threat -1.0\n",
+            "  target threat -1.0 curve points 0:0 1:1 4:2\n",
+            1,
+        ))
+        .unwrap();
+        assert_eq!(
+            (
+                brain.min_commit(FLANK as usize),
+                brain.cooldown(FLANK as usize)
+            ),
+            (2, 5)
+        );
+        assert!(brain.target_curve(FLANK, 1).is_some());
+        assert_eq!(Brain::from_text(&brain.to_text().unwrap()).unwrap(), brain);
+        assert_eq!(Brain::from_bytes(&brain.to_bytes()).unwrap(), brain);
+
+        for (to, want) in [
+            ("  min_commit -1\n", "whole number of pulses"),
+            ("  cooldown 2.5\n", "whole number of pulses"),
+            ("  min_commit 1\n  min_commit 2\n", "two min_commit lines"),
+            ("  cooldown 2000000\n", "whole number of pulses"),
+        ] {
+            let text = BRAIN.replacen(
+                "  target threat -1.0\n",
+                &format!("  target threat -1.0\n{to}"),
+                1,
+            );
+            let (_, msg) = syntax_line(Brain::from_text(&text).unwrap_err());
+            assert!(msg.contains(want), "{to:?}: {msg}");
+        }
+        let goal_curve = BRAIN.replacen(
+            "goal take_hill\n  bias 1.0\n",
+            "goal take_hill\n  bias 1.0\n  target threat 1.0 curve step at=1\n",
+            1,
+        );
+        assert!(Brain::from_text(&goal_curve).is_err());
+        let goal_timing = BRAIN.replacen(
+            "goal take_hill\n  bias 1.0\n",
+            "goal take_hill\n  bias 1.0\n  cooldown 3\n",
+            1,
+        );
+        let (_, msg) = syntax_line(Brain::from_text(&goal_timing).unwrap_err());
+        assert!(msg.contains("belongs in an 'action' block"), "{msg}");
     }
 
     #[test]

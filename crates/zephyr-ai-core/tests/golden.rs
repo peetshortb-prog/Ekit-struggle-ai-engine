@@ -27,7 +27,7 @@ const PULSES: u64 = 12;
 
 /// FNV-1a over every recorded decision's bits, oldest first: one number that
 /// any platform can compare.
-const GOLDEN_DIGEST: u64 = 0x2085_7905_d62f_95c1;
+const GOLDEN_DIGEST: u64 = 0x3a9c_c16f_7c64_bc96;
 
 fn golden_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/battle.uaereplay")
@@ -57,7 +57,14 @@ fn curved_brain() -> Brain {
             "action hold_cover\n  bias 0.5\n",
             "action hold_cover\n  bias 0.5\n  keep_bonus 0.75\n",
             1,
-        );
+        )
+        // ABI 10 language: commitment timing and a curve on a target line.
+        .replacen(
+            "  target threat -1.0\n",
+            "  target threat -1.0 curve clamp lo=0.0 hi=2.0\n  min_commit 2\n",
+            1,
+        )
+        .replacen("action flee\n", "action flee\n  cooldown 3\n", 1);
     let brain = Brain::from_text(&text).unwrap();
     assert_eq!(
         brain.considers().len(),
@@ -65,6 +72,8 @@ fn curved_brain() -> Brain {
         "the sample brain changed; update the consider edit"
     );
     assert!(brain.has_verb_switching());
+    assert!(brain.has_verb_timing());
+    assert_eq!(brain.target_curves().len(), 1);
     assert_eq!(
         brain.curves().len(),
         4,
@@ -98,6 +107,9 @@ fn record_battle() -> (Vec<u8>, Vec<Decision>) {
         ((seed >> 40) as u32) as f32 / (1u32 << 24) as f32
     };
     let aggressive = brain.style_id("aggressive").unwrap();
+    // The game's verb clock: pulses on the current verb, and the verb before.
+    let mut age = [0u32; ROWS];
+    let mut prev = [NO_ID; ROWS];
     let mut all = Vec::new();
     for pulse in 0..PULSES {
         let mut raw = Vec::with_capacity(ROWS * FIELDS);
@@ -118,6 +130,8 @@ fn record_battle() -> (Vec<u8>, Vec<Decision>) {
                 interrupt: u32::from(rnd() < 0.1),
                 style_id: u32::from(i % 3 == 1) * aggressive,
                 last_verb_id: live[i].action_id,
+                verb_age_pulses: age[i],
+                prev_verb_id: prev[i],
                 target_mask: 0b111,
                 waypoint_mask: 0b11,
                 ..NpcCandidates::default()
@@ -157,6 +171,14 @@ fn record_battle() -> (Vec<u8>, Vec<Decision>) {
             .unwrap();
         log.record(1000 + pulse, &raw, FIELDS, &cands, &live, &fresh, &rep)
             .unwrap();
+        for i in 0..ROWS {
+            if fresh[i].action_id != live[i].action_id {
+                prev[i] = live[i].action_id;
+                age[i] = 0;
+            } else {
+                age[i] += 1;
+            }
+        }
         all.extend_from_slice(&fresh);
         live = fresh;
     }
@@ -200,6 +222,27 @@ fn the_golden_battle_decides_the_same_bits_on_every_platform() {
     assert_eq!(
         got, GOLDEN_DIGEST,
         "this machine decides the golden battle differently ({got:#018x}): the cross-platform promise is broken"
+    );
+}
+
+/// The golden battle as recorded before ABI 10 (replay format 2, brain
+/// format 9, decision math 3): an older file must keep loading and
+/// re-deciding exactly.
+#[test]
+fn a_replay_from_the_previous_format_still_re_decides_bit_for_bit() {
+    let path = golden_path().with_file_name("battle-format2.uaereplay");
+    let bytes = std::fs::read(&path).expect("tests/golden/battle-format2.uaereplay");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    assert_eq!(file.math_version, 3);
+    assert!(!file.brain.has_verb_timing());
+    let c = &file.records[0].candidates[0];
+    assert_eq!((c.verb_age_pulses, c.prev_verb_id), (0, NO_ID));
+    let rep = file.replay().unwrap();
+    assert_eq!(rep.mismatched_records, 0);
+    assert_eq!(
+        digest(file.records.iter().flat_map(|r| &r.after)),
+        0x2085_7905_d62f_95c1
     );
 }
 
