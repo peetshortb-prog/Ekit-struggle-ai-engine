@@ -1512,6 +1512,75 @@ fn pulse_through_the_host_matches_in_process() {
         "the replay files are identical"
     );
 
+    // Priority mode over the wire: same rows, same decisions as in-process.
+    let mut pr_l = CrowdCursor::with_priority(POP as u32, 100, fields).unwrap();
+    let mut pr_r = CrowdCursor::with_priority(POP as u32, 100, fields).unwrap();
+    let prios: Vec<f32> = (0..POP).map(|r| ((r * 31) % 17) as f32).collect();
+    for c in [&mut pr_l, &mut pr_r] {
+        c.set_fixed_rows(100);
+        c.set_priorities(&prios).unwrap();
+    }
+    for frame in 0..4u64 {
+        let raw = raw_at(50 + frame);
+        let cands = cands_at(50 + frame);
+        let mut fresh_l = live_l.clone();
+        let mut fresh_r = live_r.clone();
+        let rep_l = th
+            .think_budget(
+                &brain,
+                &mut pr_l,
+                0,
+                frame,
+                Some(&adapter),
+                &raw,
+                fields,
+                &cands,
+                &mut fresh_l,
+            )
+            .unwrap();
+        let rep_r = r
+            .think_budget(
+                rb,
+                &mut pr_r,
+                0,
+                frame,
+                &raw,
+                &cands,
+                &mut fresh_r,
+                &mut tr_r,
+            )
+            .unwrap();
+        assert_eq!(
+            (rep_r.rows_decided, rep_r.first_row, rep_r.chunks),
+            (100, u32::MAX, 2)
+        );
+        assert_eq!(rep_r.trace_count, rep_l.trace_count);
+        assert_eq!(&tr_r[..rep_r.trace_count as usize], th.traces());
+        assert_eq!(pr_r.decided_rows(), pr_l.decided_rows());
+        same(&fresh_r, &fresh_l);
+        uae_core::apply_budget_rows(&rep_l, frame, pr_l.decided_rows(), &fresh_l, &mut live_l)
+            .unwrap();
+        uae_core::apply_budget_rows(&rep_r, frame, pr_r.decided_rows(), &fresh_r, &mut live_r)
+            .unwrap();
+        same(&live_r, &live_l);
+    }
+    let mut wrong = CrowdCursor::with_priority(POP as u32, 100, fields + 1).unwrap();
+    wrong.set_fixed_rows(10);
+    let mut scratch = live_r.clone();
+    assert!(matches!(
+        r.think_budget(
+            rb,
+            &mut wrong,
+            0,
+            1,
+            &raw_at(0),
+            &cands_at(0),
+            &mut scratch,
+            &mut tr_r
+        ),
+        Err(RemoteError::Shape(_))
+    ));
+
     // Budgeted mode over the wire: the game's clock, the round trip included.
     let mut cur_b = CrowdCursor::new(POP as u32).unwrap();
     let raw = raw_at(30);

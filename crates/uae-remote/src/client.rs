@@ -1364,8 +1364,12 @@ impl RemoteEngine {
     /// at most `traces.len()`; `trace_count` says how many).
     /// Feed the report to [`uae_core::apply_budget`]. Same decisions as the
     /// in-process filler in fixed-rows mode; in budgeted mode the same
-    /// decisions for whichever rows were reached. Allocates nothing on
-    /// success. (protocol 5)
+    /// decisions for whichever rows were reached. A cursor in priority mode
+    /// ([`CrowdCursor::with_priority`], `row_stride` = the brain's) works as
+    /// in-process: the rows with the highest `priority + boost * age`, most
+    /// important first, applied with [`uae_core::apply_budget_rows`] and
+    /// [`CrowdCursor::decided_rows`]. Allocates nothing on success.
+    /// (protocol 5)
     #[allow(clippy::too_many_arguments)]
     pub fn think_budget(
         &mut self,
@@ -1402,9 +1406,19 @@ impl RemoteEngine {
                 "budget_ns must be > 0 (or give the cursor fixed rows)",
             ));
         }
+        let prioritized = cursor.is_prioritized();
+        if prioritized && cursor.row_stride() != stride {
+            return Err(RemoteError::Shape(
+                "the priority cursor's row_stride differs from the brain's",
+            ));
+        }
         let planned = cursor.plan_rows() as usize;
         let mut rep = BudgetReport {
-            first_row: cursor.next_row(),
+            first_row: if prioritized {
+                u32::MAX
+            } else {
+                cursor.next_row()
+            },
             budget_ns: if fixed { 0 } else { budget_ns },
             state_version,
             ..BudgetReport::default()
@@ -1412,8 +1426,23 @@ impl RemoteEngine {
         let mut done = 0usize;
         let mut pos = cursor.next_row() as usize;
         let mut n_tr = 0usize;
-        while done < planned {
-            let mut n = (planned - done).min(pop - pos).min(max_batch);
+        // Priority mode (same steps as in-process): select, gather, chunks
+        // over the cursor's scratch, scatter.
+        let total = if prioritized {
+            cursor.select(planned);
+            cursor
+                .gather(raw_or_features, candidates, decisions)
+                .map_err(|_| RemoteError::Shape("priority gather: lengths differ"))?;
+            pos = 0;
+            cursor.selected()
+        } else {
+            planned
+        };
+        while done < total {
+            let mut n = (total - done).min(max_batch);
+            if !prioritized {
+                n = n.min(pop - pos);
+            }
             if !fixed {
                 let left = budget_ns as f64 - t0.elapsed().as_nanos() as f64;
                 n = n.min(cursor.rows_fitting(left) as usize);
@@ -1425,16 +1454,30 @@ impl RemoteEngine {
                 }
             }
             let tc = Instant::now();
-            let (r, k) = self.think_impl(
-                brain,
-                None,
-                false,
-                state_version,
-                &raw_or_features[pos * stride..(pos + n) * stride],
-                &candidates[pos..pos + n],
-                &mut decisions[pos..pos + n],
-                &mut traces[n_tr..trace_cap],
-            )?;
+            let (r, k) = if prioritized {
+                let (sraw, scands, sdecs) = cursor.scratch();
+                self.think_impl(
+                    brain,
+                    None,
+                    false,
+                    state_version,
+                    &sraw[pos * stride..(pos + n) * stride],
+                    &scands[pos..pos + n],
+                    &mut sdecs[pos..pos + n],
+                    &mut traces[n_tr..trace_cap],
+                )?
+            } else {
+                self.think_impl(
+                    brain,
+                    None,
+                    false,
+                    state_version,
+                    &raw_or_features[pos * stride..(pos + n) * stride],
+                    &candidates[pos..pos + n],
+                    &mut decisions[pos..pos + n],
+                    &mut traces[n_tr..trace_cap],
+                )?
+            };
             cursor.measure(
                 n as u32,
                 tc.elapsed().as_nanos().min(u64::MAX as u128) as u64,
@@ -1445,7 +1488,16 @@ impl RemoteEngine {
             rep.chunks += 1;
             n_tr += k;
             done += n;
-            pos = (pos + n) % pop;
+            pos = if prioritized {
+                pos + n
+            } else {
+                (pos + n) % pop
+            };
+        }
+        if prioritized {
+            cursor
+                .scatter(done, decisions)
+                .map_err(|_| RemoteError::Shape("priority scatter: lengths differ"))?;
         }
         let spent = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         rep.overrun = u32::from(cursor.finish(done as u32, planned as u32, budget_ns, spent));

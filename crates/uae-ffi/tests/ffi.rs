@@ -1794,6 +1794,201 @@ fn budgeted_crowd_through_the_c_abi() {
         assert_eq!(next, 0, "8 fixed rows over 8 NPCs wrap to the start");
         uae_crowd_destroy(crowd);
         uae_crowd_destroy(ptr::null_mut());
+
+        // Priority mode (ABI 8): the two important rows every frame, the
+        // rest by age; the contiguous apply refuses, the rows apply works.
+        let mut pc: *mut UaeCrowd = ptr::null_mut();
+        assert_eq!(
+            uae_crowd_create_prioritized(8, 0, 5, &mut pc),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_crowd_create_prioritized(8, 3, 5, &mut pc),
+            UaeStatus::Ok
+        );
+        assert_eq!(uae_crowd_set_fixed_rows(pc, 3), UaeStatus::Ok);
+        let prios = [0.0f32, 50.0, 0.0, 0.0, 0.0, 0.0, 50.0, 0.0];
+        assert_eq!(uae_crowd_set_priorities(pc, view(&prios)), UaeStatus::Ok);
+        assert_eq!(
+            uae_crowd_set_priorities(pc, view(&prios[..4])),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_crowd_set_priority(pc, 8, 1.0),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(
+            uae_crowd_set_priority(pc, 2, f32::NAN),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_crowd_set_starvation_boost(pc, -1.0),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(uae_crowd_set_starvation_boost(pc, 2.0), UaeStatus::Ok);
+        let mut fresh = [UaeDecision::default(); 8];
+        let mut live = [UaeDecision::default(); 8];
+        let mut seen = [0u32; 8];
+        for frame in 1..=6u64 {
+            assert_eq!(
+                uae_thinker_think_budget(
+                    th,
+                    br,
+                    pc,
+                    0,
+                    frame,
+                    ad,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    fresh.as_mut_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut rep,
+                ),
+                UaeStatus::Ok,
+                "{}",
+                last_error()
+            );
+            assert_eq!((rep.rows_decided, rep.first_row), (3, u32::MAX));
+            let (mut rows, mut count) = (ptr::null::<u32>(), 0u32);
+            assert_eq!(
+                uae_crowd_decided_rows(pc, &mut rows, &mut count),
+                UaeStatus::Ok
+            );
+            assert_eq!(count, 3);
+            let rows = std::slice::from_raw_parts(rows, 3);
+            assert_eq!(
+                &rows[..2],
+                &[1, 6],
+                "the two important rows lead every frame"
+            );
+            for &r in rows {
+                seen[r as usize] += 1;
+            }
+            let (mut p, mut age) = (0f32, 0u32);
+            assert_eq!(
+                uae_crowd_priority_state(pc, 1, &mut p, &mut age),
+                UaeStatus::Ok
+            );
+            assert_eq!((p, age), (50.0, 0));
+            assert_eq!(
+                uae_budget_apply(&rep, frame, fresh.as_ptr(), live.as_mut_ptr(), 8),
+                UaeStatus::ShapeMismatch
+            );
+            assert_eq!(
+                uae_budget_apply_rows(
+                    &rep,
+                    frame + 1,
+                    rows.as_ptr(),
+                    3,
+                    fresh.as_ptr(),
+                    live.as_mut_ptr(),
+                    8
+                ),
+                UaeStatus::StaleState
+            );
+            assert_eq!(
+                uae_budget_apply_rows(
+                    &rep,
+                    frame,
+                    rows.as_ptr(),
+                    2,
+                    fresh.as_ptr(),
+                    live.as_mut_ptr(),
+                    8
+                ),
+                UaeStatus::ShapeMismatch
+            );
+            assert_eq!(
+                uae_budget_apply_rows(
+                    &rep,
+                    frame,
+                    rows.as_ptr(),
+                    3,
+                    fresh.as_ptr(),
+                    live.as_mut_ptr(),
+                    8
+                ),
+                UaeStatus::Ok
+            );
+        }
+        assert!(seen.iter().all(|&n| n >= 1), "nobody starves: {seen:?}");
+        assert_eq!(live, decs, "the same brain, the same decisions");
+        uae_crowd_destroy(pc);
+
+        // Budget shares (ABI 8): the split is data; slices follow the weights
+        // and leftovers flow to later brains.
+        let mut sh: *mut UaeShares = ptr::null_mut();
+        let text = "combat 3\nambient 1\n";
+        assert_eq!(
+            uae_shares_load_text(text.as_ptr().cast(), text.len(), &mut sh),
+            UaeStatus::Ok
+        );
+        let (mut combat, mut ambient) = (9u32, 9u32);
+        assert_eq!(
+            uae_shares_id(sh, c"combat".as_ptr(), &mut combat),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_shares_id(sh, c"ambient".as_ptr(), &mut ambient),
+            UaeStatus::Ok
+        );
+        assert_eq!((combat, ambient), (0, 1));
+        assert_eq!(
+            uae_shares_id(sh, c"nobody".as_ptr(), &mut combat),
+            UaeStatus::InvalidArgument
+        );
+        let mut ns = 0u64;
+        assert_eq!(
+            uae_shares_slice(sh, 0, &mut ns),
+            UaeStatus::ShapeMismatch,
+            "begin first"
+        );
+        assert_eq!(uae_shares_begin(sh, 0), UaeStatus::ShapeMismatch);
+        assert_eq!(uae_shares_begin(sh, 1_000_000), UaeStatus::Ok);
+        assert_eq!(
+            uae_shares_slice(sh, 1, &mut ns),
+            UaeStatus::InvalidArgument,
+            "in order"
+        );
+        assert_eq!(uae_shares_slice(sh, 0, &mut ns), UaeStatus::Ok);
+        assert_eq!(ns, 750_000);
+        let mut over = 7u32;
+        assert_eq!(uae_shares_spent(sh, 0, 250_000, &mut over), UaeStatus::Ok);
+        assert_eq!(over, 0);
+        assert_eq!(uae_shares_slice(sh, 1, &mut ns), UaeStatus::Ok);
+        assert_eq!(ns, 750_000, "ambient gets all that combat left");
+        assert_eq!(uae_shares_spent(sh, 1, 900_000, &mut over), UaeStatus::Ok);
+        assert_eq!(over, 1);
+        let mut sr = UaeSharesReport::default();
+        assert_eq!(uae_shares_report(sh, &mut sr), UaeStatus::Ok);
+        assert_eq!(
+            (
+                sr.budget_ns,
+                sr.spent_ns,
+                sr.remaining_ns,
+                sr.brains_done,
+                sr.overrun,
+                sr.frames,
+                sr.overruns
+            ),
+            (1_000_000, 1_150_000, 0, 2, 1, 1, 1)
+        );
+        uae_shares_destroy(sh);
+        uae_shares_destroy(ptr::null_mut());
+        let bad = [1.0f32, -1.0];
+        assert_eq!(
+            uae_shares_create(bad.as_ptr(), 2, &mut sh),
+            UaeStatus::ShapeMismatch
+        );
+        assert!(sh.is_null());
+        let text = "combat three";
+        assert_eq!(
+            uae_shares_load_text(text.as_ptr().cast(), text.len(), &mut sh),
+            UaeStatus::InvalidArgument
+        );
+        assert!(last_error().contains("line 1"), "{}", last_error());
         uae_thinker_destroy(th);
         uae_adapter_destroy(ad);
         uae_brain_destroy(br);
