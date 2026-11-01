@@ -1462,7 +1462,8 @@ impl CpuThinker {
         }
         // Life clocks (step 3): due goal passes, then the goal term on every verb.
         if let Some((table, residents, pulse)) = life.as_mut() {
-            if !brain.goals().is_empty() {
+            let has_goals = !brain.goals().is_empty();
+            if has_goals || !brain.remembers().is_empty() {
                 for r in 0..b {
                     if !self.row_valid[r] {
                         continue;
@@ -1477,18 +1478,22 @@ impl CpuThinker {
                     }
                     let i = residents[r] as usize;
                     let cand = &candidates[r];
-                    table.goal_pass_one(
-                        brain,
-                        i,
-                        &self.feat_buf[r * f..(r + 1) * f],
-                        cand.interrupt != 0,
-                        cand,
-                        *pulse,
-                    );
-                    table.skip_illegal_steps(i, &self.mask_buf[r * a..(r + 1) * a]);
-                    for (col, l) in self.logits[r * a..(r + 1) * a].iter_mut().enumerate() {
-                        *l += table.goal_bonus(brain, i, col);
+                    if has_goals {
+                        table.goal_pass_one(
+                            brain,
+                            i,
+                            &self.feat_buf[r * f..(r + 1) * f],
+                            cand.interrupt != 0,
+                            cand,
+                            *pulse,
+                        );
+                        table.skip_illegal_steps(i, &self.mask_buf[r * a..(r + 1) * a]);
+                        for (col, l) in self.logits[r * a..(r + 1) * a].iter_mut().enumerate() {
+                            *l += table.goal_bonus(brain, i, col);
+                        }
                     }
+                    // What the resident remembers (`remember` lines).
+                    table.add_memory(brain, i, &mut self.logits[r * a..(r + 1) * a]);
                 }
             }
         }

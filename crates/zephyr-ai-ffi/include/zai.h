@@ -1111,6 +1111,18 @@ enum ZaiStatus zai_brain_verb_id(const struct ZaiBrain *brain,
                                  const char *name,
                                  uint32_t *out_verb_id);
 
+// Look up an event id (`0..event count`) by its NUL-terminated `name`
+// (`events = ...` in the brain file). Push that id with
+// `zai_life_push_event`; the brain's `remember` lines read it. Returns
+// `ZAI_STATUS_INVALID_ARGUMENT` if `brain` declares no such event. (ABI 10)
+//
+// # Safety
+// `brain` must be a live handle; `name` a valid NUL-terminated string;
+// `out_event_id` valid for a write.
+enum ZaiStatus zai_brain_event_id(const struct ZaiBrain *brain,
+                                  const char *name,
+                                  uint32_t *out_event_id);
+
 // Look up a playstyle id (`0..style_count`) by its NUL-terminated `name`
 // (`styles = ...` in the brain file; a brain without that line has one
 // style, `default`). Returns `ZAI_STATUS_INVALID_ARGUMENT` if `name` is not

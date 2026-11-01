@@ -2572,6 +2572,44 @@ pub unsafe extern "C" fn zai_brain_verb_id(
     })
 }
 
+/// Look up an event id (`0..event count`) by its NUL-terminated `name`
+/// (`events = ...` in the brain file). Push that id with
+/// `zai_life_push_event`; the brain's `remember` lines read it. Returns
+/// `ZAI_STATUS_INVALID_ARGUMENT` if `brain` declares no such event. (ABI 10)
+///
+/// # Safety
+/// `brain` must be a live handle; `name` a valid NUL-terminated string;
+/// `out_event_id` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn zai_brain_event_id(
+    brain: *const ZaiBrain,
+    name: *const c_char,
+    out_event_id: *mut u32,
+) -> ZaiStatus {
+    guard(|| {
+        if out_event_id.is_null() {
+            return Err(fail(ZaiStatus::NullPointer, "out_event_id is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(ZaiStatus::NullPointer, "brain is NULL"))?;
+        if name.is_null() {
+            return Err(fail(ZaiStatus::NullPointer, "name is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(ZaiStatus::InvalidArgument, "name is not valid UTF-8"))?;
+        let id = b
+            .inner
+            .event_id(s)
+            .ok_or_else(|| fail(ZaiStatus::InvalidArgument, "unknown event name"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_event_id.write(id) };
+        Ok(())
+    })
+}
+
 /// Look up a playstyle id (`0..style_count`) by its NUL-terminated `name`
 /// (`styles = ...` in the brain file; a brain without that line has one
 /// style, `default`). Returns `ZAI_STATUS_INVALID_ARGUMENT` if `name` is not
