@@ -1110,7 +1110,7 @@ impl Brain {
         s.push_str("# Zephyr Brain v1 (utility)\n");
         s.push_str(&format!("brain_version = {}\n", self.brain_version));
         s.push_str(&format!("schema_version = {}\n", self.schema_version));
-        s.push_str(&format!("min_abi = {}\n", self.min_abi));
+        s.push_str(&format!("min_format = {}\n", self.min_abi));
         s.push_str(&format!("waypoint_slots = {}\n", self.waypoint_slots));
         s.push_str(&format!(
             "confidence_threshold = {:?}\n",
@@ -1958,12 +1958,16 @@ impl Brain {
                     }
                     schema_version = Some((ln, sv));
                 }
-                "min_abi" => {
+                // `min_format` (was `min_abi`, still read): the brain-format
+                // feature level this file needs.
+                "min_format" | "min_abi" => {
                     let m: u32 = num(ln, key, val)?;
                     if m == 0 || m > BRAIN_MAX_ABI_VERSION {
                         return Err(err(
                             ln,
-                            format!("min_abi must be between 1 and {BRAIN_MAX_ABI_VERSION} (this engine)"),
+                            format!(
+                                "{key} must be between 1 and {BRAIN_MAX_ABI_VERSION} (this engine)"
+                            ),
                         ));
                     }
                     min_abi = (ln, m);

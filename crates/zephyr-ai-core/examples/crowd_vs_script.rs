@@ -16,8 +16,8 @@
 //! thinker (1 thread and one per core) and, when the machine has a GPU and a
 //! measured cutoff below the crowd size, as one GPU pass of the brain graph.
 //!
-//! This is a stand-in for a game, and the report says so. The engine's rules
-//! want the same comparison beside a real game; see the Bannerlord mod.
+//! This is a stand-in for a game, and the report says so. The same
+//! comparison beside a real game is still to be measured.
 
 use std::time::Instant;
 

@@ -19,9 +19,10 @@ action flee
   math (its own `exp`); a battle recorded on Linux re-decides to the same bits
   on macOS ARM and Windows in CI. Replays reproduce players' bugs; lockstep
   games can run the AI on every client.
-- **Replays and decision tests.** The game records its calls; the Zephyr
-  Workbench re-decides a recorded battle on every save of the brain file and
-  runs the designers' rules (`.checks`) as pass/fail, in the editor and in CI.
+- **Replays.** The game records its calls into a replay file; any machine
+  re-decides it bit for bit (`ReplayFile::replay`, `zai_replay_*`). The
+  separate, commercial Zephyr Workbench builds on this: a decision viewer and
+  designers' rules (`.checks`) run as pass/fail decision tests in CI.
 - **Frame-safe.** Budgeted crowds with priority and starvation protection,
   squad followers that cost nothing, hot-swap that replays held-out rows
   before a new brain goes live, no heap allocation per call.
@@ -30,8 +31,10 @@ action flee
   crowds (they win above roughly 4,000 rows per frame, see `MEASUREMENTS.md`).
 
 Use it from any language that can call C: `#include "zai.h"`, link `libzai`
-(`zai.dll`). Prebuilt libraries for Windows, macOS and Linux come with each
-release. Licence: MIT OR Apache-2.0.
+(`zai.dll`). Each tagged release attaches prebuilt libraries for Windows,
+macOS and Linux (full and CPU-only). Licence: MIT OR Apache-2.0.
+
+Every designer line in one file: `examples/showcase_soldier.brain`.
 
 ```c
 ZaiBrain *brain; ZaiAdapter *adapter; ZaiThinker *thinker;
@@ -458,6 +461,24 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
   do that. Hosts are not sandboxed beyond running as the same user.
 
 ## C ABI 1 (the 1.0 freeze)
+
+**Stable vs experimental.** Every function in `zai.h` keeps its signature
+while the ABI is 1, but only the CPU decision core is promoted for
+production: brains and adapters (`zai_brain_*`, `zai_adapter_*`), the CPU
+thinker and crowds (`zai_thinker_*`, `zai_crowd_*`, `zai_budget_*`,
+`zai_decisions_apply`), life (`zai_life_*`), squads, shares, hot-swap slots,
+replay and training logs. The GPU tensor engine (`zai_engine_*`,
+`zai_graph_*`, `zai_plan_*`, tickets), the GPU thinker and the helper process
+(`zai_remote_*`) are **experimental**: they work and are tested, but their
+behaviour may still change between releases.
+
+**What the determinism promise covers.** Bit-identical decisions hold for
+the CPU thinker with the same inputs, including threads and every
+`think_*` CPU call. They do not cover the time-budgeted crowd filler (which
+NPCs fit in a frame depends on the machine's speed; use fixed rows, not a
+time budget, for lockstep) or the GPU paths (float sums may differ by
+driver). `zai_brain_build_graph` (GPU) ignores `consider`, per-verb switch,
+timing, target and `remember` lines.
 
 `ZAI_ABI_VERSION` is **1**: the interface is frozen. No struct in `zai.h`
 changes size and no function changes signature while it is 1. New
@@ -891,7 +912,7 @@ action advance
   table: eight court moves (`wait`, `send_envoy`, `send_gift`,
   `propose_marriage`, `sign_treaty`, `raise_levies`, `declare_war`,
   `sue_for_peace`), scored from treasury, prestige, war score, border threat,
-  heir and truce against up to 8 nominated courts (diplomatic `distance`,
+  heir and truce against up to 32 nominated courts (diplomatic `distance`,
   relative `strength`); goals `forge_alliance` (an eight-step plan the
   `plan_bonus` leads: envoy, gift, envoy, gift, marriage, gift, treaty, wait;
   the treaty completes it), `prepare_for_war`, `conquer_neighbour` and the
@@ -920,7 +941,7 @@ adapter named; CI posts the same report from its Linux (lavapipe) and macOS
 (Apple GPU) runners as a notice annotation on every run. Only numbers from
 that run are printed. Not done: the same measurement beside a real-time game
 with a real crowd, which needs the game (the owner runs `measure` there and
-pastes the report). See `HANDOFF.md`.
+pastes the report).
 
 ## Build and test
 

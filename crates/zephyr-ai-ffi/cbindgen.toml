@@ -30,6 +30,14 @@ after_includes = """
 //   written as 0 (outputs). Later versions give them meaning with 0 as the
 //   old behaviour, so a struct never changes size. Check
 //   zai_abi_version() == ZAI_ABI_VERSION at startup.
+// * Stability: the CPU decision core (brains, adapters, thinker, crowds,
+//   life, squads, shares, hot-swap slots, replay and training logs) is
+//   stable. The GPU engine (zai_engine_*, zai_graph_*, zai_plan_*, tickets),
+//   the GPU thinker and the helper process (zai_remote_*) are experimental:
+//   signatures are frozen, behaviour may still change.
+// * Determinism: the CPU thinker decides bit-identically on every platform
+//   for the same inputs. Not covered: which rows a time-budgeted crowd call
+//   reaches (use fixed rows for lockstep) and the GPU paths.
 // * No Rust panic crosses the boundary: it becomes ZAI_STATUS_PANIC."""
 
 [export]

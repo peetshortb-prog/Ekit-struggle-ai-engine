@@ -7,7 +7,7 @@
 # and forces survive_action while the game raises an interrupt.
 # switch_cost is taken off every action except the one the NPC is already doing.
 #
-# Verb x target: the game nominates up to 8 targets, each with the
+# Verb x target: the game nominates up to 32 targets, each with the
 # target_features below. Every legal verb is scored against every legal
 # target:  action score + target_score + sum(target feature * target weight).
 # Each verb keeps its best target, so 'advance' can pick the nearest enemy
@@ -37,7 +37,7 @@
 
 brain_version = 1
 schema_version = 1
-min_abi = 8
+min_format = 8
 waypoint_slots = 8
 confidence_threshold = 0.30
 switch_cost = 1.5

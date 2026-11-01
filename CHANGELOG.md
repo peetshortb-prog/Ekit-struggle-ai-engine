@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.1.0 (first public release)
+
+- C ABI 1, frozen: every struct ends in reserved words; one function per job;
+  every call that can fail returns a status. See README "C ABI 1".
+- Brain language: response curves, `consider` vetoes, per-verb `switch_cost` /
+  `keep_bonus`, `min_commit` / `cooldown`, curves on target lines, `events` and
+  `remember` (memory), styles, goals with plans. `min_format` (was `min_abi`).
+- Deterministic CPU thinker: same decisions, bit for bit, on Windows, macOS and
+  Linux, x86_64 and ARM, proven in CI by golden replays (older replay formats
+  included).
+- Up to 32 targets and 64 legal verbs per NPC; budgeted crowds; squads; hot-swap;
+  replay and training logs.
+- Experimental: GPU tensor engine and GPU thinker; `zai-host` helper process.
