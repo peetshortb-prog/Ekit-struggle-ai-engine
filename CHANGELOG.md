@@ -11,6 +11,8 @@
   a feature by another feature the game supplies per NPC (`bravery`,
   `caution`), so one brain plays many personalities. Brain format 13 (older
   binary brains still load).
+- `ekt_brain_lint`: lines that load fine but a call may not use (`remember` and
+  goals on a plain think call, features nothing weighs, unused events).
 
 ## 0.1.0 (first public release)
 

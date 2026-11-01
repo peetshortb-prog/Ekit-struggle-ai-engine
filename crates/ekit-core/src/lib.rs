@@ -29,6 +29,7 @@ pub mod explain;
 pub mod gpu;
 pub mod graph;
 pub mod life;
+pub mod lint;
 mod pool;
 pub mod replay;
 pub mod shares;

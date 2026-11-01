@@ -3114,3 +3114,55 @@ fn explain_row_through_c_abi() {
         ekt_brain_destroy(br);
     }
 }
+
+#[test]
+fn lint_through_c_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("examples/showcase_soldier.brain")).unwrap();
+    // SAFETY: valid local buffers and handles throughout.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(text.as_ptr(), text.len(), &mut br),
+            EktStatus::Ok
+        );
+        let (mut len, mut count) = (0usize, 0u32);
+        assert_eq!(
+            ekt_brain_lint(br, ptr::null_mut(), 0, &mut len, &mut count),
+            EktStatus::Ok
+        );
+        assert_eq!(count, 1);
+        let mut buf = vec![0 as std::ffi::c_char; len + 1];
+        assert_eq!(
+            ekt_brain_lint(
+                br,
+                buf.as_mut_ptr(),
+                buf.len(),
+                ptr::null_mut(),
+                ptr::null_mut()
+            ),
+            EktStatus::Ok
+        );
+        let s = std::ffi::CStr::from_ptr(buf.as_ptr()).to_str().unwrap();
+        assert!(s.starts_with("life-only: 3 remember line(s)"), "{s}");
+        assert!(s.ends_with('\n'));
+        // A short buffer is cut and still NUL-terminated.
+        let mut small = [1 as std::ffi::c_char; 8];
+        assert_eq!(
+            ekt_brain_lint(br, small.as_mut_ptr(), 8, ptr::null_mut(), ptr::null_mut()),
+            EktStatus::Ok
+        );
+        assert_eq!(small[7], 0);
+        assert_eq!(
+            ekt_brain_lint(
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut()
+            ),
+            EktStatus::NullPointer
+        );
+        ekt_brain_destroy(br);
+    }
+}

@@ -658,6 +658,13 @@ action advance
   not matter more" is `target threat -1.0 curve clamp lo=0 hi=1`. Action
   target lines only (a goal's target line stays plain). Brain format 10;
   format-9 binaries still load (and format 10 under format 11).
+- **Lint.** `ekt_brain_lint` (Rust: `ekit_core::lint::lint`) lists what
+  loads fine but may not do what it looks like, one `code: message` line
+  each: `life-only` (`remember` lines and `goal` blocks, which a plain
+  `ekt_thinker_think_cpu` call ignores; only `ekt_thinker_think_life` reads
+  them), `unread-feature` / `unread-target-feature` (declared, but no line
+  weighs it), `unused-event` (no `remember` line uses it). It never refuses a
+  brain; call it once at load and log what it says.
 - **Checker.** `ekt_brain_check_file` / `ekt_adapter_check_file` return
   `EKT_STATUS_INVALID_ARGUMENT` and leave a plain message in
   `ekt_last_error_message`, for example `brain line 29: unknown feature 'mana'`.

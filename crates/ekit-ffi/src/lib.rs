@@ -2799,6 +2799,62 @@ pub unsafe extern "C" fn ekt_brain_feature_name(
     })
 }
 
+/// Lint `brain`: lines that load fine but may not do what they look like
+/// (`remember` and `goal` lines a plain think call ignores, features and
+/// target features nothing weighs, events no `remember` line uses). Writes
+/// one `code: message` line per finding, each ending in `\n`, into `buf`
+/// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
+/// `*out_len` (may be NULL) is the full text length in bytes (excluding
+/// NUL); `*out_count` (may be NULL) the number of findings, 0 for a clean
+/// brain. Call with `buf_len == 0` to size the buffer.
+///
+/// # Safety
+/// `brain` must be a live handle; `buf` valid for `buf_len` writes (NULL allowed
+/// when `buf_len == 0`); `out_len` and `out_count` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_brain_lint(
+    brain: *const EktBrain,
+    buf: *mut c_char,
+    buf_len: usize,
+    out_len: *mut usize,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        let found = ekit_core::lint::lint(&b.inner);
+        let mut text = String::new();
+        for w in &found {
+            text.push_str(w.code);
+            text.push_str(": ");
+            text.push_str(&w.message);
+            text.push('\n');
+        }
+        let bytes = text.as_bytes();
+        if !out_len.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_len.write(bytes.len()) };
+        }
+        if !out_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_count.write(found.len() as u32) };
+        }
+        if buf_len > 0 {
+            if buf.is_null() {
+                return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+            }
+            let n = bytes.len().min(buf_len - 1);
+            // SAFETY: `buf` is non-null and valid for `buf_len` writes.
+            unsafe {
+                ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
+                buf.add(n).write(0);
+            }
+        }
+        Ok(())
+    })
+}
+
 /// Load and validate a plain-text observation adapter file at `path` against
 /// `brain` and write the handle to `*out`.
 ///
