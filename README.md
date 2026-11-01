@@ -496,9 +496,24 @@ action advance
 - **Trace.** Sampled rows only, into a buffer sized at create. Each record
   names the feature that moved the score most against the runner-up
   (`UAE_NO_ID` when the action's bias decided) and the supervisor's reason.
-- **Determinism.** Same inputs give the same ids. No GPU, no network, and no
-  heap allocation per call (`crates/uae-core/tests/thinker_alloc.rs`). The
-  report carries the CPU time the call measured.
+- **Determinism, on every machine.** Same inputs give the same ids, scores
+  and traces, bit for bit, on Windows, macOS and Linux, x86_64 and ARM. IEEE
+  754 fixes `+ - * /`, `sqrt` and conversions exactly but not `exp`, so the
+  decision path never calls the platform's `exp`: softmax and the logistic
+  curve use the engine's own (`uae_core::dmath::exp`, within 2 ulp, built
+  from exact operations only). The promise is tested, not assumed:
+  `crates/uae-core/tests/golden.rs` holds a battle recorded once on Linux
+  x86_64 (`tests/golden/battle.uaereplay`: every verb, every curve kind, two
+  styles, interrupts, rows with nothing legal) and CI re-decides it on all
+  three operating systems against one digest. Every replay file carries the
+  decision-math version it was decided with (`DECISION_MATH_VERSION`, replay
+  format 2); a file from other math says so instead of silently failing to
+  match. Format-1 files still load, as math version 1. No GPU, no network,
+  and no heap allocation per call (`crates/uae-core/tests/thinker_alloc.rs`).
+  The report carries the CPU time the call measured. What this buys a game:
+  a replay from a player's PC reproduces on the developer's, lockstep
+  multiplayer can run the AI on every client, and a recorded battle is a
+  regression test.
 - **Threads.** `uae_thinker_create_threaded(brain, max_batch, max_trace,
   threads, &thinker)` splits each `uae_thinker_think_cpu` batch over
   `threads` threads (`0` = one per core, at most 64). The extra threads are
