@@ -27,6 +27,7 @@ pub mod graph;
 pub mod life;
 mod pool;
 pub mod replay;
+pub mod shares;
 pub mod squad;
 pub mod swap;
 pub mod tensor;
@@ -36,11 +37,15 @@ pub mod train;
 pub use brain::{
     Brain, GoalDef, DEFAULT_PLAN_LEN, MAX_LEGAL_VERBS, MAX_TARGET_FEATURES, NO_ID, PLAN_LEN,
 };
-pub use crowd::{apply_budget, BudgetReport, CrowdCursor, FIRST_FRAME_ROWS};
+pub use crowd::{
+    apply_budget, apply_budget_rows, BudgetReport, CrowdCursor, DEFAULT_STARVATION_BOOST,
+    FIRST_FRAME_ROWS,
+};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
 pub use replay::{replay_file, ReplayFile, ReplayLog, ReplayRecord, ReplayReport};
+pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};
 pub use swap::{BrainSlots, StageReport};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};

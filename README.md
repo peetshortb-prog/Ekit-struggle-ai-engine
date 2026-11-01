@@ -491,19 +491,64 @@ action advance
   (`crates/uae-core/tests/thinker_alloc.rs`); `crates/uae-core/tests/crowd.rs`
   shows a round-robin walk deciding exactly what one big batch decides.
 
+- **Priority and starvation (step 6, rules item).** `uae_crowd_create_prioritized(population,
+  max_rows, row_stride, &crowd)` replaces the round-robin walk: the game sets each NPC's
+  priority (`uae_crowd_set_priority` / `uae_crowd_set_priorities`; camera, combat, quest, in
+  its own units) and each frame the filler decides the rows with the highest `priority +
+  starvation_boost * frames_since_think`, most important first. The age term
+  (`uae_crowd_set_starvation_boost`, default 1.0 per frame) guarantees the same near NPCs
+  cannot eat every frame: a waiting NPC's score grows until it is reached, within about
+  `(highest priority - its own) / boost` frames (priorities within ~2^24 boost units of each
+  other); boost `0` is pure priority order. The chosen rows are gathered into a scratch
+  sized at creation (no allocation per frame), their decisions scattered back, and the frame
+  is applied with `uae_budget_apply_rows` + `uae_crowd_decided_rows` (the contiguous
+  `uae_budget_apply` refuses a priority frame: `first_row` is `UINT32_MAX`). Same priorities,
+  same ages, same rows, so fixed-rows mode stays repeatable; ties break by lower index.
+  `uae_thinker_think_budget` and `uae_remote_think_budget` take the cursor unchanged
+  (`crates/uae-core/tests/crowd.rs`: 100 NPCs, 10 per frame, 10 in the camera at priority 100:
+  the camera owns 191 of 200 frames and the longest wait is 110 frames; the remote test shows
+  the same rows and bits through the host).
+- **Budget shares (step 6, rules item).** "Several brains share one tick budget. Combat brains
+  get a larger share than ambient brains. The split is data." `uae_shares_load_text("combat
+  3\nambient 1")` (or `uae_shares_create` from numbers) holds one weight per brain. Each frame:
+  `uae_shares_begin(frame_ns)`, then per brain in order `uae_shares_slice` (its nanoseconds:
+  its share of what is left, so time an early brain did not use flows to the later ones and an
+  overrun shrinks their slices instead of the frame), that brain's `uae_thinker_think_budget`
+  with the slice, and `uae_shares_spent` with the report's `spent_ns`; a slice of `0` means the
+  frame is used up and the brain sits it out. `uae_shares_report` says where the frame stands.
+  Allocates at creation only (`crates/uae-core/src/shares.rs`, `tests/crowd.rs`).
 - **Measured GPU cutoff (step 6).** A fresh thinker's cutoff is "never":
   `uae_thinker_gpu_cutoff_rows` returns `UINT32_MAX`, and no batch should go
   to the GPU until a measurement says so. At load, after `uae_engine_warmup`,
   `uae_engine_measure_cutoff(engine, brain, thinker, max_rows, runs,
   &report)` times batches of 64, 128, ... rows on both paths on this machine
-  (CPU `think_cpu` against one synchronous GPU pass of the brain graph plus
-  the CPU action pick on its scores; median of `runs`) and sets the thinker's
-  cutoff to the smallest size from which the GPU stays ahead. The game then
-  routes a batch of `n` rows to the GPU only when `n >=
-  uae_thinker_gpu_cutoff_rows(thinker)`. On a software adapter (lavapipe,
-  WARP) the GPU never wins and the cutoff stays "never"; that is the right
-  answer there. `uae_thinker_set_gpu_cutoff_rows` restores a saved value.
-  `tick_loop.c` prints the measurement.
+  (CPU `think_cpu` against `uae_thinker_think_gpu`, the GPU profile below;
+  median of `runs`) and sets the thinker's cutoff to the smallest size from
+  which the GPU stays ahead. The game then routes a batch of `n` rows to the
+  GPU only when `n >= uae_thinker_gpu_cutoff_rows(thinker)`. On a software
+  adapter (lavapipe, WARP) the GPU never wins and the cutoff stays "never";
+  that is the right answer there. `uae_thinker_set_gpu_cutoff_rows` restores a
+  saved value. `tick_loop.c` prints the measurement.
+- **The GPU profile returns the same three ids (rules item).** Until now the
+  GPU path scored verbs from the features alone and picked a verb from the
+  scores: no target weights, no switch cost, no supervisor, no target or
+  waypoint. `uae_gpu_thinker_create(engine, brain, rows, &gt)` prepares the
+  brain's layers as a GPU plan (load time), and `uae_thinker_think_gpu(thinker,
+  brain, engine, gt, ...)` takes `uae_thinker_think_cpu`'s arguments: the layers
+  run on the GPU (one pass per style present in the batch, rows gathered by
+  style), and everything that decides runs on the CPU with the CPU thinker's
+  own code (the adapter, the masks, the switch cost, the target terms, the
+  softmax, the supervisor, the verb/target/waypoint pick, the trace), fed the
+  GPU's logits (`CpuThinker::think_batch_with_logits`). So verb, target and
+  waypoint are the CPU thinker's for every row whose two best verbs are not
+  within the GPU's floating-point noise (the engine's known limit: GPU sums are
+  not bit-identical); `used_gpu = 1` in the report. `crates/uae-core/tests/gpu.rs`
+  runs 5120 rows (two roles, styles, interrupts, failed and no-legal rows):
+  0 rows differ. Life goals stay on the CPU path, as the rules say. Its own code
+  allocates nothing per call; what remains is wgpu's per-submission bookkeeping,
+  exactly what a plain run of the plan costs (`tests/tick_alloc.rs`: two passes,
+  twice a plain run, nothing more). Not yet through `uae-remote` (the host runs
+  the CPU thinker).
 - **Squad followers (step 6).** `uae_squads_create(population, &squads)` and
   `uae_squads_set_leader(squads, follower, leader)`: a follower copies its
   leader's verb, target, waypoint and score (`uae_squads_apply` after the

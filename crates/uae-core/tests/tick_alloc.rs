@@ -262,4 +262,62 @@ fn tick_heap_allocations() {
             "live heap after job {i}: {l} vs {base} after job 2"
         );
     }
+
+    // The GPU thinker (the three ids on the GPU profile): its own code
+    // allocates nothing per call; what remains is wgpu's per-submission
+    // bookkeeping, the same as a `run` of any plan. Printed, and bounded by
+    // what a plain run allocates.
+    let brain =
+        uae_core::Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();
+    let rows = 512u32;
+    let mut th = uae_core::CpuThinker::new(&brain, rows, 0).unwrap();
+    let mut gt = uae_core::gpu::GpuThinker::new(&eng, &brain, rows).unwrap();
+    let f = brain.feature_count() as usize;
+    let feats: Vec<f32> = (0..rows as usize * f)
+        .map(|i| (i % 11) as f32 * 0.1)
+        .collect();
+    let cands: Vec<uae_core::NpcCandidates> = (0..rows)
+        .map(|r| {
+            let mut c = uae_core::NpcCandidates {
+                npc_id: r,
+                interrupt: u32::from(r % 9 == 1),
+                target_mask: 1,
+                waypoint_mask: 1,
+                legal_count: 4,
+                ..uae_core::NpcCandidates::default()
+            };
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+            c
+        })
+        .collect();
+    let mut dec = vec![uae_core::Decision::default(); rows as usize];
+    let plan_graph = brain.build_logits_graph(rows).unwrap();
+    let plain = eng.prepare(&plan_graph).unwrap();
+    let mut bound: [&[f32]; 16] = [&[]; 16];
+    let n_in = brain
+        .bind_logits_inputs(0, &feats, rows, &mut bound)
+        .unwrap();
+    let mut logits = vec![0.0f32; rows as usize * brain.action_count() as usize];
+    let mut run_allocs = [0u64; HIST];
+    let mut gpu_think_allocs = [0u64; HIST];
+    for _ in 0..12 {
+        let a0 = ALLOCS.load(Ordering::Relaxed);
+        eng.run(&plain, &bound[..n_in], &mut [&mut logits]).unwrap();
+        record(&mut run_allocs, ALLOCS.load(Ordering::Relaxed) - a0);
+        let a0 = ALLOCS.load(Ordering::Relaxed);
+        gt.think_batch(
+            &mut eng, &brain, &mut th, 1, None, &feats, 0, &cands, &mut dec, rows,
+        )
+        .unwrap();
+        record(&mut gpu_think_allocs, ALLOCS.load(Ordering::Relaxed) - a0);
+    }
+    let (_, rp50, rmax) = summary(&run_allocs);
+    let (_, gp50, gmax) = summary(&gpu_think_allocs);
+    eprintln!(
+        "tick allocs: plain GPU run p50={rp50} max={rmax}; GpuThinker::think_batch (2 passes) p50={gp50} max={gmax}"
+    );
+    assert!(
+        gmax <= 2 * rmax.max(1),
+        "the GPU thinker allocates beyond its two plain runs: {gmax} vs {rmax}"
+    );
 }

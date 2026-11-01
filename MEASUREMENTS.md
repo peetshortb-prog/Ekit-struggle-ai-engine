@@ -22,7 +22,7 @@ CPU thinker, ns per NPC decision (median call):
 
 GPU warmup: 18 dispatches in 28.5 ms at load; the first `add` dispatch 19.5 ms, every other kernel under 1.3 ms first run, all under 0.8 ms second run.
 
-Measured CPU/GPU cutoff (CPU `think_batch` vs one GPU pass of the brain graph plus the action pick, median of 5):
+Measured CPU/GPU cutoff (CPU `think_batch` vs one GPU pass of the brain graph plus the action pick, median of 5; since the three-ids GPU profile the cutoff measures `GpuThinker::think_batch`, the layers on the GPU and the full CPU decision, so the next run of `measure` supersedes these GPU figures):
 
 | role | rows | CPU | GPU | cutoff |
 |---|---:|---:|---:|---|

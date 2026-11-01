@@ -1794,6 +1794,201 @@ fn budgeted_crowd_through_the_c_abi() {
         assert_eq!(next, 0, "8 fixed rows over 8 NPCs wrap to the start");
         uae_crowd_destroy(crowd);
         uae_crowd_destroy(ptr::null_mut());
+
+        // Priority mode (ABI 8): the two important rows every frame, the
+        // rest by age; the contiguous apply refuses, the rows apply works.
+        let mut pc: *mut UaeCrowd = ptr::null_mut();
+        assert_eq!(
+            uae_crowd_create_prioritized(8, 0, 5, &mut pc),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_crowd_create_prioritized(8, 3, 5, &mut pc),
+            UaeStatus::Ok
+        );
+        assert_eq!(uae_crowd_set_fixed_rows(pc, 3), UaeStatus::Ok);
+        let prios = [0.0f32, 50.0, 0.0, 0.0, 0.0, 0.0, 50.0, 0.0];
+        assert_eq!(uae_crowd_set_priorities(pc, view(&prios)), UaeStatus::Ok);
+        assert_eq!(
+            uae_crowd_set_priorities(pc, view(&prios[..4])),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_crowd_set_priority(pc, 8, 1.0),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(
+            uae_crowd_set_priority(pc, 2, f32::NAN),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_crowd_set_starvation_boost(pc, -1.0),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(uae_crowd_set_starvation_boost(pc, 2.0), UaeStatus::Ok);
+        let mut fresh = [UaeDecision::default(); 8];
+        let mut live = [UaeDecision::default(); 8];
+        let mut seen = [0u32; 8];
+        for frame in 1..=6u64 {
+            assert_eq!(
+                uae_thinker_think_budget(
+                    th,
+                    br,
+                    pc,
+                    0,
+                    frame,
+                    ad,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    fresh.as_mut_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut rep,
+                ),
+                UaeStatus::Ok,
+                "{}",
+                last_error()
+            );
+            assert_eq!((rep.rows_decided, rep.first_row), (3, u32::MAX));
+            let (mut rows, mut count) = (ptr::null::<u32>(), 0u32);
+            assert_eq!(
+                uae_crowd_decided_rows(pc, &mut rows, &mut count),
+                UaeStatus::Ok
+            );
+            assert_eq!(count, 3);
+            let rows = std::slice::from_raw_parts(rows, 3);
+            assert_eq!(
+                &rows[..2],
+                &[1, 6],
+                "the two important rows lead every frame"
+            );
+            for &r in rows {
+                seen[r as usize] += 1;
+            }
+            let (mut p, mut age) = (0f32, 0u32);
+            assert_eq!(
+                uae_crowd_priority_state(pc, 1, &mut p, &mut age),
+                UaeStatus::Ok
+            );
+            assert_eq!((p, age), (50.0, 0));
+            assert_eq!(
+                uae_budget_apply(&rep, frame, fresh.as_ptr(), live.as_mut_ptr(), 8),
+                UaeStatus::ShapeMismatch
+            );
+            assert_eq!(
+                uae_budget_apply_rows(
+                    &rep,
+                    frame + 1,
+                    rows.as_ptr(),
+                    3,
+                    fresh.as_ptr(),
+                    live.as_mut_ptr(),
+                    8
+                ),
+                UaeStatus::StaleState
+            );
+            assert_eq!(
+                uae_budget_apply_rows(
+                    &rep,
+                    frame,
+                    rows.as_ptr(),
+                    2,
+                    fresh.as_ptr(),
+                    live.as_mut_ptr(),
+                    8
+                ),
+                UaeStatus::ShapeMismatch
+            );
+            assert_eq!(
+                uae_budget_apply_rows(
+                    &rep,
+                    frame,
+                    rows.as_ptr(),
+                    3,
+                    fresh.as_ptr(),
+                    live.as_mut_ptr(),
+                    8
+                ),
+                UaeStatus::Ok
+            );
+        }
+        assert!(seen.iter().all(|&n| n >= 1), "nobody starves: {seen:?}");
+        assert_eq!(live, decs, "the same brain, the same decisions");
+        uae_crowd_destroy(pc);
+
+        // Budget shares (ABI 8): the split is data; slices follow the weights
+        // and leftovers flow to later brains.
+        let mut sh: *mut UaeShares = ptr::null_mut();
+        let text = "combat 3\nambient 1\n";
+        assert_eq!(
+            uae_shares_load_text(text.as_ptr().cast(), text.len(), &mut sh),
+            UaeStatus::Ok
+        );
+        let (mut combat, mut ambient) = (9u32, 9u32);
+        assert_eq!(
+            uae_shares_id(sh, c"combat".as_ptr(), &mut combat),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            uae_shares_id(sh, c"ambient".as_ptr(), &mut ambient),
+            UaeStatus::Ok
+        );
+        assert_eq!((combat, ambient), (0, 1));
+        assert_eq!(
+            uae_shares_id(sh, c"nobody".as_ptr(), &mut combat),
+            UaeStatus::InvalidArgument
+        );
+        let mut ns = 0u64;
+        assert_eq!(
+            uae_shares_slice(sh, 0, &mut ns),
+            UaeStatus::ShapeMismatch,
+            "begin first"
+        );
+        assert_eq!(uae_shares_begin(sh, 0), UaeStatus::ShapeMismatch);
+        assert_eq!(uae_shares_begin(sh, 1_000_000), UaeStatus::Ok);
+        assert_eq!(
+            uae_shares_slice(sh, 1, &mut ns),
+            UaeStatus::InvalidArgument,
+            "in order"
+        );
+        assert_eq!(uae_shares_slice(sh, 0, &mut ns), UaeStatus::Ok);
+        assert_eq!(ns, 750_000);
+        let mut over = 7u32;
+        assert_eq!(uae_shares_spent(sh, 0, 250_000, &mut over), UaeStatus::Ok);
+        assert_eq!(over, 0);
+        assert_eq!(uae_shares_slice(sh, 1, &mut ns), UaeStatus::Ok);
+        assert_eq!(ns, 750_000, "ambient gets all that combat left");
+        assert_eq!(uae_shares_spent(sh, 1, 900_000, &mut over), UaeStatus::Ok);
+        assert_eq!(over, 1);
+        let mut sr = UaeSharesReport::default();
+        assert_eq!(uae_shares_report(sh, &mut sr), UaeStatus::Ok);
+        assert_eq!(
+            (
+                sr.budget_ns,
+                sr.spent_ns,
+                sr.remaining_ns,
+                sr.brains_done,
+                sr.overrun,
+                sr.frames,
+                sr.overruns
+            ),
+            (1_000_000, 1_150_000, 0, 2, 1, 1, 1)
+        );
+        uae_shares_destroy(sh);
+        uae_shares_destroy(ptr::null_mut());
+        let bad = [1.0f32, -1.0];
+        assert_eq!(
+            uae_shares_create(bad.as_ptr(), 2, &mut sh),
+            UaeStatus::ShapeMismatch
+        );
+        assert!(sh.is_null());
+        let text = "combat three";
+        assert_eq!(
+            uae_shares_load_text(text.as_ptr().cast(), text.len(), &mut sh),
+            UaeStatus::InvalidArgument
+        );
+        assert!(last_error().contains("line 1"), "{}", last_error());
         uae_thinker_destroy(th);
         uae_adapter_destroy(ad);
         uae_brain_destroy(br);
@@ -1873,6 +2068,172 @@ fn measured_cutoff_through_c_abi() {
             uae_engine_measure_cutoff(eng, br, th, 64, 1, ptr::null_mut()),
             UaeStatus::Ok
         );
+
+        // The GPU profile returns the same three ids (ABI 8): the layers on
+        // the GPU, the decision on the CPU, row for row the CPU thinker's.
+        let mut gt: *mut UaeGpuThinker = ptr::null_mut();
+        assert_eq!(
+            uae_gpu_thinker_create(eng, br, 0, &mut gt),
+            UaeStatus::ShapeMismatch
+        );
+        assert!(gt.is_null());
+        assert_eq!(
+            uae_gpu_thinker_create(eng, br, 256, &mut gt),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let (mut grows, mut passes) = (0u32, 9u32);
+        assert_eq!(
+            uae_gpu_thinker_state(gt, &mut grows, &mut passes),
+            UaeStatus::Ok
+        );
+        assert_eq!((grows, passes), (256, 0));
+        const N: usize = 200;
+        let feats: Vec<f32> = (0..N * 5).map(|i| ((i * 37) % 101) as f32 * 0.01).collect();
+        // SAFETY: plain `#[repr(C)]` integers and floats.
+        let mut cands: [UaeNpcCandidates; N] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = i as u32;
+            c.interrupt = u32::from(i % 13 == 2);
+            c.last_verb_id = (i % 4) as u32;
+            c.target_mask = 0b11;
+            c.target_ids[1] = 44;
+            c.target_scores[1] = 0.6;
+            c.waypoint_mask = 1;
+            c.legal_count = 4;
+            c.legal_verbs[..4].copy_from_slice(&[3, 2, 1, 0]);
+            c.target_features[4] = (i % 5) as f32;
+        }
+        let mut cpu = [UaeDecision::default(); N];
+        let mut gpu = [UaeDecision::default(); N];
+        let mut rc = UaeThinkReport::default();
+        let mut rg = UaeThinkReport::default();
+        assert_eq!(
+            uae_thinker_think_cpu(
+                th,
+                br,
+                3,
+                ptr::null(),
+                view(&feats),
+                5,
+                cands.as_ptr(),
+                N as u32,
+                cpu.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rc
+            ),
+            UaeStatus::Ok
+        );
+        // The CPU's margin between its two best verbs per row: a GPU id may
+        // differ only where that margin is within float noise (a real GPU's
+        // sums are not bit-identical to the CPU's).
+        let mut margin = [f32::INFINITY; N];
+        for (r, m) in margin.iter_mut().enumerate() {
+            let mut sc = [0f32; 4];
+            let mut n = 0usize;
+            assert_eq!(
+                uae_thinker_row_scores(th, r as u32, sc.as_mut_ptr(), 4, &mut n),
+                UaeStatus::Ok
+            );
+            if n == 4 {
+                sc.sort_by(|a, b| b.partial_cmp(a).unwrap());
+                *m = sc[0] - sc[1];
+            }
+        }
+        assert_eq!(
+            uae_thinker_think_gpu(
+                th,
+                br,
+                eng,
+                gt,
+                3,
+                ptr::null(),
+                view(&feats),
+                5,
+                cands.as_ptr(),
+                N as u32,
+                gpu.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rg
+            ),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(
+            (rg.used_gpu, rg.state_version, rg.rows_processed),
+            (1, 3, rc.rows_processed)
+        );
+        assert_eq!(
+            uae_gpu_thinker_state(gt, &mut grows, &mut passes),
+            UaeStatus::Ok
+        );
+        assert_eq!(
+            passes, 2,
+            "two styles in the batch (steady + interrupt rows)"
+        );
+        let mut differ = 0;
+        for (r, (c, g)) in cpu.iter().zip(&gpu).enumerate() {
+            if (c.verb_id, c.action_id, c.target_id, c.waypoint_id)
+                != (g.verb_id, g.action_id, g.target_id, g.waypoint_id)
+            {
+                assert!(
+                    margin[r] < 1e-3,
+                    "row {r}: {c:?} vs {g:?}, CPU margin {}",
+                    margin[r]
+                );
+                differ += 1;
+            }
+        }
+        assert!(differ <= N / 50, "{differ} of {N} rows differ");
+        // More rows than the plan, or a NULL engine, are refused and leave the decisions alone.
+        let mut big = [UaeDecision::default(); 257];
+        let bigc: Vec<UaeNpcCandidates> = (0..257).map(|_| cands[0]).collect();
+        let bigf = vec![0.5f32; 257 * 5];
+        assert_eq!(
+            uae_thinker_think_gpu(
+                th,
+                br,
+                eng,
+                gt,
+                3,
+                ptr::null(),
+                view(&bigf),
+                5,
+                bigc.as_ptr(),
+                257,
+                big.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rg
+            ),
+            UaeStatus::CapacityExceeded
+        );
+        assert_eq!(rg, UaeThinkReport::default());
+        assert_eq!(
+            uae_thinker_think_gpu(
+                th,
+                br,
+                ptr::null_mut(),
+                gt,
+                3,
+                ptr::null(),
+                view(&feats),
+                5,
+                cands.as_ptr(),
+                N as u32,
+                gpu.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rg
+            ),
+            UaeStatus::NullPointer
+        );
+        uae_gpu_thinker_destroy(gt);
+        uae_gpu_thinker_destroy(ptr::null_mut());
         uae_engine_destroy(eng);
         uae_thinker_destroy(th);
         uae_brain_destroy(br);

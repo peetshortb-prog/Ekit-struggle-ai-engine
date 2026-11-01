@@ -16,9 +16,26 @@
 //! not repeatable. A game that needs repeatable results sets a fixed row count
 //! ([`CrowdCursor::set_fixed_rows`]): every frame then decides exactly that
 //! many NPCs, round-robin, whatever the time.
+//!
+//! Priority mode ([`CrowdCursor::with_priority`]) replaces the round-robin
+//! walk: the game gives each NPC a priority (camera, combat, quest ...), and
+//! each frame the filler decides the rows with the highest `priority +
+//! starvation_boost * frames_since_think`. The age term guarantees that the
+//! same near NPCs cannot eat every frame: an NPC's score grows every frame it
+//! waits, so it is reached within about `(highest priority - its priority) /
+//! boost` frames plus the drain. That holds while priorities stay within
+//! about 2^24 boost units of each other (f32 precision; the age saturates at
+//! `u32::MAX`); a game that uses wild priority ranges raises the boost. The chosen rows are gathered into a scratch sized at
+//! creation (no allocation per frame), decided most important first, and
+//! their decisions scattered back; [`CrowdCursor::decided_rows`] lists them
+//! and [`apply_budget_rows`] applies them. Same priorities, same ages, same
+//! rows: fixed-rows mode stays repeatable.
 
 use crate::error::{CoreError, Result};
-use crate::thinker::Decision;
+use crate::thinker::{Decision, NpcCandidates};
+
+/// Default starvation boost per frame waited (priority units).
+pub const DEFAULT_STARVATION_BOOST: f32 = 1.0;
 
 /// Smoothing of the measured nanoseconds per row (weight of the newest chunk).
 const NS_ALPHA: f64 = 0.25;
@@ -38,6 +55,27 @@ pub struct CrowdCursor {
     ns_per_row: f64,
     overruns: u64,
     frames: u64,
+    priority: Option<Priority>,
+}
+
+/// Priority mode state: priorities and ages per NPC, the selection and the
+/// gather scratch, all sized at creation.
+#[derive(Clone, Debug)]
+struct Priority {
+    prio: Vec<f32>,
+    age: Vec<u32>,
+    boost: f32,
+    /// Row indices; after `select`, the first `selected` are the frame's rows
+    /// in decreasing score, the rest the unselected ones in any order.
+    order: Vec<u32>,
+    selected: usize,
+    /// Rows decided last frame (`order[..decided]`).
+    decided: usize,
+    max_rows: usize,
+    stride: usize,
+    raw: Vec<f32>,
+    cands: Vec<NpcCandidates>,
+    decs: Vec<Decision>,
 }
 
 /// What one [`crate::CpuThinker::think_budget`] frame did. `#[repr(C)]`, the
@@ -75,11 +113,66 @@ pub struct BudgetReport {
     pub state_version: u64,
 }
 
+/// `n` copies of `v`, or `None` if the memory is not there.
+fn filled<T: Clone>(n: usize, v: T) -> Option<Vec<T>> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(n).ok()?;
+    out.resize(n, v);
+    Some(out)
+}
+
+/// Copy the NPCs a priority frame decided (`rows`, from
+/// [`CrowdCursor::decided_rows`]) from `fresh` into `live`, only while the
+/// game is still at the `state_version` the frame was computed for. The other
+/// NPCs' entries in `live` are untouched. `rows.len()` must be
+/// `report.rows_decided`; a row out of range refuses the whole call before
+/// anything is copied. On a version mismatch nothing is copied and
+/// [`CoreError::StaleState`] is returned.
+pub fn apply_budget_rows(
+    report: &BudgetReport,
+    current_state_version: u64,
+    rows: &[u32],
+    fresh: &[Decision],
+    live: &mut [Decision],
+) -> Result<()> {
+    let n = live.len();
+    if fresh.len() != n {
+        return Err(CoreError::LengthMismatch {
+            expected: n,
+            got: fresh.len(),
+        });
+    }
+    let covered = u64::from(report.rows_processed)
+        + u64::from(report.rows_failed)
+        + u64::from(report.rows_no_legal);
+    if report.first_row != u32::MAX
+        || rows.is_empty()
+        || rows.len() != report.rows_decided as usize
+        || covered != u64::from(report.rows_decided)
+        || rows.iter().any(|&r| r as usize >= n)
+    {
+        return Err(CoreError::InvalidShape(
+            "budget report does not fit these rows (different population or frame)",
+        ));
+    }
+    if report.state_version != current_state_version {
+        return Err(CoreError::StaleState {
+            result: report.state_version,
+            current: current_state_version,
+        });
+    }
+    for &r in rows {
+        live[r as usize] = fresh[r as usize];
+    }
+    Ok(())
+}
+
 /// Copy the NPCs a budgeted frame decided (`report.first_row`, wrapping,
 /// for `report.rows_decided` rows) from `fresh` into `live`, only while the
 /// game is still at the `state_version` the frame was computed for. The other
 /// NPCs' entries in `live` are untouched. On a mismatch nothing is copied and
-/// [`CoreError::StaleState`] is returned.
+/// [`CoreError::StaleState`] is returned. A priority frame
+/// (`first_row == u32::MAX`) is refused: use [`apply_budget_rows`].
 pub fn apply_budget(
     report: &BudgetReport,
     current_state_version: u64,
@@ -100,7 +193,13 @@ pub fn apply_budget(
         + u64::from(report.rows_no_legal);
     // A real frame decides at least one row; a zeroed report (a failed call)
     // decides none and is refused, like `apply_decisions` refuses it.
-    if n == 0 || rows == 0 || first >= n || rows > n || covered != rows as u64 {
+    if report.first_row == u32::MAX
+        || n == 0
+        || rows == 0
+        || first >= n
+        || rows > n
+        || covered != rows as u64
+    {
         return Err(CoreError::InvalidShape(
             "budget report does not fit these decisions (different population)",
         ));
@@ -136,7 +235,260 @@ impl CrowdCursor {
             ns_per_row: 0.0,
             overruns: 0,
             frames: 0,
+            priority: None,
         })
+    }
+
+    /// A cursor in priority mode (see the module docs): at most `max_rows`
+    /// NPCs per frame (`1..`), gathered into a scratch of `max_rows` rows of
+    /// `row_stride` raw floats (the stride the filler will be given; `0` when
+    /// the brain's features are passed directly is not allowed, pass the
+    /// feature count). Every priority starts at `0`, every age at `0`, the
+    /// starvation boost at [`DEFAULT_STARVATION_BOOST`]. Allocates here only.
+    /// A waiting NPC is reached within about `(highest priority - its
+    /// priority) / boost` frames plus the drain (see the module docs).
+    pub fn with_priority(population: u32, max_rows: u32, row_stride: usize) -> Result<Self> {
+        let mut c = Self::new(population)?;
+        if max_rows == 0 || row_stride == 0 {
+            return Err(CoreError::InvalidShape(
+                "priority crowd needs max_rows >= 1 and row_stride >= 1",
+            ));
+        }
+        let rows = (max_rows.min(population)) as usize;
+        let raw_len = rows
+            .checked_mul(row_stride)
+            .ok_or(CoreError::CapacityExceeded(
+                "priority scratch size overflow",
+            ))?;
+        let oom = || CoreError::CapacityExceeded("not enough memory for the priority crowd");
+        let n = population as usize;
+        c.priority = Some(Priority {
+            prio: filled(n, 0.0f32).ok_or_else(oom)?,
+            age: filled(n, 0u32).ok_or_else(oom)?,
+            boost: DEFAULT_STARVATION_BOOST,
+            order: {
+                let mut o = filled(n, 0u32).ok_or_else(oom)?;
+                for (i, v) in o.iter_mut().enumerate() {
+                    *v = i as u32;
+                }
+                o
+            },
+            selected: 0,
+            decided: 0,
+            max_rows: rows,
+            stride: row_stride,
+            raw: filled(raw_len, 0.0f32).ok_or_else(oom)?,
+            cands: filled(rows, NpcCandidates::default()).ok_or_else(oom)?,
+            decs: filled(rows, Decision::default()).ok_or_else(oom)?,
+        });
+        Ok(c)
+    }
+
+    /// Whether this cursor is in priority mode.
+    pub fn is_prioritized(&self) -> bool {
+        self.priority.is_some()
+    }
+
+    /// Priority mode: the most rows one frame gathers.
+    pub fn max_rows(&self) -> u32 {
+        self.priority
+            .as_ref()
+            .map_or(self.population, |p| p.max_rows as u32)
+    }
+
+    /// Priority mode: the raw row stride the scratch was sized for.
+    pub fn row_stride(&self) -> usize {
+        self.priority.as_ref().map_or(0, |p| p.stride)
+    }
+
+    /// Set one NPC's priority (any finite number; the game's units). Not in
+    /// priority mode or out of range: error. Allocates nothing.
+    pub fn set_priority(&mut self, row: u32, priority: f32) -> Result<()> {
+        let p = self.priority.as_mut().ok_or(CoreError::InvalidShape(
+            "cursor is not in priority mode (CrowdCursor::with_priority)",
+        ))?;
+        let slot = p
+            .prio
+            .get_mut(row as usize)
+            .ok_or(CoreError::InvalidId("row out of range"))?;
+        if !priority.is_finite() {
+            return Err(CoreError::InvalidShape("priority must be finite"));
+        }
+        *slot = priority;
+        Ok(())
+    }
+
+    /// Set every NPC's priority from a slice of `population` values. A
+    /// non-finite value refuses the whole call. Allocates nothing.
+    pub fn set_priorities(&mut self, priorities: &[f32]) -> Result<()> {
+        let p = self.priority.as_mut().ok_or(CoreError::InvalidShape(
+            "cursor is not in priority mode (CrowdCursor::with_priority)",
+        ))?;
+        if priorities.len() != p.prio.len() {
+            return Err(CoreError::LengthMismatch {
+                expected: p.prio.len(),
+                got: priorities.len(),
+            });
+        }
+        if priorities.iter().any(|v| !v.is_finite()) {
+            return Err(CoreError::InvalidShape("priority must be finite"));
+        }
+        p.prio.copy_from_slice(priorities);
+        Ok(())
+    }
+
+    /// One NPC's priority (`0.0` outside priority mode or out of range).
+    pub fn priority(&self, row: u32) -> f32 {
+        self.priority
+            .as_ref()
+            .and_then(|p| p.prio.get(row as usize).copied())
+            .unwrap_or(0.0)
+    }
+
+    /// Frames since the NPC was last decided (`0` outside priority mode).
+    pub fn frames_since_think(&self, row: u32) -> u32 {
+        self.priority
+            .as_ref()
+            .and_then(|p| p.age.get(row as usize).copied())
+            .unwrap_or(0)
+    }
+
+    /// Priority units added per frame an NPC waits (`>= 0`, finite). `0`
+    /// turns starvation protection off: pure priority order.
+    pub fn set_starvation_boost(&mut self, boost_per_frame: f32) -> Result<()> {
+        let p = self.priority.as_mut().ok_or(CoreError::InvalidShape(
+            "cursor is not in priority mode (CrowdCursor::with_priority)",
+        ))?;
+        if !(boost_per_frame.is_finite() && boost_per_frame >= 0.0) {
+            return Err(CoreError::InvalidShape(
+                "starvation boost must be finite and >= 0",
+            ));
+        }
+        p.boost = boost_per_frame;
+        Ok(())
+    }
+
+    /// The starvation boost per frame (`0.0` outside priority mode).
+    pub fn starvation_boost(&self) -> f32 {
+        self.priority.as_ref().map_or(0.0, |p| p.boost)
+    }
+
+    /// Priority mode: the rows the last frame decided, most important first
+    /// (`report.rows_decided` of them). Empty outside priority mode or before
+    /// the first frame. Valid until the next frame.
+    pub fn decided_rows(&self) -> &[u32] {
+        match &self.priority {
+            Some(p) => &p.order[..p.decided],
+            None => &[],
+        }
+    }
+
+    /// Priority mode, filler building block: pick this frame's `n` rows
+    /// (`n <= max_rows`) by `priority + boost * age`, ties by lower index, in
+    /// decreasing score. Nothing is aged yet; see [`Self::finish_selected`].
+    /// Outside priority mode: no-op.
+    pub fn select(&mut self, n: usize) {
+        let Some(p) = self.priority.as_mut() else {
+            return;
+        };
+        let n = n.min(p.max_rows).min(p.order.len());
+        // Highest score first, lower index first on a tie: a total order, so
+        // the selection is a pure function of priorities and ages.
+        let (prio, age, boost) = (&p.prio, &p.age, p.boost);
+        let sc = |r: u32| prio[r as usize] + boost * age[r as usize] as f32;
+        let cmp = |a: &u32, b: &u32| {
+            let (sa, sb) = (sc(*a), sc(*b));
+            sb.partial_cmp(&sa)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.cmp(b))
+        };
+        if n < p.order.len() {
+            p.order.select_nth_unstable_by(n, cmp);
+        }
+        // Order the chosen rows: the budget cut drops the least important.
+        p.order[..n].sort_unstable_by(cmp);
+        p.selected = n;
+        p.decided = 0;
+    }
+
+    /// Priority mode, filler building block: the number of rows [`Self::select`]
+    /// chose this frame.
+    pub fn selected(&self) -> usize {
+        self.priority.as_ref().map_or(0, |p| p.selected)
+    }
+
+    /// Priority mode, filler building block: copy the selected rows' raw
+    /// fields (`stride` floats each), candidates and current decisions from
+    /// the population arrays into the scratch. Lengths must match the
+    /// population (`raw.len() == population * stride`).
+    pub fn gather(
+        &mut self,
+        raw: &[f32],
+        candidates: &[NpcCandidates],
+        decisions: &[Decision],
+    ) -> Result<()> {
+        let p = self.priority.as_mut().ok_or(CoreError::InvalidShape(
+            "cursor is not in priority mode (CrowdCursor::with_priority)",
+        ))?;
+        let n = p.prio.len();
+        if candidates.len() != n || decisions.len() != n {
+            return Err(CoreError::LengthMismatch {
+                expected: n,
+                got: candidates.len().min(decisions.len()),
+            });
+        }
+        if raw.len() != n * p.stride {
+            return Err(CoreError::LengthMismatch {
+                expected: n * p.stride,
+                got: raw.len(),
+            });
+        }
+        let st = p.stride;
+        for (k, &r) in p.order[..p.selected].iter().enumerate() {
+            let r = r as usize;
+            p.raw[k * st..(k + 1) * st].copy_from_slice(&raw[r * st..(r + 1) * st]);
+            p.cands[k] = candidates[r];
+            p.decs[k] = decisions[r];
+        }
+        Ok(())
+    }
+
+    /// Priority mode, filler building block: the gathered scratch of the
+    /// selected rows (raw, candidates, decisions in/out). Empty outside
+    /// priority mode.
+    pub fn scratch(&mut self) -> (&[f32], &[NpcCandidates], &mut [Decision]) {
+        match self.priority.as_mut() {
+            Some(p) => {
+                let n = p.selected;
+                (&p.raw[..n * p.stride], &p.cands[..n], &mut p.decs[..n])
+            }
+            None => (&[], &[], &mut []),
+        }
+    }
+
+    /// Priority mode, filler building block: copy the first `done` scratch
+    /// decisions back to their rows of `decisions`, age every NPC by one
+    /// frame and reset the decided rows' ages. `done <= selected`.
+    pub fn scatter(&mut self, done: usize, decisions: &mut [Decision]) -> Result<()> {
+        let p = self.priority.as_mut().ok_or(CoreError::InvalidShape(
+            "cursor is not in priority mode (CrowdCursor::with_priority)",
+        ))?;
+        if decisions.len() != p.prio.len() {
+            return Err(CoreError::LengthMismatch {
+                expected: p.prio.len(),
+                got: decisions.len(),
+            });
+        }
+        let done = done.min(p.selected);
+        for a in p.age.iter_mut() {
+            *a = a.saturating_add(1);
+        }
+        for (k, &r) in p.order[..done].iter().enumerate() {
+            decisions[r as usize] = p.decs[k];
+            p.age[r as usize] = 0;
+        }
+        p.decided = done;
+        Ok(())
     }
 
     /// NPCs in the population.
@@ -187,18 +539,24 @@ impl CrowdCursor {
         self.next = row % self.population;
     }
 
-    /// Rows this frame should try, before the in-frame time check.
+    /// Rows this frame should try, before the in-frame time check (in
+    /// priority mode also at most `max_rows`).
     ///
     /// This and the three methods after it are the building blocks of
     /// [`crate::CpuThinker::think_budget`], public so a filler that runs its
     /// chunks elsewhere (the helper process, `uae-remote`) walks the same
     /// cursor the same way: plan, `rows_fitting` per chunk, `measure` each
-    /// chunk, `finish` the frame.
+    /// chunk, `finish` the frame. In priority mode the frame is `select`,
+    /// `gather`, chunks over `scratch`, `scatter`, then `finish`.
     pub fn plan_rows(&self) -> u32 {
-        if self.fixed_rows > 0 {
+        let want = if self.fixed_rows > 0 {
             self.fixed_rows.min(self.population)
         } else {
             self.row_cap.min(self.population)
+        };
+        match &self.priority {
+            Some(p) => want.min(p.max_rows as u32),
+            None => want,
         }
     }
 
@@ -235,7 +593,10 @@ impl CrowdCursor {
     /// the frame overran its budget.
     pub fn finish(&mut self, rows: u32, planned: u32, budget_ns: u64, spent_ns: u64) -> bool {
         self.frames += 1;
-        self.next = ((u64::from(self.next) + u64::from(rows)) % u64::from(self.population)) as u32;
+        if self.priority.is_none() {
+            self.next =
+                ((u64::from(self.next) + u64::from(rows)) % u64::from(self.population)) as u32;
+        }
         if self.fixed_rows > 0 || budget_ns == 0 {
             return false;
         }
@@ -257,7 +618,8 @@ impl CrowdCursor {
             self.row_cap = fit
                 .min(planned.saturating_mul(2))
                 .max(planned.saturating_add(1))
-                .min(self.population);
+                .min(self.population)
+                .min(self.max_rows());
         }
         // Stopped short of the plan by the in-frame check without overrunning:
         // the cap was right or high, keep it; the next frame stops early again.
