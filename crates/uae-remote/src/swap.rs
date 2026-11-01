@@ -92,8 +92,12 @@ impl RemoteSlots {
             .map_err(core_err)?;
         // Free the inactive slot (a pair staged earlier, or the pair before
         // the last flip), then load the new one.
-        if let Some(old) = self.inactive.take() {
-            engine.unload_brain(old)?;
+        if let Some(old) = self.inactive {
+            if let Err(e) = engine.unload_brain(old) {
+                self.check.discard_staged();
+                return Err(e);
+            }
+            self.inactive = None;
         }
         match engine.load_brain_with(brain_text, Some(adapter_text), &self.opts) {
             Ok(b) => {
@@ -133,11 +137,12 @@ impl RemoteSlots {
 
     /// Unload both host slots.
     pub fn unload(self, engine: &mut RemoteEngine) -> Result<()> {
-        engine.unload_brain(self.live)?;
-        if let Some(b) = self.inactive {
-            engine.unload_brain(b)?;
-        }
-        Ok(())
+        let first = engine.unload_brain(self.live);
+        let second = match self.inactive {
+            Some(b) => engine.unload_brain(b),
+            None => Ok(()),
+        };
+        first.and(second)
     }
 }
 

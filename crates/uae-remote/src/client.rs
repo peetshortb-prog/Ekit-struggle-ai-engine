@@ -52,8 +52,8 @@ use crate::proto::{
     cand_to_words, code, decision_from_words, decision_to_words, encode_graph, encode_prepare,
     host_state, job_state, report_from_bytes, req, resident_from_bytes, trace_from_words, Bindings,
     InitMsg, Layout, LifeMsg, LoadBrainMsg, ThinkLayout, ThinkMsg, CAND_WORDS, DECISION_WORDS,
-    MAGIC, MAX_BRAINS, MAX_LIVES, MAX_PLANS, PAGE, PROTOCOL_VERSION, REPORT_BYTES, RESIDENT_BYTES,
-    THINK_MSG_BYTES, TRACE_WORDS,
+    MAGIC, MAX_BRAINS, MAX_LIVES, MAX_PLANS, MAX_RESIDENTS, PAGE, PROTOCOL_VERSION, REPORT_BYTES,
+    RESIDENT_BYTES, THINK_MSG_BYTES, TRACE_WORDS,
 };
 use crate::shm::{new_path, Region, Shm};
 
@@ -817,8 +817,8 @@ impl RemoteEngine {
         )
     }
 
-    /// [`Self::load_brain`] with every setting: the host thinker's threads
-    /// and the slot's life table ([`RemoteBrainOptions`]). (protocol 5)
+    /// [`Self::load_brain`] with every setting, the host thinker's threads
+    /// among them ([`RemoteBrainOptions`]). (protocol 5)
     pub fn load_brain_with(
         &mut self,
         brain_text: &str,
@@ -905,8 +905,10 @@ impl RemoteEngine {
     /// and no memory. (protocol 5)
     pub fn life_create(&mut self, max_residents: u32) -> Result<RemoteLife> {
         self.check_alive()?;
-        if max_residents == 0 {
-            return Err(RemoteError::InvalidArgument("max_residents must be >= 1"));
+        if max_residents == 0 || max_residents > MAX_RESIDENTS {
+            return Err(RemoteError::InvalidArgument(
+                "max_residents must be 1..=MAX_RESIDENTS",
+            ));
         }
         let id = self
             .lives
@@ -1304,7 +1306,8 @@ impl RemoteEngine {
     /// chunks of at most the brain's `max_batch`, each chunk one
     /// [`Self::think`]. The time measured is the game's: the round trip,
     /// including the copies. Traces of all chunks are written to `traces` in
-    /// row order (at most `traces.len()`; `trace_count` says how many).
+    /// row order, at most the brain's `max_trace` in total as in-process (and
+    /// at most `traces.len()`; `trace_count` says how many).
     /// Feed the report to [`uae_core::apply_budget`]. Same decisions as the
     /// in-process filler in fixed-rows mode; in budgeted mode the same
     /// decisions for whichever rows were reached. Allocates nothing on
@@ -1333,6 +1336,7 @@ impl RemoteEngine {
             return Err(RemoteError::InvalidArgument("unknown brain"));
         };
         let (stride, max_batch) = (rec.stride, rec.max_batch);
+        let trace_cap = traces.len().min(rec.max_trace);
         if raw_or_features.len() != pop * stride {
             return Err(RemoteError::Shape(
                 "raw_or_features length does not match the population",
@@ -1374,7 +1378,7 @@ impl RemoteEngine {
                 &raw_or_features[pos * stride..(pos + n) * stride],
                 &candidates[pos..pos + n],
                 &mut decisions[pos..pos + n],
-                &mut traces[n_tr..],
+                &mut traces[n_tr..trace_cap],
             )?;
             cursor.measure(
                 n as u32,

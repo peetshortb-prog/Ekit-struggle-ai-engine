@@ -1562,6 +1562,24 @@ fn pulse_through_the_host_matches_in_process() {
         })
     ));
     assert!(r.debug_raw_request(req::LIFE_EVENT, &m[..5], 5).is_err());
+    // A 12-byte message cannot make the host allocate a giant table.
+    let huge = uae_remote::proto::LifeMsg {
+        life_id: 14,
+        a: u32::MAX,
+        b: 0,
+    }
+    .encode();
+    assert!(matches!(
+        r.debug_raw_request(req::LIFE_CREATE, &huge, huge.len() as u32),
+        Err(RemoteError::Host {
+            code: code::CAPACITY,
+            ..
+        })
+    ));
+    assert!(matches!(
+        r.life_create(u32::MAX),
+        Err(RemoteError::InvalidArgument(_))
+    ));
     r.check().unwrap();
 
     // ---- host loss: brains and both swap slots come back; the life table
