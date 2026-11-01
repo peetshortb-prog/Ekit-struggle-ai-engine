@@ -364,7 +364,7 @@ pub struct TraceEntry {
     pub reserved_tail: [u32; 4],
 }
 
-/// Per-NPC candidate targets (up to 8), candidate waypoints (up to 8), and supervisor flags.
+/// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct NpcCandidates {
@@ -2309,7 +2309,7 @@ mod tests {
         let (_, msg) = syntax_line(Brain::check_text(&bad_safe).unwrap_err());
         assert_eq!(msg, "safe_action 'dance' is not an action");
 
-        let styles = BRAIN.replace("min_abi = 8", "min_abi = 8\nstyle_count = 3");
+        let styles = BRAIN.replace("min_format = 8", "min_format = 8\nstyle_count = 3");
         let (_, msg) = syntax_line(Brain::check_text(&styles).unwrap_err());
         assert!(msg.contains("style"), "{msg}");
 
@@ -3011,7 +3011,7 @@ mod tests {
                 "waypoint_slots = 9",
                 "between 1 and 8",
             ),
-            ("min_abi = 8", "min_abi = 99", "min_abi"),
+            ("min_format = 8", "min_format = 99", "min_format"),
             ("brain_version = 1", "brain_version = 0", "1 or more"),
             ("action flank", "action fl=ank", "may only use"),
             (
