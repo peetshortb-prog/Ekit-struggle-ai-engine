@@ -794,6 +794,43 @@ impl CpuThinker {
             out_decisions,
             batch_rows,
             None,
+            None,
+        )
+    }
+
+    /// [`Self::think_batch`] with the MLP logits computed elsewhere (the GPU
+    /// profile, [`crate::gpu::GpuThinker`]): `logits` is `[batch_rows,
+    /// action_count]`, the pre-softmax scores of every verb for every row, as
+    /// the brain's layers (style slices included) would produce from the
+    /// adapted features of this call. Everything else, the adapter, the
+    /// masks, the life clocks, the switch cost, the target terms, the softmax,
+    /// the supervisor and the three ids, runs here with the same code as the
+    /// CPU path, so the ids are the CPU thinker's whenever the logits are.
+    /// The report says `used_gpu = 1`. Allocates nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn think_batch_with_logits(
+        &mut self,
+        brain: &Brain,
+        state_version: u64,
+        adapter: Option<&ObservationAdapter>,
+        raw_or_features: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        out_decisions: &mut [Decision],
+        batch_rows: u32,
+        logits: &[f32],
+    ) -> Result<ThinkReport> {
+        self.think_impl(
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            out_decisions,
+            batch_rows,
+            None,
+            Some(logits),
         )
     }
 
@@ -984,6 +1021,86 @@ impl CpuThinker {
         Ok(rep)
     }
 
+    /// Step 2 of a call: the forward MLP pass over `self.feat_buf[..b * f]`
+    /// into `self.logits[..b * a]`, in pre-allocated ping-pong buffers (zero
+    /// heap allocation). Rows are processed in runs of equal style, each run
+    /// with that style's weight slice.
+    fn mlp_logits(&mut self, brain: &Brain, b: usize) -> Result<()> {
+        let f = brain.feature_count() as usize;
+        let num_layers = brain.num_layers();
+        self.act_a[..b * f].copy_from_slice(&self.feat_buf[..b * f]);
+        let mut cur_in_a = true;
+        for l in 0..num_layers - 1 {
+            let (in_d, out_d) = brain.layer_shape(l).unwrap();
+            let (in_d, out_d) = (in_d as usize, out_d as usize);
+            let (src, dst) = if cur_in_a {
+                (&self.act_a, &mut self.act_b)
+            } else {
+                (&self.act_b, &mut self.act_a)
+            };
+            let mut start = 0usize;
+            while start < b {
+                let st = self.row_style[start];
+                let mut end = start + 1;
+                while end < b && self.row_style[end] == st {
+                    end += 1;
+                }
+                let w = brain.layer_weights_styled(u32::from(st), l).unwrap();
+                let bias = brain.layer_bias_styled(u32::from(st), l).unwrap();
+                cpu::matmul_bias_relu(
+                    &src[start * in_d..end * in_d],
+                    w,
+                    bias,
+                    &mut dst[start * out_d..end * out_d],
+                    end - start,
+                    in_d,
+                    out_d,
+                )?;
+                start = end;
+            }
+            cur_in_a = !cur_in_a;
+        }
+        let (in_last, out_last) = brain.layer_shape(num_layers - 1).unwrap();
+        let (in_last, out_last) = (in_last as usize, out_last as usize);
+        let out_len = b * out_last;
+        let last_hidden = if cur_in_a {
+            &self.act_a[..b * in_last]
+        } else {
+            &self.act_b[..b * in_last]
+        };
+        let mut start = 0usize;
+        while start < b {
+            let st = self.row_style[start];
+            let mut end = start + 1;
+            while end < b && self.row_style[end] == st {
+                end += 1;
+            }
+            let w_last = brain
+                .layer_weights_styled(u32::from(st), num_layers - 1)
+                .unwrap();
+            let b_last = brain
+                .layer_bias_styled(u32::from(st), num_layers - 1)
+                .unwrap();
+            cpu::matmul(
+                &last_hidden[start * in_last..end * in_last],
+                w_last,
+                &mut self.logits[start * out_last..end * out_last],
+                end - start,
+                in_last,
+                out_last,
+            )?;
+            cpu::add_bias(
+                &self.logits[start * out_last..end * out_last],
+                b_last,
+                &mut self.probs[start * out_last..end * out_last],
+            )?;
+            start = end;
+        }
+        // The bias went through `probs` as a temporary before `softmax_rows`.
+        self.logits[..out_len].copy_from_slice(&self.probs[..out_len]);
+        Ok(())
+    }
+
     /// The call-level checks of [`Self::think_impl`]. A batch that fails one
     /// takes the single-threaded path, which returns the error.
     fn inputs_ok(
@@ -1065,6 +1182,7 @@ impl CpuThinker {
             &candidates[..chunk],
             head,
             chunk as u32,
+            None,
             None,
         );
         let mut first_err: Option<CoreError> = None;
@@ -1160,6 +1278,7 @@ impl CpuThinker {
             out_decisions,
             batch_rows,
             Some((life, residents, pulse)),
+            None,
         )
     }
 
@@ -1175,6 +1294,7 @@ impl CpuThinker {
         out_decisions: &mut [Decision],
         batch_rows: u32,
         mut life: Option<(&mut LifeTable, &[u32], u64)>,
+        given_logits: Option<&[f32]>,
     ) -> Result<ThinkReport> {
         let t0 = Instant::now();
         self.scored_rows = 0;
@@ -1209,6 +1329,14 @@ impl CpuThinker {
                 expected: b,
                 got: out_decisions.len(),
             });
+        }
+        if let Some(l) = given_logits {
+            if l.len() != b * a {
+                return Err(CoreError::LengthMismatch {
+                    expected: b * a,
+                    got: l.len(),
+                });
+            }
         }
 
         if let Some(ad) = adapter {
@@ -1300,81 +1428,14 @@ impl CpuThinker {
         }
         let _ = any_bad_style;
 
-        // 2. Forward MLP pass in pre-allocated ping-pong buffers (zero heap allocation).
-        // Rows are processed in runs of equal style, each run with that style's
-        // weight slice: one pass over the batch, however the styles are mixed
-        // (a batch of one style is one run, exactly as before styles).
         let num_layers = brain.num_layers();
-        self.act_a[..b * f].copy_from_slice(&self.feat_buf[..b * f]);
-        let mut cur_in_a = true;
-        for l in 0..num_layers - 1 {
-            let (in_d, out_d) = brain.layer_shape(l).unwrap();
-            let (in_d, out_d) = (in_d as usize, out_d as usize);
-            let (src, dst) = if cur_in_a {
-                (&self.act_a, &mut self.act_b)
-            } else {
-                (&self.act_b, &mut self.act_a)
-            };
-            let mut start = 0usize;
-            while start < b {
-                let st = self.row_style[start];
-                let mut end = start + 1;
-                while end < b && self.row_style[end] == st {
-                    end += 1;
-                }
-                let w = brain.layer_weights_styled(u32::from(st), l).unwrap();
-                let bias = brain.layer_bias_styled(u32::from(st), l).unwrap();
-                cpu::matmul_bias_relu(
-                    &src[start * in_d..end * in_d],
-                    w,
-                    bias,
-                    &mut dst[start * out_d..end * out_d],
-                    end - start,
-                    in_d,
-                    out_d,
-                )?;
-                start = end;
-            }
-            cur_in_a = !cur_in_a;
-        }
-        let (in_last, out_last) = brain.layer_shape(num_layers - 1).unwrap();
-        let (in_last, out_last) = (in_last as usize, out_last as usize);
-        let out_len = b * out_last;
-        let last_hidden = if cur_in_a {
-            &self.act_a[..b * in_last]
+        let out_len = b * a;
+        if let Some(l) = given_logits {
+            // The MLP ran elsewhere (GPU profile): take its logits.
+            self.logits[..out_len].copy_from_slice(l);
         } else {
-            &self.act_b[..b * in_last]
-        };
-        let mut start = 0usize;
-        while start < b {
-            let st = self.row_style[start];
-            let mut end = start + 1;
-            while end < b && self.row_style[end] == st {
-                end += 1;
-            }
-            let w_last = brain
-                .layer_weights_styled(u32::from(st), num_layers - 1)
-                .unwrap();
-            let b_last = brain
-                .layer_bias_styled(u32::from(st), num_layers - 1)
-                .unwrap();
-            cpu::matmul(
-                &last_hidden[start * in_last..end * in_last],
-                w_last,
-                &mut self.logits[start * out_last..end * out_last],
-                end - start,
-                in_last,
-                out_last,
-            )?;
-            cpu::add_bias(
-                &self.logits[start * out_last..end * out_last],
-                b_last,
-                &mut self.probs[start * out_last..end * out_last],
-            )?;
-            start = end;
+            self.mlp_logits(brain, b)?;
         }
-        // The bias went through `probs` as a temporary before `softmax_rows`.
-        self.logits[..out_len].copy_from_slice(&self.probs[..out_len]);
         // Life clocks (step 3): due goal passes, then the goal term on every verb.
         if let Some((table, residents, pulse)) = life.as_mut() {
             if !brain.goals().is_empty() {
@@ -1716,7 +1777,7 @@ impl CpuThinker {
             rows_failed,
             rows_no_legal,
             trace_count: self.traces.len() as u32,
-            used_gpu: 0,
+            used_gpu: u32::from(given_logits.is_some()),
             reserved: 0,
             measured_cpu_ns,
             state_version,

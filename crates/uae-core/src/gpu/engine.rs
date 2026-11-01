@@ -157,9 +157,9 @@ pub struct CutoffReport {
     pub rows: [u32; CUTOFF_SIZES],
     /// Median nanoseconds of one CPU `think_batch` of `rows[i]` rows.
     pub cpu_ns: [u64; CUTOFF_SIZES],
-    /// Median nanoseconds of one synchronous GPU run of the brain graph for
-    /// `rows[i]` rows (upload, dispatches, readback) plus the CPU
-    /// `select_actions` on its scores.
+    /// Median nanoseconds of one [`super::GpuThinker::think_batch`] of
+    /// `rows[i]` rows (the layers on the GPU: upload, dispatches, readback;
+    /// the CPU decision on the logits), one style present.
     pub gpu_ns: [u64; CUTOFF_SIZES],
 }
 
@@ -2405,8 +2405,8 @@ impl GpuEngine {
         Ok(rep)
     }
 
-    /// Measure, on this machine, the batch size from which one GPU pass of
-    /// `brain`'s graph beats `thinker`'s CPU `think_batch`, and set it as the
+    /// Measure, on this machine, the batch size from which the GPU thinker
+    /// (the same three ids) beats `thinker`'s CPU `think_batch`, and set it as the
     /// thinker's GPU cutoff ([`crate::CpuThinker::set_gpu_cutoff_rows`]).
     /// Call it at load, after [`Self::warmup`], before play; it blocks.
     ///
@@ -2414,9 +2414,11 @@ impl GpuEngine {
     /// `max_batch` and what the ring fits (`Brain::max_batch`), at most
     /// [`CUTOFF_SIZES`] of them. Each size is timed `runs` times per path
     /// (at least 3, odd) on the same generated rows with every verb legal,
-    /// and the median kept. The GPU time is a synchronous run (upload,
-    /// dispatches, readback) plus the CPU `select_actions` on its scores,
-    /// since that is what the game would pay for a GPU decision. The cutoff
+    /// and the median kept. The GPU time is a [`super::GpuThinker`] call (the
+    /// layers on the GPU: upload, dispatches, readback; the decision on the
+    /// CPU) with one style present, since that is what the game pays for a
+    /// GPU decision of a batch of one style (a batch mixing k styles pays k
+    /// passes). The cutoff
     /// is the smallest measured size from which the GPU was faster at every
     /// larger measured size as well; if it never was, the cutoff is
     /// `u32::MAX`: every batch stays on the CPU. A ring too small for even 64
@@ -2450,7 +2452,6 @@ impl GpuEngine {
         while rows <= limit && n_sizes < CUTOFF_SIZES {
             let b = rows as usize;
             let features: Vec<f32> = (0..b * f).map(|i| (i % 13) as f32 * 0.125 - 0.75).collect();
-            let mask = vec![1.0f32; b * a];
             let mut cands = vec![NpcCandidates::default(); b];
             for (r, c) in cands.iter_mut().enumerate() {
                 c.npc_id = r as u32;
@@ -2470,19 +2471,28 @@ impl GpuEngine {
                 thinker.think_batch(brain, 0, None, &features, 0, &cands, &mut decisions, rows)?;
                 cpu_t.push(t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
             }
-            let graph = brain.build_graph(rows)?;
-            let plan = self.prepare(&graph)?;
-            let mut bound: [&[f32]; 16] = [&[]; 16];
-            let n_in = brain.bind_inputs(&features, &mask, rows, &mut bound)?;
-            let mut scores = vec![0.0f32; b * a];
-            let mut actions = vec![0u32; b];
+            // The GPU profile that returns the same three ids: the layers on
+            // the GPU, the decision on the CPU (`GpuThinker::think_batch`).
+            let mut gt = super::think::GpuThinker::new(self, brain, rows)?;
+            let mut gpu_dec = vec![Decision::default(); b];
             let mut gpu_t = Vec::with_capacity(runs as usize);
             for _ in 0..runs {
                 let t = Instant::now();
-                self.run(&plan, &bound[..n_in], &mut [&mut scores])?;
-                brain.select_actions(&mask, &mut scores, &mut actions, rows)?;
+                gt.think_batch(
+                    self,
+                    brain,
+                    thinker,
+                    0,
+                    None,
+                    &features,
+                    0,
+                    &cands,
+                    &mut gpu_dec,
+                    rows,
+                )?;
                 gpu_t.push(t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
             }
+
             cpu_t.sort_unstable();
             gpu_t.sort_unstable();
             rep.rows[n_sizes] = rows;

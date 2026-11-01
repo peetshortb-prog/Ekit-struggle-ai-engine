@@ -522,14 +522,33 @@ action advance
   to the GPU until a measurement says so. At load, after `uae_engine_warmup`,
   `uae_engine_measure_cutoff(engine, brain, thinker, max_rows, runs,
   &report)` times batches of 64, 128, ... rows on both paths on this machine
-  (CPU `think_cpu` against one synchronous GPU pass of the brain graph plus
-  the CPU action pick on its scores; median of `runs`) and sets the thinker's
-  cutoff to the smallest size from which the GPU stays ahead. The game then
-  routes a batch of `n` rows to the GPU only when `n >=
-  uae_thinker_gpu_cutoff_rows(thinker)`. On a software adapter (lavapipe,
-  WARP) the GPU never wins and the cutoff stays "never"; that is the right
-  answer there. `uae_thinker_set_gpu_cutoff_rows` restores a saved value.
-  `tick_loop.c` prints the measurement.
+  (CPU `think_cpu` against `uae_thinker_think_gpu`, the GPU profile below;
+  median of `runs`) and sets the thinker's cutoff to the smallest size from
+  which the GPU stays ahead. The game then routes a batch of `n` rows to the
+  GPU only when `n >= uae_thinker_gpu_cutoff_rows(thinker)`. On a software
+  adapter (lavapipe, WARP) the GPU never wins and the cutoff stays "never";
+  that is the right answer there. `uae_thinker_set_gpu_cutoff_rows` restores a
+  saved value. `tick_loop.c` prints the measurement.
+- **The GPU profile returns the same three ids (rules item).** Until now the
+  GPU path scored verbs from the features alone and picked a verb from the
+  scores: no target weights, no switch cost, no supervisor, no target or
+  waypoint. `uae_gpu_thinker_create(engine, brain, rows, &gt)` prepares the
+  brain's layers as a GPU plan (load time), and `uae_thinker_think_gpu(thinker,
+  brain, engine, gt, ...)` takes `uae_thinker_think_cpu`'s arguments: the layers
+  run on the GPU (one pass per style present in the batch, rows gathered by
+  style), and everything that decides runs on the CPU with the CPU thinker's
+  own code (the adapter, the masks, the switch cost, the target terms, the
+  softmax, the supervisor, the verb/target/waypoint pick, the trace), fed the
+  GPU's logits (`CpuThinker::think_batch_with_logits`). So verb, target and
+  waypoint are the CPU thinker's for every row whose two best verbs are not
+  within the GPU's floating-point noise (the engine's known limit: GPU sums are
+  not bit-identical); `used_gpu = 1` in the report. `crates/uae-core/tests/gpu.rs`
+  runs 5120 rows (two roles, styles, interrupts, failed and no-legal rows):
+  0 rows differ. Life goals stay on the CPU path, as the rules say. Its own code
+  allocates nothing per call; what remains is wgpu's per-submission bookkeeping,
+  exactly what a plain run of the plan costs (`tests/tick_alloc.rs`: two passes,
+  twice a plain run, nothing more). Not yet through `uae-remote` (the host runs
+  the CPU thinker).
 - **Squad followers (step 6).** `uae_squads_create(population, &squads)` and
   `uae_squads_set_leader(squads, follower, leader)`: a follower copies its
   leader's verb, target, waypoint and score (`uae_squads_apply` after the
