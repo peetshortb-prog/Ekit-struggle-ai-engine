@@ -491,7 +491,13 @@ pub unsafe extern "C" fn uae_remote_has_gpu(
     remote: *mut UaeRemote,
     out_has_gpu: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, out_has_gpu);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if out_has_gpu.is_null() {
@@ -499,7 +505,7 @@ pub unsafe extern "C" fn uae_remote_has_gpu(
         }
         // SAFETY: non-null checked; valid by contract.
         unsafe { write_out(out_has_gpu, u32::from(r.has_gpu())) }
-    })
+    });
 }
 
 /// Stop the old host if needed, start a new one, re-create every plan and
@@ -678,7 +684,7 @@ pub unsafe extern "C" fn uae_remote_brain_load_file_threaded(
             .map_err(map_remote)?;
         // SAFETY: non-null checked; valid by contract.
         unsafe { write_out(out_brain, b.id()) }
-    })
+    });
 }
 
 /// `uae_remote_brain_load_file_threaded` plus a GPU thinker in the host:
@@ -701,7 +707,25 @@ pub unsafe extern "C" fn uae_remote_brain_load_file_gpu(
     gpu_rows: u32,
     out_brain: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (
+            remote,
+            brain_path,
+            adapter_path,
+            max_batch,
+            max_trace,
+            threads,
+            gpu_rows,
+        );
+        if !out_brain.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_brain.write(0) };
+        }
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if brain_path.is_null() {
@@ -886,7 +910,24 @@ pub unsafe extern "C" fn uae_remote_think_gpu(
     max_traces_out: usize,
     out_report: *mut UaeThinkReport,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (
+            remote,
+            brain,
+            state_version,
+            raw_or_features,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+        );
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         reset_think_report(out_report)?;
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
@@ -915,7 +956,7 @@ pub unsafe extern "C" fn uae_remote_think_gpu(
         // SAFETY: NULL or valid by contract (alignment checked above).
         unsafe { write_think_report(out_report, &rep, n) };
         Ok(())
-    })
+    });
 }
 
 /// `uae_thinker_think_life` in the host: `uae_remote_think_cpu` on the
