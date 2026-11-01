@@ -24,13 +24,18 @@ use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, Th
 pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// Format version of the replay file. Version 2 added the decision-math
 /// version ([`crate::dmath::DECISION_MATH_VERSION`]) after the format
-/// version; version 1 files are still read, as math version 1.
-pub const REPLAY_FORMAT_VERSION: u32 = 2;
+/// version; version 1 files are still read, as math version 1. Version 3
+/// records the ABI 10 candidate fields (`verb_age_pulses`, `prev_verb_id`);
+/// older files read them as `0` and `NO_ID`.
+pub const REPLAY_FORMAT_VERSION: u32 = 3;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
 /// `u32` words of one [`NpcCandidates`] / [`Decision`] / [`ThinkReport`].
 const CAND_WORDS: usize = std::mem::size_of::<NpcCandidates>() / 4;
+/// Candidate words of format 1 and 2 files (before `verb_age_pulses` and
+/// `prev_verb_id`, which are the struct's last two fields).
+const CAND_WORDS_V2: usize = CAND_WORDS - 2;
 const DEC_WORDS: usize = std::mem::size_of::<Decision>() / 4;
 const REPORT_WORDS: usize = std::mem::size_of::<ThinkReport>() / 4;
 /// Record header words: marker, rows, row_stride, raw_len, state_version (2).
@@ -251,17 +256,16 @@ fn report_words(r: &ThinkReport) -> &[u32] {
     unsafe { std::slice::from_raw_parts((r as *const ThinkReport).cast::<u32>(), REPORT_WORDS) }
 }
 
-fn cand_from_words(w: &[u32]) -> NpcCandidates {
-    let w = &w[..CAND_WORDS];
+/// Candidates from the first `n` words (`CAND_WORDS`, or `CAND_WORDS_V2`
+/// for an older file: the missing tail keeps its default).
+fn cand_from_words(w: &[u32], n: usize) -> NpcCandidates {
+    let n = n.min(CAND_WORDS);
+    let w = &w[..n];
     let mut c = NpcCandidates::default();
-    // SAFETY: as `cand_words`, writing every byte of the struct from `w`
-    // (`CAND_WORDS` words); any bit pattern is a valid value.
+    // SAFETY: as `cand_words`, writing the struct's first `n <= CAND_WORDS`
+    // words from `w`; any bit pattern is a valid value.
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            w.as_ptr(),
-            (&mut c as *mut NpcCandidates).cast::<u32>(),
-            CAND_WORDS,
-        );
+        std::ptr::copy_nonoverlapping(w.as_ptr(), (&mut c as *mut NpcCandidates).cast::<u32>(), n);
     }
     c
 }
@@ -339,9 +343,10 @@ impl ReplayFile {
         }
         // Format 1 has no math version (it was the platform's exp); format 2
         // has it right after the format version.
-        let (math_version, h) = match u32_at(8) {
-            1 => (1, 12),
-            2 if buf.len() >= 36 => (u32_at(12), 16),
+        let (math_version, h, cw) = match u32_at(8) {
+            1 => (1, 12, CAND_WORDS_V2),
+            2 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V2),
+            3 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
             _ => return Err(bad("unsupported format version")),
         };
         let brain_len = u32_at(h) as usize;
@@ -392,7 +397,7 @@ impl ReplayFile {
                 return Err(bad("record of 0 rows"));
             }
             let total = rows
-                .checked_mul(CAND_WORDS + 2 * DEC_WORDS)
+                .checked_mul(cw + 2 * DEC_WORDS)
                 .and_then(|n| n.checked_add(HEAD_WORDS + REPORT_WORDS))
                 .and_then(|n| n.checked_add(raw_len))
                 .ok_or_else(|| bad("record cut short"))?;
@@ -407,9 +412,9 @@ impl ReplayFile {
                 .collect();
             q += raw_len;
             let candidates: Vec<NpcCandidates> = (0..rows)
-                .map(|i| cand_from_words(&rec[q + i * CAND_WORDS..]))
+                .map(|i| cand_from_words(&rec[q + i * cw..], cw))
                 .collect();
-            q += rows * CAND_WORDS;
+            q += rows * cw;
             let before: Vec<Decision> = (0..rows)
                 .map(|i| dec_from_words(&rec[q + i * DEC_WORDS..]))
                 .collect();

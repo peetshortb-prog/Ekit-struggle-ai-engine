@@ -85,6 +85,7 @@ int main(int argc, char **argv) {
             cand[r].npc_id = 1000u + r;
             cand[r].trace_sample = 1;
             cand[r].last_verb_id = ZAI_NO_ID;
+            cand[r].prev_verb_id = ZAI_NO_ID;
             cand[r].target_ids[0] = 7;  /* the player */
             cand[r].target_ids[1] = 8;  /* a rival */
             cand[r].target_scores[0] = 0.4f;
@@ -186,6 +187,7 @@ int main(int argc, char **argv) {
         c.npc_id = 7;
         c.trace_sample = 1;
         c.last_verb_id = ZAI_NO_ID;
+        c.prev_verb_id = ZAI_NO_ID;
         c.target_ids[0] = 70;
         c.target_mask = 1u;
         c.waypoint_ids[0] = 5;
@@ -241,6 +243,7 @@ int main(int argc, char **argv) {
         memset(&c, 0, sizeof c);
         c.npc_id = 9;
         c.last_verb_id = ZAI_NO_ID;
+        c.prev_verb_id = ZAI_NO_ID;
         c.target_ids[0] = 8;
         c.target_mask = 1u;
         c.waypoint_ids[0] = 51;
@@ -305,6 +308,7 @@ int main(int argc, char **argv) {
         for (r = 0; r < ROWS; ++r) {
             rc[r].npc_id = 400u + r;
             rc[r].last_verb_id = ZAI_NO_ID;
+            rc[r].prev_verb_id = ZAI_NO_ID;
             rc[r].target_ids[0] = 7;
             rc[r].target_scores[0] = 0.5f;
             rc[r].target_mask = 0x1u;
@@ -369,6 +373,7 @@ int main(int argc, char **argv) {
             sc[r].npc_id = 300u + r;
             sc[r].trace_sample = 1;
             sc[r].last_verb_id = ZAI_NO_ID;
+            sc[r].prev_verb_id = ZAI_NO_ID;
             sc[r].target_ids[0] = 7;
             sc[r].target_scores[0] = 0.5f;
             sc[r].target_mask = 0x1u;
@@ -422,6 +427,7 @@ int main(int argc, char **argv) {
             raw[r * FIELDS + 4] = (float)(r % 2);
             cand[r].npc_id = r;
             cand[r].last_verb_id = ZAI_NO_ID;
+            cand[r].prev_verb_id = ZAI_NO_ID;
             cand[r].target_ids[0] = 7;
             cand[r].target_scores[0] = 0.5f;
             cand[r].target_mask = 0x1u;

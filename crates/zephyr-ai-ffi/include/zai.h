@@ -28,7 +28,7 @@
 #define ZAI_TARGET_FEATURE_SLOTS 32
 
 // ABI version; bumped on any breaking change.
-#define ZAI_ABI_VERSION 9
+#define ZAI_ABI_VERSION 10
 
 // `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 // that slot. Never one of the game's own ids. (ABI 7)
@@ -356,6 +356,15 @@ typedef struct ZaiNpcCandidates {
   // order) of target slot `t` is `target_features[t * ZAI_MAX_TARGET_FEATURES + k]`.
   // The brain scores every legal verb against every legal target with them.
   float target_features[ZAI_TARGET_FEATURE_SLOTS];
+  // Pulses the NPC has been doing `last_verb_id` (`0` = it started this
+  // pulse). Read by the brain's `min_commit` and `cooldown` lines; a brain
+  // without them ignores it. (ABI 10)
+  uint32_t verb_age_pulses;
+  // The verb the NPC did before `last_verb_id`, as a brain action id, or
+  // `ZAI_NO_ID`. It ended `verb_age_pulses` pulses ago; the brain's
+  // `cooldown` lines read it. Set it to `ZAI_NO_ID` when unknown: `0` is a
+  // verb. (ABI 10)
+  uint32_t prev_verb_id;
 } ZaiNpcCandidates;
 
 // Three-ID decision output for one NPC row (ABI 7).
