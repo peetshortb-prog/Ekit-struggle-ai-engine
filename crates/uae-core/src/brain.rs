@@ -2016,6 +2016,91 @@ impl Brain {
         2 + 2 * self.num_layers()
     }
 
+    /// The MLP alone, for the GPU profile that returns the same three ids as
+    /// the CPU thinker ([`crate::gpu::GpuThinker`]): the layers of
+    /// [`Self::build_graph`] without the softmax and the mask, so the output is
+    /// the pre-softmax logits the CPU thinker continues from
+    /// ([`crate::CpuThinker::think_batch_with_logits`]).
+    ///
+    /// Graph inputs (in order): `0`: `features` `[batch_rows, feature_count]`;
+    /// `1 + 2*l`: `W_l`; `2 + 2*l`: `b_l`. Output `0`: `logits`
+    /// `[batch_rows, action_count]`.
+    pub fn build_logits_graph(&self, batch_rows: u32) -> Result<Graph> {
+        if batch_rows == 0 {
+            return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
+        }
+        let mut g = Graph::new();
+        let f = self.feature_count();
+        let features = g.input(Shape::matrix(batch_rows, f)?)?;
+        let num_layers = self.num_layers();
+        let mut weights_ids = Vec::with_capacity(num_layers);
+        for l in 0..num_layers {
+            let (in_dim, out_dim) = self
+                .layer_shape(l)
+                .ok_or(CoreError::InvalidBrain("missing layer shape"))?;
+            let w = g.input(Shape::matrix(in_dim, out_dim)?)?;
+            let b = g.input(Shape::new(&[out_dim])?)?;
+            weights_ids.push((w, b));
+        }
+        let mut h = features;
+        for &(w, b) in &weights_ids[..num_layers - 1] {
+            h = g.matmul_bias_relu(h, w, b)?;
+        }
+        let (w_last, b_last) = weights_ids[num_layers - 1];
+        let mm = g.matmul(h, w_last)?;
+        let logits = g.add_bias(mm, b_last)?;
+        g.mark_output(logits)?;
+        Ok(g)
+    }
+
+    /// Input slices of a plan from [`Self::build_logits_graph`]: `1 + 2 * num_layers()`.
+    pub fn num_logits_inputs(&self) -> usize {
+        1 + 2 * self.num_layers()
+    }
+
+    /// Fill `out` with `[features, W_0, b_0, ..., W_{L-1}, b_{L-1}]` for a plan
+    /// from [`Self::build_logits_graph`], with `style`'s weight slice
+    /// (`InvalidId` for a style the brain lacks). Returns the slices written.
+    pub fn bind_logits_inputs<'a>(
+        &'a self,
+        style: u32,
+        features: &'a [f32],
+        batch_rows: u32,
+        out: &mut [&'a [f32]],
+    ) -> Result<usize> {
+        if batch_rows == 0 {
+            return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
+        }
+        if style >= self.style_count {
+            return Err(CoreError::InvalidId("style the brain lacks"));
+        }
+        let expected_feat = (batch_rows as usize)
+            .checked_mul(self.feature_count() as usize)
+            .ok_or(CoreError::InvalidShape("feature length overflow"))?;
+        if features.len() != expected_feat {
+            return Err(CoreError::LengthMismatch {
+                expected: expected_feat,
+                got: features.len(),
+            });
+        }
+        let needed = self.num_logits_inputs();
+        if out.len() < needed {
+            return Err(CoreError::CapacityExceeded(
+                "bind_logits_inputs output slice is smaller than num_logits_inputs()",
+            ));
+        }
+        out[0] = features;
+        for l in 0..self.num_layers() {
+            out[1 + 2 * l] = self
+                .layer_weights_styled(style, l)
+                .ok_or(CoreError::InvalidBrain("missing layer weights"))?;
+            out[2 + 2 * l] = self
+                .layer_bias_styled(style, l)
+                .ok_or(CoreError::InvalidBrain("missing layer bias"))?;
+        }
+        Ok(needed)
+    }
+
     /// Fill `out` with the input slices `[features, mask, W_0, b_0, ..., W_{L-1}, b_{L-1}]`
     /// required to execute a plan compiled from [`Self::build_graph`].
     ///

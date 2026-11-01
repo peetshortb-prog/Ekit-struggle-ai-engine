@@ -6,6 +6,7 @@ mod context;
 mod engine;
 mod kernels;
 mod ring;
+mod think;
 
 pub use context::{ContextOptions, GpuContext};
 pub use engine::{
@@ -15,3 +16,4 @@ pub use engine::{
 };
 pub use kernels::{MatmulKernel, KERNELS_WGSL};
 pub use ring::{RingConfig, RingStats};
+pub use think::GpuThinker;
