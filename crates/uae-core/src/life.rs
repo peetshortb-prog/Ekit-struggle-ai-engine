@@ -25,7 +25,41 @@
 //! the game pushed. All of this is CPU only and deterministic; it never runs
 //! inside `uae_engine_tick` or on the GPU.
 
-use crate::brain::{Brain, NO_ID, PLAN_LEN};
+use crate::brain::{Brain, MAX_TARGETS, MAX_TARGET_FEATURES, NO_ID, PLAN_LEN};
+use crate::thinker::NpcCandidates;
+
+/// The target goal `g` is aimed at when it is picked: the nominated legal
+/// target with the highest finite `game score + sum(target feature *
+/// weight)` under the goal's target weights (ties to the lower slot), or
+/// [`NO_ID`]. A goal without target weights ranks by game score alone. Each
+/// verb still picks its own target when it acts.
+pub(crate) fn goal_target(brain: &Brain, g: u32, cand: &NpcCandidates) -> u32 {
+    let tw: &[f32] = brain
+        .goals()
+        .get(g as usize)
+        .map_or(&[], |d| d.target_weights.as_slice());
+    let tf = tw.len().min(MAX_TARGET_FEATURES);
+    let mut best: Option<(usize, f32)> = None;
+    for t in 0..MAX_TARGETS {
+        if cand.target_mask & (1 << t) == 0 {
+            continue;
+        }
+        let mut term = cand.target_scores[t];
+        let feats = &cand.target_features[t * MAX_TARGET_FEATURES..][..MAX_TARGET_FEATURES];
+        for k in 0..tf {
+            if tw[k] != 0.0 {
+                term += tw[k] * feats[k];
+            }
+        }
+        if !term.is_finite() {
+            continue;
+        }
+        if best.is_none_or(|(_, s)| term > s) {
+            best = Some((t, term));
+        }
+    }
+    best.map_or(NO_ID, |(t, _)| cand.target_ids[t])
+}
 use crate::error::{CoreError, Result};
 
 /// Fixed number of remembered events per resident.
@@ -249,7 +283,7 @@ impl LifeTable {
         i: usize,
         features: &[f32],
         interrupt: bool,
-        best_target: u32,
+        cand: &NpcCandidates,
         pulse: u64,
     ) {
         self.change[i] = GoalChange::None;
@@ -283,7 +317,8 @@ impl LifeTable {
                 },
             };
             self.interrupted[i] = true;
-            self.set_goal(brain, i, ig, best_target, pulse);
+            let target = goal_target(brain, ig, cand);
+            self.set_goal(brain, i, ig, target, pulse);
             self.change[i] = GoalChange::Interrupted;
             return;
         }
@@ -344,7 +379,8 @@ impl LifeTable {
         if best == NO_ID {
             return;
         }
-        self.set_goal(brain, i, best, best_target, pulse);
+        let target = goal_target(brain, best, cand);
+        self.set_goal(brain, i, best, target, pulse);
         self.change[i] = why;
     }
 
