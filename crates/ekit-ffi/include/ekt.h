@@ -1359,6 +1359,24 @@ enum EktStatus ekt_brain_name(const struct EktBrain *brain,
                               size_t buf_len,
                               size_t *out_len);
 
+// Lint `brain`: lines that load fine but may not do what they look like
+// (`remember` and `goal` lines a plain think call ignores, features and
+// target features nothing weighs, events no `remember` line uses). Writes
+// one `code: message` line per finding, each ending in `\n`, into `buf`
+// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
+// `*out_len` (may be NULL) is the full text length in bytes (excluding
+// NUL); `*out_count` (may be NULL) the number of findings, 0 for a clean
+// brain. Call with `buf_len == 0` to size the buffer.
+//
+// # Safety
+// `brain` must be a live handle; `buf` valid for `buf_len` writes (NULL allowed
+// when `buf_len == 0`); `out_len` and `out_count` NULL or valid for a write.
+enum EktStatus ekt_brain_lint(const struct EktBrain *brain,
+                              char *buf,
+                              size_t buf_len,
+                              size_t *out_len,
+                              uint32_t *out_count);
+
 // Load and validate a plain-text observation adapter file at `path` against
 // `brain` and write the handle to `*out`.
 //

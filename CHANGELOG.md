@@ -14,6 +14,8 @@
 - `ekt_brain_name` / `ekt_brain_name_count`: every name a brain holds (verbs,
   features, styles, target features, events, goals, input columns) by kind
   and index, so a binding can name a decision's `action_id`.
+- `ekt_brain_lint`: lines that load fine but a call may not use (`remember` and
+  goals on a plain think call, features nothing weighs, unused events).
 
 ## 0.1.0 (first public release)
 

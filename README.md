@@ -663,6 +663,14 @@ action advance
   brain's verbs, features, styles, target features, events, goals or input
   columns (`EKT_NAME_*`) by index, so a binding can show `flank` for a
   decision's `action_id` and build its menus from the brain itself.
+
+- **Lint.** `ekt_brain_lint` (Rust: `ekit_core::lint::lint`) lists what
+  loads fine but may not do what it looks like, one `code: message` line
+  each: `life-only` (`remember` lines and `goal` blocks, which a plain
+  `ekt_thinker_think_cpu` call ignores; only `ekt_thinker_think_life` reads
+  them), `unread-feature` / `unread-target-feature` (declared, but no line
+  weighs it), `unused-event` (no `remember` line uses it). It never refuses a
+  brain; call it once at load and log what it says.
 - **Checker.** `ekt_brain_check_file` / `ekt_adapter_check_file` return
   `EKT_STATUS_INVALID_ARGUMENT` and leave a plain message in
   `ekt_last_error_message`, for example `brain line 29: unknown feature 'mana'`.
