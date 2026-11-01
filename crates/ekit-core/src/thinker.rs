@@ -325,6 +325,8 @@ pub enum TraceReason {
     /// The best legal verb was under `confidence_threshold`; the supervisor
     /// replaced it with `safe_action`.
     SupervisorVeto = 5,
+    /// `variety` picked another of the most likely legal verbs than the best.
+    Varied = 6,
 }
 
 /// One sampled decision trace record stored in the fixed trace buffer.
@@ -422,10 +424,16 @@ pub struct NpcCandidates {
     /// [`NO_ID`]. It ended `verb_age_pulses` pulses ago; the brain's
     /// `cooldown` lines read it. (ABI 10)
     pub prev_verb_id: u32,
+    /// Per-row seed for the brain's `variety = N`: 0 always picks the best
+    /// verb; any other value picks among the N most likely legal verbs,
+    /// weighted by probability, the same way on every machine. Send a value
+    /// that changes per NPC and pulse (for example a hash of the match seed,
+    /// the NPC and the pulse) to vary, or a constant to replay.
+    pub variety_seed: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
     /// for a later version is never silently misread.
-    pub reserved: [u32; 4],
+    pub reserved: [u32; 3],
 }
 
 impl Default for NpcCandidates {
@@ -450,7 +458,8 @@ impl Default for NpcCandidates {
             target_features: [0.0; TARGET_FEATURE_SLOTS],
             verb_age_pulses: 0,
             prev_verb_id: NO_ID,
-            reserved: [0; 4],
+            variety_seed: 0,
+            reserved: [0; 3],
         }
     }
 }
@@ -1440,7 +1449,7 @@ impl CpuThinker {
                 brain.expand_inputs(dst);
             }
             let lc = candidates[r].legal_count as usize;
-            let ok = ok && lc <= MAX_LEGAL_VERBS && candidates[r].reserved == [0; 4];
+            let ok = ok && lc <= MAX_LEGAL_VERBS && candidates[r].reserved == [0; 3];
             // Build the dense mask from the legal list (ids outside the brain are ignored).
             let mrow = &mut self.mask_buf[r * a..(r + 1) * a];
             mrow.fill(0.0);
@@ -1759,6 +1768,7 @@ impl CpuThinker {
         let survive_id = brain.survive_action_id() as usize;
         let wp_slots = (brain.waypoint_slots() as usize).min(MAX_WAYPOINTS);
         let thresh = brain.confidence_threshold();
+        let variety = brain.variety() as usize;
 
         for r in 0..b {
             if !self.row_valid[r] {
@@ -1837,6 +1847,15 @@ impl CpuThinker {
                             TraceReason::LowConfidence
                         };
                         (safe_id as u32, conf(row_probs[safe_id]), why)
+                    } else if variety > 1 && cand.variety_seed != 0 {
+                        let pick = pick_varied(row_probs, row_mask, variety, cand);
+                        if pick < a && pick != v {
+                            (pick as u32, conf(row_probs[pick]), TraceReason::Varied)
+                        } else if v != raw_best_verb {
+                            (v as u32, legal_best_prob, TraceReason::Masked)
+                        } else {
+                            (v as u32, legal_best_prob, TraceReason::Chosen)
+                        }
                     } else {
                         let why = if v != raw_best_verb {
                             TraceReason::Masked
@@ -1980,6 +1999,49 @@ fn try_filled<T: Clone>(n: usize, v: T) -> Result<Vec<T>> {
         .map_err(|_| CoreError::CapacityExceeded("not enough memory for max_batch"))?;
     out.resize(n, v);
     Ok(out)
+}
+
+/// `variety = n`: one of the `n` most likely legal verbs (ties to the lower
+/// id), drawn with probability proportional to its own, from a hash of the
+/// row's seed and NPC id: exact integer and `f32` operations only, so every
+/// machine draws the same verb.
+fn pick_varied(probs: &[f32], mask: &[f32], n: usize, cand: &NpcCandidates) -> usize {
+    let mut top = [(0.0f32, usize::MAX); crate::brain::MAX_VARIETY as usize];
+    let n = n.min(top.len());
+    for (v, (&p, &m)) in probs.iter().zip(mask).enumerate() {
+        if !(m.is_finite() && m > 0.0 && p.is_finite() && p > 0.0) {
+            continue;
+        }
+        // Insert into the sorted top list (higher first, lower id on ties).
+        let mut i = n;
+        while i > 0 && (top[i - 1].1 == usize::MAX || p > top[i - 1].0) {
+            i -= 1;
+        }
+        if i < n {
+            top.copy_within(i..n - 1, i + 1);
+            top[i] = (p, v);
+        }
+    }
+    let k = top[..n].iter().take_while(|t| t.1 != usize::MAX).count();
+    if k == 0 {
+        return probs.len(); // nothing drawable; the caller's pick stands
+    }
+    let total: f32 = top[..k].iter().map(|t| t.0).sum();
+    // splitmix64 of (seed, npc): 24 random bits -> [0, 1).
+    let mut z = (u64::from(cand.variety_seed) << 32 | u64::from(cand.npc_id))
+        .wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^= z >> 31;
+    let u = (z >> 40) as f32 / (1u32 << 24) as f32;
+    let mut at = u * total;
+    for t in &top[..k] {
+        if at < t.0 {
+            return t.1;
+        }
+        at -= t.0;
+    }
+    top[k - 1].1
 }
 
 fn select_waypoint(cand: &NpcCandidates, max_slots: usize) -> u32 {
@@ -2868,7 +2930,7 @@ mod tests {
         let brain = Brain::from_text(BRAIN).unwrap();
         let raw = [100.0, 10.0, 5.0, 0.0, 0.5, 100.0, 10.0, 5.0, 0.0, 0.5];
         let mut future = cand(2);
-        future.reserved[3] = 1;
+        future.reserved[2] = 1;
         let kept = Decision {
             verb_id: 9,
             action_id: 9,
@@ -2892,6 +2954,49 @@ mod tests {
             "the row keeps its last decision"
         );
         assert_eq!(r.report.reserved_tail, [0; 8]);
+    }
+
+    #[test]
+    fn variety_picks_among_the_top_verbs_the_same_way_everywhere() {
+        let text = BRAIN.replace("switch_cost = 1.5", "switch_cost = 1.5\nvariety = 3");
+        let brain = Brain::from_text(&text).unwrap();
+        assert_eq!(brain.variety(), 3);
+        assert_eq!(Brain::from_text(&brain.to_text().unwrap()).unwrap(), brain);
+        assert_eq!(Brain::from_bytes(&brain.to_bytes()).unwrap(), brain);
+        // A mixed row: several verbs are plausible.
+        let raw = [60.0, 5.0, 3.0, 1.0, 0.2];
+        let mask = [1.0; 4];
+        let base = run(&brain, &raw, &mask, &[cand(1)], &[Decision::default()], 0);
+        let best = base.decisions[0].action_id;
+        // Seed 0: always the best verb.
+        let mut counts = [0u32; 4];
+        let mut varied = 0;
+        for npc in 0..400u32 {
+            let mut c = cand(npc);
+            c.variety_seed = 0x5eed;
+            let r = run(&brain, &raw, &mask, &[c], &[Decision::default()], 0);
+            let again = run(&brain, &raw, &mask, &[c], &[Decision::default()], 0);
+            assert_eq!(r.decisions[0], again.decisions[0], "same seed, same pick");
+            counts[r.decisions[0].action_id as usize] += 1;
+            if r.traces[0].reason == TraceReason::Varied as u32 {
+                varied += 1;
+                assert_ne!(r.decisions[0].action_id, best);
+            }
+        }
+        let scores = base.report.rows_processed;
+        assert_eq!(scores, 1);
+        // Only the 3 most likely verbs ever win, the best most often.
+        assert_eq!(counts.iter().filter(|&&n| n > 0).count(), 3, "{counts:?}");
+        assert!(counts[best as usize] > 400 / 3, "{counts:?}");
+        assert!(varied > 0);
+        // Without a seed the row is decided exactly as before.
+        let plain = Brain::from_text(BRAIN).unwrap();
+        let p = run(&plain, &raw, &mask, &[cand(1)], &[Decision::default()], 0);
+        assert_eq!(p.decisions[0], base.decisions[0]);
+        // Bad values name their line.
+        let bad = BRAIN.replace("switch_cost = 1.5", "switch_cost = 1.5\nvariety = 9");
+        let (_, msg) = syntax_line(Brain::from_text(&bad).unwrap_err());
+        assert!(msg.contains("variety must be"), "{msg}");
     }
 
     #[test]

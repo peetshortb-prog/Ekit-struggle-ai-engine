@@ -1323,7 +1323,8 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             target_features: [0.0; EKT_TARGET_FEATURE_SLOTS],
             verb_age_pulses: 0,
             prev_verb_id: EKT_NO_ID,
-            reserved: [0; 4],
+            variety_seed: 0,
+            reserved: [0; 3],
         };
         let mut c1 = base_cand;
         c1.legal_count = 4;
@@ -1516,7 +1517,8 @@ fn hot_swap_through_c_abi() {
         target_features: [0.0; EKT_TARGET_FEATURE_SLOTS],
         verb_age_pulses: 0,
         prev_verb_id: EKT_NO_ID,
-        reserved: [0; 4],
+        variety_seed: 0,
+        reserved: [0; 3],
     };
     c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
 

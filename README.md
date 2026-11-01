@@ -678,6 +678,15 @@ action advance
   in the report. `ekt_decisions_apply` copies the result into the live
   decisions only while the versions still match; otherwise it returns
   `EKT_STATUS_STALE_STATE`.
+- **Variety.** `variety = 3` in a brain picks among the 3 most likely legal
+  verbs, weighted by probability, instead of always the best, so a squad
+  does not move as one. It needs a non-zero `variety_seed` in the row
+  (`EktNpcCandidates`): 0 keeps the best verb, so existing games are
+  unchanged. The draw is a hash of the seed and the NPC id, exact on every
+  machine; send a seed that changes per pulse (a hash of the match seed and
+  the pulse) to vary, the recorded one to replay. The trace says
+  `EKT_TRACE_REASON_VARIED` when it picked another verb than the best. The
+  supervisor still applies: low confidence, interrupts and vetoes come first.
 - **Explain a row.** `ekt_explain_row` (Rust: `ekit_core::explain::explain_row`)
   answers "why did this NPC do that?" for one row: per verb the bias, every
   feature or curve term (value x weight), the best target's term, the goal
