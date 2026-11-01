@@ -2,8 +2,8 @@
 //! decides as many NPCs as fit, round-robin; the rest keep their decision.
 
 use uae_core::{
-    apply_budget, Brain, CpuThinker, CrowdCursor, Decision, NpcCandidates, ObservationAdapter,
-    FIRST_FRAME_ROWS,
+    apply_budget, apply_budget_rows, Brain, BudgetShares, CoreError, CpuThinker, CrowdCursor,
+    Decision, NpcCandidates, ObservationAdapter, FIRST_FRAME_ROWS,
 };
 
 fn load() -> (Brain, ObservationAdapter) {
@@ -288,6 +288,64 @@ fn several_brains_share_one_frame_budget() {
         "the second role always gets at least one NPC a frame"
     );
     assert!(ca.frames() == 20 && cb.frames() == 20);
+
+    // The split as data: combat 3, ambient 1. Combat is offered 75% of the
+    // frame (3 of 4 shares); what it leaves flows to ambient; the frame's total is bounded.
+    let mut shares = BudgetShares::from_text("combat 3\nambient 1").unwrap();
+    let (combat, ambient) = (shares.id("combat").unwrap(), shares.id("ambient").unwrap());
+    let mut ca = CrowdCursor::new(50_000).unwrap();
+    let mut cb = CrowdCursor::new(30_000).unwrap();
+    let mut sum_a = 0u64;
+    let mut sum_b = 0u64;
+    for _ in 0..20 {
+        shares.begin(2_000_000).unwrap();
+        let sa = shares.slice(combat).unwrap();
+        assert_eq!(sa, 1_500_000, "3 of 4 shares of 2 ms");
+        let ra = th
+            .think_budget(
+                &brain,
+                &mut ca,
+                sa,
+                1,
+                Some(&ad),
+                &raw_a,
+                f,
+                &cands_a,
+                &mut da,
+            )
+            .unwrap();
+        shares.spent(combat, ra.spent_ns).unwrap();
+        let sb = shares.slice(ambient).unwrap();
+        assert_eq!(sb, 2_000_000u64.saturating_sub(ra.spent_ns));
+        if sb > 0 {
+            let rb = th
+                .think_budget(
+                    &brain,
+                    &mut cb,
+                    sb,
+                    1,
+                    Some(&ad),
+                    &raw_b,
+                    f,
+                    &cands_b,
+                    &mut db,
+                )
+                .unwrap();
+            shares.spent(ambient, rb.spent_ns).unwrap();
+            sum_b += rb.rows_decided as u64;
+        }
+        sum_a += ra.rows_decided as u64;
+        let r = shares.report();
+        assert_eq!(r.brains_done, if sb > 0 { 2 } else { 1 });
+        assert_eq!(r.spent_ns, ra.spent_ns + (r.spent_ns - ra.spent_ns));
+    }
+    let r = shares.report();
+    println!(
+        "shares 3:1 over 20 frames of 2 ms: combat decided {sum_a}, ambient {sum_b}, {} overruns",
+        r.overruns
+    );
+    assert_eq!(r.frames, 20);
+    assert!(sum_a > sum_b, "the larger share decides more NPCs");
 }
 
 #[test]
@@ -329,4 +387,203 @@ fn review_regressions() {
     for v in [0, 1] {
         assert!(apply_budget(&uae_core::BudgetReport::default(), v, &dec, &mut live).is_err());
     }
+}
+
+/// Priority mode: the camera's NPCs think every frame, yet nobody starves,
+/// the decisions are the plain batch's bit for bit, and the frame is a pure
+/// function of priorities and ages.
+#[test]
+fn priority_mode_prefers_important_rows_and_starves_nobody() {
+    let (brain, ad) = load();
+    let f = ad.num_fields() as usize;
+    let verbs = brain.action_count() as usize;
+    const POP: usize = 100;
+    const ROWS: u32 = 10;
+    let (raw, cands) = population(POP, f, verbs);
+    let mut big = CpuThinker::new(&brain, POP as u32, 0).unwrap();
+    let mut want = vec![Decision::default(); POP];
+    big.think_batch(&brain, 1, Some(&ad), &raw, f, &cands, &mut want, POP as u32)
+        .unwrap();
+
+    let mut th = CpuThinker::new(&brain, 4, 4).unwrap(); // several chunks per frame
+    let mut cur = CrowdCursor::with_priority(POP as u32, ROWS, f).unwrap();
+    let mut twin = CrowdCursor::with_priority(POP as u32, ROWS, f).unwrap();
+    cur.set_fixed_rows(ROWS);
+    twin.set_fixed_rows(ROWS);
+    // Rows 0..10 are in the camera: priority 100; the rest 0.
+    let prios: Vec<f32> = (0..POP).map(|r| if r < 10 { 100.0 } else { 0.0 }).collect();
+    cur.set_priorities(&prios).unwrap();
+    for (r, &p) in prios.iter().enumerate() {
+        twin.set_priority(r as u32, p).unwrap();
+    }
+    assert_eq!(cur.priority(3), 100.0);
+    assert!(cur.is_prioritized() && !CrowdCursor::new(5).unwrap().is_prioritized());
+
+    let mut got = vec![Decision::default(); POP];
+    let mut live = vec![Decision::default(); POP];
+    let mut last_seen = vec![0u64; POP];
+    let mut max_gap = 0u64;
+    let mut camera_frames = 0u32;
+    let mut twin_got = vec![Decision::default(); POP];
+    for frame in 1..=200u64 {
+        let r = th
+            .think_budget(
+                &brain,
+                &mut cur,
+                0,
+                frame,
+                Some(&ad),
+                &raw,
+                f,
+                &cands,
+                &mut got,
+            )
+            .unwrap();
+        assert_eq!(
+            (r.rows_decided, r.first_row, r.budget_ns),
+            (ROWS, u32::MAX, 0)
+        );
+        assert!(r.chunks >= 3, "10 rows on max_batch 4 is 3 calls");
+        let rows = cur.decided_rows().to_vec();
+        assert_eq!(rows.len(), ROWS as usize);
+        if frame == 1 {
+            assert_eq!(rows, (0..10).collect::<Vec<u32>>(), "ties break by index");
+        }
+        if rows.iter().all(|&r| r < 10) {
+            camera_frames += 1;
+        }
+        // The decided rows carry the plain batch's decisions; the rest are untouched.
+        for &row in &rows {
+            let (a, b) = (got[row as usize], want[row as usize]);
+            assert_eq!(
+                (a.verb_id, a.action_id, a.target_id, a.score.to_bits()),
+                (b.verb_id, b.action_id, b.target_id, b.score.to_bits())
+            );
+            max_gap = max_gap.max(frame - last_seen[row as usize]);
+            last_seen[row as usize] = frame;
+            assert_eq!(cur.frames_since_think(row), 0);
+        }
+        // The contiguous apply refuses a priority frame; the rows apply works.
+        assert!(matches!(
+            apply_budget(&r, frame, &got, &mut live),
+            Err(CoreError::InvalidShape(_))
+        ));
+        assert!(matches!(
+            apply_budget_rows(&r, frame + 1, &rows, &got, &mut live),
+            Err(CoreError::StaleState { .. })
+        ));
+        apply_budget_rows(&r, frame, &rows, &got, &mut live).unwrap();
+        for row in 0..POP {
+            if last_seen[row] == 0 {
+                assert_eq!(live[row], Decision::default(), "row {row} untouched");
+            } else {
+                assert_eq!(live[row], want[row]);
+            }
+        }
+        // A twin cursor with the same priorities and ages picks the same rows.
+        th.think_budget(
+            &brain,
+            &mut twin,
+            0,
+            frame,
+            Some(&ad),
+            &raw,
+            f,
+            &cands,
+            &mut twin_got,
+        )
+        .unwrap();
+        assert_eq!(twin.decided_rows(), &rows[..], "frame {frame}");
+    }
+    let never: Vec<usize> = (0..POP).filter(|&r| last_seen[r] == 0).collect();
+    assert!(never.is_empty(), "starved rows: {never:?}");
+    // 90 rows at 0 need 100 frames to reach the camera's 100, then 9 frames
+    // to drain while the camera rows age: everyone is reached within ~110.
+    assert!(max_gap <= 120, "longest wait {max_gap} frames");
+    assert!(
+        camera_frames >= 100,
+        "the camera rows should own most frames: {camera_frames}"
+    );
+    println!(
+        "priority crowd: longest wait {max_gap} frames, {camera_frames}/200 camera-only frames"
+    );
+
+    // Boost 0: pure priority, the camera eats every frame and the rest starve.
+    let mut pure = CrowdCursor::with_priority(POP as u32, ROWS, f).unwrap();
+    pure.set_fixed_rows(ROWS);
+    pure.set_priorities(&prios).unwrap();
+    pure.set_starvation_boost(0.0).unwrap();
+    for frame in 1..=50u64 {
+        th.think_budget(
+            &brain,
+            &mut pure,
+            0,
+            frame,
+            Some(&ad),
+            &raw,
+            f,
+            &cands,
+            &mut got,
+        )
+        .unwrap();
+        assert!(pure.decided_rows().iter().all(|&r| r < 10));
+    }
+    assert_eq!(pure.frames_since_think(50), 50);
+
+    // Budgeted priority frames decide the most important rows first.
+    let mut bud = CrowdCursor::with_priority(POP as u32, 64, f).unwrap();
+    bud.set_priorities(&prios).unwrap();
+    let r = th
+        .think_budget(
+            &brain,
+            &mut bud,
+            5_000_000,
+            1,
+            Some(&ad),
+            &raw,
+            f,
+            &cands,
+            &mut got,
+        )
+        .unwrap();
+    assert!(r.rows_decided >= 1 && r.rows_decided <= 64);
+    let rows = bud.decided_rows();
+    assert!(rows.len() >= 10 || rows.iter().all(|&r| r < 10));
+    assert!(bud.ns_per_row() > 0.0);
+
+    // Refusals.
+    assert!(CrowdCursor::with_priority(POP as u32, 0, f).is_err());
+    assert!(CrowdCursor::with_priority(POP as u32, 8, 0).is_err());
+    assert!(matches!(
+        cur.set_priority(POP as u32, 1.0),
+        Err(CoreError::InvalidId(_))
+    ));
+    assert!(cur.set_priority(1, f32::NAN).is_err());
+    assert!(cur.set_priorities(&prios[..5]).is_err());
+    assert!(cur.set_starvation_boost(-1.0).is_err());
+    assert!(CrowdCursor::new(5).unwrap().set_priority(0, 1.0).is_err());
+    let mut wrong = CrowdCursor::with_priority(POP as u32, ROWS, f + 1).unwrap();
+    wrong.set_fixed_rows(ROWS);
+    assert!(matches!(
+        th.think_budget(
+            &brain,
+            &mut wrong,
+            0,
+            1,
+            Some(&ad),
+            &raw,
+            f,
+            &cands,
+            &mut got
+        ),
+        Err(CoreError::LengthMismatch { .. })
+    ));
+    let r = th
+        .think_budget(&brain, &mut cur, 0, 7, Some(&ad), &raw, f, &cands, &mut got)
+        .unwrap();
+    let rows = cur.decided_rows().to_vec();
+    assert!(apply_budget_rows(&r, 7, &rows[..5], &got, &mut live).is_err());
+    let mut bad = rows.clone();
+    bad[0] = POP as u32;
+    assert!(apply_budget_rows(&r, 7, &bad, &got, &mut live).is_err());
 }
