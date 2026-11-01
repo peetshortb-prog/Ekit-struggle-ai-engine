@@ -1,6 +1,6 @@
-# Zephyr
+# Ekit
 
-**NPC decisions a designer can tune and a build can test.** Zephyr is a C
+**NPC decisions a designer can tune and a build can test.** Ekit is a C
 library that decides what every NPC of a role does (verb, target, waypoint)
 from one readable text file per role, inside the frame budget you give it,
 and gives the same answer, bit for bit, on every machine.
@@ -20,8 +20,8 @@ action flee
   on macOS ARM and Windows in CI. Replays reproduce players' bugs; lockstep
   games can run the AI on every client.
 - **Replays.** The game records its calls into a replay file; any machine
-  re-decides it bit for bit (`ReplayFile::replay`, `zai_replay_*`). The
-  separate, commercial Zephyr Workbench builds on this: a decision viewer and
+  re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`). The
+  separate, commercial Ekit Workbench builds on this: a decision viewer and
   designers' rules (`.checks`) run as pass/fail decision tests in CI.
 - **Frame-safe.** Budgeted crowds with priority and starvation protection,
   squad followers that cost nothing, hot-swap that replays held-out rows
@@ -30,56 +30,56 @@ action flee
   dependencies. An optional GPU path and helper process exist for very large
   crowds (they win above roughly 4,000 rows per frame, see `MEASUREMENTS.md`).
 
-Use it from any language that can call C: `#include "zai.h"`, link `libzai`
-(`zai.dll`). Each tagged release attaches prebuilt libraries for Windows,
+Use it from any language that can call C: `#include "ekt.h"`, link `libekt`
+(`ekt.dll`). Each tagged release attaches prebuilt libraries for Windows,
 macOS and Linux (full and CPU-only). Licence: MIT OR Apache-2.0.
 
 Every designer line in one file: `examples/showcase_soldier.brain`.
 
 ```c
-ZaiBrain *brain; ZaiAdapter *adapter; ZaiThinker *thinker;
-zai_brain_load_file("soldier.brain", &brain);
-zai_adapter_load_file("soldier.adapter", brain, &adapter);
-zai_thinker_create(brain, 512, 32, 1, &thinker);  /* 1 thread */
+EktBrain *brain; EktAdapter *adapter; EktThinker *thinker;
+ekt_brain_load_file("soldier.brain", &brain);
+ekt_adapter_load_file("soldier.adapter", brain, &adapter);
+ekt_thinker_create(brain, 512, 32, 1, &thinker);  /* 1 thread */
 /* each frame: fill rows and candidates, then */
-zai_thinker_think_cpu(thinker, brain, state_version, adapter, rows, fields,
+ekt_thinker_think_cpu(thinker, brain, state_version, adapter, rows, fields,
                       candidates, n, fresh, traces, 32, &report);
-zai_decisions_apply(&report, state_version, fresh, live, n);
+ekt_decisions_apply(&report, state_version, fresh, live, n);
 ```
 
-Full walk-through: `crates/zephyr-ai-ffi/examples/c/think_cpu.c`. The rest of
+Full walk-through: `crates/ekit-ffi/examples/c/think_cpu.c`. The rest of
 this file is the reference.
 
 ## Layout
 
 ```
 crates/
-  zephyr-ai-core/   brains, CPU thinker, crowd, goals, replay, hot-swap; with the
+  ekit-core/   brains, CPU thinker, crowd, goals, replay, hot-swap; with the
                     `gpu` feature also the wgpu context, ring buffer and executor
-  zephyr-ai-ffi/    C ABI over zephyr-ai-core (libzai: cdylib + staticlib), header include/zai.h
-  zephyr-ai-remote/ optional helper process: zai-host binary + client over shared memory
+  ekit-ffi/    C ABI over ekit-core (libekt: cdylib + staticlib), header include/ekt.h
+  ekit-remote/ optional helper process: ekt-host binary + client over shared memory
 ```
 
 Pinned: `wgpu = 30.0.1`. MSRV: Rust 1.88.
 
 ## Architecture
 
-**Tensors (`zephyr_ai_core::tensor`).** `TensorStore` keeps every tensor's elements in one
+**Tensors (`ekit_core::tensor`).** `TensorStore` keeps every tensor's elements in one
 contiguous `f32` arena; offsets, lengths, shapes and strides live in separate parallel
 arrays (structure of arrays). Capacity is fixed at construction: inserting past it returns
 `CapacityExceeded`, it never reallocates.
 
-**Graph (`zephyr_ai_core::graph`).** A static dataflow graph (add, mul, matmul, and the row ops
+**Graph (`ekit_core::graph`).** A static dataflow graph (add, mul, matmul, and the row ops
 relu, softmax, sum/max along the last axis or over all elements) built once and
 shape-checked at build time. Values and nodes are SOA arrays in topological order.
-`CpuExecutor` runs it with the reference kernels in `zephyr_ai_core::cpu`; these are the ground
+`CpuExecutor` runs it with the reference kernels in `ekit_core::cpu`; these are the ground
 truth for GPU tests.
 
-**GPU context (`zephyr_ai_core::gpu::GpuContext`).** Headless instance/adapter/device. Returns
+**GPU context (`ekit_core::gpu::GpuContext`).** Headless instance/adapter/device. Returns
 `CoreError::NoAdapter` instead of panicking when there is no adapter. wgpu's uncaptured
 device errors are captured and surfaced as `CoreError::Device`.
 
-**Ring buffer (`zephyr_ai_core::gpu`, `ring.rs`).** All GPU memory is allocated once in
+**Ring buffer (`ekit_core::gpu`, `ring.rs`).** All GPU memory is allocated once in
 `GpuEngine::new`:
 
 | buffer          | usage                       | size                         |
@@ -180,7 +180,7 @@ default) with `CapacityExceeded`. With the tiled kernel that means N or M above
 65535 x 64. Choose the kernel per plan with
 `prepare_with(&graph, PlanOptions { matmul: MatmulKernel::Naive })`.
 
-Benchmark: `cargo run --release -p zephyr-ai-core --example matmul_bench [--min-ms N] [sizes...]`
+Benchmark: `cargo run --release -p ekit-core --example matmul_bench [--min-ms N] [sizes...]`
 (naive and tiled matmul plus elementwise add/mul). Each row shows the end-to-end time of one
 `run` (upload, dispatch, readback) and, if the adapter supports it, the GPU-only time of the
 frame's compute pass.
@@ -206,23 +206,23 @@ our buffer's map callback. Blocking readbacks, upload re-maps and `wait_async(No
 wait for the map flag itself (`GpuContext::wait_for_map`): after the GPU is idle they keep
 polling and yielding, for at most 10 s, without allocating.
 
-**FFI (`zephyr-ai-ffi`).** `extern "C"` functions with opaque handles (`ZaiEngine`, `ZaiGraph`,
-`ZaiPlan`), create/destroy pairs, `ZaiStatus` error codes, and a per-thread last-error
+**FFI (`ekit-ffi`).** `extern "C"` functions with opaque handles (`EktEngine`, `EktGraph`,
+`EktPlan`), create/destroy pairs, `EktStatus` error codes, and a per-thread last-error
 message. Every entry point runs inside `catch_unwind`, so a panic comes back as
-`ZAI_STATUS_PANIC` and never unwinds into C. Op codes and status values coming from C are
+`EKT_STATUS_PANIC` and never unwinds into C. Op codes and status values coming from C are
 taken as integers, so out-of-range values are rejected rather than causing UB.
-`zai_plan_run` rejects output views that overlap inputs or each other, and it doesn't
+`ekt_plan_run` rejects output views that overlap inputs or each other, and it doesn't
 heap-allocate.
 
-**Async frames (C ABI v2).** `zai_plan_submit` copies inputs into the ring, submits, starts
-the readback map and returns a `ZaiTicket` (plain 24-byte struct, no allocation).
-`zai_ticket_poll` checks without blocking (`PollType::Poll`), `zai_ticket_wait` blocks with
-an optional timeout, `zai_ticket_read` copies the outputs and frees the slot, and
-`zai_ticket_release` drops a frame unread. At most `frames_in_flight` (default 2) tickets can
-be outstanding; a submit that needs a slot still held by one returns `ZAI_STATUS_BUSY`
+**Async frames (C ABI v2).** `ekt_plan_submit` copies inputs into the ring, submits, starts
+the readback map and returns a `EktTicket` (plain 24-byte struct, no allocation).
+`ekt_ticket_poll` checks without blocking (`PollType::Poll`), `ekt_ticket_wait` blocks with
+an optional timeout, `ekt_ticket_read` copies the outputs and frees the slot, and
+`ekt_ticket_release` drops a frame unread. At most `frames_in_flight` (default 2) tickets can
+be outstanding; a submit that needs a slot still held by one returns `EKT_STATUS_BUSY`
 without waiting. Each ticket is checked against the engine's own record of its slot (engine
 id, slot, generation), so stale, foreign, released or already-read tickets return
-`ZAI_STATUS_INVALID_TICKET`. Handles are not thread-safe. Note: on lavapipe the driver's
+`EKT_STATUS_INVALID_TICKET`. Handles are not thread-safe. Note: on lavapipe the driver's
 `vkQueueSubmit` blocks until the previous submission finishes, so the second in-flight
 submit can take as long as one frame there.
 
@@ -237,12 +237,12 @@ let report = engine.tick(DEFAULT_TICK_BUDGET)?;          // never blocks on the 
 if engine.poll_async(ticket)? { engine.read_async(&plan, ticket, &mut outputs)?; }
 ```
 
-C: `zai_plan_create(engine, graph, &slice, 0, &plan)`, `zai_plan_submit_budgeted`, `zai_engine_tick(engine, budget_ns,
-&report)`, then the usual `zai_ticket_poll`/`zai_ticket_read`; see `examples/c/tick_loop.c`.
+C: `ekt_plan_create(engine, graph, &slice, 0, &plan)`, `ekt_plan_submit_budgeted`, `ekt_engine_tick(engine, budget_ns,
+&report)`, then the usual `ekt_ticket_poll`/`ekt_ticket_read`; see `examples/c/tick_loop.c`.
 
 *Warm up at load.* A driver may compile a pipeline at its first dispatch (on Windows WARP the
 tiled matmul's first dispatch has taken tens of seconds), so that hitch must not land in a tick.
-Call `engine.warmup()` / `zai_engine_warmup(engine, &report)` once at load, before play: it runs
+Call `engine.warmup()` / `ekt_engine_warmup(engine, &report)` once at load, before play: it runs
 every kernel pipeline twice on tiny graphs, creates no GPU buffers, and reports each first and
 second run time so a log shows where the hitch went.
 
@@ -295,8 +295,8 @@ engine.run(&plan, &inputs, &mut outputs)?;           // or submit_budgeted + tic
 if !engine.plan_within_cap(&plan) { /* re-prepare outside the frame loop */ }
 ```
 
-C: `zai_plan_create(engine, graph, slice_or_NULL, cap_ns, &plan)`,
-`zai_plan_within_cap`, `zai_engine_cap_stats`; `ZaiTickReport` gained
+C: `ekt_plan_create(engine, graph, slice_or_NULL, cap_ns, &plan)`,
+`ekt_plan_within_cap`, `ekt_engine_cap_stats`; `EktTickReport` gained
 `previous_slice_max_dispatch_ns`, `cap_overruns` and `worst_dispatch_ns` (hence ABI 4).
 
 - *Estimate.* A dispatch's cost is a fixed per-dispatch overhead plus its padded work (elements
@@ -339,10 +339,10 @@ C: `zai_plan_create(engine, graph, slice_or_NULL, cap_ns, &plan)`,
 ## Row ops: ReLU, softmax, reductions (C ABI 6)
 
 `Graph::relu`, `softmax` (last axis), `sum_last` / `max_last` (`[.., n] -> [.., 1]`) and
-`sum_all` / `max_all` (`-> [1]`), or `Graph::unary(op, x)`. In C: `zai_graph_unary(g,
-ZAI_OP_RELU | ZAI_OP_SOFTMAX | ZAI_OP_SUM_LAST | ZAI_OP_MAX_LAST | ZAI_OP_SUM_ALL |
-ZAI_OP_MAX_ALL, x, &out)`; `zai_graph_op` keeps the two-operand ops and rejects these with
-`ZAI_STATUS_INVALID_ARGUMENT`. The helper process accepts them unchanged (unary nodes travel
+`sum_all` / `max_all` (`-> [1]`), or `Graph::unary(op, x)`. In C: `ekt_graph_unary(g,
+EKT_OP_RELU | EKT_OP_SOFTMAX | EKT_OP_SUM_LAST | EKT_OP_MAX_LAST | EKT_OP_SUM_ALL |
+EKT_OP_MAX_ALL, x, &out)`; `ekt_graph_op` keeps the two-operand ops and rejects these with
+`EKT_STATUS_INVALID_ARGUMENT`. The helper process accepts them unchanged (unary nodes travel
 with `b == a`).
 
 - *Kernels.* `relu_main` is element-wise. `reduce_main` runs one 64-lane workgroup per row
@@ -367,7 +367,7 @@ with `b == a`).
   differ for NaN inputs to `max`.
 - *Accuracy.* GPU sums are tree-ordered in f32; the CPU reference sums in f64. Results are not
   bit-identical to the CPU, nor between differently sliced plans; tests use a relative tolerance.
-- *Tests.* `crates/zephyr-ai-core/tests/row_ops.rs`: 42 shapes (from `[1]` to `[1, 1000000]`,
+- *Tests.* `crates/ekit-core/tests/row_ops.rs`: 42 shapes (from `[1]` to `[1, 1000000]`,
   `[4096, 3]`, rank 3) against the CPU, sliced/capped/budgeted plans, NaN/-inf, no GPU objects
   created after init, and cost-model calibration. On lavapipe the row-op rates calibrate to about
   3 ns/unit; a 256x1024 softmax + sum_all frame measured 1.3-2.0 ms.
@@ -375,12 +375,12 @@ with `b == a`).
   passes. The new cost seeds have not been validated on WARP; they are cautious guesses until
   calibrated.
 
-## Optional helper process (`zephyr-ai-remote`, C ABI 5)
+## Optional helper process (`ekit-remote`, C ABI 5)
 
 In-process mode is unchanged and remains the default. Optionally the engine runs in a separate
-`zai-host` process so a GPU driver crash, a panic or a hang in the engine cannot take the game
-down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
-`crates/zephyr-ai-ffi/examples/c/remote_loop.c`).
+`ekt-host` process so a GPU driver crash, a panic or a hang in the engine cannot take the game
+down. Rust: `ekit_remote::RemoteEngine`; C: `ekt_remote_*` (example
+`crates/ekit-ffi/examples/c/remote_loop.c`).
 
 - *IPC.* One file-backed shared mapping (`memmap2::MmapRaw`, same code on Linux, macOS and
   Windows), sized once at start-up: a 4 KiB header of atomics, a request and a response region
@@ -396,8 +396,8 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
   before parsing, every graph is rebuilt through the normal shape-checking `Graph` builder with
   bounded counts, and no Rust reference points into the payload/data regions (raw copies only).
   Malformed input yields a protocol error, never UB (`tests/remote.rs`, fuzz tests in `proto`).
-- *Lifecycle.* `RemoteEngine::spawn` / `zai_remote_create` creates the mapping, starts
-  `zai-host` with `std::process::Command` (path: option, `$ZAI_HOST_PATH`, or next to the
+- *Lifecycle.* `RemoteEngine::spawn` / `ekt_remote_create` creates the mapping, starts
+  `ekt-host` with `std::process::Command` (path: option, `$EKT_HOST_PATH`, or next to the
   executable) and waits (bounded) for its engine. `prepare`, `destroy_plan` and `respawn` are
   init-time calls bounded by timeouts. `submit` / `poll` / `read` / `check` never wait for the
   host, allocate nothing on success (`tests/remote_alloc.rs`) and handle one job at a time. The
@@ -406,49 +406,49 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
 - *Crash detection.* Every client call checks `Child::try_wait` (exit, crash, panic, abort,
   kill) and the host's heartbeat counter (bumped every host loop iteration); no movement for
   `heartbeat_timeout` (default 3 s) means a hang, and the host is killed. The result is
-  `HostLost` / `ZAI_STATUS_HOST_LOST` from then on.
-- *Respawn.* `respawn` / `zai_remote_respawn` starts a new host on the same mapping and re-sends
+  `HostLost` / `EKT_STATUS_HOST_LOST` from then on.
+- *Respawn.* `respawn` / `ekt_remote_respawn` starts a new host on the same mapping and re-sends
   every plan's stored graph, so plan ids stay valid; tickets from before return
   `InvalidTicket`.
 - *The whole pulse through the host (protocol 5, C ABI 8).* Not only the GPU engine: the CPU
-  thinker runs in `zai-host` too, and with it everything a strategy game's daily pulse needs, so
+  thinker runs in `ekt-host` too, and with it everything a strategy game's daily pulse needs, so
   a mod whose engine forbids libraries from spawning threads or doing heavy work in its tick can
   put the whole thing in the helper.
-  - *Threads.* `RemoteBrainOptions::threads` / `threads` of `zai_remote_brain_load_file` give the
+  - *Threads.* `RemoteBrainOptions::threads` / `threads` of `ekt_remote_brain_load_file` give the
     host's thinker worker threads (`0` = one per core of the host machine); the game process
     spawns none. Same ids, scores and traces as one thread. `brain_threads` /
-    `zai_remote_brain_threads` says how many the host got.
-  - *Life.* `life_create` / `zai_remote_life_create` makes a resident table in the host;
-    `think_life` / `zai_remote_think_cpu_life` runs `think_batch_life` there;
+    `ekt_remote_brain_threads` says how many the host got.
+  - *Life.* `life_create` / `ekt_remote_life_create` makes a resident table in the host;
+    `think_life` / `ekt_remote_think_cpu_life` runs `think_batch_life` there;
     `life_push_event`, `life_clear`, `life_info` are one small request each. The table is its
     own slot, not tied to a brain slot, so a hot-swapped brain keeps thinking against the same
     residents. After a host loss, `respawn` re-creates the table empty: residents start with no
     goal and no memory (the goal clock picks new ones on the next pulse). A game that must not
     lose goals to a host crash keeps them in-process.
-  - *Budget filler.* `think_budget` / `zai_remote_think_budget` walks a `CrowdCursor` /
-    `ZaiCrowd` over the population in chunks of at most `max_batch`, each chunk one `think`.
+  - *Budget filler.* `think_budget` / `ekt_remote_think_budget` walks a `CrowdCursor` /
+    `EktCrowd` over the population in chunks of at most `max_batch`, each chunk one `think`.
     The time it measures is the game's: the round trips included. Fixed-rows mode decides the
-    same NPCs with the same decisions as in-process; `apply_budget` / `zai_budget_apply` is the
+    same NPCs with the same decisions as in-process; `apply_budget` / `ekt_budget_apply` is the
     in-process one.
-  - *Hot-swap.* `RemoteSlots` / `zai_remote_slots_*` keep a local `BrainSlots` for the stage
+  - *Hot-swap.* `RemoteSlots` / `ekt_remote_slots_*` keep a local `BrainSlots` for the stage
     check (compatibility, held-out replay) and a second host brain slot for the staged pair;
     `flip` sends nothing. A respawn re-loads both slots.
   - *The GPU thinker in the host (protocol 7).* `RemoteBrainOptions::gpu_rows` /
-    `gpu_rows` of `zai_remote_brain_load_file` prepare a `GpuThinker` for the slot in the host, and
-    `think_gpu` / `zai_remote_think_gpu` run the brain's layers on the helper's GPU with the
+    `gpu_rows` of `ekt_remote_brain_load_file` prepare a `GpuThinker` for the slot in the host, and
+    `think_gpu` / `ekt_remote_think_gpu` run the brain's layers on the helper's GPU with the
     CPU thinker's decision on the logits: the same three ids, `used_gpu = 1`. The helper owns
     the GPU, so a game whose engine forbids a library from touching the GPU still gets it.
     Refused with `Busy` while a GPU job is in flight, like `think`; not with life (goals stay
     on the CPU path).
-  - *No GPU needed (protocol 7).* `RemoteOptions::gpu` / `ZaiRemoteOptions.gpu_mode`:
+  - *No GPU needed (protocol 7).* `RemoteOptions::gpu` / `EktRemoteOptions.gpu_mode`:
     `Required` (the default, as before), `Optional` (use a GPU if the machine has one) or `Off`
     (never touch it). Without a GPU the helper serves the CPU thinker, life, hot-swap and the
     budget filler; plans, jobs and GPU brains answer `NO_ADAPTER`; `has_gpu` /
-    `zai_remote_has_gpu` says which. A server or a build machine with no adapter runs the daily
+    `ekt_remote_has_gpu` says which. A server or a build machine with no adapter runs the daily
     pulse in the helper all the same.
   - *Already there.* Squads (`Squads::apply`), replay logs (`ReplayLog::record`) and training
     logs work on the decisions and candidates the game holds, so they need no wire change.
-  - *Proof.* `crates/zephyr-ai-remote/tests/remote.rs::pulse_through_the_host_matches_in_process`
+  - *Proof.* `crates/ekit-remote/tests/remote.rs::pulse_through_the_host_matches_in_process`
     runs six life pulses, a threaded brain, five fixed-rows budget frames with squads and
     replay, a hot-swap and a host loss against the in-process functions: every id, score bit,
     trace and replay file is identical. `remote_alloc.rs` shows the per-pulse calls (life think,
@@ -462,14 +462,14 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
 
 ## C ABI 1 (the 1.0 freeze)
 
-**Stable vs experimental.** Every function in `zai.h` keeps its signature
+**Stable vs experimental.** Every function in `ekt.h` keeps its signature
 while the ABI is 1, but only the CPU decision core is promoted for
-production: brains and adapters (`zai_brain_*`, `zai_adapter_*`), the CPU
-thinker and crowds (`zai_thinker_*`, `zai_crowd_*`, `zai_budget_*`,
-`zai_decisions_apply`), life (`zai_life_*`), squads, shares, hot-swap slots,
-replay and training logs. The GPU tensor engine (`zai_engine_*`,
-`zai_graph_*`, `zai_plan_*`, tickets), the GPU thinker and the helper process
-(`zai_remote_*`) are **experimental**: they work and are tested, but their
+production: brains and adapters (`ekt_brain_*`, `ekt_adapter_*`), the CPU
+thinker and crowds (`ekt_thinker_*`, `ekt_crowd_*`, `ekt_budget_*`,
+`ekt_decisions_apply`), life (`ekt_life_*`), squads, shares, hot-swap slots,
+replay and training logs. The GPU tensor engine (`ekt_engine_*`,
+`ekt_graph_*`, `ekt_plan_*`, tickets), the GPU thinker and the helper process
+(`ekt_remote_*`) are **experimental**: they work and are tested, but their
 behaviour may still change between releases.
 
 **What the determinism promise covers.** Bit-identical decisions hold for
@@ -477,10 +477,10 @@ the CPU thinker with the same inputs, including threads and every
 `think_*` CPU call. They do not cover the time-budgeted crowd filler (which
 NPCs fit in a frame depends on the machine's speed; use fixed rows, not a
 time budget, for lockstep) or the GPU paths (float sums may differ by
-driver). `zai_brain_build_graph` (GPU) ignores `consider`, per-verb switch,
+driver). `ekt_brain_build_graph` (GPU) ignores `consider`, per-verb switch,
 timing, target and `remember` lines.
 
-`ZAI_ABI_VERSION` is **1**: the interface is frozen. No struct in `zai.h`
+`EKT_ABI_VERSION` is **1**: the interface is frozen. No struct in `ekt.h`
 changes size and no function changes signature while it is 1. New
 functions, and new meanings for reserved words (0 = the old behaviour), keep
 it at 1; only a breaking change would make it 2. Pre-release builds counted
@@ -488,42 +488,42 @@ from 1 to 13 before the reset (none was released); the history notes below
 keep those numbers.
 
 - **Room to grow.** Every struct a game fills ends in reserved words that
-  must be 0 (`ZaiNpcCandidates.reserved[4]`, `reserved_tail[4]` on
-  `ZaiRingConfig`, `ZaiEngineOptions`, `ZaiSliceOptions`,
-  `ZaiRemoteOptions`); every report the library fills ends in reserved
+  must be 0 (`EktNpcCandidates.reserved[4]`, `reserved_tail[4]` on
+  `EktRingConfig`, `EktEngineOptions`, `EktSliceOptions`,
+  `EktRemoteOptions`); every report the library fills ends in reserved
   words it writes as 0 (`reserved_tail[8]` on the reports,
-  `reserved_tail[4]` on `ZaiTraceEntry`). A later version gives a reserved
+  `reserved_tail[4]` on `EktTraceEntry`). A later version gives a reserved
   word a meaning, with 0 meaning the old behaviour. A non-zero input word
-  is refused (`ZAI_STATUS_INVALID_ARGUMENT` for options; for a candidate
+  is refused (`EKT_STATUS_INVALID_ARGUMENT` for options; for a candidate
   row, the row fails and keeps its last decision; for a ticket,
-  `ZAI_STATUS_INVALID_TICKET`), so a game built against a later header is
+  `EKT_STATUS_INVALID_TICKET`), so a game built against a later header is
   never silently misread.
 - **Start from the defaults.** Fill option structs with their `*_default`
-  function (`zai_engine_options_default` is new) or `= {0}` / `memset`, then
+  function (`ekt_engine_options_default` is new) or `= {0}` / `memset`, then
   set the fields you need. Setting fields one by one on an uninitialised
   struct now fails, which is the point.
-- **One enum width.** `ZaiStatus` has a never-returned
-  `ZAI_STATUS_RESERVED_MAX = 0x7fffffff`, so it is 32 bits on every
+- **One enum width.** `EktStatus` has a never-returned
+  `EKT_STATUS_RESERVED_MAX = 0x7fffffff`, so it is 32 bits on every
   compiler; treat a code you do not know as an error.
 - **Conventions in the header.** Return values, last-error rules, handle
   lifetime, threads (a brain or adapter may be shared across threads; other
   handles are used by one thread at a time) and ownership are at the top
-  of `zai.h`.
+  of `ekt.h`.
 - **Boolean outputs are `uint32_t`** (0 or 1) everywhere; the ticket and
   remote poll flags were `int32_t`.
-- `ZaiDecision` (5 words, in every hot array) is frozen as it is.
-- **One way to do each thing.** `zai_engine_create(config,
-  options, &engine)` (was also `_with_options`), `zai_plan_create(engine,
+- `EktDecision` (5 words, in every hot array) is frozen as it is.
+- **One way to do each thing.** `ekt_engine_create(config,
+  options, &engine)` (was also `_with_options`), `ekt_plan_create(engine,
   graph, slice_or_NULL, cap_ns, &plan)` with the same rule as
-  `zai_remote_plan_create` (was also `_sliced` and `_capped`),
-  `zai_thinker_create(brain, max_batch, max_trace, threads, &thinker)` (was
-  also `_threaded`), and `zai_remote_brain_load_file(..., threads, gpu_rows,
-  &brain)` (was also `_threaded` and `_gpu`). `zai_remote_brain_unload` is
-  `zai_remote_brain_destroy`, like the plan and life ones.
-- **Everything that can fail returns a status.** `zai_thinker_threads`,
-  `zai_thinker_gpu_cutoff_rows` and `zai_squads_leader_of` answer through an
+  `ekt_remote_plan_create` (was also `_sliced` and `_capped`),
+  `ekt_thinker_create(brain, max_batch, max_trace, threads, &thinker)` (was
+  also `_threaded`), and `ekt_remote_brain_load_file(..., threads, gpu_rows,
+  &brain)` (was also `_threaded` and `_gpu`). `ekt_remote_brain_unload` is
+  `ekt_remote_brain_destroy`, like the plan and life ones.
+- **Everything that can fail returns a status.** `ekt_thinker_threads`,
+  `ekt_thinker_gpu_cutoff_rows` and `ekt_squads_leader_of` answer through an
   out-parameter (a NULL handle or an out-of-range NPC is an error, not a
-  look-alike value); `zai_remote_slots_destroy` returns the host's unload
+  look-alike value); `ekt_remote_slots_destroy` returns the host's unload
   error. Text inputs are `const char *` everywhere.
 
 ## Brain file and CPU thinker
@@ -598,9 +598,9 @@ action advance
   illegal for the row meanwhile), and `cooldown <pulses>` keeps the verb out
   for that long after the NPC left it, unless it is the only legal verb.
   Neither applies while the interrupt flag is up. They read the game's verb
-  clock, two `ZaiNpcCandidates` fields: `verb_age_pulses` (pulses on
+  clock, two `EktNpcCandidates` fields: `verb_age_pulses` (pulses on
   `last_verb_id`, `0` the pulse it started) and `prev_verb_id` (the verb
-  before it, `ZAI_NO_ID` if none). A brain without these lines ignores both
+  before it, `EKT_NO_ID` if none). A brain without these lines ignores both
   fields, so a game that does not track them loses nothing:
 
   ```text
@@ -612,9 +612,9 @@ action advance
 
   Whole pulses, 0 to 1,000,000.
 - **Memory the brain reads (life path).** The game already pushes events
-  into each resident's memory (`zai_life_push_event`, last 8 kept). A brain
+  into each resident's memory (`ekt_life_push_event`, last 8 kept). A brain
   can now name them and react: `events = was_shot, heard_noise, ally_died`
-  in the header (ids in that order; `zai_brain_event_id` looks one up), and
+  in the header (ids in that order; `ekt_brain_event_id` looks one up), and
   `remember <event> <weight> [fade]` inside an action adds the weight while
   the event is among the resident's last 8. With `fade` the weight shrinks
   as newer events arrive (`1` for the newest, `1/8` for the oldest), so a
@@ -629,29 +629,29 @@ action advance
     remember heard_noise 1.0 fade
   ```
 
-  Read by `zai_thinker_think_life` only (the table holds the memory); a plain
-  `zai_thinker_think_cpu` call ignores these lines. Up to 64 events and 256
+  Read by `ekt_thinker_think_life` only (the table holds the memory); a plain
+  `ekt_thinker_think_cpu` call ignores these lines. Up to 64 events and 256
   `remember` lines. Brain format 11.
 - **Curves on target lines.** `target <name> <weight> curve <kind> ...`
   reshapes a target feature before it is weighed, so "threat above 1 does
   not matter more" is `target threat -1.0 curve clamp lo=0 hi=1`. Action
   target lines only (a goal's target line stays plain). Brain format 10;
   format-9 binaries still load (and format 10 under format 11).
-- **Checker.** `zai_brain_check_file` / `zai_adapter_check_file` return
-  `ZAI_STATUS_INVALID_ARGUMENT` and leave a plain message in
-  `zai_last_error_message`, for example `brain line 29: unknown feature 'mana'`.
+- **Checker.** `ekt_brain_check_file` / `ekt_adapter_check_file` return
+  `EKT_STATUS_INVALID_ARGUMENT` and leave a plain message in
+  `ekt_last_error_message`, for example `brain line 29: unknown feature 'mana'`.
   An unlabeled `weights = [...]` block and a binary blob on the file path are
   refused. A text brain compiles to one linear layer, so the same file builds
-  the GPU graph (`zai_brain_build_graph`). The graph path takes only features
+  the GPU graph (`ekt_brain_build_graph`). The graph path takes only features
   and a dense mask: it does not apply `target_features`, `target` weights,
   `switch_cost`, `keep_bonus` or `consider` lines, so for those use the CPU thinker.
 - **Adapter.** `examples/sample_role.adapter` maps game fields onto features
   (`map health -> hp_ratio scale=0.01 bias=0.0 default=1.0`). Send `NaN` for a
   missing field and its default is used. A row of the wrong length, or one
   containing an infinite value, fails that row only.
-- **Decision.** `zai_thinker_think_cpu` returns `verb_id`, `target_id` and
+- **Decision.** `ekt_thinker_think_cpu` returns `verb_id`, `target_id` and
   `waypoint_id` per NPC. Each NPC's row carries its legal list
-  (`legal_verbs`, `legal_count`, brain ids from `zai_brain_verb_id`);
+  (`legal_verbs`, `legal_count`, brain ids from `ekt_brain_verb_id`);
   `verb_id` is the index into that list (`action_id` is the brain's id), so a
   verb the game did not send cannot come back. The game nominates up to 32
   targets (each with up to 4 `target_features`) and 8 waypoints, and allows
@@ -668,30 +668,30 @@ action advance
   legal. An interrupt forces `survive_action`; if the game made survive
   illegal it falls back to `safe_action`, and only if both are illegal to the
   best legal verb. The supervisor's own verbs need only be legal: forced with
-  no target nominated, they come back with `target_id = ZAI_NO_ID`.
+  no target nominated, they come back with `target_id = EKT_NO_ID`.
   `switch_cost` is taken off every verb except `last_verb_id`. These rules
   are decision-math version 3.
 - **No legal option.** A row with no legal verb keeps its last decision
   (`rows_no_legal`). A target or waypoint slot with nothing legal returns
-  `ZAI_NO_ID`.
+  `EKT_NO_ID`.
 - **Stale results.** The call takes the game's `state_version` and echoes it
-  in the report. `zai_decisions_apply` copies the result into the live
+  in the report. `ekt_decisions_apply` copies the result into the live
   decisions only while the versions still match; otherwise it returns
-  `ZAI_STATUS_STALE_STATE`.
-- **Score bars.** `zai_thinker_row_scores(thinker, row, out, max, &n)` gives
+  `EKT_STATUS_STALE_STATE`.
+- **Score bars.** `ekt_thinker_row_scores(thinker, row, out, max, &n)` gives
   every verb's softmax score behind a row of the last call (one-thread
   thinkers), so a trace viewer can draw why one verb won over the others; the
   decision's `score` is the chosen verb's share among the legal verbs.
 - **Trace.** Sampled rows only, into a buffer sized at create. Each record
   names the feature that moved the score most against the runner-up
-  (`ZAI_NO_ID` when the action's bias decided) and the supervisor's reason.
+  (`EKT_NO_ID` when the action's bias decided) and the supervisor's reason.
 - **Determinism, on every machine.** Same inputs give the same ids, scores
   and traces, bit for bit, on Windows, macOS and Linux, x86_64 and ARM. IEEE
   754 fixes `+ - * /`, `sqrt` and conversions exactly but not `exp`, so the
   decision path never calls the platform's `exp`: softmax and the logistic
-  curve use the engine's own (`zephyr_ai_core::dmath::exp`, within 2 ulp, built
+  curve use the engine's own (`ekit_core::dmath::exp`, within 2 ulp, built
   from exact operations only). The promise is tested, not assumed:
-  `crates/zephyr-ai-core/tests/golden.rs` holds a battle recorded once on Linux
+  `crates/ekit-core/tests/golden.rs` holds a battle recorded once on Linux
   x86_64 (`tests/golden/battle.uaereplay`: every verb, every curve kind, two
   styles, interrupts, rows with nothing legal) and CI re-decides it on all
   three operating systems against one digest. Every replay file carries the
@@ -700,86 +700,86 @@ action advance
   failing to match. Replay format 3 (ABI 10) also records the verb clock;
   older files still load (format 1 as math version 1) and CI re-decides the
   last format-2 golden battle too (`tests/golden/battle-format2.uaereplay`). No GPU, no network,
-  and no heap allocation per call (`crates/zephyr-ai-core/tests/thinker_alloc.rs`).
+  and no heap allocation per call (`crates/ekit-core/tests/thinker_alloc.rs`).
   The report carries the CPU time the call measured. What this buys a game:
   a replay from a player's PC reproduces on the developer's, lockstep
   multiplayer can run the AI on every client, and a recorded battle is a
   regression test.
-- **Threads.** `zai_thinker_create(brain, max_batch, max_trace,
-  threads, &thinker)` splits each `zai_thinker_think_cpu` batch over
+- **Threads.** `ekt_thinker_create(brain, max_batch, max_trace,
+  threads, &thinker)` splits each `ekt_thinker_think_cpu` batch over
   `threads` threads (`0` = one per core, at most 64). The extra threads are
   started once, at create, and park between calls: a think call wakes them and
   waits for them, but never starts a thread and never allocates. Batches under
   512 rows stay on the calling thread. Decisions, report and traces are bit for
-  bit what one thread gives (`crates/zephyr-ai-core/tests/thinker_threads.rs`).
-  `zai_thinker_think_life` always runs on the calling thread. If the game
-  forbids a library's own threads, pass `1` or keep `zai_thinker_create`: no
+  bit what one thread gives (`crates/ekit-core/tests/thinker_threads.rs`).
+  `ekt_thinker_think_life` always runs on the calling thread. If the game
+  forbids a library's own threads, pass `1` or keep `ekt_thinker_create`: no
   thread is started. On this 2-core test machine 2 threads cut ns/row by about
-  40-45% at 8192 rows (`cargo run --release -p zephyr-ai-core --example think_bench`).
+  40-45% at 8192 rows (`cargo run --release -p ekit-core --example think_bench`).
 
-- **Frame budget (step 6).** `zai_crowd_create(population, &crowd)` makes a
+- **Frame budget (step 6).** `ekt_crowd_create(population, &crowd)` makes a
   round-robin cursor over a population of any size (no cap: the population is
   whatever the game sized its arrays for). Each frame
-  `zai_thinker_think_budget(thinker, brain, crowd, budget_ns, ...)` decides as
+  `ekt_thinker_think_budget(thinker, brain, crowd, budget_ns, ...)` decides as
   many NPCs as fit in `budget_ns`, starting where the last frame stopped, and
   returns; NPCs it did not reach keep their last decision. The row cap adapts
   from measured time: an overrun shrinks the next frame's cap, an early finish
   raises it, and within a frame the filler stops before a chunk that would not
   fit. A frame always moves at least one NPC and splits its rows into thinker
   calls of at most `max_batch` (so worker threads apply).
-  `zai_budget_apply` copies only the frame's rows into the live table, and only
+  `ekt_budget_apply` copies only the frame's rows into the live table, and only
   at the frame's `state_version`. Several roles share one frame budget by
   subtracting each report's `spent_ns` before the next role's call.
-  `zai_crowd_set_fixed_rows(crowd, n)` decides exactly `n` NPCs per frame and
+  `ekt_crowd_set_fixed_rows(crowd, n)` decides exactly `n` NPCs per frame and
   ignores time, so a strategy game's daily pulse is repeatable (which NPCs a
   budgeted frame reaches depends on timing). No allocation per frame
-  (`crates/zephyr-ai-core/tests/thinker_alloc.rs`); `crates/zephyr-ai-core/tests/crowd.rs`
+  (`crates/ekit-core/tests/thinker_alloc.rs`); `crates/ekit-core/tests/crowd.rs`
   shows a round-robin walk deciding exactly what one big batch decides.
 
-- **Priority and starvation (step 6, rules item).** `zai_crowd_create_prioritized(population,
+- **Priority and starvation (step 6, rules item).** `ekt_crowd_create_prioritized(population,
   max_rows, row_stride, &crowd)` replaces the round-robin walk: the game sets each NPC's
-  priority (`zai_crowd_set_priority` / `zai_crowd_set_priorities`; camera, combat, quest, in
+  priority (`ekt_crowd_set_priority` / `ekt_crowd_set_priorities`; camera, combat, quest, in
   its own units) and each frame the filler decides the rows with the highest `priority +
   starvation_boost * frames_since_think`, most important first. The age term
-  (`zai_crowd_set_starvation_boost`, default 1.0 per frame) guarantees the same near NPCs
+  (`ekt_crowd_set_starvation_boost`, default 1.0 per frame) guarantees the same near NPCs
   cannot eat every frame: a waiting NPC's score grows until it is reached, within about
   `(highest priority - its own) / boost` frames (priorities within ~2^24 boost units of each
   other); boost `0` is pure priority order. The chosen rows are gathered into a scratch
   sized at creation (no allocation per frame), their decisions scattered back, and the frame
-  is applied with `zai_budget_apply_rows` + `zai_crowd_decided_rows` (the contiguous
-  `zai_budget_apply` refuses a priority frame: `first_row` is `UINT32_MAX`). Same priorities,
+  is applied with `ekt_budget_apply_rows` + `ekt_crowd_decided_rows` (the contiguous
+  `ekt_budget_apply` refuses a priority frame: `first_row` is `UINT32_MAX`). Same priorities,
   same ages, same rows, so fixed-rows mode stays repeatable; ties break by lower index.
-  `zai_thinker_think_budget` and `zai_remote_think_budget` take the cursor unchanged
-  (`crates/zephyr-ai-core/tests/crowd.rs`: 100 NPCs, 10 per frame, 10 in the camera at priority 100:
+  `ekt_thinker_think_budget` and `ekt_remote_think_budget` take the cursor unchanged
+  (`crates/ekit-core/tests/crowd.rs`: 100 NPCs, 10 per frame, 10 in the camera at priority 100:
   the camera owns 191 of 200 frames and the longest wait is 110 frames; the remote test shows
   the same rows and bits through the host).
 - **Budget shares (step 6, rules item).** "Several brains share one tick budget. Combat brains
-  get a larger share than ambient brains. The split is data." `zai_shares_load_text("combat
-  3\nambient 1")` (or `zai_shares_create` from numbers) holds one weight per brain. Each frame:
-  `zai_shares_begin(frame_ns)`, then per brain in order `zai_shares_slice` (its nanoseconds:
+  get a larger share than ambient brains. The split is data." `ekt_shares_load_text("combat
+  3\nambient 1")` (or `ekt_shares_create` from numbers) holds one weight per brain. Each frame:
+  `ekt_shares_begin(frame_ns)`, then per brain in order `ekt_shares_slice` (its nanoseconds:
   its share of what is left, so time an early brain did not use flows to the later ones and an
-  overrun shrinks their slices instead of the frame), that brain's `zai_thinker_think_budget`
-  with the slice, and `zai_shares_spent` with the report's `spent_ns`; a slice of `0` means the
-  frame is used up and the brain sits it out. `zai_shares_report` says where the frame stands.
-  Allocates at creation only (`crates/zephyr-ai-core/src/shares.rs`, `tests/crowd.rs`).
+  overrun shrinks their slices instead of the frame), that brain's `ekt_thinker_think_budget`
+  with the slice, and `ekt_shares_spent` with the report's `spent_ns`; a slice of `0` means the
+  frame is used up and the brain sits it out. `ekt_shares_report` says where the frame stands.
+  Allocates at creation only (`crates/ekit-core/src/shares.rs`, `tests/crowd.rs`).
 - **Measured GPU cutoff (step 6).** A fresh thinker's cutoff is "never":
-  `zai_thinker_gpu_cutoff_rows` reports `UINT32_MAX`, and no batch should go
-  to the GPU until a measurement says so. At load, after `zai_engine_warmup`,
-  `zai_engine_measure_cutoff(engine, brain, thinker, max_rows, runs,
+  `ekt_thinker_gpu_cutoff_rows` reports `UINT32_MAX`, and no batch should go
+  to the GPU until a measurement says so. At load, after `ekt_engine_warmup`,
+  `ekt_engine_measure_cutoff(engine, brain, thinker, max_rows, runs,
   &report)` times batches of 64, 128, ... rows on both paths on this machine
-  (CPU `think_cpu` against `zai_thinker_think_gpu`, the GPU profile below;
+  (CPU `think_cpu` against `ekt_thinker_think_gpu`, the GPU profile below;
   median of `runs`) and sets the thinker's cutoff to the smallest size from
   which the GPU stays ahead. The game then routes a batch of `n` rows to the
-  GPU only when `n >=` the cutoff `zai_thinker_gpu_cutoff_rows` reports. On a software
+  GPU only when `n >=` the cutoff `ekt_thinker_gpu_cutoff_rows` reports. On a software
   adapter (lavapipe, WARP) the GPU never wins and the cutoff stays "never";
-  that is the right answer there. `zai_thinker_set_gpu_cutoff_rows` restores a
+  that is the right answer there. `ekt_thinker_set_gpu_cutoff_rows` restores a
   saved value. `tick_loop.c` prints the measurement.
 - **The GPU profile returns the same three ids (rules item).** Until now the
   GPU path scored verbs from the features alone and picked a verb from the
   scores: no target weights, no switch cost, no supervisor, no target or
-  waypoint. `zai_gpu_thinker_create(engine, brain, rows, &gt)` prepares the
-  brain's layers as a GPU plan (load time), and `zai_thinker_think_gpu(thinker,
-  brain, engine, gt, ...)` takes `zai_thinker_think_cpu`'s arguments: the layers
+  waypoint. `ekt_gpu_thinker_create(engine, brain, rows, &gt)` prepares the
+  brain's layers as a GPU plan (load time), and `ekt_thinker_think_gpu(thinker,
+  brain, engine, gt, ...)` takes `ekt_thinker_think_cpu`'s arguments: the layers
   run on the GPU (one pass per style present in the batch, rows gathered by
   style), and everything that decides runs on the CPU with the CPU thinker's
   own code (the adapter, the masks, the switch cost, the target terms, the
@@ -787,7 +787,7 @@ action advance
   GPU's logits (`CpuThinker::think_batch_with_logits`). So verb, target and
   waypoint are the CPU thinker's for every row whose two best verbs are not
   within the GPU's floating-point noise (the engine's known limit: GPU sums are
-  not bit-identical); `used_gpu = 1` in the report. `crates/zephyr-ai-core/tests/gpu.rs`
+  not bit-identical); `used_gpu = 1` in the report. `crates/ekit-core/tests/gpu.rs`
   runs 5120 rows (two roles, styles, interrupts, failed and no-legal rows):
   0 rows differ. Life goals stay on the CPU path, as the rules say. Its own code
   allocates nothing per call; what remains is wgpu's per-submission bookkeeping,
@@ -795,18 +795,18 @@ action advance
   twice a plain run, nothing more). Hot-swap works on it unchanged: the GPU
   thinker uploads the live brain's weights every call, so a flipped pair is live
   on the next call (`tests/gpu.rs::gpu_thinker_follows_a_hot_swap`). Through
-  `zephyr-ai-remote` as `think_gpu` / `zai_remote_think_gpu` (the slot's GPU thinker,
+  `ekit-remote` as `think_gpu` / `ekt_remote_think_gpu` (the slot's GPU thinker,
   `gpu_rows` at load).
-- **Squad followers (step 6).** `zai_squads_create(population, &squads)` and
-  `zai_squads_set_leader(squads, follower, leader)`: a follower copies its
-  leader's verb, target, waypoint and score (`zai_squads_apply` after the
+- **Squad followers (step 6).** `ekt_squads_create(population, &squads)` and
+  `ekt_squads_set_leader(squads, follower, leader)`: a follower copies its
+  leader's verb, target, waypoint and score (`ekt_squads_apply` after the
   leaders have decided) and takes no row of thinking, on the CPU or the GPU,
   so the visible crowd can be larger than the think list. A follower copies
   only an action in its own legal list (`verb_id` re-indexed into that list);
   otherwise it keeps its last decision. No chains: a leader is never a
   follower. Sized at create, never grows, allocates nothing per call. Give the
   think list (or the crowd cursor's population) the leaders and independents;
-  a leader other than `ZAI_NO_ID` from `zai_squads_leader_of` marks a row to skip.
+  a leader other than `EKT_NO_ID` from `ekt_squads_leader_of` marks a row to skip.
 
 - **Arena math (step 6).** The GPU ring is sized at create and never grows.
   For the brain graph of `B` rows the largest live tensor is the widest
@@ -814,8 +814,8 @@ action advance
   input is `B * feature_count * 4`); every value of the graph lives in the
   slot's arena at once, so the arena must hold the features, the mask, every
   layer's output and the softmax scratch for `B` rows, plus the weights.
-  `zai_brain_max_batch(brain, &ring)` does this arithmetic for a ring and is
-  the `max_batch` the GPU path accepts; `zai_engine_measure_cutoff` reports it
+  `ekt_brain_max_batch(brain, &ring)` does this arithmetic for a ring and is
+  the `max_batch` the GPU path accepts; `ekt_engine_measure_cutoff` reports it
   as `gpu_max_batch`. Everyone beyond it keeps their last action that frame.
 - **Playstyles (step 7).** `styles = steady, aggressive` names the styles
   (the first is the default and is what the action blocks say) and
@@ -823,62 +823,62 @@ action advance
   flag is up. A `style <name>` block lists only what that style changes:
   `advance feature threat_level 0.5`, `advance bias 1.0`, `flank target threat
   -0.2`. All styles are slices of one weight set; each NPC row carries a
-  `style_id` (`zai_brain_style_id` by name) and the CPU thinker scores the
+  `style_id` (`ekt_brain_style_id` by name) and the CPU thinker scores the
   batch in one pass, rows grouped by style, so a batch of one style costs what
   it did before. Under interrupt the brain's `interrupt_style` scores the row
   and the row's own style returns when the flag clears; the trace says which
   style scored the row. A style the brain lacks fails that row (it keeps its
   decision). A hot-swap keeps the style names. On the GPU profile
-  `zai_brain_bind_inputs_styled(brain, style, ...)` binds a style's slice to
+  `ekt_brain_bind_inputs_styled(brain, style, ...)` binds a style's slice to
   the same graph: group rows by style and run one pass per group
-  (`crates/zephyr-ai-core/tests/styles.rs`, `tests/gpu.rs`). The C structs
-  `ZaiNpcCandidates` and `ZaiTraceEntry` gained `style_id`, so this is
+  (`crates/ekit-core/tests/styles.rs`, `tests/gpu.rs`). The C structs
+  `EktNpcCandidates` and `EktTraceEntry` gained `style_id`, so this is
   **C ABI 8**: recompile against the new header; every function and status
   code of ABI 7 is unchanged.
 
-- **Replay log (step 8).** The bug-report path. `zai_replay_create(brain,
+- **Replay log (step 8).** The bug-report path. `ekt_replay_create(brain,
   adapter, capacity_bytes, max_rows, &log)` makes a fixed ring; after each
-  `zai_thinker_think_cpu` call, `zai_replay_record(log, state_version, raw,
+  `ekt_thinker_think_cpu` call, `ekt_replay_record(log, state_version, raw,
   stride, candidates, rows, before, after, &report)` copies the call's inputs
   and outputs into it (no allocation; the oldest calls go when it is full).
-  Off the pulse, `zai_replay_write(log, path)` saves one self-contained file:
-  the brain, the adapter and the calls. `zai_replay_check_file(path,
+  Off the pulse, `ekt_replay_write(log, path)` saves one self-contained file:
+  the brain, the adapter and the calls. `ekt_replay_check_file(path,
   &report)` re-decides every call anywhere on the deterministic CPU thinker
   and compares bit for bit; a mismatch names the record and the row. A
   reporter sends the file, a developer replays it without the game; a changed
   weight shows up as the first differing row. The log is bound to one pair:
   after a hot-swap, write it and create a new one. There is no training here;
   a training log is a separate, out-of-band job, built only if asked
-  (`crates/zephyr-ai-core/tests/replay.rs`).
+  (`crates/ekit-core/tests/replay.rs`).
 
 - **Training log (step 8, built on request).** Learning stays off the pulse.
-  `zai_train_create(brain, capacity_bytes, &log)` makes a fixed ring; after a
+  `ekt_train_create(brain, capacity_bytes, &log)` makes a fixed ring; after a
   decision call, once the game knows what each decision earned,
-  `zai_train_record(log, state_version, adapter, raw, stride, candidates,
+  `ekt_train_record(log, state_version, adapter, raw, stride, candidates,
   rows, decisions, rewards, &n)` records each row's features, legal verbs,
   chosen verb/target/waypoint, style and reward (no allocation; the oldest
   rows go when full; a NaN reward keeps the row but training skips it).
-  `zai_train_write(log, path)` saves one file. Outside the game,
-  `zai_train_file(log, in.brain, out.brain, learning_rate, passes,
-  max_change, &report)` (or `cargo run -p zephyr-ai-core --example train_brain`)
+  `ekt_train_write(log, path)` saves one file. Outside the game,
+  `ekt_train_file(log, in.brain, out.brain, learning_rate, passes,
+  max_change, &report)` (or `cargo run -p ekit-core --example train_brain`)
   moves each verb's score toward the reward the rows paid for it, one row at
   a time (least squares), so a verb's score means "what this verb earned in
   situations like this"; no weight moves more than `max_change`, and when a
   style's slice would, its whole change is scaled down together. The output
   is a readable text brain: diff it against the input and every change is one
-  weight on one line. It goes in only through `zai_slots_stage_files`, which
+  weight on one line. It goes in only through `ekt_slots_stage_files`, which
   replays a held-out batch and keeps the old brain on failure. Deterministic:
   the same log and settings give the same file. In
-  `crates/zephyr-ai-core/tests/train.rs` NPCs explore three verbs in a world with a
+  `crates/ekit-core/tests/train.rs` NPCs explore three verbs in a world with a
   hidden reward rule, and the trained brain recovers the rule
   (`charge = hp - threat`, `hide = threat - 0.5`) and earns more on held-out
   situations. This is how NPCs that play against each other can improve: log
   the fights, train offline, hot-swap the result.
 
-- **Helper process.** `zai_remote_brain_load_file` loads the same files into
-  `zai-host`; `zai_remote_think_cpu` runs the same thinker there and returns
-  the same ids bit for bit (`crates/zephyr-ai-remote/tests/remote.rs`). Brains are
-  re-loaded on `zai_remote_respawn`; a think is refused with `BUSY` while a
+- **Helper process.** `ekt_remote_brain_load_file` loads the same files into
+  `ekt-host`; `ekt_remote_think_cpu` runs the same thinker there and returns
+  the same ids bit for bit (`crates/ekit-remote/tests/remote.rs`). Brains are
+  re-loaded on `ekt_remote_respawn`; a think is refused with `BUSY` while a
   GPU job is in flight. Life, the budget filler, hot-swap and worker threads
   go through the host too (protocol 5; see the helper-process section).
 
@@ -886,24 +886,24 @@ action advance
   (`feature`/`bias` lines for how attractive the goal is, `advance <action>
   <amount>`, a `plan` of up to `plan_len` actions, `complete_at`, `deadline`),
   plus `goal_weight`, `plan_bonus`, `plan_len` and `interrupt_goal` settings.
-  `zai_life_create` makes the fixed resident table (goal, goal target, plan,
-  progress, age, deadline, last 8 events from `zai_life_push_event`). A goal's
+  `ekt_life_create` makes the fixed resident table (goal, goal target, plan,
+  progress, age, deadline, last 8 events from `ekt_life_push_event`). A goal's
   own `target <feature> <weight>` lines decide which nominated target it is
   aimed at when picked (`goal_target_id`: the best `game score + sum(target
   feature * weight)`; no lines = best game score, as before); each verb still
   picks its own target when it acts.
-  `zai_thinker_think_life` runs the due goal clock, adds `goal_weight *
+  `ekt_thinker_think_life` runs the due goal clock, adds `goal_weight *
   advance` to each verb, and advances the goal. An interrupt switches the
   resident to `interrupt_goal`; when it clears the old goal resumes with its
-  progress, and the trace says `ZAI_TRACE_REASON_RESUMED_GOAL` (unless the
+  progress, and the trace says `EKT_TRACE_REASON_RESUMED_GOAL` (unless the
   supervisor's interrupt or veto reason applies that pulse; a row with no legal
-  verb leaves its resident alone) (`crates/zephyr-ai-core/tests/life.rs`). CPU only, deterministic, no allocation
-  per call. Through `zephyr-ai-remote` as `zai_remote_life_*` / `zai_remote_think_cpu_life` (protocol 5).
+  verb leaves its resident alone) (`crates/ekit-core/tests/life.rs`). CPU only, deterministic, no allocation
+  per call. Through `ekit-remote` as `ekt_remote_life_*` / `ekt_remote_think_cpu_life` (protocol 5).
 - **Plan length is the brain's (C ABI 9).** `plan_len = n` in the brain file
   (`1..=8`, default 4) sets how many steps a goal's plan may have; a `plan`
-  line longer than it is a plain, line-numbered error. `zai_brain_plan_len`
-  reads it. The plan storage grew from 4 to 8 (`ZAI_PLAN_LEN`, the
-  `ZaiResidentInfo.plan` array, padded with `ZAI_NO_ID` past the brain's
+  line longer than it is a plain, line-numbered error. `ekt_brain_plan_len`
+  reads it. The plan storage grew from 4 to 8 (`EKT_PLAN_LEN`, the
+  `EktResidentInfo.plan` array, padded with `EKT_NO_ID` past the brain's
   length), so this is **C ABI 9**: recompile against the new header; every
   function and status code of ABI 8 is unchanged, the brain binary format is 6
   and the helper protocol 6. A soldier plans 4 moves, a diplomat 8.
@@ -918,23 +918,23 @@ action advance
   the treaty completes it), `prepare_for_war`, `conquer_neighbour` and the
   interrupt goal `survive_the_war`. The game lists the legal moves each day
   and performs the chosen one with its own systems; this file only scores
-  them. `crates/zephyr-ai-core/tests/diplomat.rs`: the plan runs past four steps,
+  them. `crates/ekit-core/tests/diplomat.rs`: the plan runs past four steps,
   the war interrupt forces `sue_for_peace`, and the alliance plan resumes
   with its step and progress when the war ends. How to write one: start from
   this file, keep the verbs your game can perform, map your daily fields in
   the adapter, and let the plan carry the long chain.
-- **Hot-swap (step 4).** `zai_slots_create` copies the live brain + adapter
-  into two slots, with a few held-out replay rows. `zai_slots_stage_files` /
-  `zai_slots_stage_text` (off the tick and the pulse) parse the new pair,
+- **Hot-swap (step 4).** `ekt_slots_create` copies the live brain + adapter
+  into two slots, with a few held-out replay rows. `ekt_slots_stage_files` /
+  `ekt_slots_stage_text` (off the tick and the pulse) parse the new pair,
   check it against the live one (same `schema_version`, feature count,
   action and goal names, target features, layer shapes and adapter fields)
   and replay the held-out rows; anything else is refused with a plain
-  error and the live pair stays. `zai_slots_flip` at the pulse boundary
-  makes the staged pair live (no allocation); `zai_slots_live` returns the
-  handles to think with. Decisions, legal lists and `ZaiLife` goals, plans
-  and memory survive a swap (`crates/zephyr-ai-core/tests/swap.rs`). CPU only; through `zephyr-ai-remote` as `RemoteSlots` / `zai_remote_slots_*`.
+  error and the live pair stays. `ekt_slots_flip` at the pulse boundary
+  makes the staged pair live (no allocation); `ekt_slots_live` returns the
+  handles to think with. Decisions, legal lists and `EktLife` goals, plans
+  and memory survive a swap (`crates/ekit-core/tests/swap.rs`). CPU only; through `ekit-remote` as `RemoteSlots` / `ekt_remote_slots_*`.
 
-Step 9 (measurement): see `MEASUREMENTS.md`. `cargo run --release -p zephyr-ai-core --example measure`
+Step 9 (measurement): see `MEASUREMENTS.md`. `cargo run --release -p ekit-core --example measure`
 prints a Markdown report of this machine's CPU thinker (ns per decision, 1
 thread and one per core), GPU warmup and measured CPU/GPU cutoff, with the
 adapter named; CI posts the same report from its Linux (lavapipe) and macOS
@@ -952,7 +952,7 @@ cargo test --workspace
 cargo fmt --check
 ```
 
-GPU tests skip (print `SKIP`) when no adapter exists. Set `ZAI_REQUIRE_GPU=1` to make a
+GPU tests skip (print `SKIP`) when no adapter exists. Set `EKT_REQUIRE_GPU=1` to make a
 missing adapter fail instead. On headless Linux, Mesa's lavapipe works:
 `apt install mesa-vulkan-drivers`.
 
@@ -961,45 +961,45 @@ missing adapter fail instead. On headless Linux, Mesa's lavapipe works:
 The CPU thinker, brains, adapters, curves, hot-swap, crowd, goals, replay
 and the trainer need no GPU and no `wgpu`. The features:
 
-- `zephyr-ai-core`: feature `gpu` (off by default). `cargo build -p zephyr-ai-core` is
+- `ekit-core`: feature `gpu` (off by default). `cargo build -p ekit-core` is
   the CPU-only engine: a handful of small crates, no shader compiler, nothing that
   needs a device. `--features gpu` adds the headless context, the fixed ring,
   the graph executor and the GPU thinker. The option and report types
   (`RingConfig`, `EngineOptions`, `TickCostModel`, ...) stay in both builds.
-- `zephyr-ai-ffi`: features `gpu` and `remote`, both on by default so the workspace
-  build and the C examples are unchanged. `cargo build -p zephyr-ai-ffi
+- `ekit-ffi`: features `gpu` and `remote`, both on by default so the workspace
+  build and the C examples are unchanged. `cargo build -p ekit-ffi
   --no-default-features` is the CPU-only library: the **same header and the
-  same 145 symbols**; a GPU entry point then returns `ZAI_STATUS_NO_ADAPTER`
-  with `zai_last_error_message` saying "built without GPU support", and a
-  `zai_remote_*` entry point returns `ZAI_STATUS_HOST_SPAWN_FAILED`. A C
+  same 145 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
+  with `ekt_last_error_message` saying "built without GPU support", and a
+  `ekt_remote_*` entry point returns `EKT_STATUS_HOST_SPAWN_FAILED`. A C
   program links against either library without changing a line. The release
   `.so` is about 1 MB; the debug static library 38 MB instead of 280 MB.
-- `zephyr-ai-remote`: feature `gpu` (on by default); the helper is still built with
+- `ekit-remote`: feature `gpu` (on by default); the helper is still built with
   the GPU engine for now.
 
 CI builds and tests the CPU-only configuration on every push (`cpu_only`
-job) and checks that `zephyr-ai-core` alone pulls no GPU crate.
+job) and checks that `ekit-core` alone pulls no GPU crate.
 
 ### Releases
 
 Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds on
 Linux, macOS and Windows and attaches to the GitHub release, per platform,
-`zephyr-<tag>-<os>.zip` (full `zai` library, the `zai-host` helper,
-`include/zai.h`, the C examples and the sample brains) and
-`zephyr-<tag>-<os>-cpu.zip` (the CPU-only library and the same header).
+`ekit-<tag>-<os>.zip` (full `ekt` library, the `ekt-host` helper,
+`include/ekt.h`, the C examples and the sample brains) and
+`ekit-<tag>-<os>-cpu.zip` (the CPU-only library and the same header).
 
 Regenerate the C header after changing the FFI:
 
 ```sh
 cargo install cbindgen --version 0.29.4 --locked
-(cd crates/zephyr-ai-ffi && cbindgen --config cbindgen.toml --crate zephyr-ai-ffi --output include/zai.h)
+(cd crates/ekit-ffi && cbindgen --config cbindgen.toml --crate ekit-ffi --output include/ekt.h)
 ```
 
-C smoke tests: `crates/zephyr-ai-ffi/examples/c/smoke.c` (sync, plus the ABI 6 row ops),
-`crates/zephyr-ai-ffi/examples/c/async_smoke.c` (async tickets),
-`crates/zephyr-ai-ffi/examples/c/tick_loop.c` (budgeted job driven by `zai_engine_tick`),
-`crates/zephyr-ai-ffi/examples/c/remote_loop.c` (out-of-process helper with kill + respawn) and
-`crates/zephyr-ai-ffi/examples/c/think_cpu.c` (text brain + adapter on the CPU thinker, no GPU).
+C smoke tests: `crates/ekit-ffi/examples/c/smoke.c` (sync, plus the ABI 6 row ops),
+`crates/ekit-ffi/examples/c/async_smoke.c` (async tickets),
+`crates/ekit-ffi/examples/c/tick_loop.c` (budgeted job driven by `ekt_engine_tick`),
+`crates/ekit-ffi/examples/c/remote_loop.c` (out-of-process helper with kill + respawn) and
+`crates/ekit-ffi/examples/c/think_cpu.c` (text brain + adapter on the CPU thinker, no GPU).
 
 ## Licence
 
@@ -1018,5 +1018,5 @@ submitted for inclusion in this project by you, as defined in the
 Apache-2.0 license, shall be dual licensed as above, without any additional
 terms or conditions.
 
-The Brain Workbench (the designer tools in the separate `zephyr-workbench`
+The Brain Workbench (the designer tools in the separate `ekit-workbench`
 repository) is not covered by this licence.

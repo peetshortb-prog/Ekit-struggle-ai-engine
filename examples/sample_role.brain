@@ -1,4 +1,4 @@
-# Zephyr Brain v1 - sample role: one rifleman in a squad.
+# Ekit Brain v1 - sample role: one rifleman in a squad.
 #
 # Each action's score is   bias + sum(feature * weight).
 # Features not listed under an action weigh 0.

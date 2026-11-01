@@ -12,4 +12,4 @@
   included).
 - Up to 32 targets and 64 legal verbs per NPC; budgeted crowds; squads; hot-swap;
   replay and training logs.
-- Experimental: GPU tensor engine and GPU thinker; `zai-host` helper process.
+- Experimental: GPU tensor engine and GPU thinker; `ekt-host` helper process.

@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # GPU tests fail instead of skipping when no adapter is found.
-      ZAI_REQUIRE_GPU: "1"
+      EKT_REQUIRE_GPU: "1"
       # Pin wgpu to Vulkan so the tests run on lavapipe and can't silently
       # fall back to the GL backend.
       WGPU_BACKEND: vulkan
@@ -82,57 +82,57 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p zephyr-ai-core --features gpu --example matmul_bench -- --min-ms 0 64 256
+        run: cargo run -p ekit-core --features gpu --example matmul_bench -- --min-ms 0 64 256
       - name: Measurement report (step 9, this runner's hardware)
         # Release build of the CPU thinker and the GPU profile on this runner,
         # posted as a notice annotation so the numbers can be read without
         # the log host. Not a gate: it reports, it does not judge.
         shell: bash
         run: |
-          ZAI_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p zephyr-ai-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
-          cargo run --release -q -p zephyr-ai-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
+          EKT_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p ekit-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
+          cargo run --release -q -p ekit-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
-      - name: Build zephyr-ai-ffi and the zai-host helper
-        run: cargo build -p zephyr-ai-ffi -p zephyr-ai-remote
+      - name: Build ekit-ffi and the ekt-host helper
+        run: cargo build -p ekit-ffi -p ekit-remote
       - name: Build and run C smoke test
         run: |
-          cc -std=c99 -Wall -Wextra -Werror -I crates/zephyr-ai-ffi/include \
-            crates/zephyr-ai-ffi/examples/c/smoke.c target/debug/libzai.a \
-            -lpthread -ldl -lm -o target/zai_smoke
-          ./target/zai_smoke 2>&1 | tee smoke.log
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/smoke.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_smoke
+          ./target/ekt_smoke 2>&1 | tee smoke.log
           # smoke.c exits 0 when there is no adapter, so require its success line.
           grep -q '^ok: ' smoke.log
       - name: Build and run C async smoke test
         run: |
-          cc -std=c99 -Wall -Wextra -Werror -I crates/zephyr-ai-ffi/include \
-            crates/zephyr-ai-ffi/examples/c/async_smoke.c target/debug/libzai.a \
-            -lpthread -ldl -lm -o target/zai_async_smoke
-          ./target/zai_async_smoke 2>&1 | tee async_smoke.log
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/async_smoke.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_async_smoke
+          ./target/ekt_async_smoke 2>&1 | tee async_smoke.log
           # Exits 0 without an adapter too, so require its success line.
           grep -q '^ok: ' async_smoke.log
       - name: Build and run C tick-loop example (budgeted execution)
         run: |
-          cc -std=c99 -Wall -Wextra -Werror -I crates/zephyr-ai-ffi/include \
-            crates/zephyr-ai-ffi/examples/c/tick_loop.c target/debug/libzai.a \
-            -lpthread -ldl -lm -o target/zai_tick_loop
-          ./target/zai_tick_loop 2>&1 | tee tick_loop.log
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/tick_loop.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_tick_loop
+          ./target/ekt_tick_loop 2>&1 | tee tick_loop.log
           # Exits 0 without an adapter too, so require its success line.
           grep -q '^ok: ' tick_loop.log
       - name: Build and run C CPU-thinker example (text brain, no GPU needed)
         run: |
-          cc -std=c99 -Wall -Wextra -Werror -I crates/zephyr-ai-ffi/include \
-            crates/zephyr-ai-ffi/examples/c/think_cpu.c target/debug/libzai.a \
-            -lpthread -ldl -lm -o target/zai_think_cpu
-          ./target/zai_think_cpu 2>&1 | tee think_cpu.log
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/think_cpu.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_think_cpu
+          ./target/ekt_think_cpu 2>&1 | tee think_cpu.log
           grep -q '^ok: ' think_cpu.log
       - name: Build and run C remote-loop example (helper process, host kill)
         env:
-          ZAI_HOST_PATH: target/debug/zai-host
+          EKT_HOST_PATH: target/debug/ekt-host
         run: |
-          cc -std=c99 -Wall -Wextra -Werror -I crates/zephyr-ai-ffi/include \
-            crates/zephyr-ai-ffi/examples/c/remote_loop.c target/debug/libzai.a \
-            -lpthread -ldl -lm -o target/zai_remote_loop
-          ./target/zai_remote_loop 2>&1 | tee remote_loop.log
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/remote_loop.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_remote_loop
+          ./target/ekt_remote_loop 2>&1 | tee remote_loop.log
           grep -q '^ok: ' remote_loop.log
 
   cpu_only:
@@ -144,40 +144,40 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - name: zephyr-ai-core alone pulls no GPU crate
+      - name: ekit-core alone pulls no GPU crate
         run: |
-          cargo tree -p zephyr-ai-core -e normal --prefix none | sort -u | tee deps.txt
+          cargo tree -p ekit-core -e normal --prefix none | sort -u | tee deps.txt
           if grep -qE '^(wgpu|naga|pollster) ' deps.txt; then
-            echo "::error::zephyr-ai-core without the gpu feature still depends on a GPU crate"
+            echo "::error::ekit-core without the gpu feature still depends on a GPU crate"
             exit 1
           fi
-          echo "zephyr-ai-core (CPU-only) dependency count: $(wc -l < deps.txt)"
+          echo "ekit-core (CPU-only) dependency count: $(wc -l < deps.txt)"
       - name: cargo clippy (CPU-only)
-        run: cargo clippy -p zephyr-ai-core -p zephyr-ai-ffi --no-default-features --all-targets -- -D warnings
-      - name: cargo test zephyr-ai-core (CPU-only)
-        run: cargo test -p zephyr-ai-core
-      - name: cargo test zephyr-ai-ffi (CPU-only)
-        run: cargo test -p zephyr-ai-ffi --no-default-features
-      - name: Build the CPU-only zephyr-ai-ffi (release)
+        run: cargo clippy -p ekit-core -p ekit-ffi --no-default-features --all-targets -- -D warnings
+      - name: cargo test ekit-core (CPU-only)
+        run: cargo test -p ekit-core
+      - name: cargo test ekit-ffi (CPU-only)
+        run: cargo test -p ekit-ffi --no-default-features
+      - name: Build the CPU-only ekit-ffi (release)
         run: |
-          cargo build -p zephyr-ai-ffi --release --no-default-features
-          ls -la target/release/libzai.so target/release/libzai.a
-          n=$(nm -D target/release/libzai.so | grep -c ' T zai_')
-          echo "exported zai_* symbols: $n"
+          cargo build -p ekit-ffi --release --no-default-features
+          ls -la target/release/libekt.so target/release/libekt.a
+          n=$(nm -D target/release/libekt.so | grep -c ' T ekt_')
+          echo "exported ekt_* symbols: $n"
           [ "$n" -ge 140 ]
       - name: Build and run the C CPU-thinker example against it
         run: |
-          cc -std=c99 -Wall -Wextra -Werror -I crates/zephyr-ai-ffi/include \
-            crates/zephyr-ai-ffi/examples/c/think_cpu.c target/release/libzai.a \
-            -lpthread -ldl -lm -o target/zai_think_cpu_only
-          ./target/zai_think_cpu_only 2>&1 | tee think_cpu_only.log
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/think_cpu.c target/release/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_think_cpu_only
+          ./target/ekt_think_cpu_only 2>&1 | tee think_cpu_only.log
           grep -q '^ok: ' think_cpu_only.log
       - name: A GPU call answers plainly
         run: |
-          cc -std=c99 -Wall -Wextra -Werror -I crates/zephyr-ai-ffi/include \
-            crates/zephyr-ai-ffi/examples/c/smoke.c target/release/libzai.a \
-            -lpthread -ldl -lm -o target/zai_smoke_cpu_only
-          ./target/zai_smoke_cpu_only 2>&1 | tee smoke_cpu_only.log || true
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/smoke.c target/release/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_smoke_cpu_only
+          ./target/ekt_smoke_cpu_only 2>&1 | tee smoke_cpu_only.log || true
           grep -q 'built without GPU support' smoke_cpu_only.log
 
   header:
@@ -193,17 +193,17 @@ jobs:
             cargo install cbindgen --version 0.29.4 --locked --force
           fi
           cbindgen --version
-      - name: Regenerate include/zai.h
-        working-directory: crates/zephyr-ai-ffi
-        run: cbindgen --config cbindgen.toml --crate zephyr-ai-ffi --output include/zai.h
+      - name: Regenerate include/ekt.h
+        working-directory: crates/ekit-ffi
+        run: cbindgen --config cbindgen.toml --crate ekit-ffi --output include/ekt.h
       - name: Fail if header changed
-        run: git diff --exit-code -- crates/zephyr-ai-ffi/include/zai.h
+        run: git diff --exit-code -- crates/ekit-ffi/include/ekt.h
 
   macos:
     name: macOS (Metal) build/test + C smoke
     runs-on: macos-latest
     env:
-      ZAI_REQUIRE_GPU: "1"
+      EKT_REQUIRE_GPU: "1"
       WGPU_BACKEND: metal
     steps:
       - uses: actions/checkout@v4
@@ -212,7 +212,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Probe GPU adapters
-        run: cargo run -p zephyr-ai-core --features gpu --example adapter_probe
+        run: cargo run -p ekit-core --features gpu --example adapter_probe
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo clippy
@@ -231,8 +231,8 @@ jobs:
       - name: cargo test
         run: |
           cargo test --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
-          if [ "$ZAI_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
-            echo "::error::a GPU test skipped although ZAI_REQUIRE_GPU=1"
+          if [ "$EKT_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
+            echo "::error::a GPU test skipped although EKT_REQUIRE_GPU=1"
             exit 1
           fi
           grep 'GPU adapter:' test.log | sort -u || echo "GPU adapter: none (GPU tests skipped)"
@@ -249,46 +249,46 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p zephyr-ai-core --features gpu --example matmul_bench -- --min-ms 0 64 256
+        run: cargo run -p ekit-core --features gpu --example matmul_bench -- --min-ms 0 64 256
       - name: Measurement report (step 9, this runner's hardware)
         # Release build of the CPU thinker and the GPU profile on this runner,
         # posted as a notice annotation so the numbers can be read without
         # the log host. Not a gate: it reports, it does not judge.
         shell: bash
         run: |
-          ZAI_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p zephyr-ai-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
-          cargo run --release -q -p zephyr-ai-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
+          EKT_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p ekit-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
+          cargo run --release -q -p ekit-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
-      - name: Build zephyr-ai-ffi (cdylib + staticlib) and query native libs
+      - name: Build ekit-ffi (cdylib + staticlib) and query native libs
         run: |
           # Force rustc to run so it prints the link line for the staticlib.
-          touch crates/zephyr-ai-ffi/src/lib.rs
-          cargo rustc --color never -p zephyr-ai-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          touch crates/ekit-ffi/src/lib.rs
+          cargo rustc --color never -p ekit-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1)
           if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
           echo "native-static-libs: $libs"
-          echo "ZAI_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
-          ls -l target/debug/libzai.a target/debug/libzai.dylib
-      - name: Build the zai-host helper
-        run: cargo build -p zephyr-ai-remote --bin zai-host
+          echo "EKT_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
+          ls -l target/debug/libekt.a target/debug/libekt.dylib
+      - name: Build the ekt-host helper
+        run: cargo build -p ekit-remote --bin ekt-host
       - name: Build and run C smoke tests (clang)
         env:
-          ZAI_HOST_PATH: target/debug/zai-host
+          EKT_HOST_PATH: target/debug/ekt-host
         run: |
-          read -r -a libs <<< "$ZAI_NATIVE_LIBS"
+          read -r -a libs <<< "$EKT_NATIVE_LIBS"
           for ex in smoke async_smoke tick_loop remote_loop think_cpu; do
-            clang -std=c99 -Wall -Wextra -Werror -I crates/zephyr-ai-ffi/include \
-              "crates/zephyr-ai-ffi/examples/c/$ex.c" target/debug/libzai.a "${libs[@]}" \
-              -o "target/zai_$ex"
-            "./target/zai_$ex" 2>&1 | tee "$ex.log"
-            if [ "$ZAI_REQUIRE_GPU" = "1" ]; then grep -q '^ok: ' "$ex.log"; fi
+            clang -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+              "crates/ekit-ffi/examples/c/$ex.c" target/debug/libekt.a "${libs[@]}" \
+              -o "target/ekt_$ex"
+            "./target/ekt_$ex" 2>&1 | tee "$ex.log"
+            if [ "$EKT_REQUIRE_GPU" = "1" ]; then grep -q '^ok: ' "$ex.log"; fi
           done
 
   windows:
     name: Windows (DX12) build/test + C smoke (MSVC)
     runs-on: windows-latest
     env:
-      ZAI_REQUIRE_GPU: "1"
+      EKT_REQUIRE_GPU: "1"
       WGPU_BACKEND: dx12
       # wgpu's `Auto` uses FXC unless a dxcompiler.dll is found (the runner
       # has none). Pin it so the tested compiler can't change with the image.
@@ -300,7 +300,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Probe GPU adapters
-        run: cargo run -p zephyr-ai-core --features gpu --example adapter_probe
+        run: cargo run -p ekit-core --features gpu --example adapter_probe
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo clippy
@@ -319,8 +319,8 @@ jobs:
       - name: cargo test
         run: |
           cargo test --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
-          if [ "$ZAI_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
-            echo "::error::a GPU test skipped although ZAI_REQUIRE_GPU=1"
+          if [ "$EKT_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
+            echo "::error::a GPU test skipped although EKT_REQUIRE_GPU=1"
             exit 1
           fi
           grep 'GPU adapter:' test.log | sort -u || echo "GPU adapter: none (GPU tests skipped)"
@@ -337,30 +337,30 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p zephyr-ai-core --features gpu --example matmul_bench -- --min-ms 0 64 256
-      - name: Build zephyr-ai-ffi (cdylib + staticlib) and query native libs
+        run: cargo run -p ekit-core --features gpu --example matmul_bench -- --min-ms 0 64 256
+      - name: Build ekit-ffi (cdylib + staticlib) and query native libs
         run: |
-          touch crates/zephyr-ai-ffi/src/lib.rs
-          cargo rustc --color never -p zephyr-ai-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          touch crates/ekit-ffi/src/lib.rs
+          cargo rustc --color never -p ekit-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1 | tr -d '\r')
           if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
           echo "native-static-libs: $libs"
-          echo "ZAI_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
-          ls -l target/debug/zai.lib target/debug/zai.dll
-      - name: Build the zai-host helper
-        run: cargo build -p zephyr-ai-remote --bin zai-host
+          echo "EKT_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
+          ls -l target/debug/ekt.lib target/debug/ekt.dll
+      - name: Build the ekt-host helper
+        run: cargo build -p ekit-remote --bin ekt-host
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Build and run C smoke tests (MSVC cl /W4 /WX)
         shell: pwsh
         env:
-          ZAI_HOST_PATH: target\debug\zai-host.exe
+          EKT_HOST_PATH: target\debug\ekt-host.exe
         run: |
-          $libs = $env:ZAI_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
+          $libs = $env:EKT_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
           foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu') {
             # /MD matches the dynamic CRT the Rust staticlib is built against.
-            $cl = cl /nologo /std:c11 /W4 /WX /MD /I crates\zephyr-ai-ffi\include `
-              "crates\zephyr-ai-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\zai_$ex.exe" `
-              /link target\debug\zai.lib @libs 2>&1
+            $cl = cl /nologo /std:c11 /W4 /WX /MD /I crates\ekit-ffi\include `
+              "crates\ekit-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\ekt_$ex.exe" `
+              /link target\debug\ekt.lib @libs 2>&1
             $cl | Write-Output
             if ($LASTEXITCODE -ne 0) {
               # Put the compiler's complaint on the checks page.
@@ -368,9 +368,9 @@ jobs:
               Write-Output "::error title=cl failed for $ex.c::$msg"
               throw "cl failed for $ex.c"
             }
-            & "target\zai_$ex.exe" 2>&1 | Tee-Object -FilePath "$ex.log"
-            if ($LASTEXITCODE -ne 0) { throw "zai_$ex.exe exited with $LASTEXITCODE" }
-            if ($env:ZAI_REQUIRE_GPU -eq '1' -and -not (Select-String -Path "$ex.log" -Pattern '^ok: ' -Quiet)) {
-              throw "zai_$ex.exe did not print its ok: line"
+            & "target\ekt_$ex.exe" 2>&1 | Tee-Object -FilePath "$ex.log"
+            if ($LASTEXITCODE -ne 0) { throw "ekt_$ex.exe exited with $LASTEXITCODE" }
+            if ($env:EKT_REQUIRE_GPU -eq '1' -and -not (Select-String -Path "$ex.log" -Pattern '^ok: ' -Quiet)) {
+              throw "ekt_$ex.exe did not print its ok: line"
             }
           }

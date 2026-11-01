@@ -1,4 +1,4 @@
-# Zephyr Brain v1 - sample role: a ruler's diplomat in a strategy game.
+# Ekit Brain v1 - sample role: a ruler's diplomat in a strategy game.
 #
 # The daily pulse of a grand-strategy game runs this brain once per ruler on
 # the CPU thinker: one row per ruler, up to 32 nominated courts as targets,

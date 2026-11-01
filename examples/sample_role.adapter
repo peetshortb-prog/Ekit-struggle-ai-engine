@@ -1,4 +1,4 @@
-# Zephyr Observation Adapter v1 - maps this game's fields onto the brain's features.
+# Ekit Observation Adapter v1 - maps this game's fields onto the brain's features.
 #
 #   map <game field> -> <brain feature> scale=<s> bias=<b> default=<d>
 #
