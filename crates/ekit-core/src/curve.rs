@@ -12,7 +12,16 @@
 //!   feature cover_dist 1.0 curve points 0:0 2:0.2 6:1
 //! ```
 //!
-//! Inside the brain each distinct `(feature, curve)` pair is one extra input
+//! A feature line may also end in `times <feature>`: the (curved) value is
+//! multiplied by another feature, usually a per-NPC parameter the game
+//! supplies, so one brain plays brave and timid NPCs differently:
+//!
+//! ```text
+//!   feature threat_level -2.0 times bravery
+//!   feature threat_level 3.0 curve logistic mid=0.7 k=8 times caution
+//! ```
+//!
+//! Inside the brain each distinct `(feature, curve, times)` triple is one extra input
 //! column after the game's features: the thinker fills the base columns from
 //! the row (or the adapter) and the curved columns from them, and the scoring
 //! stays one matrix multiply on every path (CPU, GPU, host). A brain without
@@ -54,13 +63,38 @@ pub enum CurveKind {
     Points(Vec<(f32, f32)>),
 }
 
-/// A curve applied to one of the brain's features.
+/// A derived input column: one of the brain's features, optionally reshaped
+/// by a curve, optionally multiplied by another feature (`times`).
+///
+/// `feature threat_level -2.0 curve logistic mid=0.5 k=8 times bravery` is
+/// the column `logistic(threat_level) * bravery`. At least one of `kind` and
+/// `times` is set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Curve {
-    /// Feature id (`0..feature_count`) the curve reads.
+    /// Feature id (`0..feature_count`) the column reads.
     pub feature: u32,
-    /// Its shape.
-    pub kind: CurveKind,
+    /// Its shape, or `None` for the raw value (a `times`-only column).
+    pub kind: Option<CurveKind>,
+    /// A feature id the shaped value is multiplied by (a per-NPC parameter
+    /// such as `bravery`), or `None`.
+    pub times: Option<u32>,
+}
+
+impl Curve {
+    /// The column's value for one row of base features. A non-finite input
+    /// stays non-finite so the row fails the thinker's finiteness check.
+    #[inline]
+    pub fn value(&self, row: &[f32]) -> f32 {
+        let x = row[self.feature as usize];
+        let y = match &self.kind {
+            Some(k) => k.apply(x),
+            None => x,
+        };
+        match self.times {
+            Some(t) => y * row[t as usize],
+            None => y,
+        }
+    }
 }
 
 impl CurveKind {

@@ -7,6 +7,10 @@
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely
   verbs, bit-identically everywhere (seed 0 keeps the best verb).
 - Brain composition: `include`, `const` / `$NAME`, `override action`.
+- Per-NPC parameters: `feature <f> <w> [curve ...] times <param>` multiplies
+  a feature by another feature the game supplies per NPC (`bravery`,
+  `caution`), so one brain plays many personalities. Brain format 13 (older
+  binary brains still load).
 
 ## 0.1.0 (first public release)
 

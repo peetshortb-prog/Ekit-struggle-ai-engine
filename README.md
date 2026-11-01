@@ -572,6 +572,27 @@ action advance
   add or drop curves (the thinker's rows are sized for the maximum); a
   `GpuThinker` is built for one input width and refuses a brain with another
   (`ShapeMismatch`), so create a new one after such a swap. Brain format 8.
+- **Per-NPC parameters (`times`).** A feature line may end with
+  `times <feature>`, after any curve: the (curved) value is multiplied by
+  another feature before it is weighed. Make that feature a per-NPC
+  parameter the game sends on every row (a column from its character sheet,
+  or an adapter `map` with a `default=`), and one brain file plays every
+  personality:
+
+  ```text
+  features = threat_level, hp_ratio, bravery, caution
+  action attack
+    feature threat_level 2.0 times bravery
+  action flee
+    feature threat_level 3.0 curve logistic mid=0.5 k=10 times caution
+  ```
+
+  A parameter of `0` turns its term off and `1` gives the file's plain
+  weight. Each distinct `(feature, curve, times)` is one derived column (it
+  counts toward the 64), so scoring stays one matrix multiply, training
+  learns its weight like any other, and `ekt_explain_row` lists it under the
+  feature it reads. A missing (NaN) parameter fails that row only. See
+  `examples/roles/guard_params.brain`. Brain format 13.
 - **Consider gates (vetoes).** A `consider <feature> curve <kind> ...` line
   inside an action multiplies that verb's chance by the curve's value
   (clamped to 0..1) after softmax, then the row is renormalised. A value of 0

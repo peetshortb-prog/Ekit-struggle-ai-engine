@@ -31,6 +31,8 @@
 # reshape the value before it is weighed, e.g.
 #   feature threat_level 8.0 curve logistic mid=0.7 k=8
 # (kinds: clamp lo= hi=, step at=, logistic mid= k=, points x:y x:y ...).
+# A feature line may also end with 'times <feature>' to multiply the value by
+# a per-NPC parameter the game sends (see examples/roles/guard_params.brain).
 # This file keeps its weights linear so the numbers below read plainly.
 #
 # Change one number, save, and the decision changes. No Rust, no shader.
