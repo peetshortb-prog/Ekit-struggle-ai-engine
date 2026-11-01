@@ -392,6 +392,12 @@ down. Rust: `uae_remote::RemoteEngine`; C: `uae_remote_*` (example
     the GPU, so a game whose engine forbids a library from touching the GPU still gets it.
     Refused with `Busy` while a GPU job is in flight, like `think`; not with life (goals stay
     on the CPU path).
+  - *No GPU needed (protocol 6).* `RemoteOptions::gpu` / `UaeRemoteOptions.gpu_mode`:
+    `Required` (the default, as before), `Optional` (use a GPU if the machine has one) or `Off`
+    (never touch it). Without a GPU the helper serves the CPU thinker, life, hot-swap and the
+    budget filler; plans, jobs and GPU brains answer `NO_ADAPTER`; `has_gpu` /
+    `uae_remote_has_gpu` says which. A server or a build machine with no adapter runs the daily
+    pulse in the helper all the same.
   - *Already there.* Squads (`Squads::apply`), replay logs (`ReplayLog::record`) and training
     logs work on the decisions and candidates the game holds, so they need no wire change.
   - *Proof.* `crates/uae-remote/tests/remote.rs::pulse_through_the_host_matches_in_process`

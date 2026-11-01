@@ -414,5 +414,27 @@ int main(void) {
     if (rc == 0) rc = think_same(r);
     if (rc == 0) rc = pulse_same(r);
     uae_remote_destroy(r);
+    if (rc == 0) {
+        /* A CPU-only helper (no GPU touched) still runs the thinker; GPU work
+         * answers NO_ADAPTER. This starts on any machine. */
+        UaeRemote *cpu = NULL;
+        uint32_t has_gpu = 7, rb = 0;
+        o.gpu_mode = UAE_REMOTE_GPU_OFF;
+        CHECK(uae_remote_create(&o, &cpu));
+        CHECK(uae_remote_has_gpu(cpu, &has_gpu));
+        if (has_gpu != 0) {
+            fprintf(stderr, "cpu-only host reports a GPU\n");
+            return 1;
+        }
+        if (uae_remote_brain_load_file_gpu(cpu, "examples/sample_role.brain", "examples/sample_role.adapter", 8,
+                                           0, 1, 8, &rb) != UAE_STATUS_NO_ADAPTER) {
+            fprintf(stderr, "cpu-only host accepted a GPU brain\n");
+            return 1;
+        }
+        CHECK(uae_remote_brain_load_file(cpu, "examples/sample_role.brain", "examples/sample_role.adapter", 8, 0, &rb));
+        CHECK(uae_remote_brain_unload(cpu, rb));
+        uae_remote_destroy(cpu);
+        printf("ok: cpu-only helper: no GPU touched, the thinker loads, GPU work answers NO_ADAPTER\n");
+    }
     return rc;
 }

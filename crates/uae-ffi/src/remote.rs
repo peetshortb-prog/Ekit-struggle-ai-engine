@@ -37,7 +37,7 @@ use uae_core::gpu::{MatmulKernel, RingConfig};
 use uae_core::{Decision, NpcCandidates, TraceEntry};
 use uae_remote::proto::code;
 use uae_remote::{
-    PrepareOpts, RemoteBrain, RemoteBrainOptions, RemoteEngine, RemoteError, RemoteLife,
+    GpuMode, PrepareOpts, RemoteBrain, RemoteBrainOptions, RemoteEngine, RemoteError, RemoteLife,
     RemoteOptions, RemotePlan, RemoteSlots, RemoteTicket,
 };
 
@@ -45,7 +45,8 @@ use super::{
     bind_inputs, bind_outputs, byte_range, fail, guard, overlaps, set_last_error, slice_options,
     write_out, UaeBudgetReport, UaeCrowd, UaeDecision, UaeEngineOptions, UaeGraph,
     UaeNpcCandidates, UaeResidentInfo, UaeRingConfig, UaeSliceOptions, UaeStageReport, UaeStatus,
-    UaeTensorView, UaeTensorViewMut, UaeThinkReport, UaeTraceEntry,
+    UaeTensorView, UaeTensorViewMut, UaeThinkReport, UaeTraceEntry, UAE_REMOTE_GPU_OFF,
+    UAE_REMOTE_GPU_OPTIONAL, UAE_REMOTE_GPU_REQUIRED,
 };
 
 /// Opaque handle to a helper-process engine.
@@ -82,6 +83,14 @@ pub struct UaeRemoteOptions {
     /// `$UAE_HOST_PATH`, else `uae-host` next to the executable or in its
     /// parent directory.
     pub host_path: *const c_char,
+    /// `UAE_REMOTE_GPU_REQUIRED` (0, the default: no adapter fails
+    /// `uae_remote_create` with `UAE_STATUS_NO_ADAPTER`),
+    /// `UAE_REMOTE_GPU_OPTIONAL` (1: use the GPU if there is one) or
+    /// `UAE_REMOTE_GPU_OFF` (2: never touch it). Without a GPU the helper
+    /// serves the CPU thinker, life, hot-swap and the budget filler; plans,
+    /// jobs and GPU brains answer `UAE_STATUS_NO_ADAPTER`;
+    /// `uae_remote_has_gpu` says which. (ABI 9)
+    pub gpu_mode: u32,
 }
 
 fn map_remote(e: RemoteError) -> UaeStatus {
@@ -130,6 +139,7 @@ fn defaults() -> UaeRemoteOptions {
         request_timeout_ns: ns(o.request_timeout),
         heartbeat_timeout_ns: ns(o.heartbeat_timeout),
         host_path: ptr::null(),
+        gpu_mode: UAE_REMOTE_GPU_REQUIRED,
     }
 }
 
@@ -170,6 +180,17 @@ pub unsafe extern "C" fn uae_remote_create(
         if o.engine.reserved != 0 {
             return Err(fail(UaeStatus::InvalidArgument, "reserved must be 0"));
         }
+        let gpu = match o.gpu_mode {
+            UAE_REMOTE_GPU_REQUIRED => GpuMode::Required,
+            UAE_REMOTE_GPU_OPTIONAL => GpuMode::Optional,
+            UAE_REMOTE_GPU_OFF => GpuMode::Off,
+            _ => {
+                return Err(fail(
+                    UaeStatus::InvalidArgument,
+                    "gpu_mode must be 0, 1 or 2",
+                ))
+            }
+        };
         let data_bytes = usize::try_from(o.data_bytes)
             .map_err(|_| fail(UaeStatus::InvalidArgument, "data_bytes too large"))?;
         let host_path = if o.host_path.is_null() {
@@ -192,6 +213,7 @@ pub unsafe extern "C" fn uae_remote_create(
                 max_dispatches: o.ring.max_dispatches,
             },
             gpu_timing: o.engine.gpu_timing != 0,
+            gpu,
             max_binding_bytes: (o.engine.max_binding_bytes != 0)
                 .then_some(o.engine.max_binding_bytes),
             data_bytes,
@@ -381,6 +403,27 @@ pub unsafe extern "C" fn uae_remote_check(remote: *mut UaeRemote) -> UaeStatus {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         r.check().map_err(map_remote)
+    })
+}
+
+/// Whether the host has a GPU engine (`gpu_mode` and what the machine has).
+/// `0`: the helper runs CPU-only. (ABI 9)
+///
+/// # Safety
+/// `remote` live; `out_has_gpu` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_has_gpu(
+    remote: *mut UaeRemote,
+    out_has_gpu: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        if out_has_gpu.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_has_gpu is NULL"));
+        }
+        // SAFETY: non-null checked; valid by contract.
+        unsafe { write_out(out_has_gpu, u32::from(r.has_gpu())) }
     })
 }
 

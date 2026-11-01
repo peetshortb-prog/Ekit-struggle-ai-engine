@@ -123,6 +123,13 @@ pub const UAE_DEFAULT_DISPATCH_CAP_NS: u64 = 2_000_000;
 /// 2 s default GPU timeout (TDR) of Windows.
 pub const UAE_MAX_DISPATCH_CAP_NS: u64 = 100_000_000;
 
+/// `UaeRemoteOptions::gpu_mode`: the host needs a GPU (ABI 9).
+pub const UAE_REMOTE_GPU_REQUIRED: u32 = 0;
+/// `UaeRemoteOptions::gpu_mode`: the host uses a GPU if it finds one (ABI 9).
+pub const UAE_REMOTE_GPU_OPTIONAL: u32 = 1;
+/// `UaeRemoteOptions::gpu_mode`: the host never touches the GPU (ABI 9).
+pub const UAE_REMOTE_GPU_OFF: u32 = 2;
+
 /// Result code of every C entry point.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
