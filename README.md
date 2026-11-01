@@ -491,6 +491,15 @@ action advance
   (`crates/uae-core/tests/thinker_alloc.rs`); `crates/uae-core/tests/crowd.rs`
   shows a round-robin walk deciding exactly what one big batch decides.
 
+- **Budget shares (step 6, rules item).** "Several brains share one tick budget. Combat brains
+  get a larger share than ambient brains. The split is data." `uae_shares_load_text("combat
+  3\nambient 1")` (or `uae_shares_create` from numbers) holds one weight per brain. Each frame:
+  `uae_shares_begin(frame_ns)`, then per brain in order `uae_shares_slice` (its nanoseconds:
+  its share of what is left, so time an early brain did not use flows to the later ones and an
+  overrun shrinks their slices instead of the frame), that brain's `uae_thinker_think_budget`
+  with the slice, and `uae_shares_spent` with the report's `spent_ns`; a slice of `0` means the
+  frame is used up and the brain sits it out. `uae_shares_report` says where the frame stands.
+  Allocates at creation only (`crates/uae-core/src/shares.rs`, `tests/crowd.rs`).
 - **Measured GPU cutoff (step 6).** A fresh thinker's cutoff is "never":
   `uae_thinker_gpu_cutoff_rows` returns `UINT32_MAX`, and no batch should go
   to the GPU until a measurement says so. At load, after `uae_engine_warmup`,

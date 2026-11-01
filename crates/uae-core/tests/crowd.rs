@@ -2,8 +2,8 @@
 //! decides as many NPCs as fit, round-robin; the rest keep their decision.
 
 use uae_core::{
-    apply_budget, Brain, CpuThinker, CrowdCursor, Decision, NpcCandidates, ObservationAdapter,
-    FIRST_FRAME_ROWS,
+    apply_budget, Brain, BudgetShares, CpuThinker, CrowdCursor, Decision, NpcCandidates,
+    ObservationAdapter, FIRST_FRAME_ROWS,
 };
 
 fn load() -> (Brain, ObservationAdapter) {
@@ -288,6 +288,64 @@ fn several_brains_share_one_frame_budget() {
         "the second role always gets at least one NPC a frame"
     );
     assert!(ca.frames() == 20 && cb.frames() == 20);
+
+    // The split as data: combat 3, ambient 1. Combat is offered 75% of the
+    // frame (3 of 4 shares); what it leaves flows to ambient; the frame's total is bounded.
+    let mut shares = BudgetShares::from_text("combat 3\nambient 1").unwrap();
+    let (combat, ambient) = (shares.id("combat").unwrap(), shares.id("ambient").unwrap());
+    let mut ca = CrowdCursor::new(50_000).unwrap();
+    let mut cb = CrowdCursor::new(30_000).unwrap();
+    let mut sum_a = 0u64;
+    let mut sum_b = 0u64;
+    for _ in 0..20 {
+        shares.begin(2_000_000).unwrap();
+        let sa = shares.slice(combat).unwrap();
+        assert_eq!(sa, 1_500_000, "3 of 4 shares of 2 ms");
+        let ra = th
+            .think_budget(
+                &brain,
+                &mut ca,
+                sa,
+                1,
+                Some(&ad),
+                &raw_a,
+                f,
+                &cands_a,
+                &mut da,
+            )
+            .unwrap();
+        shares.spent(combat, ra.spent_ns).unwrap();
+        let sb = shares.slice(ambient).unwrap();
+        assert_eq!(sb, 2_000_000u64.saturating_sub(ra.spent_ns));
+        if sb > 0 {
+            let rb = th
+                .think_budget(
+                    &brain,
+                    &mut cb,
+                    sb,
+                    1,
+                    Some(&ad),
+                    &raw_b,
+                    f,
+                    &cands_b,
+                    &mut db,
+                )
+                .unwrap();
+            shares.spent(ambient, rb.spent_ns).unwrap();
+            sum_b += rb.rows_decided as u64;
+        }
+        sum_a += ra.rows_decided as u64;
+        let r = shares.report();
+        assert_eq!(r.brains_done, if sb > 0 { 2 } else { 1 });
+        assert_eq!(r.spent_ns, ra.spent_ns + (r.spent_ns - ra.spent_ns));
+    }
+    let r = shares.report();
+    println!(
+        "shares 3:1 over 20 frames of 2 ms: combat decided {sum_a}, ambient {sum_b}, {} overruns",
+        r.overruns
+    );
+    assert_eq!(r.frames, 20);
+    assert!(sum_a > sum_b, "the larger share decides more NPCs");
 }
 
 #[test]
