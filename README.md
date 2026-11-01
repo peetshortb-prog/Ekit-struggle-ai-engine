@@ -658,6 +658,11 @@ action advance
   not matter more" is `target threat -1.0 curve clamp lo=0 hi=1`. Action
   target lines only (a goal's target line stays plain). Brain format 10;
   format-9 binaries still load (and format 10 under format 11).
+- **Names.** `ekt_brain_name_count(brain, EKT_NAME_VERB, &n)` and
+  `ekt_brain_name(brain, EKT_NAME_VERB, action_id, buf, len, &out_len)` list a
+  brain's verbs, features, styles, target features, events, goals or input
+  columns (`EKT_NAME_*`) by index, so a binding can show `flank` for a
+  decision's `action_id` and build its menus from the brain itself.
 - **Checker.** `ekt_brain_check_file` / `ekt_adapter_check_file` return
   `EKT_STATUS_INVALID_ARGUMENT` and leave a plain message in
   `ekt_last_error_message`, for example `brain line 29: unknown feature 'mana'`.
