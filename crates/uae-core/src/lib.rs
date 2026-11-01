@@ -21,6 +21,7 @@
 pub mod brain;
 pub mod cpu;
 pub mod crowd;
+pub mod curve;
 pub mod error;
 pub mod gpu;
 pub mod graph;
@@ -41,6 +42,7 @@ pub use crowd::{
     apply_budget, apply_budget_rows, BudgetReport, CrowdCursor, DEFAULT_STARVATION_BOOST,
     FIRST_FRAME_ROWS,
 };
+pub use curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};

@@ -432,6 +432,32 @@ action advance
   feature goal_progress 2.0
 ```
 
+- **Response curves.** A feature line may end with `curve <kind> <params>`
+  to reshape the value before it is weighed, so a role can say "fear kicks in
+  above 0.7 and saturates" instead of growing linearly forever:
+
+  ```text
+  action flee
+    feature threat_level 8.0 curve logistic mid=0.7 k=8
+    feature hp_ratio -2.0 curve clamp lo=0 hi=1
+    feature ammo_ratio 1.0 curve step at=0.2
+    feature cover_dist 1.0 curve points 0:0 2:0.2 6:1
+  ```
+
+  `clamp` holds the value between `lo` and `hi`; `step` is `1` at or above
+  `at`, else `0`; `logistic` is `1 / (1 + exp(-k (x - mid)))`; `points` is
+  piecewise linear through up to 8 `x:y` points with increasing `x`, flat
+  outside them. The same feature may appear plain and curved under one
+  action, and a curve works on style override lines and in goal blocks.
+  Inside the brain every distinct `(feature, curve)` pair is one extra input
+  column after the game's features (`Brain::input_count()`; at most 64
+  curves): the thinker fills those columns itself, so the game's rows and
+  adapter are unchanged, scoring stays one matrix multiply on the CPU, GPU
+  and host paths, and a brain without curves scores bit for bit as before.
+  Traces name the game's feature, never the internal column. A hot-swap may
+  add or drop curves (the thinker's rows are sized for the maximum); a
+  `GpuThinker` is built for one input width and refuses a brain with another
+  (`ShapeMismatch`), so create a new one after such a swap. Brain format 8.
 - **Checker.** `uae_brain_check_file` / `uae_adapter_check_file` return
   `UAE_STATUS_INVALID_ARGUMENT` and leave a plain message in
   `uae_last_error_message`, for example `brain line 29: unknown feature 'mana'`.
