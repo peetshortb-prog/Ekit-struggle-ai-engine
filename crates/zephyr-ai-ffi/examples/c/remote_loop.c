@@ -174,6 +174,7 @@ static int think_same(ZaiRemote *r) {
     for (i = 0; i < TROWS; ++i) {
         c[i].npc_id = 10u + i;
         c[i].last_verb_id = ZAI_NO_ID;
+        c[i].prev_verb_id = ZAI_NO_ID;
         c[i].trace_sample = 1;
         c[i].target_ids[0] = 7;
         c[i].target_mask = 1u;
@@ -251,6 +252,7 @@ static int pulse_same(ZaiRemote *r) {
         for (k = 0; k < 5u; ++k) praw[i * 5u + k] = (float)((i * 7u + k * 13u) % 101u) * (k == 0 ? 1.0f : 0.1f);
         pc[i].npc_id = 100u + i;
         pc[i].last_verb_id = ZAI_NO_ID;
+        pc[i].prev_verb_id = ZAI_NO_ID;
         pc[i].trace_sample = (i % 5u == 0u);
         pc[i].target_ids[0] = 70;
         pc[i].target_ids[1] = 80;
