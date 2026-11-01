@@ -188,7 +188,13 @@ impl CrowdCursor {
     }
 
     /// Rows this frame should try, before the in-frame time check.
-    pub(crate) fn plan_rows(&self) -> u32 {
+    ///
+    /// This and the three methods after it are the building blocks of
+    /// [`crate::CpuThinker::think_budget`], public so a filler that runs its
+    /// chunks elsewhere (the helper process, `uae-remote`) walks the same
+    /// cursor the same way: plan, `rows_fitting` per chunk, `measure` each
+    /// chunk, `finish` the frame.
+    pub fn plan_rows(&self) -> u32 {
         if self.fixed_rows > 0 {
             self.fixed_rows.min(self.population)
         } else {
@@ -198,7 +204,7 @@ impl CrowdCursor {
 
     /// Rows that fit in `left_ns` at the measured rate (`u32::MAX` before
     /// anything is measured).
-    pub(crate) fn rows_fitting(&self, left_ns: f64) -> u32 {
+    pub fn rows_fitting(&self, left_ns: f64) -> u32 {
         if self.ns_per_row <= 0.0 {
             return u32::MAX;
         }
@@ -213,7 +219,7 @@ impl CrowdCursor {
     }
 
     /// Fold one chunk's measured time into the rate.
-    pub(crate) fn measure(&mut self, rows: u32, ns: u64) {
+    pub fn measure(&mut self, rows: u32, ns: u64) {
         if rows == 0 {
             return;
         }
@@ -227,13 +233,7 @@ impl CrowdCursor {
 
     /// End a frame: advance the walk and adapt the row cap. Returns whether
     /// the frame overran its budget.
-    pub(crate) fn finish(
-        &mut self,
-        rows: u32,
-        planned: u32,
-        budget_ns: u64,
-        spent_ns: u64,
-    ) -> bool {
+    pub fn finish(&mut self, rows: u32, planned: u32, budget_ns: u64, spent_ns: u64) -> bool {
         self.frames += 1;
         self.next = ((u64::from(self.next) + u64::from(rows)) % u64::from(self.population)) as u32;
         if self.fixed_rows > 0 || budget_ns == 0 {

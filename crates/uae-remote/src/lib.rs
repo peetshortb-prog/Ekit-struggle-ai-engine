@@ -7,6 +7,10 @@
 //! [`RemoteError::HostLost`] instead of hanging or crashing, and
 //! [`RemoteEngine::respawn`] starts a new host and re-creates every plan.
 //!
+//! The CPU thinker runs in the host too, and with it the whole pulse
+//! (protocol 5): threads in the helper rather than the game process, life
+//! tables, the budget filler, hot-swap (see [`client`] and [`swap`]).
+//!
 //! In-process mode (`uae-core` directly) is unchanged and remains the
 //! default; this crate is opt-in.
 
@@ -16,8 +20,10 @@ pub mod client;
 pub mod host;
 pub mod proto;
 pub mod shm;
+pub mod swap;
 
 pub use client::{
-    LostReason, PrepareOpts, RemoteBrain, RemoteEngine, RemoteError, RemoteOptions, RemotePlan,
-    RemoteTicket,
+    LostReason, PrepareOpts, RemoteBrain, RemoteBrainOptions, RemoteEngine, RemoteError,
+    RemoteLife, RemoteOptions, RemotePlan, RemoteTicket,
 };
+pub use swap::RemoteSlots;

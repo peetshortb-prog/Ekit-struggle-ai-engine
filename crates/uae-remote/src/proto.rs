@@ -25,7 +25,7 @@ use uae_core::{CoreError, Graph, Op, Shape, ValueId, MAX_RANK};
 /// `"UAEHOST1"`.
 pub const MAGIC: u64 = 0x5541_4548_4f53_5431;
 /// Bumped on any change of the layout or the messages.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 /// Page size used for alignment of every region.
 pub const PAGE: usize = 4096;
 /// Bytes reserved for [`Header`].
@@ -42,6 +42,11 @@ pub const MAX_PLANS: usize = 64;
 pub const MAX_GRAPH_VALUES: usize = 1 << 16;
 /// Brain table size of the host (brain ids are `0..MAX_BRAINS`).
 pub const MAX_BRAINS: usize = 16;
+/// Life table slots of the host (life ids are `0..MAX_LIVES`).
+pub const MAX_LIVES: usize = 16;
+/// Largest life table the host creates (`LifeTable::new` would otherwise
+/// allocate whatever a 12-byte message asks for).
+pub const MAX_RESIDENTS: u32 = uae_core::MAX_THINKER_BATCH;
 
 /// Request kinds (`Header::req_kind`).
 pub mod req {
@@ -64,6 +69,18 @@ pub mod req {
     pub const THINK: u32 = 7;
     /// Free brain slot `brain_id`. (protocol 2)
     pub const UNLOAD_BRAIN: u32 = 8;
+    /// Create a life table (`LifeTable::new`) in life slot `life_id`.
+    /// Init-time. (protocol 5)
+    pub const LIFE_CREATE: u32 = 9;
+    /// Free life slot `life_id`. (protocol 5)
+    pub const LIFE_DESTROY: u32 = 10;
+    /// Record one event in a resident (`LifeTable::push_event`). (protocol 5)
+    pub const LIFE_EVENT: u32 = 11;
+    /// Forget a resident (`LifeTable::clear`). (protocol 5)
+    pub const LIFE_CLEAR: u32 = 12;
+    /// Snapshot of a resident (`LifeTable::info`); the response payload is
+    /// the encoded `ResidentInfo`. (protocol 5)
+    pub const LIFE_INFO: u32 = 13;
 }
 
 /// Host status codes (`Header::resp_status`, `Header::job_status`).
@@ -85,6 +102,8 @@ pub mod code {
     pub const NOT_INITIALIZED: u32 = 11;
     /// Brain slot empty or out of range.
     pub const UNKNOWN_BRAIN: u32 = 12;
+    /// Life slot empty or out of range.
+    pub const UNKNOWN_LIFE: u32 = 13;
 }
 
 /// `Header::host_state` values.
@@ -701,6 +720,10 @@ pub struct LoadBrainMsg {
     pub brain_id: u32,
     pub max_batch: u32,
     pub max_trace: u32,
+    /// Worker threads of the host's thinker (`CpuThinker::with_threads`):
+    /// `1` = single-threaded, `0` = one per core of the host machine.
+    /// (protocol 5)
+    pub threads: u32,
     pub brain_text: String,
     pub adapter_text: Option<String>,
 }
@@ -710,6 +733,7 @@ impl LoadBrainMsg {
         put_u32(out, self.brain_id);
         put_u32(out, self.max_batch);
         put_u32(out, self.max_trace);
+        put_u32(out, self.threads);
         put_u32(out, self.adapter_text.is_some() as u32);
         put_u32(out, self.brain_text.len() as u32);
         put_u32(
@@ -726,6 +750,7 @@ impl LoadBrainMsg {
         let brain_id = r.u32()?;
         let max_batch = r.u32()?;
         let max_trace = r.u32()?;
+        let threads = r.u32()?;
         let has_adapter = match r.u32()? {
             0 => false,
             1 => true,
@@ -753,6 +778,7 @@ impl LoadBrainMsg {
             brain_id,
             max_batch,
             max_trace,
+            threads,
             brain_text,
             adapter_text,
         })
@@ -760,13 +786,16 @@ impl LoadBrainMsg {
 }
 
 /// Data-region layout of one `THINK` (all offsets in bytes, 4-byte aligned):
-/// raw rows, candidates (with their legal lists), decisions (in/out), traces (out).
+/// raw rows, candidates (with their legal lists), decisions (in/out), the
+/// rows' resident indices (life path only; the space is always reserved),
+/// traces (out).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ThinkLayout {
     pub raw_off: usize,
     pub raw_len: usize,
     pub cand_off: usize,
     pub dec_off: usize,
+    pub res_off: usize,
     pub trace_off: usize,
     pub bytes: usize,
 }
@@ -778,17 +807,179 @@ impl ThinkLayout {
         let raw_len = rows.checked_mul(stride)?;
         let cand_off = raw_len.checked_mul(4)?;
         let dec_off = cand_off.checked_add(rows.checked_mul(CAND_WORDS * 4)?)?;
-        let trace_off = dec_off.checked_add(rows.checked_mul(DECISION_WORDS * 4)?)?;
+        let res_off = dec_off.checked_add(rows.checked_mul(DECISION_WORDS * 4)?)?;
+        let trace_off = res_off.checked_add(rows.checked_mul(4)?)?;
         let bytes = trace_off.checked_add(max_trace.checked_mul(TRACE_WORDS * 4)?)?;
         Some(Self {
             raw_off: 0,
             raw_len,
             cand_off,
             dec_off,
+            res_off,
             trace_off,
             bytes,
         })
     }
+}
+
+/// `THINK` request payload (fixed size).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThinkMsg {
+    pub brain_id: u32,
+    pub rows: u32,
+    pub state_version: u64,
+    /// Life path (`CpuThinker::think_batch_life`) against this life slot: the
+    /// rows' resident indices are at `ThinkLayout::res_off` and `pulse` is
+    /// the game's sim pulse.
+    pub life: Option<u32>,
+    pub pulse: u64,
+}
+
+/// Bytes of an encoded [`ThinkMsg`].
+pub const THINK_MSG_BYTES: usize = 32;
+
+impl ThinkMsg {
+    pub fn encode(&self) -> [u8; THINK_MSG_BYTES] {
+        let mut o = [0u8; THINK_MSG_BYTES];
+        o[..4].copy_from_slice(&self.brain_id.to_le_bytes());
+        o[4..8].copy_from_slice(&self.rows.to_le_bytes());
+        o[8..16].copy_from_slice(&self.state_version.to_le_bytes());
+        o[16..20].copy_from_slice(&(self.life.is_some() as u32).to_le_bytes());
+        o[20..24].copy_from_slice(&self.life.unwrap_or(0).to_le_bytes());
+        o[24..32].copy_from_slice(&self.pulse.to_le_bytes());
+        o
+    }
+    pub fn decode(buf: &[u8]) -> Result<Self, &'static str> {
+        let mut r = Reader::new(buf);
+        let brain_id = r.u32()?;
+        let rows = r.u32()?;
+        let state_version = r.u64()?;
+        let flag = r.u32()?;
+        let life_id = r.u32()?;
+        let life = match flag {
+            0 if life_id == 0 => None,
+            0 => return Err("life id without the life flag"),
+            1 => Some(life_id),
+            _ => return Err("bad life flag"),
+        };
+        let pulse = r.u64()?;
+        if life.is_none() && pulse != 0 {
+            return Err("pulse without the life flag");
+        }
+        r.finish()?;
+        Ok(Self {
+            brain_id,
+            rows,
+            state_version,
+            life,
+            pulse,
+        })
+    }
+}
+
+// ---------------------------------------------------------------- life
+
+use uae_core::{ResidentInfo, MEMORY_LEN, PLAN_LEN};
+
+/// Payload of every `LIFE_*` request (12 bytes): the life slot and, by kind,
+/// `LIFE_CREATE`: `a` = `max_residents`; `LIFE_EVENT`: `a` = resident, `b` =
+/// event id; `LIFE_CLEAR` / `LIFE_INFO`: `a` = resident. Unused fields are 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LifeMsg {
+    pub life_id: u32,
+    pub a: u32,
+    pub b: u32,
+}
+
+pub const LIFE_MSG_BYTES: usize = 12;
+
+impl LifeMsg {
+    pub fn encode(&self) -> [u8; LIFE_MSG_BYTES] {
+        let mut o = [0u8; LIFE_MSG_BYTES];
+        o[..4].copy_from_slice(&self.life_id.to_le_bytes());
+        o[4..8].copy_from_slice(&self.a.to_le_bytes());
+        o[8..].copy_from_slice(&self.b.to_le_bytes());
+        o
+    }
+    pub fn decode(buf: &[u8]) -> Result<Self, &'static str> {
+        let mut r = Reader::new(buf);
+        let m = Self {
+            life_id: r.u32()?,
+            a: r.u32()?,
+            b: r.u32()?,
+        };
+        r.finish()?;
+        Ok(m)
+    }
+}
+
+/// Bytes of an encoded [`ResidentInfo`] (the `LIFE_INFO` response payload).
+pub const RESIDENT_BYTES: usize = 4 * (2 + PLAN_LEN + 2 + 1 + 1) + 8 + 4 * (MEMORY_LEN + 2);
+
+/// Encode a resident snapshot.
+pub fn resident_to_bytes(r: &ResidentInfo) -> [u8; RESIDENT_BYTES] {
+    let mut o = [0u8; RESIDENT_BYTES];
+    let mut i = 0usize;
+    let mut put = |v: u32, o: &mut [u8]| {
+        o[i..i + 4].copy_from_slice(&v.to_le_bytes());
+        i += 4;
+    };
+    put(r.goal_id, &mut o);
+    put(r.goal_target_id, &mut o);
+    for &p in &r.plan {
+        put(p, &mut o);
+    }
+    put(r.plan_step, &mut o);
+    put(r.interrupted, &mut o);
+    put(r.progress.to_bits(), &mut o);
+    put(r.pulses_on_goal, &mut o);
+    let lo = r.deadline_pulse as u32;
+    let hi = (r.deadline_pulse >> 32) as u32;
+    put(lo, &mut o);
+    put(hi, &mut o);
+    for &m in &r.memory {
+        put(m, &mut o);
+    }
+    put(r.memory_len, &mut o);
+    put(0, &mut o);
+    o
+}
+
+/// Decode a resident snapshot from untrusted bytes. The only check the
+/// client can make is the length and `memory_len <= MEMORY_LEN`; the host's
+/// values are otherwise taken as they are (they are its own table).
+pub fn resident_from_bytes(b: &[u8]) -> Result<ResidentInfo, &'static str> {
+    if b.len() != RESIDENT_BYTES {
+        return Err("bad resident info length");
+    }
+    let mut r = Reader::new(b);
+    let mut info = ResidentInfo {
+        goal_id: r.u32()?,
+        goal_target_id: r.u32()?,
+        ..ResidentInfo::default()
+    };
+    for p in info.plan.iter_mut() {
+        *p = r.u32()?;
+    }
+    info.plan_step = r.u32()?;
+    info.interrupted = r.u32()?;
+    info.progress = f32::from_bits(r.u32()?);
+    info.pulses_on_goal = r.u32()?;
+    let lo = r.u32()?;
+    let hi = r.u32()?;
+    info.deadline_pulse = u64::from(lo) | (u64::from(hi) << 32);
+    for m in info.memory.iter_mut() {
+        *m = r.u32()?;
+    }
+    info.memory_len = r.u32()?;
+    if info.memory_len as usize > MEMORY_LEN {
+        return Err("resident memory_len out of range");
+    }
+    if r.u32()? != 0 {
+        return Err("reserved field not 0");
+    }
+    r.finish()?;
+    Ok(info)
 }
 
 #[cfg(test)]
@@ -852,6 +1043,7 @@ mod tests {
             brain_id: 1,
             max_batch: 64,
             max_trace: 8,
+            threads: 0,
             brain_text: "brain".into(),
             adapter_text: Some("adapter".into()),
         };
@@ -862,9 +1054,65 @@ mod tests {
             assert!(LoadBrainMsg::decode(&buf[..cut]).is_err());
         }
         let mut bad = buf.clone();
-        bad[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        bad[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(LoadBrainMsg::decode(&bad).is_err());
         assert!(ThinkLayout::of(usize::MAX, 2, 1).is_none());
+        let lay = ThinkLayout::of(3, 2, 4).unwrap();
+        assert_eq!(lay.res_off, lay.dec_off + 3 * DECISION_WORDS * 4);
+        assert_eq!(lay.trace_off, lay.res_off + 12);
+
+        let tm = ThinkMsg {
+            brain_id: 2,
+            rows: 9,
+            state_version: 77,
+            life: Some(3),
+            pulse: u64::MAX - 3,
+        };
+        assert_eq!(ThinkMsg::decode(&tm.encode()).unwrap(), tm);
+        let plain = ThinkMsg {
+            life: None,
+            pulse: 0,
+            ..tm
+        };
+        assert_eq!(ThinkMsg::decode(&plain.encode()).unwrap(), plain);
+        let pulse_no_life = ThinkMsg { life: None, ..tm };
+        assert!(ThinkMsg::decode(&pulse_no_life.encode()).is_err());
+        let mut bad = tm.encode();
+        bad[16] = 2;
+        assert!(ThinkMsg::decode(&bad).is_err());
+        let mut bad = tm.encode();
+        bad[16] = 0; // life id without the flag
+        assert!(ThinkMsg::decode(&bad).is_err());
+        assert!(ThinkMsg::decode(&tm.encode()[..31]).is_err());
+
+        let lm = LifeMsg {
+            life_id: 1,
+            a: 5,
+            b: 9,
+        };
+        assert_eq!(LifeMsg::decode(&lm.encode()).unwrap(), lm);
+        assert!(LifeMsg::decode(&lm.encode()[..8]).is_err());
+
+        let mut ri = ResidentInfo {
+            goal_id: 3,
+            goal_target_id: 44,
+            plan_step: 2,
+            interrupted: 1,
+            progress: 0.75,
+            pulses_on_goal: 12,
+            deadline_pulse: u64::MAX - 7,
+            memory_len: 3,
+            ..ResidentInfo::default()
+        };
+        ri.plan[1] = 6;
+        ri.memory[..3].copy_from_slice(&[1, 2, 3]);
+        assert_eq!(RESIDENT_BYTES, std::mem::size_of::<ResidentInfo>());
+        assert_eq!(resident_from_bytes(&resident_to_bytes(&ri)).unwrap(), ri);
+        let mut bad = resident_to_bytes(&ri);
+        let ml = RESIDENT_BYTES - 8;
+        bad[ml..ml + 4].copy_from_slice(&99u32.to_le_bytes());
+        assert!(resident_from_bytes(&bad).is_err());
+        assert!(resident_from_bytes(&bad[..RESIDENT_BYTES - 4]).is_err());
     }
 
     fn sample() -> Graph {
