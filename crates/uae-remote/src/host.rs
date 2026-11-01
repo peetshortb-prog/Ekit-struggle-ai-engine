@@ -62,6 +62,9 @@ struct HostBrain {
     decs: Vec<Decision>,
     /// The rows' resident indices of a life `THINK`.
     residents: Vec<u32>,
+    /// The slot's GPU thinker (`gpu_rows > 0` at load): the layers on the
+    /// host's GPU, the CPU thinker's decision on the logits.
+    gpu: Option<uae_core::gpu::GpuThinker>,
 }
 
 struct Job {
@@ -433,6 +436,18 @@ impl Host {
             })?;
         let thinker = CpuThinker::with_threads(&brain, m.max_batch, m.max_trace, m.threads)
             .map_err(core_err)?;
+        let gpu = if m.gpu_rows > 0 {
+            if m.gpu_rows > m.max_batch {
+                return Err((code::CAPACITY, "gpu_rows must be at most max_batch".into()));
+            }
+            let eng = self
+                .engine
+                .as_ref()
+                .ok_or_else(|| (code::NOT_INITIALIZED, "engine not initialised".to_string()))?;
+            Some(uae_core::gpu::GpuThinker::new(eng, &brain, m.gpu_rows).map_err(core_err)?)
+        } else {
+            None
+        };
         let word_cap = (rows * CAND_WORDS)
             .max(rows * DECISION_WORDS)
             .max(m.max_trace as usize * TRACE_WORDS);
@@ -449,6 +464,7 @@ impl Host {
             cands: filled(rows, NpcCandidates::default()).ok_or_else(oom)?,
             decs: filled(rows, Decision::default()).ok_or_else(oom)?,
             residents: filled(rows, 0u32).ok_or_else(oom)?,
+            gpu,
             stride,
             max_trace: m.max_trace as usize,
             thinker,
@@ -606,6 +622,29 @@ impl Host {
                     rows as u32,
                 )
                 .map_err(core_err)?
+        } else if m.gpu {
+            let Some(gt) = b.gpu.as_mut() else {
+                return Err((
+                    code::INVALID_ARGUMENT,
+                    "brain was loaded without a GPU thinker (gpu_rows = 0)".into(),
+                ));
+            };
+            let Some(eng) = self.engine.as_mut() else {
+                return Err((code::NOT_INITIALIZED, "engine not initialised".into()));
+            };
+            gt.think_batch(
+                eng,
+                &b.brain,
+                &mut b.thinker,
+                state_version,
+                b.adapter.as_ref(),
+                &b.raw[..lay.raw_len],
+                b.stride,
+                &b.cands[..rows],
+                &mut b.decs[..rows],
+                rows as u32,
+            )
+            .map_err(core_err)?
         } else {
             b.thinker
                 .think_batch(

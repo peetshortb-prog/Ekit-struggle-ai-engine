@@ -31,6 +31,7 @@ fn think_msg(brain: u32, rows: u32) -> [u8; THINK_MSG_BYTES] {
         state_version: 0,
         life: None,
         pulse: 0,
+        gpu: false,
     }
     .encode()
 }
@@ -1046,6 +1047,7 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
         max_batch: 4,
         max_trace: 0,
         threads: 1,
+        gpu_rows: 0,
         brain_text: "weights = [ 1.0 ]".into(),
         adapter_text: None,
     }
@@ -1157,6 +1159,7 @@ fn pulse_through_the_host_matches_in_process() {
         max_batch: BATCH as u32,
         max_trace: BATCH as u32,
         threads: 1,
+        gpu_rows: 0,
     };
     let rb = r
         .load_brain_with(brain_txt, Some(adapter_txt), &opts)
@@ -1261,6 +1264,124 @@ fn pulse_through_the_host_matches_in_process() {
     assert!(goals > POP / 2, "most residents hold a goal: {goals}");
     assert_eq!(r.life_info(life, 9).unwrap().memory_len, 1);
     assert_eq!(r.life_info(life, 150).unwrap().memory_len, 0, "cleared");
+
+    // ---- the GPU thinker in the helper: the layers on the host's GPU, the
+    // same three ids (a flip only on a near-tie; none on lavapipe).
+    let rb_gpu = r
+        .load_brain_with(
+            brain_txt,
+            Some(adapter_txt),
+            &RemoteBrainOptions {
+                gpu_rows: BATCH as u32,
+                ..opts
+            },
+        )
+        .unwrap();
+    {
+        let raw = raw_at(8);
+        let cands = cands_at(8);
+        let mut a = vec![Decision::default(); BATCH];
+        let mut b = vec![Decision::default(); BATCH];
+        let (rc, _) = r
+            .think(
+                rb,
+                4,
+                &raw[..BATCH * fields],
+                &cands[..BATCH],
+                &mut a,
+                &mut tr_l,
+            )
+            .unwrap();
+        let (rg, _) = r
+            .think_gpu(
+                rb_gpu,
+                4,
+                &raw[..BATCH * fields],
+                &cands[..BATCH],
+                &mut b,
+                &mut tr_r,
+            )
+            .unwrap();
+        assert_eq!(
+            (rg.used_gpu, rg.rows_processed, rg.rows_failed),
+            (1, rc.rows_processed, rc.rows_failed)
+        );
+        let differ = a
+            .iter()
+            .zip(&b)
+            .filter(|(x, y)| {
+                (x.action_id, x.target_id, x.waypoint_id)
+                    != (y.action_id, y.target_id, y.waypoint_id)
+            })
+            .count();
+        println!("remote gpu think: {differ} of {BATCH} rows differ from the host's CPU thinker");
+        assert!(differ <= BATCH / 50, "{differ} rows differ");
+        // Without a GPU thinker, or past its rows, or with life: refused.
+        assert!(matches!(
+            r.think_gpu(
+                rb,
+                4,
+                &raw[..BATCH * fields],
+                &cands[..BATCH],
+                &mut b,
+                &mut []
+            ),
+            Err(RemoteError::Host {
+                code: code::INVALID_ARGUMENT,
+                ..
+            })
+        ));
+        let mut big = vec![Decision::default(); BATCH + 1];
+        assert!(matches!(
+            r.think_gpu(
+                rb_gpu,
+                4,
+                &raw[..(BATCH + 1) * fields],
+                &cands[..BATCH + 1],
+                &mut big,
+                &mut []
+            ),
+            Err(RemoteError::Host {
+                code: code::CAPACITY,
+                ..
+            })
+        ));
+        let mut m = ThinkMsg {
+            brain_id: rb_gpu.id(),
+            rows: 1,
+            state_version: 0,
+            life: None,
+            pulse: 0,
+            gpu: true,
+        }
+        .encode();
+        m[16] = 3; // gpu + life
+        assert!(matches!(
+            r.debug_raw_request(req::THINK, &m, m.len() as u32),
+            Err(RemoteError::Host {
+                code: code::PROTOCOL,
+                ..
+            })
+        ));
+        // The host refuses a GPU think on a slot without one, too.
+        let m = ThinkMsg {
+            brain_id: rb.id(),
+            rows: 1,
+            state_version: 0,
+            life: None,
+            pulse: 0,
+            gpu: true,
+        }
+        .encode();
+        assert!(matches!(
+            r.debug_raw_request(req::THINK, &m, m.len() as u32),
+            Err(RemoteError::Host {
+                code: code::INVALID_ARGUMENT,
+                ..
+            })
+        ));
+    }
+    r.unload_brain(rb_gpu).unwrap();
 
     // ---- threads in the helper give the same bits as one thread.
     {
@@ -1552,6 +1673,7 @@ fn pulse_through_the_host_matches_in_process() {
         state_version: 0,
         life: Some(15),
         pulse: 0,
+        gpu: false,
     }
     .encode();
     assert!(matches!(

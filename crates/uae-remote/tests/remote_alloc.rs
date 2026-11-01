@@ -206,6 +206,7 @@ fn client_frame_calls_allocate_nothing() {
             max_batch: ROWS as u32,
             max_trace: ROWS as u32,
             threads: 1,
+            gpu_rows: 0,
         },
     )
     .unwrap();
