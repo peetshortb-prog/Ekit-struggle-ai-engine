@@ -1494,7 +1494,8 @@ enum UaeStatus uae_crowd_create(uint32_t population, struct UaeCrowd **out);
 // feature count when no adapter is used). Every priority starts at 0, the
 // boost at 1.0 per frame. The age term guarantees that the same near NPCs
 // cannot eat every frame: an NPC waiting is reached within a bounded number
-// of frames whatever the others' priorities. Same priorities, same ages,
+// of frames (about `(highest priority - its own) / boost`, while priorities
+// stay within ~2^24 boost units of each other). Same priorities, same ages,
 // same rows: fixed-rows mode stays repeatable. `uae_thinker_think_budget`
 // and `uae_remote_think_budget` take it unchanged; the report's `first_row`
 // is `UINT32_MAX`, and the frame is applied with `uae_budget_apply_rows` and
@@ -1541,8 +1542,9 @@ enum UaeStatus uae_crowd_priority_state(const struct UaeCrowd *crowd,
 // The rows the last priority frame decided, most important first
 // (`report.rows_decided` of them): `*out_rows` points into the cursor and
 // stays valid until the next frame or the cursor's destruction;
-// `*out_count` is their number (0 outside priority mode or before the first
-// frame). Feed them to `uae_budget_apply_rows`. (ABI 8)
+// `*out_count` is their number (0, with `*out_rows` NULL, outside priority
+// mode or before the first frame). Feed them to `uae_budget_apply_rows`.
+// (ABI 8)
 //
 // # Safety
 // `crowd` live; `out_rows` and `out_count` valid for a write.
