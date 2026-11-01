@@ -1018,5 +1018,5 @@ submitted for inclusion in this project by you, as defined in the
 Apache-2.0 license, shall be dual licensed as above, without any additional
 terms or conditions.
 
-The Brain Workbench (the designer tools in the separate `ekit-workbench`
+The Brain Workbench (the designer tools in the separate `Ekit-workbench`
 repository) is not covered by this licence.
