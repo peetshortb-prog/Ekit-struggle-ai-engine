@@ -817,6 +817,15 @@ impl CpuThinker {
     ///
     /// Several brains share one frame budget by subtracting each report's
     /// `spent_ns` before the next brain's call.
+    ///
+    /// A cursor in priority mode ([`CrowdCursor::with_priority`]) replaces the
+    /// walk: the frame's rows are the ones with the highest `priority +
+    /// starvation_boost * frames_since_think`, gathered into the cursor's
+    /// scratch (its `row_stride` must be this call's `row_stride` with an
+    /// adapter, the brain's feature count without), decided most
+    /// important first, and scattered back. The report's `first_row` is
+    /// `u32::MAX`; apply with [`crate::apply_budget_rows`] and
+    /// [`CrowdCursor::decided_rows`]. Traces are in decided order.
     #[allow(clippy::too_many_arguments)]
     pub fn think_budget(
         &mut self,
@@ -863,9 +872,20 @@ impl CpuThinker {
             Some(_) => row_stride,
             None => brain.feature_count() as usize,
         };
+        let prioritized = cursor.is_prioritized();
+        if prioritized && cursor.row_stride() != per_row {
+            return Err(CoreError::LengthMismatch {
+                expected: cursor.row_stride(),
+                got: per_row,
+            });
+        }
         let planned = cursor.plan_rows() as usize;
         let mut rep = BudgetReport {
-            first_row: cursor.next_row(),
+            first_row: if prioritized {
+                u32::MAX
+            } else {
+                cursor.next_row()
+            },
             budget_ns: if fixed { 0 } else { budget_ns },
             state_version,
             ..BudgetReport::default()
@@ -874,8 +894,24 @@ impl CpuThinker {
         let mut nonfinite = 0u32;
         let mut done = 0usize;
         let mut pos = cursor.next_row() as usize;
-        while done < planned {
-            let mut n = (planned - done).min(pop - pos).min(self.max_batch as usize);
+        if prioritized {
+            cursor.select(planned);
+            cursor.gather(raw_or_features, candidates, decisions)?;
+        }
+        // In priority mode `pos` walks the gathered scratch instead.
+        let total = if prioritized {
+            cursor.selected()
+        } else {
+            planned
+        };
+        if prioritized {
+            pos = 0;
+        }
+        while done < total {
+            let mut n = (total - done).min(self.max_batch as usize);
+            if !prioritized {
+                n = n.min(pop - pos);
+            }
             if !fixed {
                 let left = budget_ns as f64 - t0.elapsed().as_nanos() as f64;
                 n = n.min(cursor.rows_fitting(left) as usize);
@@ -887,19 +923,33 @@ impl CpuThinker {
                     break;
                 }
             }
-            let lo = pos.saturating_mul(per_row).min(raw_or_features.len());
-            let hi = (pos + n).saturating_mul(per_row).min(raw_or_features.len());
             let tc = Instant::now();
-            let r = self.think_batch(
-                brain,
-                state_version,
-                adapter,
-                &raw_or_features[lo..hi],
-                row_stride,
-                &candidates[pos..pos + n],
-                &mut decisions[pos..pos + n],
-                n as u32,
-            )?;
+            let r = if prioritized {
+                let (sraw, scands, sdecs) = cursor.scratch();
+                self.think_batch(
+                    brain,
+                    state_version,
+                    adapter,
+                    &sraw[pos * per_row..(pos + n) * per_row],
+                    row_stride,
+                    &scands[pos..pos + n],
+                    &mut sdecs[pos..pos + n],
+                    n as u32,
+                )?
+            } else {
+                let lo = pos.saturating_mul(per_row).min(raw_or_features.len());
+                let hi = (pos + n).saturating_mul(per_row).min(raw_or_features.len());
+                self.think_batch(
+                    brain,
+                    state_version,
+                    adapter,
+                    &raw_or_features[lo..hi],
+                    row_stride,
+                    &candidates[pos..pos + n],
+                    &mut decisions[pos..pos + n],
+                    n as u32,
+                )?
+            };
             cursor.measure(
                 n as u32,
                 tc.elapsed().as_nanos().min(u64::MAX as u128) as u64,
@@ -913,7 +963,14 @@ impl CpuThinker {
             let take = self.traces.len().min(room);
             self.trace_acc.extend_from_slice(&self.traces[..take]);
             done += n;
-            pos = (pos + n) % pop;
+            pos = if prioritized {
+                pos + n
+            } else {
+                (pos + n) % pop
+            };
+        }
+        if prioritized {
+            cursor.scatter(done, decisions)?;
         }
         std::mem::swap(&mut self.traces, &mut self.trace_acc);
         self.nonfinite_rows = nonfinite;
