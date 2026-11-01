@@ -1,6 +1,7 @@
 /* C game loop using the optional helper process (uae_remote_*, ABI 5;
  * the text-brain CPU thinker through the helper is ABI 7; the whole pulse
- * through the helper - threads, life, budget filler, hot-swap - is ABI 8).
+ * through the helper - threads, life, budget filler, hot-swap - is ABI 8; the
+ * GPU thinker in the helper is ABI 9).
  * The GPU engine runs in a separate uae-host process; the loop submits a
  * job, polls it once per frame (never blocking) and reads it when done.
  * Midway the host is hard-killed (uae_remote_kill_host, as a driver crash
@@ -349,6 +350,29 @@ static int pulse_same(UaeRemote *r) {
         }
         uae_remote_slots_destroy(r, slots);
     }
+    /* The GPU thinker in the host: the layers on the helper's GPU, the same
+     * three ids (a flip only on a near-tie). */
+    {
+        uint32_t rg_brain = 0, differ = 0;
+        UaeThinkReport rgpu;
+        CHECK(uae_remote_brain_load_file_gpu(r, bp, ap, PBATCH, PBATCH, 1, PBATCH, &rg_brain));
+        fv.len = PBATCH * 5u;
+        CHECK(uae_remote_think_cpu(r, rb, 11, fv, pc, PBATCH, pfl, NULL, 0, &rrep));
+        CHECK(uae_remote_think_gpu(r, rg_brain, 11, fv, pc, PBATCH, pfr, NULL, 0, &rgpu));
+        for (i = 0; i < PBATCH; ++i) {
+            if (pfl[i].action_id != pfr[i].action_id || pfl[i].target_id != pfr[i].target_id) differ++;
+        }
+        if (rgpu.used_gpu != 1 || rgpu.rows_processed != rrep.rows_processed || differ > PBATCH / 8) {
+            fprintf(stderr, "remote gpu think: used_gpu %u, %u rows differ\n", (unsigned)rgpu.used_gpu,
+                    (unsigned)differ);
+            return 1;
+        }
+        if (uae_remote_think_gpu(r, rb, 11, fv, pc, PBATCH, pfr, NULL, 0, &rgpu) != UAE_STATUS_INVALID_ARGUMENT) {
+            fprintf(stderr, "remote gpu think on a slot without a GPU thinker was accepted\n");
+            return 1;
+        }
+        CHECK(uae_remote_brain_unload(r, rg_brain));
+    }
     CHECK(uae_remote_life_destroy(r, rlife));
     CHECK(uae_remote_brain_unload(r, rb));
     uae_crowd_destroy(cl);
@@ -357,8 +381,8 @@ static int pulse_same(UaeRemote *r) {
     uae_thinker_destroy(th);
     uae_adapter_destroy(ad);
     uae_brain_destroy(brain);
-    printf("ok: remote pulse: life, budget filler and hot-swap through uae-host match in-process "
-           "(host thinker on %u thread%s)\n",
+    printf("ok: remote pulse: life, budget filler, hot-swap and the GPU thinker through uae-host match "
+           "in-process (host thinker on %u thread%s)\n",
            (unsigned)threads, threads == 1u ? "" : "s");
     return 0;
 }
@@ -390,5 +414,27 @@ int main(void) {
     if (rc == 0) rc = think_same(r);
     if (rc == 0) rc = pulse_same(r);
     uae_remote_destroy(r);
+    if (rc == 0) {
+        /* A CPU-only helper (no GPU touched) still runs the thinker; GPU work
+         * answers NO_ADAPTER. This starts on any machine. */
+        UaeRemote *cpu = NULL;
+        uint32_t has_gpu = 7, rb = 0;
+        o.gpu_mode = UAE_REMOTE_GPU_OFF;
+        CHECK(uae_remote_create(&o, &cpu));
+        CHECK(uae_remote_has_gpu(cpu, &has_gpu));
+        if (has_gpu != 0) {
+            fprintf(stderr, "cpu-only host reports a GPU\n");
+            return 1;
+        }
+        if (uae_remote_brain_load_file_gpu(cpu, "examples/sample_role.brain", "examples/sample_role.adapter", 8,
+                                           0, 1, 8, &rb) != UAE_STATUS_NO_ADAPTER) {
+            fprintf(stderr, "cpu-only host accepted a GPU brain\n");
+            return 1;
+        }
+        CHECK(uae_remote_brain_load_file(cpu, "examples/sample_role.brain", "examples/sample_role.adapter", 8, 0, &rb));
+        CHECK(uae_remote_brain_unload(cpu, rb));
+        uae_remote_destroy(cpu);
+        printf("ok: cpu-only helper: no GPU touched, the thinker loads, GPU work answers NO_ADAPTER\n");
+    }
     return rc;
 }

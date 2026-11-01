@@ -28,9 +28,9 @@ use uae_core::{
 
 use crate::proto::{
     cand_from_words, code, core_code, decision_from_words, decision_to_words, decode_prepare,
-    host_state, job_state, report_to_bytes, req, resident_to_bytes, trace_to_words, Bindings,
-    InitMsg, LifeMsg, LoadBrainMsg, Reader, ThinkLayout, ThinkMsg, CAND_WORDS, DECISION_WORDS,
-    MAX_BINDINGS, MAX_BRAINS, MAX_LIVES, MAX_PLANS, MAX_RESIDENTS, TRACE_WORDS,
+    gpu_mode, host_state, job_state, report_to_bytes, req, resident_to_bytes, trace_to_words,
+    Bindings, InitMsg, LifeMsg, LoadBrainMsg, Reader, ThinkLayout, ThinkMsg, CAND_WORDS,
+    DECISION_WORDS, MAX_BINDINGS, MAX_BRAINS, MAX_LIVES, MAX_PLANS, MAX_RESIDENTS, TRACE_WORDS,
 };
 use crate::shm::{Region, Shm};
 
@@ -62,6 +62,9 @@ struct HostBrain {
     decs: Vec<Decision>,
     /// The rows' resident indices of a life `THINK`.
     residents: Vec<u32>,
+    /// The slot's GPU thinker (`gpu_rows > 0` at load): the layers on the
+    /// host's GPU, the CPU thinker's decision on the logits.
+    gpu: Option<uae_core::gpu::GpuThinker>,
 }
 
 struct Job {
@@ -81,6 +84,8 @@ enum Fault {
 struct Host {
     shm: Shm,
     engine: Option<GpuEngine>,
+    /// `INIT` done: with `engine` `None` the host runs CPU-only.
+    ready: bool,
     budget: Duration,
     plans: Vec<Option<HostPlan>>,
     brains: Vec<Option<HostBrain>>,
@@ -137,6 +142,7 @@ pub fn host_main() -> i32 {
     let mut host = Host {
         shm,
         engine: None,
+        ready: false,
         budget: Duration::from_millis(1),
         plans: (0..MAX_PLANS).map(|_| None).collect(),
         brains: (0..MAX_BRAINS).map(|_| None).collect(),
@@ -259,17 +265,22 @@ impl Host {
     }
 
     fn engine(&mut self) -> Result<&mut GpuEngine, (u32, String)> {
-        self.engine
-            .as_mut()
-            .ok_or_else(|| (code::NOT_INITIALIZED, "engine not initialised".into()))
+        let ready = self.ready;
+        self.engine.as_mut().ok_or_else(|| no_engine(ready))
     }
 
     fn init(&mut self) -> Result<String, (u32, String)> {
         let h = self.shm.header();
-        if self.engine.is_some() {
+        if self.ready {
             return Err((code::PROTOCOL, "already initialised".into()));
         }
         let m = InitMsg::decode(&self.req_buf).map_err(proto_err)?;
+        self.budget = Duration::from_nanos(m.tick_budget_ns);
+        if m.gpu_mode == gpu_mode::OFF {
+            self.ready = true;
+            h.host_state.store(host_state::READY, Ordering::Release);
+            return Ok(CPU_ONLY_NAME.to_owned());
+        }
         let ring = RingConfig {
             frames_in_flight: m.frames_in_flight,
             arena_bytes: m.arena_bytes,
@@ -296,9 +307,15 @@ impl Host {
                 let info = e.context().adapter_info();
                 let name = format!("{} ({:?})", info.name, info.backend);
                 self.engine = Some(e);
-                self.budget = Duration::from_nanos(m.tick_budget_ns);
+                self.ready = true;
                 h.host_state.store(host_state::READY, Ordering::Release);
                 Ok(name)
+            }
+            Err(CoreError::NoAdapter(_)) if m.gpu_mode == gpu_mode::OPTIONAL => {
+                // No GPU here: serve the CPU thinker and the pulse without one.
+                self.ready = true;
+                h.host_state.store(host_state::READY, Ordering::Release);
+                Ok(CPU_ONLY_NAME.to_owned())
             }
             Err(e) => {
                 h.host_state.store(host_state::FAILED, Ordering::Release);
@@ -363,8 +380,9 @@ impl Host {
         if self.job.is_some() {
             return Err((code::BUSY, "a job is already in flight".into()));
         }
+        let ready = self.ready;
         let Some(eng) = self.engine.as_mut() else {
-            return Err((code::NOT_INITIALIZED, "engine not initialised".into()));
+            return Err(no_engine(ready));
         };
         let Some(p) = self.plans.get_mut(id).and_then(Option::as_mut) else {
             return Err((code::UNKNOWN_PLAN, "no such plan".into()));
@@ -408,6 +426,9 @@ impl Host {
     }
 
     fn load_brain(&mut self) -> Result<String, (u32, String)> {
+        if !self.ready {
+            return Err((code::NOT_INITIALIZED, "engine not initialised".into()));
+        }
         let m = LoadBrainMsg::decode(&self.req_buf).map_err(proto_err)?;
         let id = m.brain_id as usize;
         if id >= MAX_BRAINS {
@@ -433,6 +454,16 @@ impl Host {
             })?;
         let thinker = CpuThinker::with_threads(&brain, m.max_batch, m.max_trace, m.threads)
             .map_err(core_err)?;
+        let gpu = if m.gpu_rows > 0 {
+            if m.gpu_rows > m.max_batch {
+                return Err((code::CAPACITY, "gpu_rows must be at most max_batch".into()));
+            }
+            let ready = self.ready;
+            let eng = self.engine.as_ref().ok_or_else(|| no_engine(ready))?;
+            Some(uae_core::gpu::GpuThinker::new(eng, &brain, m.gpu_rows).map_err(core_err)?)
+        } else {
+            None
+        };
         let word_cap = (rows * CAND_WORDS)
             .max(rows * DECISION_WORDS)
             .max(m.max_trace as usize * TRACE_WORDS);
@@ -449,6 +480,7 @@ impl Host {
             cands: filled(rows, NpcCandidates::default()).ok_or_else(oom)?,
             decs: filled(rows, Decision::default()).ok_or_else(oom)?,
             residents: filled(rows, 0u32).ok_or_else(oom)?,
+            gpu,
             stride,
             max_trace: m.max_trace as usize,
             thinker,
@@ -606,6 +638,30 @@ impl Host {
                     rows as u32,
                 )
                 .map_err(core_err)?
+        } else if m.gpu {
+            let Some(gt) = b.gpu.as_mut() else {
+                return Err((
+                    code::INVALID_ARGUMENT,
+                    "brain was loaded without a GPU thinker (gpu_rows = 0)".into(),
+                ));
+            };
+            let ready = self.ready;
+            let Some(eng) = self.engine.as_mut() else {
+                return Err(no_engine(ready));
+            };
+            gt.think_batch(
+                eng,
+                &b.brain,
+                &mut b.thinker,
+                state_version,
+                b.adapter.as_ref(),
+                &b.raw[..lay.raw_len],
+                b.stride,
+                &b.cands[..rows],
+                &mut b.decs[..rows],
+                rows as u32,
+            )
+            .map_err(core_err)?
         } else {
             b.thinker
                 .think_batch(
@@ -719,6 +775,21 @@ fn filled<T: Clone>(n: usize, v: T) -> Option<Vec<T>> {
     out.try_reserve_exact(n).ok()?;
     out.resize(n, v);
     Some(out)
+}
+
+/// `INIT`'s answer when the host runs without a GPU.
+const CPU_ONLY_NAME: &str = "none (CPU only)";
+
+/// The error for a GPU request on a host without an engine.
+fn no_engine(ready: bool) -> (u32, String) {
+    if ready {
+        (
+            code::NO_ADAPTER,
+            "host runs without a GPU (gpu_mode optional/off)".into(),
+        )
+    } else {
+        (code::NOT_INITIALIZED, "engine not initialised".into())
+    }
 }
 
 fn proto_err(m: &'static str) -> (u32, String) {
