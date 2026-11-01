@@ -28,6 +28,8 @@ pub struct GpuThinker {
     features: usize,
     actions: usize,
     styles: u32,
+    /// `(in, out)` of every layer, as the plan was built.
+    layer_sig: Vec<(u32, u32)>,
     /// Adapted features of the call, `[rows, features]`.
     feat: Vec<f32>,
     /// One style group's features, padded to `rows` rows.
@@ -62,6 +64,9 @@ impl GpuThinker {
             features: f,
             actions: a,
             styles: brain.style_count(),
+            layer_sig: (0..brain.num_layers())
+                .map(|l| brain.layer_shape(l).unwrap_or((0, 0)))
+                .collect(),
             feat: filled(n * f)?,
             group: filled(n * f)?,
             out: filled(n * a)?,
@@ -112,18 +117,32 @@ impl GpuThinker {
                 "batch_rows must be 1..=GpuThinker::rows()",
             ));
         }
+        let same_layers = brain.num_layers() == self.layer_sig.len()
+            && (0..self.layer_sig.len()).all(|l| brain.layer_shape(l) == Some(self.layer_sig[l]));
         if brain.feature_count() as usize != f
             || brain.action_count() as usize != a
             || brain.style_count() != self.styles
+            || !same_layers
         {
             return Err(CoreError::ShapeMismatch(
                 "brain shape differs from the brain this GpuThinker was prepared for",
+            ));
+        }
+        if batch_rows > thinker.max_batch() {
+            return Err(CoreError::CapacityExceeded(
+                "batch_rows exceeds CpuThinker::max_batch",
             ));
         }
         if candidates.len() != b {
             return Err(CoreError::LengthMismatch {
                 expected: b,
                 got: candidates.len(),
+            });
+        }
+        if out_decisions.len() != b {
+            return Err(CoreError::LengthMismatch {
+                expected: b,
+                got: out_decisions.len(),
             });
         }
         if let Some(ad) = adapter {
