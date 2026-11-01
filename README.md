@@ -639,7 +639,11 @@ action advance
   <amount>`, a `plan` of up to 4 actions, `complete_at`, `deadline`), plus
   `goal_weight`, `plan_bonus` and `interrupt_goal` settings. `uae_life_create`
   makes the fixed resident table (goal, goal target, 4-step plan, progress,
-  age, deadline, last 8 events from `uae_life_push_event`).
+  age, deadline, last 8 events from `uae_life_push_event`). A goal's own
+  `target <feature> <weight>` lines decide which nominated target it is aimed
+  at when picked (`goal_target_id`: the best `game score + sum(target feature *
+  weight)`; no lines = best game score, as before); each verb still picks its
+  own target when it acts.
   `uae_thinker_think_life` runs the due goal clock, adds `goal_weight *
   advance` to each verb, and advances the goal. An interrupt switches the
   resident to `interrupt_goal`; when it clears the old goal resumes with its
