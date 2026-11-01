@@ -92,14 +92,16 @@ pub const UAE_MAX_TARGET_FEATURES: usize = 4;
 pub const UAE_TARGET_FEATURE_SLOTS: usize = 32;
 
 /// ABI version; bumped on any breaking change.
-pub const UAE_ABI_VERSION: u32 = 8;
+pub const UAE_ABI_VERSION: u32 = 9;
 
 /// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 /// that slot. Never one of the game's own ids. (ABI 7)
 pub const UAE_NO_ID: u32 = 0xFFFF_FFFFu32;
 
-/// Fixed plan length of every goal and resident (ABI 7).
-pub const UAE_PLAN_LEN: usize = 4;
+/// Plan storage of every goal and resident: the most steps a plan can have.
+/// A brain sets its own `plan_len` (`1..=8`, default 4); `UaeResidentInfo.plan`
+/// is padded with `UAE_NO_ID` past it. Was 4 before ABI 9 (ABI 7, ABI 9).
+pub const UAE_PLAN_LEN: usize = 8;
 
 /// Fixed number of remembered events per resident (ABI 7).
 pub const UAE_MEMORY_LEN: usize = 8;
@@ -3243,6 +3245,29 @@ pub unsafe extern "C" fn uae_decisions_apply(
         let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
         let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
         uae_core::thinker::apply_decisions(&core_rep, current_state_version, f, l).map_err(map_err)
+    })
+}
+
+/// Steps a goal's plan may have in this brain: the file's `plan_len`
+/// (`1..=UAE_PLAN_LEN`, 4 when the file does not say). `UaeResidentInfo.plan`
+/// is `UAE_NO_ID` past it. (ABI 9)
+///
+/// # Safety
+/// `brain` must be a live handle; `out_plan_len` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_brain_plan_len(
+    brain: *const UaeBrain,
+    out_plan_len: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        if out_plan_len.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_plan_len is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { write_out(out_plan_len, b.inner.plan_len()) }
     })
 }
 

@@ -25,7 +25,7 @@ use uae_core::{CoreError, Graph, Op, Shape, ValueId, MAX_RANK};
 /// `"UAEHOST1"`.
 pub const MAGIC: u64 = 0x5541_4548_4f53_5431;
 /// Bumped on any change of the layout or the messages.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 7;
 /// Page size used for alignment of every region.
 pub const PAGE: usize = 4096;
 /// Bytes reserved for [`Header`].
@@ -742,7 +742,7 @@ pub struct LoadBrainMsg {
     pub threads: u32,
     /// Rows the slot's GPU thinker is prepared for (`GpuThinker::new`,
     /// `1..=max_batch`); `0` = no GPU thinker, a GPU `THINK` is refused.
-    /// (protocol 6)
+    /// (protocol 7)
     pub gpu_rows: u32,
     pub brain_text: String,
     pub adapter_text: Option<String>,
@@ -858,7 +858,7 @@ pub struct ThinkMsg {
     pub pulse: u64,
     /// The brain slot's GPU thinker runs the layers (`GpuThinker::think_batch`,
     /// the same three ids); not with `life` (goals stay on the CPU path).
-    /// (protocol 6)
+    /// (protocol 7)
     pub gpu: bool,
 }
 
