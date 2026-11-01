@@ -842,6 +842,79 @@ pub struct EktThinkReport {
     pub reserved_tail: [u32; 8],
 }
 
+/// One input column times its weight, for one verb (`ekt_explain_row`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EktExplainTerm {
+    /// Input column: a feature id, or `feature_count + i` for the brain's
+    /// `i`-th curve column.
+    pub input: u32,
+    /// The feature the column reads (a curve column's feature).
+    pub feature: u32,
+    /// The column's value for this row (after the adapter and the curve).
+    pub value: f32,
+    /// The verb's weight on it, in the row's style.
+    pub weight: f32,
+    /// `value * weight`.
+    pub contribution: f32,
+    /// Written as 0.
+    pub reserved: u32,
+}
+
+/// Everything behind one verb's score (`ekt_explain_row`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EktExplainVerb {
+    /// Brain action id.
+    pub action_id: u32,
+    /// 1 if the verb was in the row's legal list.
+    pub legal: u32,
+    /// The target this verb aims at, or `EKT_NO_ID`.
+    pub target_id: u32,
+    /// 1 if `min_commit` or `cooldown` removed the verb this pulse.
+    pub timing_veto: u32,
+    /// The verb's bias, in the row's style.
+    pub bias: f32,
+    /// The best target's term (game score plus target-feature weights).
+    pub target_term: f32,
+    /// Goal term (`goal_weight * advance` + plan bonus); 0 without a life table.
+    pub goal_term: f32,
+    /// `remember` lines that fired; 0 without a life table.
+    pub memory_term: f32,
+    /// `- switch_cost` or `+ keep_bonus`.
+    pub switch_term: f32,
+    /// Product of the verb's `consider` factors (1 without any; 0 vetoes).
+    pub consider: f32,
+    /// The score the terms add up to (before the mask and the softmax).
+    pub logit: f32,
+    /// The engine's probability for this verb (0 if it could not win).
+    pub probability: f32,
+    /// Index of the verb's first term in the terms array.
+    pub first_term: u32,
+    /// Number of the verb's terms there.
+    pub term_count: u32,
+    /// Written as 0.
+    pub reserved_tail: [u32; 4],
+}
+
+/// Summary of `ekt_explain_row`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EktExplainReport {
+    /// The engine's decision for the row.
+    pub decision: EktDecision,
+    /// The supervisor's reason (`EktTraceReason`).
+    pub reason: u32,
+    /// The style the row was scored with.
+    pub style_id: u32,
+    /// Verbs written (the brain's action count).
+    pub verb_count: u32,
+    /// Terms written in all.
+    pub term_count: u32,
+    /// Written as 0.
+    pub reserved_tail: [u32; 8],
+}
+
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
 }
@@ -2990,6 +3063,129 @@ pub unsafe extern "C" fn ekt_thinker_row_scores(
         if !out_count.is_null() {
             // SAFETY: as above.
             unsafe { out_count.write(p.len()) };
+        }
+        Ok(())
+    })
+}
+
+/// Explain one NPC row: per verb, the bias, every feature or curve term
+/// (value x weight), the best target's term, the goal and memory terms (with
+/// `life`), the switch cost or keep bonus, the `consider` factor, any timing
+/// veto, the logit they add up to, and the engine's probability; plus the
+/// engine's decision and the supervisor's reason. This is the data a
+/// decision debugger draws. It runs the CPU thinker on this one row (on a
+/// copy of the life table: `life` is not changed); the terms add up to the
+/// logit within float rounding, the probability and the decision are the
+/// engine's own. One-layer (text) brains only. Debug and tools use: it
+/// allocates.
+///
+/// `raw` holds the row's raw fields (`raw_len` = the adapter's field count)
+/// or, with `adapter` NULL, its features. `prev` is the row's live decision.
+/// `life` NULL skips goals and memory; otherwise `resident` and `pulse` are
+/// the row's. `verbs` takes the brain's action count, `terms` every non-zero
+/// term; with too little room the counts are still written to
+/// `out_report` and `EKT_STATUS_CAPACITY_EXCEEDED` is returned.
+///
+/// # Safety
+/// `brain` live; `adapter` and `life` NULL or live; `raw` valid for
+/// `raw_len` floats; `cand` valid; `verbs` valid for `max_verbs` and
+/// `terms` for `max_terms` writes (either may be NULL with 0); `out_report`
+/// valid for a write.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_explain_row(
+    brain: *const EktBrain,
+    adapter: *const EktAdapter,
+    raw: *const f32,
+    raw_len: usize,
+    cand: *const EktNpcCandidates,
+    prev: EktDecision,
+    life: *const EktLife,
+    resident: u32,
+    pulse: u64,
+    verbs: *mut EktExplainVerb,
+    max_verbs: usize,
+    terms: *mut EktExplainTerm,
+    max_terms: usize,
+    out_report: *mut EktExplainReport,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: NULL or live by contract.
+        let ad = unsafe { adapter.as_ref() }.map(|a| &a.inner);
+        // SAFETY: NULL or live by contract.
+        let lf = unsafe { life.as_ref() }.map(|l| (&l.inner, resident, pulse));
+        if raw.is_null() || cand.is_null() || out_report.is_null() {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "raw, cand or out_report is NULL",
+            ));
+        }
+        if (verbs.is_null() && max_verbs > 0) || (terms.is_null() && max_terms > 0) {
+            return Err(fail(EktStatus::NullPointer, "verbs or terms is NULL"));
+        }
+        // SAFETY: valid for `raw_len` reads by contract.
+        let raw = unsafe { std::slice::from_raw_parts(raw, raw_len) };
+        // SAFETY: `EktNpcCandidates` and `NpcCandidates`, `EktDecision` and
+        // `Decision` have identical `#[repr(C)]` layouts (asserted below).
+        let c = unsafe { &*cand.cast::<NpcCandidates>() };
+        // SAFETY: as above.
+        let p: Decision = unsafe { std::mem::transmute::<EktDecision, Decision>(prev) };
+        let x = ekit_core::explain::explain_row(&b.inner, ad, raw, c, p, lf).map_err(map_err)?;
+        let n_terms: usize = x.verbs.iter().map(|v| v.terms.len()).sum();
+        let report = EktExplainReport {
+            // SAFETY: identical layouts (asserted below).
+            decision: unsafe { std::mem::transmute::<Decision, EktDecision>(x.decision) },
+            reason: x.reason,
+            style_id: x.style,
+            verb_count: x.verbs.len() as u32,
+            term_count: n_terms as u32,
+            reserved_tail: [0; 8],
+        };
+        // SAFETY: non-null, valid for a write by contract.
+        unsafe { out_report.write(report) };
+        if x.verbs.len() > max_verbs || n_terms > max_terms {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "verbs or terms too small: see out_report for the counts",
+            ));
+        }
+        let mut t = 0usize;
+        for (i, v) in x.verbs.iter().enumerate() {
+            let ev = EktExplainVerb {
+                action_id: v.action,
+                legal: u32::from(v.legal),
+                target_id: v.target_id,
+                timing_veto: u32::from(v.timing_veto),
+                bias: v.bias,
+                target_term: v.target_term,
+                goal_term: v.goal_term,
+                memory_term: v.memory_term,
+                switch_term: v.switch_term,
+                consider: v.consider,
+                logit: v.logit,
+                probability: v.probability,
+                first_term: t as u32,
+                term_count: v.terms.len() as u32,
+                reserved_tail: [0; 4],
+            };
+            // SAFETY: `i < max_verbs` checked above; valid by contract.
+            unsafe { verbs.add(i).write(ev) };
+            for term in &v.terms {
+                let et = EktExplainTerm {
+                    input: term.input,
+                    feature: term.feature,
+                    value: term.value,
+                    weight: term.weight,
+                    contribution: term.contribution,
+                    reserved: 0,
+                };
+                // SAFETY: `t < n_terms <= max_terms` checked above.
+                unsafe { terms.add(t).write(et) };
+                t += 1;
+            }
         }
         Ok(())
     })

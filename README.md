@@ -678,6 +678,17 @@ action advance
   in the report. `ekt_decisions_apply` copies the result into the live
   decisions only while the versions still match; otherwise it returns
   `EKT_STATUS_STALE_STATE`.
+- **Explain a row.** `ekt_explain_row` (Rust: `ekit_core::explain::explain_row`)
+  answers "why did this NPC do that?" for one row: per verb the bias, every
+  feature or curve term (value x weight), the best target's term, the goal
+  and `remember` terms (with a life table, which it does not change), the
+  switch cost or keep bonus, the `consider` factor, any `min_commit` /
+  `cooldown` veto, the logit they add up to and the engine's probability,
+  plus the decision and the supervisor's reason. It runs the real CPU
+  thinker on that row, so the probability and decision are exactly the
+  engine's; the terms add up to the logit within float rounding. Works with
+  any thinker setup (threads, life); one-layer (text) brains only. A tools
+  call: it allocates. `examples/c/think_cpu.c` prints one.
 - **Score bars.** `ekt_thinker_row_scores(thinker, row, out, max, &n)` gives
   every verb's softmax score behind a row of the last call (one-thread
   thinkers), so a trace viewer can draw why one verb won over the others; the
