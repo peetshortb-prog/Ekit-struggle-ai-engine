@@ -102,7 +102,7 @@ pub const ZAI_MAX_TARGET_FEATURES: usize = 4;
 pub const ZAI_TARGET_FEATURE_SLOTS: usize = 32;
 
 /// ABI version; bumped on any breaking change.
-pub const ZAI_ABI_VERSION: u32 = 9;
+pub const ZAI_ABI_VERSION: u32 = 10;
 
 /// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 /// that slot. Never one of the game's own ids. (ABI 7)
@@ -752,6 +752,15 @@ pub struct ZaiNpcCandidates {
     /// order) of target slot `t` is `target_features[t * ZAI_MAX_TARGET_FEATURES + k]`.
     /// The brain scores every legal verb against every legal target with them.
     pub target_features: [f32; ZAI_TARGET_FEATURE_SLOTS],
+    /// Pulses the NPC has been doing `last_verb_id` (`0` = it started this
+    /// pulse). Read by the brain's `min_commit` and `cooldown` lines; a brain
+    /// without them ignores it. (ABI 10)
+    pub verb_age_pulses: u32,
+    /// The verb the NPC did before `last_verb_id`, as a brain action id, or
+    /// `ZAI_NO_ID`. It ended `verb_age_pulses` pulses ago; the brain's
+    /// `cooldown` lines read it. Set it to `ZAI_NO_ID` when unknown: `0` is a
+    /// verb. (ABI 10)
+    pub prev_verb_id: u32,
 }
 
 /// Summary of one `zai_thinker_think_cpu` call, including self-timed CPU nanoseconds (ABI 7).

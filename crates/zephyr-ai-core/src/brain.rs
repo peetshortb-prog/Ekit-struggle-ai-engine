@@ -40,13 +40,13 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// Version 6 added `plan_len`. Version 7 added each goal's target weights.
 /// Version 8 added response curves. Version 9 added per-action
 /// `switch_cost` / `keep_bonus` and `consider` lines.
-pub const BRAIN_FORMAT_VERSION: u32 = 9;
+pub const BRAIN_FORMAT_VERSION: u32 = 10;
 
 /// Most playstyles one brain may author (`styles = ...`).
 pub const MAX_STYLES: usize = 8;
 
 /// Highest C ABI version supported by this build of `zephyr-ai-core`.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 9;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 10;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside
@@ -105,6 +105,21 @@ pub struct Consider {
 
 /// Most `consider` lines one brain may declare.
 pub const MAX_CONSIDERS: usize = 256;
+
+/// A `target <name> <weight> curve <kind> ...` line of an action: the
+/// target feature is reshaped by the curve before it is weighed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TargetCurve {
+    /// Action id the line belongs to.
+    pub action: u32,
+    /// Target feature id (index into [`Brain::target_feature_names`]).
+    pub target_feature: u32,
+    /// The response.
+    pub kind: CurveKind,
+}
+
+/// Longest `min_commit` / `cooldown` a brain may declare, in pulses.
+pub const MAX_TIMING_PULSES: u32 = 1_000_000;
 
 /// A `goal` block while it is being parsed.
 struct GoalBlock {
@@ -209,6 +224,14 @@ pub struct Brain {
     /// `consider` lines: per action, factors in `[0, 1]` that multiply its
     /// probability; a factor of 0 vetoes the action for that row.
     considers: Vec<Consider>,
+    /// Per action: pulses the NPC keeps doing it before another verb may
+    /// win (`0` = no rule). Read against `NpcCandidates::verb_age_pulses`.
+    min_commit: Vec<u32>,
+    /// Per action: pulses after the NPC left it before it may win again
+    /// (`0` = no rule). Read against `prev_verb_id` and `verb_age_pulses`.
+    cooldown: Vec<u32>,
+    /// Curves on action `target` lines, at most one per (action, target feature).
+    target_curves: Vec<TargetCurve>,
     /// Names of the per-target features (`0..=MAX_TARGET_FEATURES`).
     target_feature_names: Vec<String>,
     /// `[action_count * target_feature_count]` weights: how much each target
@@ -427,6 +450,9 @@ impl Brain {
             verb_switch_cost: vec![None; action_count as usize],
             keep_bonus: vec![0.0; action_count as usize],
             considers: Vec::new(),
+            min_commit: vec![0; action_count as usize],
+            cooldown: vec![0; action_count as usize],
+            target_curves: Vec::new(),
         })
     }
 
@@ -657,6 +683,78 @@ impl Brain {
         self.verb_switch_cost = verb_switch_cost;
         self.keep_bonus = keep_bonus;
         self.considers = considers;
+        Ok(self)
+    }
+
+    /// Pulses `action` must run before another verb may win (`0` = none).
+    pub fn min_commit(&self, action: usize) -> u32 {
+        self.min_commit.get(action).copied().unwrap_or(0)
+    }
+
+    /// Pulses after leaving `action` before it may win again (`0` = none).
+    pub fn cooldown(&self, action: usize) -> u32 {
+        self.cooldown.get(action).copied().unwrap_or(0)
+    }
+
+    /// `true` if any action has a `min_commit` or `cooldown` line.
+    pub fn has_verb_timing(&self) -> bool {
+        self.min_commit.iter().any(|&p| p != 0) || self.cooldown.iter().any(|&p| p != 0)
+    }
+
+    /// The curves on action `target` lines, in file order.
+    pub fn target_curves(&self) -> &[TargetCurve] {
+        &self.target_curves
+    }
+
+    /// The curve on `action`'s `target` line for target feature `k`, if any.
+    pub fn target_curve(&self, action: u32, k: u32) -> Option<&CurveKind> {
+        self.target_curves
+            .iter()
+            .find(|c| c.action == action && c.target_feature == k)
+            .map(|c| &c.kind)
+    }
+
+    /// The brain with per-action `min_commit` / `cooldown` and target-line
+    /// curves (used by the text parser and the binary reader; checked here).
+    pub fn with_verb_timing(
+        mut self,
+        min_commit: Vec<u32>,
+        cooldown: Vec<u32>,
+        target_curves: Vec<TargetCurve>,
+    ) -> Result<Self> {
+        let a = self.action_count() as usize;
+        if min_commit.len() != a || cooldown.len() != a {
+            return Err(CoreError::InvalidBrain(
+                "per-action timing does not match the actions",
+            ));
+        }
+        if min_commit
+            .iter()
+            .chain(&cooldown)
+            .any(|&p| p > MAX_TIMING_PULSES)
+        {
+            return Err(CoreError::InvalidBrain(
+                "min_commit and cooldown must be at most 1000000 pulses",
+            ));
+        }
+        let tf = self.target_feature_names.len();
+        for (i, c) in target_curves.iter().enumerate() {
+            if c.action as usize >= a || c.target_feature as usize >= tf {
+                return Err(CoreError::InvalidBrain(
+                    "a target curve names an action or target feature the brain lacks",
+                ));
+            }
+            if target_curves[..i]
+                .iter()
+                .any(|d| d.action == c.action && d.target_feature == c.target_feature)
+            {
+                return Err(CoreError::InvalidBrain("two curves on one target line"));
+            }
+            c.kind.validate()?;
+        }
+        self.min_commit = min_commit;
+        self.cooldown = cooldown;
+        self.target_curves = target_curves;
         Ok(self)
     }
 
@@ -988,7 +1086,13 @@ impl Brain {
             for (k, tname) in self.target_feature_names.iter().enumerate() {
                 let tw = self.target_weight(o, k);
                 if tw != 0.0 {
-                    s.push_str(&format!("  target {tname} {tw:?}\n"));
+                    match self.target_curve(o as u32, k as u32) {
+                        Some(kind) => s.push_str(&format!(
+                            "  target {tname} {tw:?} curve {}\n",
+                            kind.to_text()
+                        )),
+                        None => s.push_str(&format!("  target {tname} {tw:?}\n")),
+                    }
                 }
             }
             for c in self.considers.iter().filter(|c| c.action as usize == o) {
@@ -1000,6 +1104,12 @@ impl Brain {
             }
             if let Some(v) = self.verb_switch_cost[o] {
                 s.push_str(&format!("  switch_cost {v:?}\n"));
+            }
+            if self.min_commit[o] != 0 {
+                s.push_str(&format!("  min_commit {}\n", self.min_commit[o]));
+            }
+            if self.cooldown[o] != 0 {
+                s.push_str(&format!("  cooldown {}\n", self.cooldown[o]));
             }
             if self.keep_bonus[o] != 0.0 {
                 s.push_str(&format!("  keep_bonus {:?}\n", self.keep_bonus[o]));
@@ -1120,6 +1230,9 @@ impl Brain {
         let mut verb_switch: Vec<(usize, f32)> = Vec::new();
         let mut verb_keep: Vec<(usize, f32)> = Vec::new();
         let mut considers: Vec<Consider> = Vec::new();
+        let mut verb_commit: Vec<(usize, u32)> = Vec::new();
+        let mut verb_cool: Vec<(usize, u32)> = Vec::new();
+        let mut target_curve_lines: Vec<TargetCurve> = Vec::new();
         // Resolve `<name> <weight> [curve <kind> <params>]` to (input column, weight).
         fn feature_term<'a>(
             ln: usize,
@@ -1509,10 +1622,17 @@ impl Brain {
                     if actions.is_empty() {
                         return Err(err(ln, "'target' line must be inside an 'action' block"));
                     }
-                    let (Some(tname), Some(wtxt), None) =
-                        (words.next(), words.next(), words.next())
-                    else {
-                        return Err(err(ln, "expected 'target <target feature> <weight>'"));
+                    const TFORM: &str =
+                        "expected 'target <target feature> <weight> [curve <kind> ...]'";
+                    let (Some(tname), Some(wtxt)) = (words.next(), words.next()) else {
+                        return Err(err(ln, TFORM));
+                    };
+                    let tcurve = match words.next() {
+                        None => None,
+                        Some("curve") => {
+                            Some(CurveKind::parse_words(words.by_ref()).map_err(|m| err(ln, m))?)
+                        }
+                        Some(_) => return Err(err(ln, TFORM)),
                     };
                     let k = target_names.iter().position(|t| t == tname).ok_or_else(|| {
                         err(
@@ -1532,6 +1652,13 @@ impl Brain {
                         ));
                     }
                     target_terms.push((ai, k, wv));
+                    if let Some(kind) = tcurve {
+                        target_curve_lines.push(TargetCurve {
+                            action: ai as u32,
+                            target_feature: k as u32,
+                            kind,
+                        });
+                    }
                     continue;
                 }
                 "consider" => {
@@ -1560,6 +1687,37 @@ impl Brain {
                         feature: fi as u32,
                         kind,
                     });
+                    continue;
+                }
+                "min_commit" | "cooldown" if !line.contains('=') => {
+                    let Some(ai) = actions.len().checked_sub(1).filter(|_| !in_goal) else {
+                        return Err(err(
+                            ln,
+                            format!("'{head} <pulses>' belongs in an 'action' block"),
+                        ));
+                    };
+                    let (Some(t), None) = (words.next(), words.next()) else {
+                        return Err(err(ln, format!("expected '{head} <pulses>'")));
+                    };
+                    let p: u32 = t
+                        .parse()
+                        .ok()
+                        .filter(|&p| p <= MAX_TIMING_PULSES)
+                        .ok_or_else(|| {
+                            err(ln, format!("{head} must be a whole number of pulses, 0 to {MAX_TIMING_PULSES}"))
+                        })?;
+                    let list = if head == "min_commit" {
+                        &mut verb_commit
+                    } else {
+                        &mut verb_cool
+                    };
+                    if list.iter().any(|&(a2, _)| a2 == ai) {
+                        return Err(err(
+                            ln,
+                            format!("action '{}' has two {head} lines", actions[ai].0),
+                        ));
+                    }
+                    list.push((ai, p));
                     continue;
                 }
                 "switch_cost" | "keep_bonus" if !line.contains('=') => {
@@ -1953,8 +2111,17 @@ impl Brain {
         for (ai, v) in verb_keep {
             vk[ai] = v;
         }
+        let mut mc = vec![0u32; a];
+        for (ai, p) in verb_commit {
+            mc[ai] = p;
+        }
+        let mut cd = vec![0u32; a];
+        for (ai, p) in verb_cool {
+            cd[ai] = p;
+        }
         let mut brain = brain
             .with_verb_rules(vs, vk, considers)
+            .and_then(|b| b.with_verb_timing(mc, cd, target_curve_lines))
             .map_err(|e| err(last, format!("{e}")))?;
         if let Some((_, names)) = style_names {
             // Each further style is the default's slice with its overrides applied.
@@ -2096,6 +2263,16 @@ impl Brain {
             out.extend_from_slice(&c.feature.to_le_bytes());
             c.kind.encode(&mut out);
         }
+        for o in 0..self.action_names.len() {
+            out.extend_from_slice(&self.min_commit[o].to_le_bytes());
+            out.extend_from_slice(&self.cooldown[o].to_le_bytes());
+        }
+        out.extend_from_slice(&(self.target_curves.len() as u32).to_le_bytes());
+        for c in &self.target_curves {
+            out.extend_from_slice(&c.action.to_le_bytes());
+            out.extend_from_slice(&c.target_feature.to_le_bytes());
+            c.kind.encode(&mut out);
+        }
         for name in &self.style_names {
             let b = name.as_bytes();
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
@@ -2121,7 +2298,9 @@ impl Brain {
             return Err(CoreError::InvalidBrain("bad brain file magic"));
         }
         let fmt_ver = r.read_u32()?;
-        if fmt_ver != BRAIN_FORMAT_VERSION {
+        // Format 9 (no min_commit / cooldown / target curves) is still read,
+        // so replays recorded with it still load.
+        if fmt_ver != BRAIN_FORMAT_VERSION && fmt_ver != 9 {
             return Err(CoreError::InvalidBrain("unsupported brain format version"));
         }
         let brain_version = r.read_u32()?;
@@ -2312,6 +2491,41 @@ impl Brain {
                 kind: CurveKind::decode(tag, &params)?,
             });
         }
+        let mut min_commit = vec![0u32; n_actions];
+        let mut cooldown = vec![0u32; n_actions];
+        if fmt_ver >= 10 {
+            for o in 0..n_actions {
+                min_commit[o] = r.read_u32()?;
+                cooldown[o] = r.read_u32()?;
+            }
+        }
+        let n_tcurves = if fmt_ver >= 10 {
+            r.read_u32()? as usize
+        } else {
+            0
+        };
+        if n_tcurves > n_actions.saturating_mul(MAX_TARGET_FEATURES) {
+            return Err(CoreError::InvalidBrain("too many target curves"));
+        }
+        let mut target_curves = Vec::with_capacity(n_tcurves);
+        for _ in 0..n_tcurves {
+            let action = r.read_u32()?;
+            let target_feature = r.read_u32()?;
+            let tag = r.read_u32()?;
+            let n = r.read_u32()? as usize;
+            if n > 2 * MAX_CURVE_POINTS {
+                return Err(CoreError::InvalidBrain("malformed target curve"));
+            }
+            let mut params = Vec::with_capacity(n);
+            for _ in 0..n {
+                params.push(f32::from_bits(r.read_u32()?));
+            }
+            target_curves.push(TargetCurve {
+                action,
+                target_feature,
+                kind: CurveKind::decode(tag, &params)?,
+            });
+        }
         if style_count == 0 || style_count as usize > MAX_STYLES {
             return Err(CoreError::InvalidBrain("style_count out of range"));
         }
@@ -2371,7 +2585,9 @@ impl Brain {
         brain.goal_weight = goal_weight;
         brain.plan_bonus = plan_bonus;
         brain.plan_len = plan_len;
-        let brain = brain.with_verb_rules(verb_switch, keep, considers)?;
+        let brain = brain
+            .with_verb_rules(verb_switch, keep, considers)?
+            .with_verb_timing(min_commit, cooldown, target_curves)?;
         let brain = brain.with_styles(
             style_names,
             interrupt_style,

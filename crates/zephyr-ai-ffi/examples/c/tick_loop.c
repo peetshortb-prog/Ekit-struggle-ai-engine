@@ -172,6 +172,7 @@ int main(void) {
                 gc[gr].npc_id = gr;
                 gc[gr].interrupt = (gr % 11 == 4);
                 gc[gr].last_verb_id = gr % 4;
+                gc[gr].prev_verb_id = ZAI_NO_ID;
                 gc[gr].target_mask = 3u;
                 gc[gr].target_ids[1] = 44;
                 gc[gr].target_scores[1] = 0.6f;

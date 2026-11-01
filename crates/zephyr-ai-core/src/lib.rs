@@ -37,8 +37,8 @@ pub mod thinker;
 pub mod train;
 
 pub use brain::{
-    Brain, Consider, GoalDef, DEFAULT_PLAN_LEN, MAX_CONSIDERS, MAX_LEGAL_VERBS,
-    MAX_TARGET_FEATURES, NO_ID, PLAN_LEN,
+    Brain, Consider, GoalDef, TargetCurve, DEFAULT_PLAN_LEN, MAX_CONSIDERS, MAX_LEGAL_VERBS,
+    MAX_TARGET_FEATURES, MAX_TIMING_PULSES, NO_ID, PLAN_LEN,
 };
 pub use crowd::{
     apply_budget, apply_budget_rows, BudgetReport, CrowdCursor, DEFAULT_STARVATION_BOOST,
