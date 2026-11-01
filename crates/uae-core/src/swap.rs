@@ -319,9 +319,18 @@ fn compatible(live: &Pair, brain: &Brain, adapter: &ObservationAdapter) -> Resul
             "target_features differ from the live brain",
         ));
     }
+    // Layer 0 is keyed by the game's feature count: a brain may gain or lose
+    // response curves across a swap (the thinker's rows are sized for that).
     let shapes = |b: &Brain| {
         (0..b.num_layers())
-            .map(|l| b.layer_shape(l))
+            .map(|l| {
+                let (i, o) = b.layer_shape(l).unwrap_or((0, 0));
+                if l == 0 {
+                    (b.feature_count(), o)
+                } else {
+                    (i, o)
+                }
+            })
             .collect::<Vec<_>>()
     };
     if shapes(brain) != shapes(lb) {
