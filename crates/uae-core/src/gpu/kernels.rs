@@ -5,6 +5,7 @@
 use bytemuck::{Pod, Zeroable};
 
 use crate::error::CoreError;
+pub use crate::gpu::options::MatmulKernel;
 use crate::graph::Op;
 
 /// WGSL source of all kernels.
@@ -26,18 +27,6 @@ pub(crate) const MM_TILED_K_STEP: u32 = 16;
 /// Shared memory used by `matmul_tiled_main`: two 1024-element f32 tiles.
 pub(crate) const MM_TILED_SHARED_BYTES: u32 = 2 * 1024 * 4;
 
-/// Which compute kernel a plan uses for [`Op::MatMul`] nodes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum MatmulKernel {
-    /// One invocation per output element, operands read straight from the
-    /// storage buffer (8x8 workgroups).
-    Naive,
-    /// 64x64 output tiles per 16x16 workgroup, 4x4 register block per
-    /// invocation, A/B staged through 8 KiB of workgroup memory.
-    #[default]
-    Tiled,
-}
-
 /// The pipeline a dispatch uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kernel {
@@ -57,7 +46,7 @@ pub(crate) enum Kernel {
 }
 
 /// Number of [`Kernel`] variants (size of per-kernel tables).
-pub(crate) const KERNEL_COUNT: usize = 9;
+pub(crate) const KERNEL_COUNT: usize = crate::gpu::options::TICK_KERNELS;
 
 impl Kernel {
     /// Dense index in `0..KERNEL_COUNT`.

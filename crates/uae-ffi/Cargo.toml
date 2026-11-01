@@ -10,6 +10,16 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[features]
+# One header, one set of symbols, whatever the build. Without `gpu` every
+# GPU entry point returns UAE_STATUS_NO_ADAPTER ("built without GPU
+# support"); without `remote` every uae_remote_* entry point returns
+# UAE_STATUS_HOST_SPAWN_FAILED. `--no-default-features` is the CPU-only
+# library: no wgpu, no shader compiler, no helper process.
+default = ["gpu", "remote"]
+gpu = ["uae-core/gpu", "uae-remote?/gpu"]
+remote = ["dep:uae-remote"]
+
 [dependencies]
 uae-core = { path = "../uae-core" }
-uae-remote = { path = "../uae-remote" }
+uae-remote = { path = "../uae-remote", optional = true }

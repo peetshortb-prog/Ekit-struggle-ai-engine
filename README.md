@@ -710,6 +710,38 @@ GPU tests skip (print `SKIP`) when no adapter exists. Set `UAE_REQUIRE_GPU=1` to
 missing adapter fail instead. On headless Linux, Mesa's lavapipe works:
 `apt install mesa-vulkan-drivers`.
 
+### Build without a GPU
+
+The CPU thinker, brains, adapters, curves, hot-swap, crowd, goals, replay
+and the trainer need no GPU and no `wgpu`. The features:
+
+- `uae-core`: feature `gpu` (off by default). `cargo build -p uae-core` is
+  the CPU-only engine: a handful of small crates, no shader compiler, nothing that
+  needs a device. `--features gpu` adds the headless context, the fixed ring,
+  the graph executor and the GPU thinker. The option and report types
+  (`RingConfig`, `EngineOptions`, `TickCostModel`, ...) stay in both builds.
+- `uae-ffi`: features `gpu` and `remote`, both on by default so the workspace
+  build and the C examples are unchanged. `cargo build -p uae-ffi
+  --no-default-features` is the CPU-only library: the **same header and the
+  same 145 symbols**; a GPU entry point then returns `UAE_STATUS_NO_ADAPTER`
+  with `uae_last_error_message` saying "built without GPU support", and a
+  `uae_remote_*` entry point returns `UAE_STATUS_HOST_SPAWN_FAILED`. A C
+  program links against either library without changing a line. The release
+  `.so` is about 1 MB; the debug static library 38 MB instead of 280 MB.
+- `uae-remote`: feature `gpu` (on by default); the helper is still built with
+  the GPU engine for now.
+
+CI builds and tests the CPU-only configuration on every push (`cpu_only`
+job) and checks that `uae-core` alone pulls no GPU crate.
+
+### Releases
+
+Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds on
+Linux, macOS and Windows and attaches to the GitHub release, per platform,
+`uae-<tag>-<os>.zip` (full `uae_ffi` library, the `uae-host` helper,
+`include/uae.h`, the C examples and the sample brains) and
+`uae-<tag>-<os>-cpu.zip` (the CPU-only library and the same header).
+
 Regenerate the C header after changing the FFI:
 
 ```sh
