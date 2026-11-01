@@ -3018,7 +3018,8 @@ fn gpu_thinker_returns_the_cpu_thinkers_three_ids() {
     let Some(mut eng) = engine(RingConfig::default()) else {
         return;
     };
-    // A generated role with hidden size, so the GPU has layers to run.
+    // A generated text role (one layer) and, below, a programmatic brain with
+    // two hidden layers, so the fused matmul+bias+ReLU layers run too.
     fn role(f: usize, a: usize) -> (String, String) {
         let feats: Vec<String> = (0..f).map(|i| format!("f{i}")).collect();
         let mut b = format!(
@@ -3265,4 +3266,93 @@ fn gpu_thinker_returns_the_cpu_thinkers_three_ids() {
         assert!(GpuThinker::new(&eng, &brain, 0).is_err());
     }
     println!("gpu thinker: {total_ties} of {total_rows} rows differ from the CPU thinker, all CPU near-ties");
+
+    // Hidden layers: 6 features -> 16 -> 9 -> 5 actions (ReLU layers on the GPU).
+    let wl = (6 * 16 + 16) + (16 * 9 + 9) + (9 * 5 + 5);
+    let weights: Vec<f32> = (0..wl)
+        .map(|i| ((i * 31) % 17) as f32 / 8.0 - 1.0)
+        .collect();
+    let deep = Brain::new(
+        1,
+        1,
+        uae_core::brain::BRAIN_MAX_ABI_VERSION,
+        (0..6).map(|i| format!("f{i}")).collect(),
+        (0..5).map(|i| format!("a{i}")).collect(),
+        &[16, 9],
+        weights,
+        1,
+        0.2,
+        0,
+    )
+    .unwrap();
+    let rows = 512u32;
+    let b = rows as usize;
+    let feats: Vec<f32> = (0..b * 6)
+        .map(|i| ((i * 13) % 23) as f32 * 0.1 - 1.0)
+        .collect();
+    let cands: Vec<NpcCandidates> = (0..b)
+        .map(|r| {
+            let mut c = NpcCandidates {
+                npc_id: r as u32,
+                last_verb_id: (r % 5) as u32,
+                target_mask: 1,
+                waypoint_mask: 1,
+                legal_count: 5,
+                ..NpcCandidates::default()
+            };
+            c.legal_verbs[..5].copy_from_slice(&[0, 1, 2, 3, 4]);
+            c
+        })
+        .collect();
+    let mut th = CpuThinker::new(&deep, rows, 0).unwrap();
+    let mut cpu = vec![Decision::default(); b];
+    let mut gpu = vec![Decision::default(); b];
+    th.think_batch(&deep, 1, None, &feats, 0, &cands, &mut cpu, rows)
+        .unwrap();
+    let mut margin = vec![f32::INFINITY; b];
+    for r in 0..b {
+        if let Some(sc) = th.row_scores(r as u32) {
+            let mut v: Vec<f32> = sc.to_vec();
+            v.sort_by(|x, y| y.partial_cmp(x).unwrap());
+            margin[r] = v[0] - v[1];
+        }
+    }
+    let mut gt = GpuThinker::new(&eng, &deep, rows).unwrap();
+    gt.think_batch(
+        &mut eng, &deep, &mut th, 1, None, &feats, 0, &cands, &mut gpu, rows,
+    )
+    .unwrap();
+    let mut ties = 0;
+    for r in 0..b {
+        if (cpu[r].action_id, cpu[r].target_id) != (gpu[r].action_id, gpu[r].target_id) {
+            assert!(
+                margin[r] < 1e-3,
+                "deep row {r}: {:?} vs {:?}",
+                cpu[r],
+                gpu[r]
+            );
+            ties += 1;
+        }
+    }
+    println!("gpu thinker, 6->16->9->5 brain: {b} rows, {ties} rows differ (CPU near-ties)");
+    assert!(ties * 100 <= b);
+    // A brain of the same feature/action/style counts but other hidden layers
+    // is refused before anything runs.
+    let other = Brain::new(
+        1,
+        1,
+        uae_core::brain::BRAIN_MAX_ABI_VERSION,
+        (0..6).map(|i| format!("f{i}")).collect(),
+        (0..5).map(|i| format!("a{i}")).collect(),
+        &[12],
+        vec![0.1; (6 * 12 + 12) + (12 * 5 + 5)],
+        1,
+        0.2,
+        0,
+    )
+    .unwrap();
+    assert!(matches!(
+        gt.think_batch(&mut eng, &other, &mut th, 1, None, &feats, 0, &cands, &mut gpu, rows),
+        Err(uae_core::CoreError::ShapeMismatch(_))
+    ));
 }

@@ -157,9 +157,9 @@ pub struct CutoffReport {
     pub rows: [u32; CUTOFF_SIZES],
     /// Median nanoseconds of one CPU `think_batch` of `rows[i]` rows.
     pub cpu_ns: [u64; CUTOFF_SIZES],
-    /// Median nanoseconds of one synchronous GPU run of the brain graph for
-    /// `rows[i]` rows (upload, dispatches, readback) plus the CPU
-    /// `select_actions` on its scores.
+    /// Median nanoseconds of one [`super::GpuThinker::think_batch`] of
+    /// `rows[i]` rows (the layers on the GPU: upload, dispatches, readback;
+    /// the CPU decision on the logits), one style present.
     pub gpu_ns: [u64; CUTOFF_SIZES],
 }
 
@@ -2405,8 +2405,8 @@ impl GpuEngine {
         Ok(rep)
     }
 
-    /// Measure, on this machine, the batch size from which one GPU pass of
-    /// `brain`'s graph beats `thinker`'s CPU `think_batch`, and set it as the
+    /// Measure, on this machine, the batch size from which the GPU thinker
+    /// (the same three ids) beats `thinker`'s CPU `think_batch`, and set it as the
     /// thinker's GPU cutoff ([`crate::CpuThinker::set_gpu_cutoff_rows`]).
     /// Call it at load, after [`Self::warmup`], before play; it blocks.
     ///
@@ -2416,8 +2416,9 @@ impl GpuEngine {
     /// (at least 3, odd) on the same generated rows with every verb legal,
     /// and the median kept. The GPU time is a [`super::GpuThinker`] call (the
     /// layers on the GPU: upload, dispatches, readback; the decision on the
-    /// CPU), since that is what the game pays for a GPU decision with the
-    /// same three ids. The cutoff
+    /// CPU) with one style present, since that is what the game pays for a
+    /// GPU decision of a batch of one style (a batch mixing k styles pays k
+    /// passes). The cutoff
     /// is the smallest measured size from which the GPU was faster at every
     /// larger measured size as well; if it never was, the cutoff is
     /// `u32::MAX`: every batch stays on the CPU. A ring too small for even 64

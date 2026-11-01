@@ -514,9 +514,9 @@ pub struct UaeCutoffReport {
     pub rows: [u32; 8],
     /// Median nanoseconds of one CPU `uae_thinker_think_cpu` of `rows[i]` rows.
     pub cpu_ns: [u64; 8],
-    /// Median nanoseconds of one synchronous GPU run of the brain graph for
-    /// `rows[i]` rows (upload, dispatches, readback) plus the CPU action
-    /// selection on its scores.
+    /// Median nanoseconds of one `uae_thinker_think_gpu` call of `rows[i]` rows
+    /// (the layers on the GPU: upload, dispatches, readback; the CPU decision
+    /// on the logits), one style present.
     pub gpu_ns: [u64; 8],
 }
 
@@ -3700,17 +3700,19 @@ pub unsafe extern "C" fn uae_engine_warmup(
     })
 }
 
-/// Measure, on this machine, the batch size from which one GPU pass of
-/// `brain`'s graph beats `thinker`'s CPU `uae_thinker_think_cpu`, and set it
+/// Measure, on this machine, the batch size from which `uae_thinker_think_gpu`
+/// (the same three ids) beats `thinker`'s CPU `uae_thinker_think_cpu`, and set it
 /// as the thinker's GPU cutoff (`uae_thinker_gpu_cutoff_rows`). Call it at
 /// load, after `uae_engine_warmup`, before play; it blocks.
 ///
 /// Batch sizes 64, 128, ... doubling up to `max_rows`, the thinker's
 /// `max_batch` and what the ring fits, at most 8 sizes; each timed `runs`
 /// times per path (at least 3, odd) on generated rows with every verb legal,
-/// median kept. The GPU time is a synchronous run (upload, dispatches,
-/// readback) plus the CPU action selection on its scores: what the game
-/// would pay for a GPU decision. The cutoff is the smallest measured size
+/// median kept. The GPU time is one `uae_thinker_think_gpu` call (the layers
+/// on the GPU: upload, dispatches, readback; the CPU decision on its logits),
+/// with one style present: what the game pays for a GPU decision of a batch
+/// of one style; a batch mixing k styles pays k passes. The cutoff is the
+/// smallest measured size
 /// from which the GPU stays faster at every larger measured size; if it never
 /// is, the cutoff is `UINT32_MAX` and every batch stays on the CPU (the right
 /// answer on a software adapter). Allocates host memory: load time only.
