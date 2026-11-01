@@ -16,6 +16,15 @@
 //!   `uae_thinker_think_cpu` in the host and waits for its answer (bounded by
 //!   `request_timeout_ns`). Same file, same ids. Brains are re-loaded by
 //!   `uae_remote_respawn`. (ABI 7)
+//! * The whole pulse through the host (protocol 5): the host's thinker runs
+//!   on worker threads of the helper process (`uae_remote_brain_load_file_threaded`;
+//!   the game process spawns none), life tables live in the host
+//!   (`uae_remote_life_*`, `uae_remote_think_cpu_life`), the crowd filler
+//!   walks a `UaeCrowd` over the wire (`uae_remote_think_budget`) and a brain
+//!   is hot-swapped with `uae_remote_slots_*`. Squads, replay logs and
+//!   `uae_budget_apply` work on the decisions the game holds, so they are the
+//!   in-process functions. After a host loss and `uae_remote_respawn` a life
+//!   table comes back empty: residents start with no goal and no memory.
 //! * Destroying the handle stops and reaps the host and deletes the shared
 //!   file. The in-process API is unaffected.
 
@@ -28,18 +37,25 @@ use uae_core::gpu::{MatmulKernel, RingConfig};
 use uae_core::{Decision, NpcCandidates, TraceEntry};
 use uae_remote::proto::code;
 use uae_remote::{
-    PrepareOpts, RemoteBrain, RemoteEngine, RemoteError, RemoteOptions, RemotePlan, RemoteTicket,
+    PrepareOpts, RemoteBrain, RemoteBrainOptions, RemoteEngine, RemoteError, RemoteLife,
+    RemoteOptions, RemotePlan, RemoteSlots, RemoteTicket,
 };
 
 use super::{
     bind_inputs, bind_outputs, byte_range, fail, guard, overlaps, set_last_error, slice_options,
-    write_out, UaeDecision, UaeEngineOptions, UaeGraph, UaeNpcCandidates, UaeRingConfig,
-    UaeSliceOptions, UaeStatus, UaeTensorView, UaeTensorViewMut, UaeThinkReport, UaeTraceEntry,
+    write_out, UaeBudgetReport, UaeCrowd, UaeDecision, UaeEngineOptions, UaeGraph,
+    UaeNpcCandidates, UaeResidentInfo, UaeRingConfig, UaeSliceOptions, UaeStageReport, UaeStatus,
+    UaeTensorView, UaeTensorViewMut, UaeThinkReport, UaeTraceEntry,
 };
 
 /// Opaque handle to a helper-process engine.
 pub struct UaeRemote {
     inner: RemoteEngine,
+}
+
+/// Opaque hot-swap slots of a brain in the host (ABI 8, protocol 5).
+pub struct UaeRemoteSlots {
+    inner: RemoteSlots,
 }
 
 /// Settings for `uae_remote_create`. Fill with `uae_remote_options_default`.
@@ -82,9 +98,10 @@ fn map_remote(e: RemoteError) -> UaeStatus {
         RemoteError::Host { code: c, .. } => match c {
             code::SHAPE => UaeStatus::ShapeMismatch,
             code::CAPACITY => UaeStatus::CapacityExceeded,
-            code::INVALID_ARGUMENT | code::UNKNOWN_PLAN | code::UNKNOWN_BRAIN => {
-                UaeStatus::InvalidArgument
-            }
+            code::INVALID_ARGUMENT
+            | code::UNKNOWN_PLAN
+            | code::UNKNOWN_BRAIN
+            | code::UNKNOWN_LIFE => UaeStatus::InvalidArgument,
             code::NO_ADAPTER => UaeStatus::NoAdapter,
             code::DEVICE => UaeStatus::DeviceError,
             code::BUSY => UaeStatus::Busy,
@@ -455,6 +472,81 @@ pub unsafe extern "C" fn uae_remote_brain_load_file(
     })
 }
 
+/// `uae_remote_brain_load_file` with the host thinker's worker threads:
+/// `threads` 1 = single-threaded, 0 = one per core of the host machine, n =
+/// n (capped like `uae_thinker_create_threaded`). The threads live in the
+/// helper process, so a game whose engine forbids libraries from spawning
+/// threads in the tick still gets a multi-core thinker. Same ids, scores and
+/// traces as one thread. (ABI 8, protocol 5)
+///
+/// # Safety
+/// As `uae_remote_brain_load_file`.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_brain_load_file_threaded(
+    remote: *mut UaeRemote,
+    brain_path: *const c_char,
+    adapter_path: *const c_char,
+    max_batch: u32,
+    max_trace: u32,
+    threads: u32,
+    out_brain: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        if brain_path.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "brain_path is NULL"));
+        }
+        if out_brain.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_brain is NULL"));
+        }
+        let brain = read_text(brain_path, "brain")?;
+        let adapter = if adapter_path.is_null() {
+            None
+        } else {
+            Some(read_text(adapter_path, "adapter")?)
+        };
+        let b = r
+            .load_brain_with(
+                &brain,
+                adapter.as_deref(),
+                &RemoteBrainOptions {
+                    max_batch,
+                    max_trace,
+                    threads,
+                },
+            )
+            .map_err(map_remote)?;
+        // SAFETY: non-null checked; valid by contract.
+        unsafe { write_out(out_brain, b.id()) }
+    })
+}
+
+/// Threads the host's thinker runs `brain` on (`uae_thinker_threads` of the
+/// host's thinker). (ABI 8)
+///
+/// # Safety
+/// `remote` live; `out_threads` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_brain_threads(
+    remote: *mut UaeRemote,
+    brain: u32,
+    out_threads: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        if out_threads.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_threads is NULL"));
+        }
+        let t = r
+            .brain_threads(RemoteBrain::from_id(brain))
+            .ok_or_else(|| fail(UaeStatus::InvalidArgument, "unknown remote brain"))?;
+        // SAFETY: non-null checked; valid by contract.
+        unsafe { write_out(out_threads, t) }
+    })
+}
+
 /// Free a brain in the host. Init-time call. (ABI 7)
 ///
 /// # Safety
@@ -501,105 +593,656 @@ pub unsafe extern "C" fn uae_remote_think_cpu(
     out_report: *mut UaeThinkReport,
 ) -> UaeStatus {
     guard(|| {
-        if !out_report.is_null() {
-            if !out_report.is_aligned() {
-                return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
-            }
-            // SAFETY: non-null, aligned and writable by contract.
-            unsafe { out_report.write(UaeThinkReport::default()) };
-        }
+        reset_think_report(out_report)?;
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
-        if candidates.is_null() || out_decisions.is_null() {
-            return Err(fail(
-                UaeStatus::NullPointer,
-                "candidates or out_decisions is NULL",
-            ));
-        }
-        if !candidates.is_aligned() || !out_decisions.is_aligned() {
-            return Err(fail(UaeStatus::InvalidArgument, "row buffer is misaligned"));
-        }
-        if max_traces_out > 0 {
-            if out_traces.is_null() {
-                return Err(fail(UaeStatus::NullPointer, "out_traces is NULL"));
-            }
-            if !out_traces.is_aligned() {
-                return Err(fail(UaeStatus::InvalidArgument, "out_traces is misaligned"));
-            }
-        }
-        if batch_rows == 0 {
-            return Err(fail(UaeStatus::ShapeMismatch, "batch_rows must be >= 1"));
-        }
-        let pair = [raw_or_features];
-        // SAFETY: 1-element stack array; caller contract on the views.
-        let ins = unsafe { bind_inputs(pair.as_ptr(), 1)? };
-        let b = batch_rows as usize;
-        let words = |n: usize, size: usize| n.checked_mul(size / 4);
-        let cand_r = byte_range(
-            candidates as usize,
-            words(b, std::mem::size_of::<UaeNpcCandidates>())
-                .ok_or_else(|| fail(UaeStatus::InvalidArgument, "batch_rows overflow"))?,
-        )?;
-        let dec_r = byte_range(
-            out_decisions as usize,
-            words(b, std::mem::size_of::<UaeDecision>())
-                .ok_or_else(|| fail(UaeStatus::InvalidArgument, "batch_rows overflow"))?,
-        )?;
-        let raw_r = byte_range(ins[0].as_ptr() as usize, ins[0].len())?;
-        let mut outs = no_overlap(dec_r, &[cand_r, raw_r]);
-        if max_traces_out > 0 {
-            let tr = byte_range(
-                out_traces as usize,
-                words(max_traces_out, std::mem::size_of::<UaeTraceEntry>())
-                    .ok_or_else(|| fail(UaeStatus::InvalidArgument, "max_traces_out overflow"))?,
-            )?;
-            outs = outs && no_overlap(tr, &[cand_r, raw_r, dec_r]);
-        }
-        if !outs {
-            return Err(fail(
-                UaeStatus::InvalidArgument,
-                "an output buffer overlaps an input",
-            ));
-        }
-        // SAFETY: non-null, aligned, non-overlapping and valid by contract; the
-        // Uae* row types have the same `#[repr(C)]` layout as the core types
-        // (const-asserted in lib.rs).
-        let cands = unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), b) };
-        let decs = unsafe { std::slice::from_raw_parts_mut(out_decisions.cast::<Decision>(), b) };
-        let traces: &mut [TraceEntry] = if max_traces_out == 0 {
-            &mut []
-        } else {
-            // SAFETY: as above.
-            unsafe {
-                std::slice::from_raw_parts_mut(out_traces.cast::<TraceEntry>(), max_traces_out)
-            }
+        // SAFETY: caller contract on every buffer.
+        let rows = unsafe {
+            think_rows(
+                raw_or_features,
+                candidates,
+                batch_rows as usize,
+                out_decisions,
+                out_traces,
+                max_traces_out,
+                ptr::null(),
+            )?
         };
         let (rep, n) = r
             .think(
                 RemoteBrain::from_id(brain),
                 state_version,
-                ins[0],
-                cands,
-                decs,
-                traces,
+                rows.raw,
+                rows.cands,
+                rows.decs,
+                rows.traces,
+            )
+            .map_err(map_remote)?;
+        // SAFETY: NULL or valid by contract (alignment checked above).
+        unsafe { write_think_report(out_report, &rep, n) };
+        Ok(())
+    })
+}
+
+/// `uae_thinker_think_life` in the host: `uae_remote_think_cpu` on the
+/// life path against life table `life` (`uae_remote_life_create`).
+/// `residents[r]` is row `r`'s resident, `pulse` the game's sim pulse. Same
+/// ids, scores and traces as in-process on the same table history. (ABI 8,
+/// protocol 5)
+///
+/// # Safety
+/// As `uae_remote_think_cpu`; `residents` valid for `batch_rows` reads.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_remote_think_cpu_life(
+    remote: *mut UaeRemote,
+    brain: u32,
+    life: u32,
+    residents: *const u32,
+    pulse: u64,
+    state_version: u64,
+    raw_or_features: UaeTensorView,
+    candidates: *const UaeNpcCandidates,
+    batch_rows: u32,
+    out_decisions: *mut UaeDecision,
+    out_traces: *mut UaeTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut UaeThinkReport,
+) -> UaeStatus {
+    guard(|| {
+        reset_think_report(out_report)?;
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        if residents.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "residents is NULL"));
+        }
+        // SAFETY: caller contract on every buffer.
+        let rows = unsafe {
+            think_rows(
+                raw_or_features,
+                candidates,
+                batch_rows as usize,
+                out_decisions,
+                out_traces,
+                max_traces_out,
+                residents,
+            )?
+        };
+        let (rep, n) = r
+            .think_life(
+                RemoteBrain::from_id(brain),
+                RemoteLife::from_id(life),
+                rows.residents,
+                pulse,
+                state_version,
+                rows.raw,
+                rows.cands,
+                rows.decs,
+                rows.traces,
+            )
+            .map_err(map_remote)?;
+        // SAFETY: NULL or valid by contract (alignment checked above).
+        unsafe { write_think_report(out_report, &rep, n) };
+        Ok(())
+    })
+}
+
+/// `uae_thinker_think_budget` through the host: walk `crowd` over its
+/// population (`candidates` and `decisions` hold `population` rows,
+/// `raw_or_features` `population * stride` floats), deciding as many NPCs as
+/// fit `budget_ns` (or exactly the crowd's fixed rows) in chunks of at most
+/// the brain's `max_batch`, each one `uae_remote_think_cpu`. The time
+/// measured is the game's: the round trips included. Traces of all chunks
+/// are written to `out_traces` in row order (`trace_count` says how many).
+/// Feed `*out_report` to `uae_budget_apply`. Same decisions as the in-process
+/// filler in fixed-rows mode. Allocates nothing on success. (ABI 8, protocol 5)
+///
+/// # Safety
+/// `remote` and `crowd` live and not aliased during the call; buffers as
+/// `uae_remote_think_cpu` with `population` for `batch_rows`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_remote_think_budget(
+    remote: *mut UaeRemote,
+    brain: u32,
+    crowd: *mut UaeCrowd,
+    budget_ns: u64,
+    state_version: u64,
+    raw_or_features: UaeTensorView,
+    candidates: *const UaeNpcCandidates,
+    decisions: *mut UaeDecision,
+    out_traces: *mut UaeTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut UaeBudgetReport,
+) -> UaeStatus {
+    guard(|| {
+        if !out_report.is_null() {
+            if !out_report.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+            }
+            // SAFETY: non-null, aligned and writable by contract.
+            unsafe { out_report.write(UaeBudgetReport::default()) };
+        }
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let cr = unsafe { crowd.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "crowd is NULL"))?;
+        let pop = cr.inner.population() as usize;
+        // SAFETY: caller contract on every buffer.
+        let rows = unsafe {
+            think_rows(
+                raw_or_features,
+                candidates,
+                pop,
+                decisions,
+                out_traces,
+                max_traces_out,
+                ptr::null(),
+            )?
+        };
+        let rep = r
+            .think_budget(
+                RemoteBrain::from_id(brain),
+                &mut cr.inner,
+                budget_ns,
+                state_version,
+                rows.raw,
+                rows.cands,
+                rows.decs,
+                rows.traces,
             )
             .map_err(map_remote)?;
         if !out_report.is_null() {
-            let o = UaeThinkReport {
-                rows_processed: rep.rows_processed,
-                rows_failed: rep.rows_failed,
-                rows_no_legal: rep.rows_no_legal,
-                trace_count: n as u32,
-                used_gpu: rep.used_gpu,
-                reserved: 0,
-                measured_cpu_ns: rep.measured_cpu_ns,
-                state_version: rep.state_version,
-            };
-            // SAFETY: non-null and writable by contract.
-            unsafe { out_report.write(o) };
+            // SAFETY: non-null, aligned and writable by contract; same
+            // `#[repr(C)]` layout (const-asserted in lib.rs).
+            unsafe { out_report.cast::<uae_core::BudgetReport>().write(rep) };
         }
         Ok(())
     })
+}
+
+/// Create a life table of `max_residents` residents in the host
+/// (`uae_life_create` there). Init-time call. Independent of the brain slots,
+/// like `UaeLife` is of a brain: a hot-swapped brain keeps thinking against
+/// the same residents. Re-created empty by `uae_remote_respawn`. (ABI 8)
+///
+/// # Safety
+/// `remote` live; `out_life` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_life_create(
+    remote: *mut UaeRemote,
+    max_residents: u32,
+    out_life: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        if out_life.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_life is NULL"));
+        }
+        let l = r.life_create(max_residents).map_err(map_remote)?;
+        // SAFETY: non-null checked; valid by contract.
+        unsafe { write_out(out_life, l.id()) }
+    })
+}
+
+/// Free a life table in the host. Init-time call. (ABI 8)
+///
+/// # Safety
+/// `remote` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_life_destroy(remote: *mut UaeRemote, life: u32) -> UaeStatus {
+    guard(|| {
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        r.life_destroy(RemoteLife::from_id(life))
+            .map_err(map_remote)
+    })
+}
+
+/// `uae_life_push_event` in the host: one small request, answered before it
+/// returns. Allocates nothing on success. (ABI 8)
+///
+/// # Safety
+/// `remote` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_life_push_event(
+    remote: *mut UaeRemote,
+    life: u32,
+    resident: u32,
+    event_id: u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        r.life_push_event(RemoteLife::from_id(life), resident, event_id)
+            .map_err(map_remote)
+    })
+}
+
+/// `uae_life_clear` in the host. (ABI 8)
+///
+/// # Safety
+/// `remote` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_life_clear(
+    remote: *mut UaeRemote,
+    life: u32,
+    resident: u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        r.life_clear(RemoteLife::from_id(life), resident)
+            .map_err(map_remote)
+    })
+}
+
+/// `uae_life_info` in the host: the resident's snapshot into `*out`. (ABI 8)
+///
+/// # Safety
+/// `remote` live; `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_life_info(
+    remote: *mut UaeRemote,
+    life: u32,
+    resident: u32,
+    out: *mut UaeResidentInfo,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        if !out.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "out is misaligned"));
+        }
+        let i = r
+            .life_info(RemoteLife::from_id(life), resident)
+            .map_err(map_remote)?;
+        let o = UaeResidentInfo {
+            goal_id: i.goal_id,
+            goal_target_id: i.goal_target_id,
+            plan: i.plan,
+            plan_step: i.plan_step,
+            interrupted: i.interrupted,
+            progress: i.progress,
+            pulses_on_goal: i.pulses_on_goal,
+            deadline_pulse: i.deadline_pulse,
+            memory: i.memory,
+            memory_len: i.memory_len,
+            reserved: 0,
+        };
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out.write(o) };
+        Ok(())
+    })
+}
+
+/// Hot-swap slots through the host (`uae_slots_create` + the host): load the
+/// live pair from files into a host brain slot sized by `max_batch`,
+/// `max_trace` and `threads` (as `uae_remote_brain_load_file_threaded`) and
+/// keep a copy here with the held-out replay rows for the stage check. The
+/// game thinks with `uae_remote_slots_live`. Init-time call. (ABI 8)
+///
+/// # Safety
+/// `remote` live; paths NUL-terminated; `replay_raw` valid for its `len`
+/// float reads; `replay` valid for `replay_rows` reads; `out` valid for a
+/// pointer write.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn uae_remote_slots_create(
+    remote: *mut UaeRemote,
+    brain_path: *const c_char,
+    adapter_path: *const c_char,
+    replay_raw: UaeTensorView,
+    row_stride: usize,
+    replay: *const UaeNpcCandidates,
+    replay_rows: u32,
+    max_batch: u32,
+    max_trace: u32,
+    threads: u32,
+    out: *mut *mut UaeRemoteSlots,
+) -> UaeStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        if brain_path.is_null() || adapter_path.is_null() {
+            return Err(fail(
+                UaeStatus::NullPointer,
+                "brain_path or adapter_path is NULL",
+            ));
+        }
+        if replay.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "replay is NULL"));
+        }
+        if !replay.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "replay is misaligned"));
+        }
+        if replay_rows == 0 || replay_rows > uae_core::MAX_THINKER_BATCH {
+            return Err(fail(
+                UaeStatus::InvalidArgument,
+                "replay_rows must be 1..=16777216",
+            ));
+        }
+        let brain = read_text(brain_path, "brain")?;
+        let adapter = read_text(adapter_path, "adapter")?;
+        let one = [replay_raw];
+        // SAFETY: valid 1-element stack array; caller contract on the view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        // SAFETY: non-null, aligned and valid for `replay_rows` reads by
+        // contract; identical `#[repr(C)]` layout.
+        let cands = unsafe {
+            std::slice::from_raw_parts(replay.cast::<NpcCandidates>(), replay_rows as usize)
+        };
+        let inner = RemoteSlots::new(
+            r,
+            &brain,
+            &adapter,
+            ins[0],
+            row_stride,
+            cands,
+            &RemoteBrainOptions {
+                max_batch,
+                max_trace,
+                threads,
+            },
+        )
+        .map_err(map_remote)?;
+        let h = Box::into_raw(Box::new(UaeRemoteSlots { inner }));
+        // SAFETY: as above.
+        unsafe { out.write(h) };
+        Ok(())
+    })
+}
+
+/// Free the slots. With a live `remote`, both host brain slots are unloaded
+/// first (init-time call); with `remote` NULL only the local copy is freed
+/// (after the remote handle is gone). NULL `slots` is a no-op. (ABI 8)
+///
+/// # Safety
+/// `slots` must be NULL or a handle from `uae_remote_slots_create` not freed
+/// before; `remote` NULL or the live handle the slots were created on.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_slots_destroy(
+    remote: *mut UaeRemote,
+    slots: *mut UaeRemoteSlots,
+) {
+    if slots.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: created by `Box::into_raw` in `uae_remote_slots_create`.
+        let s = unsafe { Box::from_raw(slots) };
+        if !remote.is_null() {
+            // SAFETY: live by contract.
+            let r = unsafe { &mut (*remote).inner };
+            if let Err(e) = s.inner.unload(r) {
+                set_last_error(&e.to_string());
+            }
+        }
+    }));
+}
+
+/// `uae_slots_stage_files` through the host: check the new pair against the
+/// live one here (compatibility, held-out replay) and, if it passes, load it
+/// into the host's inactive slot. Off the tick and off the pulse. On any
+/// error nothing is staged and the live slot is untouched. (ABI 8)
+///
+/// # Safety
+/// `remote` and `slots` live; paths NUL-terminated; `out_report` NULL or
+/// valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_slots_stage_files(
+    remote: *mut UaeRemote,
+    slots: *mut UaeRemoteSlots,
+    brain_path: *const c_char,
+    adapter_path: *const c_char,
+    out_report: *mut UaeStageReport,
+) -> UaeStatus {
+    guard(|| {
+        if !out_report.is_null() {
+            if !out_report.is_aligned() {
+                return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+            }
+            // SAFETY: non-null, aligned and writable by contract.
+            unsafe { out_report.write(UaeStageReport::default()) };
+        }
+        // SAFETY: caller contract.
+        let r = unsafe { handle(remote)? };
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { slots.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
+        if brain_path.is_null() || adapter_path.is_null() {
+            return Err(fail(
+                UaeStatus::NullPointer,
+                "brain_path or adapter_path is NULL",
+            ));
+        }
+        let brain = read_text(brain_path, "brain")?;
+        let adapter = read_text(adapter_path, "adapter")?;
+        let rep = s
+            .inner
+            .stage_text(r, &brain, &adapter)
+            .map_err(map_remote)?;
+        if !out_report.is_null() {
+            // SAFETY: as above.
+            unsafe {
+                out_report.write(UaeStageReport {
+                    replay_rows: rep.replay_rows,
+                    changed_rows: rep.changed_rows,
+                    brain_version: rep.brain_version,
+                    reserved: 0,
+                })
+            };
+        }
+        Ok(())
+    })
+}
+
+/// `uae_slots_flip` through the host: at a pulse boundary, make the staged
+/// pair live. `*out_flipped` is 1 if it flipped, 0 if nothing was staged.
+/// Sends nothing; allocates nothing. (ABI 8)
+///
+/// # Safety
+/// `slots` live; `out_flipped` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_slots_flip(
+    slots: *mut UaeRemoteSlots,
+    out_flipped: *mut u32,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { slots.as_mut() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
+        let f = s.inner.flip();
+        if !out_flipped.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { write_out(out_flipped, u32::from(f))? };
+        }
+        Ok(())
+    })
+}
+
+/// The host brain slot the game thinks with (changes at every flip) and the
+/// number of flips so far. (ABI 8)
+///
+/// # Safety
+/// `slots` live; `out_brain` valid for a write; `out_generation` NULL or
+/// valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn uae_remote_slots_live(
+    slots: *const UaeRemoteSlots,
+    out_brain: *mut u32,
+    out_generation: *mut u64,
+) -> UaeStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let s = unsafe { slots.as_ref() }
+            .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
+        if out_brain.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_brain is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { write_out(out_brain, s.inner.live().id())? };
+        if !out_generation.is_null() {
+            // SAFETY: as above.
+            unsafe { write_out(out_generation, s.inner.generation())? };
+        }
+        Ok(())
+    })
+}
+
+/// The validated row buffers of one remote think call.
+struct ThinkRows<'a> {
+    raw: &'a [f32],
+    cands: &'a [NpcCandidates],
+    decs: &'a mut [Decision],
+    traces: &'a mut [TraceEntry],
+    residents: &'a [u32],
+}
+
+/// Check NULLs, alignment, overflow and overlap of a think call's buffers
+/// and turn them into slices. `residents` NULL = no life path.
+///
+/// # Safety
+/// Caller contract of `uae_remote_think_cpu` (and `residents` valid for
+/// `rows` reads when not NULL).
+unsafe fn think_rows<'a>(
+    raw_or_features: UaeTensorView,
+    candidates: *const UaeNpcCandidates,
+    rows: usize,
+    out_decisions: *mut UaeDecision,
+    out_traces: *mut UaeTraceEntry,
+    max_traces_out: usize,
+    residents: *const u32,
+) -> Result<ThinkRows<'a>, UaeStatus> {
+    if candidates.is_null() || out_decisions.is_null() {
+        return Err(fail(
+            UaeStatus::NullPointer,
+            "candidates or out_decisions is NULL",
+        ));
+    }
+    if !candidates.is_aligned() || !out_decisions.is_aligned() || !residents.is_aligned() {
+        return Err(fail(UaeStatus::InvalidArgument, "row buffer is misaligned"));
+    }
+    if max_traces_out > 0 {
+        if out_traces.is_null() {
+            return Err(fail(UaeStatus::NullPointer, "out_traces is NULL"));
+        }
+        if !out_traces.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "out_traces is misaligned"));
+        }
+    }
+    if rows == 0 {
+        return Err(fail(UaeStatus::ShapeMismatch, "batch_rows must be >= 1"));
+    }
+    let pair = [raw_or_features];
+    // SAFETY: 1-element stack array; caller contract on the views.
+    let ins = unsafe { bind_inputs(pair.as_ptr(), 1)? };
+    let words = |n: usize, size: usize| n.checked_mul(size / 4);
+    let overflow = || fail(UaeStatus::InvalidArgument, "batch_rows overflow");
+    let cand_r = byte_range(
+        candidates as usize,
+        words(rows, std::mem::size_of::<UaeNpcCandidates>()).ok_or_else(overflow)?,
+    )?;
+    let dec_r = byte_range(
+        out_decisions as usize,
+        words(rows, std::mem::size_of::<UaeDecision>()).ok_or_else(overflow)?,
+    )?;
+    let raw_r = byte_range(ins[0].as_ptr() as usize, ins[0].len())?;
+    let mut ins_r = [cand_r, raw_r, (0, 0), (0, 0)];
+    let mut n_in = 2;
+    if !residents.is_null() {
+        ins_r[n_in] = byte_range(residents as usize, rows)?;
+        n_in += 1;
+    }
+    let mut outs = no_overlap(dec_r, &ins_r[..n_in]);
+    if max_traces_out > 0 {
+        let tr = byte_range(
+            out_traces as usize,
+            words(max_traces_out, std::mem::size_of::<UaeTraceEntry>())
+                .ok_or_else(|| fail(UaeStatus::InvalidArgument, "max_traces_out overflow"))?,
+        )?;
+        ins_r[n_in] = dec_r;
+        n_in += 1;
+        outs = outs && no_overlap(tr, &ins_r[..n_in]);
+    }
+    if !outs {
+        return Err(fail(
+            UaeStatus::InvalidArgument,
+            "an output buffer overlaps an input",
+        ));
+    }
+    // SAFETY: non-null, aligned, non-overlapping and valid by contract; the
+    // Uae* row types have the same `#[repr(C)]` layout as the core types
+    // (const-asserted in lib.rs).
+    let cands = unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), rows) };
+    let decs = unsafe { std::slice::from_raw_parts_mut(out_decisions.cast::<Decision>(), rows) };
+    let traces: &mut [TraceEntry] = if max_traces_out == 0 {
+        &mut []
+    } else {
+        // SAFETY: as above.
+        unsafe { std::slice::from_raw_parts_mut(out_traces.cast::<TraceEntry>(), max_traces_out) }
+    };
+    let residents: &[u32] = if residents.is_null() {
+        &[]
+    } else {
+        // SAFETY: as above.
+        unsafe { std::slice::from_raw_parts(residents, rows) }
+    };
+    Ok(ThinkRows {
+        raw: ins[0],
+        cands,
+        decs,
+        traces,
+        residents,
+    })
+}
+
+/// Check that `out_report` is NULL or aligned, and zero it.
+fn reset_think_report(out_report: *mut UaeThinkReport) -> Result<(), UaeStatus> {
+    if !out_report.is_null() {
+        if !out_report.is_aligned() {
+            return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out_report.write(UaeThinkReport::default()) };
+    }
+    Ok(())
+}
+
+/// Write a think report with `n` traces copied back.
+///
+/// # Safety
+/// `out_report` NULL or aligned and valid for a write.
+unsafe fn write_think_report(
+    out_report: *mut UaeThinkReport,
+    rep: &uae_core::ThinkReport,
+    n: usize,
+) {
+    if out_report.is_null() {
+        return;
+    }
+    let o = UaeThinkReport {
+        rows_processed: rep.rows_processed,
+        rows_failed: rep.rows_failed,
+        rows_no_legal: rep.rows_no_legal,
+        trace_count: n as u32,
+        used_gpu: rep.used_gpu,
+        reserved: 0,
+        measured_cpu_ns: rep.measured_cpu_ns,
+        state_version: rep.state_version,
+    };
+    // SAFETY: non-null and writable by contract.
+    unsafe { out_report.write(o) };
 }
 
 /// `true` when `out` overlaps none of `ins`.

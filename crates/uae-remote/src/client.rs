@@ -11,6 +11,18 @@
 //!   [`RemoteOptions::request_timeout`]). It is the same `CpuThinker` and the
 //!   same file as in-process, so the ids match. It allocates nothing on
 //!   success, and is refused with `Busy` while a GPU job is in flight.
+//! * The whole pulse runs through the host (protocol 5): the host's thinker
+//!   may use worker threads ([`RemoteBrainOptions::threads`]; the game
+//!   process spawns none), life tables live in the host
+//!   ([`RemoteEngine::life_create`], [`RemoteEngine::think_life`],
+//!   [`RemoteEngine::life_push_event`], [`RemoteEngine::life_info`]), the
+//!   crowd filler walks a
+//!   [`uae_core::CrowdCursor`] over the wire ([`RemoteEngine::think_budget`])
+//!   and a brain is hot-swapped with [`crate::RemoteSlots`]. Squads, replay
+//!   logs and `apply_budget` work on the decisions the game holds, so they
+//!   are the in-process ones. A life table lives in the host: after a host
+//!   loss and [`RemoteEngine::respawn`] its residents start with no goal
+//!   (the clock picks new ones on the next pulse); events are forgotten.
 //! * [`RemoteEngine::submit`], [`RemoteEngine::poll`] and
 //!   [`RemoteEngine::read`] are per-frame calls. They never wait for the
 //!   host: they copy into or out of shared memory, check a few atomics and
@@ -30,17 +42,18 @@ use std::time::{Duration, Instant};
 
 use uae_core::gpu::{RingConfig, DEFAULT_TICK_BUDGET};
 use uae_core::{
-    legal_slot, Brain, Decision, Graph, NpcCandidates, ObservationAdapter, ThinkReport, TraceEntry,
-    NO_ID,
+    legal_slot, Brain, BudgetReport, CrowdCursor, Decision, Graph, NpcCandidates,
+    ObservationAdapter, ResidentInfo, ThinkReport, TraceEntry, NO_ID,
 };
 
 use crate::host::FAULT_ENV;
 pub use crate::proto::PrepareOpts;
 use crate::proto::{
     cand_to_words, code, decision_from_words, decision_to_words, encode_graph, encode_prepare,
-    host_state, job_state, report_from_bytes, req, trace_from_words, Bindings, InitMsg, Layout,
-    LoadBrainMsg, ThinkLayout, CAND_WORDS, DECISION_WORDS, MAGIC, MAX_BRAINS, MAX_PLANS, PAGE,
-    PROTOCOL_VERSION, REPORT_BYTES, TRACE_WORDS,
+    host_state, job_state, report_from_bytes, req, resident_from_bytes, trace_from_words, Bindings,
+    InitMsg, Layout, LifeMsg, LoadBrainMsg, ThinkLayout, ThinkMsg, CAND_WORDS, DECISION_WORDS,
+    MAGIC, MAX_BRAINS, MAX_LIVES, MAX_PLANS, MAX_RESIDENTS, PAGE, PROTOCOL_VERSION, REPORT_BYTES,
+    RESIDENT_BYTES, THINK_MSG_BYTES, TRACE_WORDS,
 };
 use crate::shm::{new_path, Region, Shm};
 
@@ -202,6 +215,45 @@ impl RemoteBrain {
     }
 }
 
+/// How a brain is loaded into the host ([`RemoteEngine::load_brain_with`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemoteBrainOptions {
+    /// Rows the host's thinker is sized for (`1..`).
+    pub max_batch: u32,
+    /// Sampled trace slots per call.
+    pub max_trace: u32,
+    /// Worker threads of the host's thinker: `1` = single-threaded, `0` =
+    /// one per core of the host machine, `n` = `n` (capped like
+    /// `CpuThinker::with_threads`). The threads live in the helper process;
+    /// the game process spawns none.
+    pub threads: u32,
+}
+
+impl Default for RemoteBrainOptions {
+    fn default() -> Self {
+        Self {
+            max_batch: 1024,
+            max_trace: 0,
+            threads: 1,
+        }
+    }
+}
+
+/// Handle of a life table in the host (`0..MAX_LIVES`). Independent of the
+/// brain slots, like [`uae_core::LifeTable`] is of a brain: a hot-swapped
+/// brain keeps thinking against the same residents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemoteLife(u32);
+
+impl RemoteLife {
+    pub fn id(self) -> u32 {
+        self.0
+    }
+    pub fn from_id(id: u32) -> Self {
+        Self(id)
+    }
+}
+
 struct BrainRec {
     /// Full `LOAD_BRAIN` payload, re-sent by `respawn`.
     msg: Vec<u8>,
@@ -209,6 +261,8 @@ struct BrainRec {
     stride: usize,
     max_batch: usize,
     max_trace: usize,
+    /// Threads the host's thinker runs on (from the host's answer).
+    threads: u32,
     /// Scratch for word <-> byte copies, sized at load.
     bytes: Vec<u8>,
     words: Vec<u32>,
@@ -246,6 +300,8 @@ pub struct RemoteEngine {
     job: Option<Job>,
     plans: Vec<Option<PlanRec>>,
     brains: Vec<Option<BrainRec>>,
+    /// `max_residents` of each life slot; re-created (empty) by `respawn`.
+    lives: Vec<Option<u32>>,
     beat: u64,
     beat_at: Instant,
     adapter: String,
@@ -281,6 +337,7 @@ impl RemoteEngine {
             job: None,
             plans: (0..MAX_PLANS).map(|_| None).collect(),
             brains: (0..MAX_BRAINS).map(|_| None).collect(),
+            lives: (0..MAX_LIVES).map(|_| None).collect(),
             beat: 0,
             beat_at: Instant::now(),
             adapter: String::new(),
@@ -749,6 +806,26 @@ impl RemoteEngine {
         max_batch: u32,
         max_trace: u32,
     ) -> Result<RemoteBrain> {
+        self.load_brain_with(
+            brain_text,
+            adapter_text,
+            &RemoteBrainOptions {
+                max_batch,
+                max_trace,
+                ..RemoteBrainOptions::default()
+            },
+        )
+    }
+
+    /// [`Self::load_brain`] with every setting, the host thinker's threads
+    /// among them ([`RemoteBrainOptions`]). (protocol 5)
+    pub fn load_brain_with(
+        &mut self,
+        brain_text: &str,
+        adapter_text: Option<&str>,
+        o: &RemoteBrainOptions,
+    ) -> Result<RemoteBrain> {
+        let (max_batch, max_trace) = (o.max_batch, o.max_trace);
         self.check_alive()?;
         let brain = Brain::from_text(brain_text).map_err(|e| RemoteError::Host {
             code: code::INVALID_ARGUMENT,
@@ -785,6 +862,7 @@ impl RemoteEngine {
             brain_id: id as u32,
             max_batch,
             max_trace,
+            threads: o.threads,
             brain_text: brain_text.to_owned(),
             adapter_text: adapter_text.map(str::to_owned),
         }
@@ -793,17 +871,88 @@ impl RemoteEngine {
             .max(rows * DECISION_WORDS)
             .max(traces * TRACE_WORDS);
         let timeout = self.opts.request_timeout;
-        self.request(req::LOAD_BRAIN, &msg, timeout)?;
+        let answer = self.request(req::LOAD_BRAIN, &msg, timeout)?;
+        // "features actions stride threads"; the thread count is informative only.
+        let threads = answer
+            .split_whitespace()
+            .nth(3)
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(1);
         self.brains[id] = Some(BrainRec {
             msg,
             actions,
             stride,
             max_batch: rows,
             max_trace: traces,
+            threads,
             bytes: vec![0u8; word_cap * 4],
             words: vec![0u32; word_cap],
         });
         Ok(RemoteBrain(id as u32))
+    }
+
+    /// Threads the host's thinker runs this brain on (`None`: unknown brain).
+    pub fn brain_threads(&self, brain: RemoteBrain) -> Option<u32> {
+        self.brains
+            .get(brain.0 as usize)
+            .and_then(Option::as_ref)
+            .map(|r| r.threads)
+    }
+
+    /// Create a life table of `max_residents` residents in the host
+    /// ([`uae_core::LifeTable::new`]). Init-time call. After a host loss
+    /// [`Self::respawn`] re-creates it empty: residents start with no goal
+    /// and no memory. (protocol 5)
+    pub fn life_create(&mut self, max_residents: u32) -> Result<RemoteLife> {
+        self.check_alive()?;
+        if max_residents == 0 || max_residents > MAX_RESIDENTS {
+            return Err(RemoteError::InvalidArgument(
+                "max_residents must be 1..=MAX_RESIDENTS",
+            ));
+        }
+        let id = self
+            .lives
+            .iter()
+            .position(Option::is_none)
+            .ok_or(RemoteError::InvalidArgument("too many remote life tables"))?;
+        let msg = LifeMsg {
+            life_id: id as u32,
+            a: max_residents,
+            b: 0,
+        }
+        .encode();
+        let timeout = self.opts.request_timeout;
+        self.request(req::LIFE_CREATE, &msg, timeout)?;
+        self.lives[id] = Some(max_residents);
+        Ok(RemoteLife(id as u32))
+    }
+
+    /// Free a life table in the host. Init-time call.
+    pub fn life_destroy(&mut self, life: RemoteLife) -> Result<()> {
+        let id = life.0 as usize;
+        if self.lives.get(id).is_none_or(Option::is_none) {
+            return Err(RemoteError::InvalidArgument("unknown life table"));
+        }
+        if self.lost.is_none() {
+            let timeout = self.opts.request_timeout;
+            let msg = LifeMsg {
+                life_id: life.0,
+                a: 0,
+                b: 0,
+            }
+            .encode();
+            match self.request(req::LIFE_DESTROY, &msg, timeout) {
+                Ok(_) | Err(RemoteError::HostLost(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.lives[id] = None;
+        Ok(())
+    }
+
+    /// Residents of a life table (`None`: unknown handle).
+    pub fn life_max_residents(&self, life: RemoteLife) -> Option<u32> {
+        self.lives.get(life.0 as usize).copied().flatten()
     }
 
     /// Free a brain in the host. Init-time call.
@@ -831,10 +980,60 @@ impl RemoteEngine {
     /// `traces.len()` sampled traces are copied back. Waits for the host's
     /// answer, bounded by `request_timeout`. `Busy` while a GPU job is in
     /// flight. Allocates nothing on success.
-    #[allow(clippy::too_many_arguments)]
     pub fn think(
         &mut self,
         brain: RemoteBrain,
+        state_version: u64,
+        raw_or_features: &[f32],
+        candidates: &[NpcCandidates],
+        decisions: &mut [Decision],
+        traces: &mut [TraceEntry],
+    ) -> Result<(ThinkReport, usize)> {
+        self.think_impl(
+            brain,
+            None,
+            state_version,
+            raw_or_features,
+            candidates,
+            decisions,
+            traces,
+        )
+    }
+
+    /// [`Self::think`] on the life path: the host runs
+    /// [`uae_core::CpuThinker::think_batch_life`] against `life`.
+    /// `residents[r]` is row `r`'s resident, `pulse` the game's sim pulse.
+    /// Same ids, scores and traces as in-process on the same table history.
+    /// Allocates nothing on success. (protocol 5)
+    #[allow(clippy::too_many_arguments)]
+    pub fn think_life(
+        &mut self,
+        brain: RemoteBrain,
+        life: RemoteLife,
+        residents: &[u32],
+        pulse: u64,
+        state_version: u64,
+        raw_or_features: &[f32],
+        candidates: &[NpcCandidates],
+        decisions: &mut [Decision],
+        traces: &mut [TraceEntry],
+    ) -> Result<(ThinkReport, usize)> {
+        self.think_impl(
+            brain,
+            Some((life, residents, pulse)),
+            state_version,
+            raw_or_features,
+            candidates,
+            decisions,
+            traces,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn think_impl(
+        &mut self,
+        brain: RemoteBrain,
+        life: Option<(RemoteLife, &[u32], u64)>,
         state_version: u64,
         raw_or_features: &[f32],
         candidates: &[NpcCandidates],
@@ -866,10 +1065,29 @@ impl RemoteEngine {
                 "raw or decisions length does not match the rows",
             ));
         }
+        if let Some((l, res, _)) = life {
+            if res.len() != rows {
+                return Err(RemoteError::Shape(
+                    "residents length does not match the rows",
+                ));
+            }
+            let Some(Some(max)) = self.lives.get(l.0 as usize) else {
+                return Err(RemoteError::InvalidArgument("unknown life table"));
+            };
+            if res.iter().any(|&r| r >= *max) {
+                return Err(RemoteError::InvalidArgument("resident index out of range"));
+            }
+        }
+        let Some(Some(rec)) = self.brains.get_mut(id) else {
+            return Err(RemoteError::InvalidArgument("unknown brain"));
+        };
         let lay = ThinkLayout::of(rows, rec.stride, rec.max_trace)
             .ok_or(RemoteError::InvalidArgument("layout overflow"))?;
         let file = self.file.shm.as_ref().expect("shared memory mapped");
         let mut ok = file.write_f32(lay.raw_off, raw_or_features);
+        if let Some((_, res, _)) = life {
+            ok = ok && put_words(file, lay.res_off, res, &mut rec.bytes);
+        }
         for (i, c) in candidates.iter().enumerate() {
             cand_to_words(c, &mut rec.words[i * CAND_WORDS..(i + 1) * CAND_WORDS]);
         }
@@ -896,12 +1114,17 @@ impl RemoteEngine {
         if !ok {
             return Err(RemoteError::InvalidArgument("rows outside the data region"));
         }
-        let mut msg = [0u8; 16];
-        msg[..4].copy_from_slice(&brain.0.to_le_bytes());
-        msg[4..8].copy_from_slice(&(rows as u32).to_le_bytes());
-        msg[8..].copy_from_slice(&state_version.to_le_bytes());
+        let msg = ThinkMsg {
+            brain_id: brain.0,
+            rows: rows as u32,
+            state_version,
+            life: life.map(|(l, _, _)| l.0),
+            pulse: life.map_or(0, |(_, _, p)| p),
+        }
+        .encode();
         let timeout = self.opts.request_timeout;
-        let (status, len) = self.post_and_wait(req::THINK, &msg, 16, timeout)?;
+        let (status, len) =
+            self.post_and_wait(req::THINK, &msg, THINK_MSG_BYTES as u32, timeout)?;
         if status != code::OK {
             // Error path: allocating the message is fine here.
             let mut buf = vec![0u8; len];
@@ -999,6 +1222,186 @@ impl RemoteEngine {
         Ok((rep, n_tr))
     }
 
+    /// One per-resident `LIFE_*` request; `info` reads the snapshot back.
+    fn life_request(&mut self, kind: u32, m: LifeMsg) -> Result<Option<ResidentInfo>> {
+        self.check_alive()?;
+        let Some(Some(max)) = self.lives.get(m.life_id as usize) else {
+            return Err(RemoteError::InvalidArgument("unknown life table"));
+        };
+        if m.a >= *max {
+            return Err(RemoteError::InvalidArgument("resident index out of range"));
+        }
+        let timeout = self.opts.request_timeout;
+        let bytes = m.encode();
+        let (status, len) = self.post_and_wait(kind, &bytes, bytes.len() as u32, timeout)?;
+        if status != code::OK {
+            let mut buf = vec![0u8; len];
+            self.shm().read(Region::Response, 0, &mut buf);
+            return Err(RemoteError::Host {
+                code: status,
+                message: String::from_utf8_lossy(&buf).into_owned(),
+            });
+        }
+        if kind != req::LIFE_INFO {
+            return Ok(None);
+        }
+        if len != RESIDENT_BYTES {
+            return Err(RemoteError::Protocol("bad resident info length"));
+        }
+        let mut rb = [0u8; RESIDENT_BYTES];
+        self.shm().read(Region::Response, 0, &mut rb);
+        resident_from_bytes(&rb)
+            .map(Some)
+            .map_err(RemoteError::Protocol)
+    }
+
+    /// [`uae_core::LifeTable::push_event`] in the host. Waits for the host's
+    /// answer (one small request). Allocates nothing on success. (protocol 5)
+    pub fn life_push_event(
+        &mut self,
+        life: RemoteLife,
+        resident: u32,
+        event_id: u32,
+    ) -> Result<()> {
+        self.life_request(
+            req::LIFE_EVENT,
+            LifeMsg {
+                life_id: life.0,
+                a: resident,
+                b: event_id,
+            },
+        )
+        .map(|_| ())
+    }
+
+    /// [`uae_core::LifeTable::clear`] in the host. (protocol 5)
+    pub fn life_clear(&mut self, life: RemoteLife, resident: u32) -> Result<()> {
+        self.life_request(
+            req::LIFE_CLEAR,
+            LifeMsg {
+                life_id: life.0,
+                a: resident,
+                b: 0,
+            },
+        )
+        .map(|_| ())
+    }
+
+    /// [`uae_core::LifeTable::info`] of a resident in the host. (protocol 5)
+    pub fn life_info(&mut self, life: RemoteLife, resident: u32) -> Result<ResidentInfo> {
+        self.life_request(
+            req::LIFE_INFO,
+            LifeMsg {
+                life_id: life.0,
+                a: resident,
+                b: 0,
+            },
+        )?
+        .ok_or(RemoteError::Protocol("life info without a payload"))
+    }
+
+    /// [`uae_core::CpuThinker::think_budget`] through the host: walk
+    /// `cursor` over the population (`candidates.len()`), deciding as many
+    /// NPCs as fit `budget_ns` (or exactly the cursor's fixed rows), in
+    /// chunks of at most the brain's `max_batch`, each chunk one
+    /// [`Self::think`]. The time measured is the game's: the round trip,
+    /// including the copies. Traces of all chunks are written to `traces` in
+    /// row order, at most the brain's `max_trace` in total as in-process (and
+    /// at most `traces.len()`; `trace_count` says how many).
+    /// Feed the report to [`uae_core::apply_budget`]. Same decisions as the
+    /// in-process filler in fixed-rows mode; in budgeted mode the same
+    /// decisions for whichever rows were reached. Allocates nothing on
+    /// success. (protocol 5)
+    #[allow(clippy::too_many_arguments)]
+    pub fn think_budget(
+        &mut self,
+        brain: RemoteBrain,
+        cursor: &mut CrowdCursor,
+        budget_ns: u64,
+        state_version: u64,
+        raw_or_features: &[f32],
+        candidates: &[NpcCandidates],
+        decisions: &mut [Decision],
+        traces: &mut [TraceEntry],
+    ) -> Result<BudgetReport> {
+        let t0 = Instant::now();
+        self.check_alive()?;
+        let pop = cursor.population() as usize;
+        if candidates.len() != pop || decisions.len() != pop {
+            return Err(RemoteError::Shape(
+                "candidates and decisions must cover the cursor's population",
+            ));
+        }
+        let Some(Some(rec)) = self.brains.get(brain.0 as usize) else {
+            return Err(RemoteError::InvalidArgument("unknown brain"));
+        };
+        let (stride, max_batch) = (rec.stride, rec.max_batch);
+        let trace_cap = traces.len().min(rec.max_trace);
+        if raw_or_features.len() != pop * stride {
+            return Err(RemoteError::Shape(
+                "raw_or_features length does not match the population",
+            ));
+        }
+        let fixed = cursor.fixed_rows() > 0;
+        if !fixed && budget_ns == 0 {
+            return Err(RemoteError::InvalidArgument(
+                "budget_ns must be > 0 (or give the cursor fixed rows)",
+            ));
+        }
+        let planned = cursor.plan_rows() as usize;
+        let mut rep = BudgetReport {
+            first_row: cursor.next_row(),
+            budget_ns: if fixed { 0 } else { budget_ns },
+            state_version,
+            ..BudgetReport::default()
+        };
+        let mut done = 0usize;
+        let mut pos = cursor.next_row() as usize;
+        let mut n_tr = 0usize;
+        while done < planned {
+            let mut n = (planned - done).min(pop - pos).min(max_batch);
+            if !fixed {
+                let left = budget_ns as f64 - t0.elapsed().as_nanos() as f64;
+                n = n.min(cursor.rows_fitting(left) as usize);
+                if done == 0 {
+                    n = n.max(1);
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            let tc = Instant::now();
+            let (r, k) = self.think_impl(
+                brain,
+                None,
+                state_version,
+                &raw_or_features[pos * stride..(pos + n) * stride],
+                &candidates[pos..pos + n],
+                &mut decisions[pos..pos + n],
+                &mut traces[n_tr..trace_cap],
+            )?;
+            cursor.measure(
+                n as u32,
+                tc.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            );
+            rep.rows_processed += r.rows_processed;
+            rep.rows_failed += r.rows_failed;
+            rep.rows_no_legal += r.rows_no_legal;
+            rep.chunks += 1;
+            n_tr += k;
+            done += n;
+            pos = (pos + n) % pop;
+        }
+        let spent = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        rep.overrun = u32::from(cursor.finish(done as u32, planned as u32, budget_ns, spent));
+        rep.rows_decided = done as u32;
+        rep.trace_count = n_tr as u32;
+        rep.next_row = cursor.next_row();
+        rep.next_row_cap = cursor.row_cap();
+        rep.spent_ns = spent;
+        Ok(rep)
+    }
+
     /// Non-blocking health check: `Ok` while the host is alive.
     pub fn check(&mut self) -> Result<()> {
         self.check_alive()
@@ -1031,6 +1434,16 @@ impl RemoteEngine {
                     .flatten()
                     .map(|r| (req::LOAD_BRAIN, r.msg.clone())),
             )
+            .chain(self.lives.iter().enumerate().filter_map(|(i, l)| {
+                l.map(|max| {
+                    let m = LifeMsg {
+                        life_id: i as u32,
+                        a: max,
+                        b: 0,
+                    };
+                    (req::LIFE_CREATE, m.encode().to_vec())
+                })
+            }))
             .collect();
         for (kind, msg) in msgs {
             if let Err(e) = self.request(kind, &msg, timeout) {

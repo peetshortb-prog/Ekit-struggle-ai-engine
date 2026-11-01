@@ -17,8 +17,23 @@ use uae_core::gpu::{
 use uae_core::graph::CpuExecutor;
 use uae_core::{Graph, Shape};
 use uae_remote::client::LostReason;
-use uae_remote::proto::{code, req};
-use uae_remote::{PrepareOpts, RemoteEngine, RemoteError, RemoteOptions, RemoteTicket};
+use uae_remote::proto::{code, req, ThinkMsg, THINK_MSG_BYTES};
+use uae_remote::{
+    PrepareOpts, RemoteBrainOptions, RemoteEngine, RemoteError, RemoteOptions, RemoteSlots,
+    RemoteTicket,
+};
+
+/// A raw `THINK` request for `brain` over `rows` rows (no life).
+fn think_msg(brain: u32, rows: u32) -> [u8; THINK_MSG_BYTES] {
+    ThinkMsg {
+        brain_id: brain,
+        rows,
+        state_version: 0,
+        life: None,
+        pulse: 0,
+    }
+    .encode()
+}
 
 static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -959,11 +974,9 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
         Err(RemoteError::Busy)
     ));
     // The host refuses too (not only the client's own check).
-    let mut m = [0u8; 16];
-    m[..4].copy_from_slice(&rb.id().to_le_bytes());
-    m[4..8].copy_from_slice(&1u32.to_le_bytes());
+    let m = think_msg(rb.id(), 1);
     if !r.poll(t).unwrap() {
-        let raw_think = r.debug_raw_request(req::THINK, &m, 16);
+        let raw_think = r.debug_raw_request(req::THINK, &m, m.len() as u32);
         assert!(
             matches!(
                 raw_think,
@@ -1001,10 +1014,8 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
         ),
         "{short:?}"
     );
-    let mut m = [0u8; 16];
-    m[..4].copy_from_slice(&15u32.to_le_bytes());
-    m[4..8].copy_from_slice(&1u32.to_le_bytes());
-    let unknown = r.debug_raw_request(req::THINK, &m, 16);
+    let m = think_msg(15, 1);
+    let unknown = r.debug_raw_request(req::THINK, &m, m.len() as u32);
     assert!(
         matches!(
             unknown,
@@ -1015,9 +1026,8 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
         ),
         "{unknown:?}"
     );
-    m[..4].copy_from_slice(&rb.id().to_le_bytes());
-    m[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
-    let too_many = r.debug_raw_request(req::THINK, &m, 16);
+    let m = think_msg(rb.id(), u32::MAX);
+    let too_many = r.debug_raw_request(req::THINK, &m, m.len() as u32);
     assert!(
         matches!(
             too_many,
@@ -1035,6 +1045,7 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
         brain_id: 2,
         max_batch: 4,
         max_trace: 0,
+        threads: 1,
         brain_text: "weights = [ 1.0 ]".into(),
         adapter_text: None,
     }
@@ -1050,4 +1061,553 @@ fn text_brain_cpu_thinker_same_results_in_process_and_remote() {
     r.unload_brain(rb).unwrap();
     let mut dd = vec![prev; ROWS];
     assert!(r.think(rb, 1, &raw, &cands, &mut dd, &mut []).is_err());
+}
+
+/// The whole pulse through the host (protocol 5): life, threads in the
+/// helper, the budget filler, squads and replay on the decisions, hot-swap.
+/// Every id, score and trace is the in-process one, bit for bit.
+#[test]
+fn pulse_through_the_host_matches_in_process() {
+    use uae_core::{
+        apply_budget, Brain, BrainSlots, CpuThinker, CrowdCursor, Decision, LifeTable,
+        NpcCandidates, ObservationAdapter, ReplayLog, Squads, TraceEntry, NO_ID,
+    };
+    let _g = serial();
+    let brain_txt = include_str!("../../../examples/sample_role.brain");
+    let adapter_txt = include_str!("../../../examples/sample_role.adapter");
+    let brain = Brain::from_text(brain_txt).unwrap();
+    let adapter = ObservationAdapter::from_text(adapter_txt, &brain).unwrap();
+    let fields = adapter.num_fields() as usize;
+    let verbs = brain.action_count() as usize;
+    const POP: usize = 300;
+    const BATCH: usize = 64;
+    // Raw rows: hp, ammo, cover distance, threat, goal progress (as the adapter maps them).
+    let raw_at = |pulse: u64| -> Vec<f32> {
+        (0..POP * fields)
+            .map(|i| {
+                let (r, k) = (i / fields, i % fields);
+                let v = ((r * 7 + k * 13 + pulse as usize * 3) % 101) as f32;
+                match k {
+                    0 => v,         // hp 0..100
+                    1 => v * 0.1,   // ammo 0..10
+                    2 => v * 0.05,  // cover distance
+                    3 => v / 50.0,  // threat
+                    _ => v / 100.0, // progress
+                }
+            })
+            .collect()
+    };
+    let cands_at = |pulse: u64| -> Vec<NpcCandidates> {
+        (0..POP)
+            .map(|r| {
+                let mut c = NpcCandidates {
+                    npc_id: 1000 + r as u32,
+                    interrupt: ((r % 9 == 0) && (2..5).contains(&pulse)) as u32,
+                    trace_sample: (r % 5 == 0) as u32,
+                    last_verb_id: if r % 4 == 0 {
+                        NO_ID
+                    } else {
+                        (r % verbs) as u32
+                    },
+                    target_mask: 0b111,
+                    waypoint_mask: 0b11,
+                    ..NpcCandidates::default()
+                };
+                c.target_ids = [70, 80, 90, 0, 0, 0, 0, 0];
+                c.target_scores = [0.1, (r % 3) as f32 * 0.4, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+                c.waypoint_ids = [50, 51, 0, 0, 0, 0, 0, 0];
+                c.waypoint_costs = [(r % 2) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                c.legal_count = verbs as u32;
+                for v in 0..verbs {
+                    c.legal_verbs[v] = v as u32;
+                }
+                for (k, f) in c.target_features.iter_mut().enumerate() {
+                    *f = ((r + k) % 7) as f32 * 0.5;
+                }
+                c
+            })
+            .collect()
+    };
+    let residents: Vec<u32> = (0..POP as u32).collect();
+    let same = |a: &[Decision], b: &[Decision]| {
+        for (x, y) in a.iter().zip(b) {
+            assert_eq!(
+                (
+                    x.verb_id,
+                    x.action_id,
+                    x.target_id,
+                    x.waypoint_id,
+                    x.score.to_bits()
+                ),
+                (
+                    y.verb_id,
+                    y.action_id,
+                    y.target_id,
+                    y.waypoint_id,
+                    y.score.to_bits()
+                )
+            );
+        }
+    };
+
+    let Some(mut r) = spawn(long_opts()) else {
+        return;
+    };
+    let opts = RemoteBrainOptions {
+        max_batch: BATCH as u32,
+        max_trace: BATCH as u32,
+        threads: 1,
+    };
+    let rb = r
+        .load_brain_with(brain_txt, Some(adapter_txt), &opts)
+        .unwrap();
+    assert_eq!(r.brain_threads(rb), Some(1));
+    // Threads live in the helper: the game process spawned none.
+    let rb_mt = r
+        .load_brain_with(
+            brain_txt,
+            Some(adapter_txt),
+            &RemoteBrainOptions { threads: 0, ..opts },
+        )
+        .unwrap();
+    let host_threads = r.brain_threads(rb_mt).unwrap();
+    println!("host thinker threads (one per core): {host_threads}");
+    assert!(host_threads >= 1);
+    let life = r.life_create(POP as u32).unwrap();
+    assert_eq!(r.life_max_residents(life), Some(POP as u32));
+
+    // ---- life: six pulses, in batches of BATCH, events on some residents.
+    let mut th = CpuThinker::new(&brain, BATCH as u32, BATCH as u32).unwrap();
+    let mut table = LifeTable::new(POP as u32).unwrap();
+    let mut local = vec![Decision::default(); POP];
+    let mut remote = vec![Decision::default(); POP];
+    let mut tr_l = vec![TraceEntry::default(); BATCH];
+    let mut tr_r = vec![TraceEntry::default(); BATCH];
+    for pulse in 0..6u64 {
+        let raw = raw_at(pulse);
+        let cands = cands_at(pulse);
+        if pulse == 1 {
+            for res in [0u32, 9, 18, 150] {
+                table.push_event(res, 7).unwrap();
+                r.life_push_event(life, res, 7).unwrap();
+            }
+            table.clear(150).unwrap();
+            r.life_clear(life, 150).unwrap();
+        }
+        let mut pos = 0;
+        while pos < POP {
+            let n = BATCH.min(POP - pos);
+            let rep_l = th
+                .think_batch_life(
+                    &brain,
+                    &mut table,
+                    &residents[pos..pos + n],
+                    pulse,
+                    pulse,
+                    Some(&adapter),
+                    &raw[pos * fields..(pos + n) * fields],
+                    fields,
+                    &cands[pos..pos + n],
+                    &mut local[pos..pos + n],
+                    n as u32,
+                )
+                .unwrap();
+            tr_l[..th.traces().len()].copy_from_slice(th.traces());
+            let (rep_r, k) = r
+                .think_life(
+                    rb,
+                    life,
+                    &residents[pos..pos + n],
+                    pulse,
+                    pulse,
+                    &raw[pos * fields..(pos + n) * fields],
+                    &cands[pos..pos + n],
+                    &mut remote[pos..pos + n],
+                    &mut tr_r,
+                )
+                .unwrap();
+            assert_eq!(
+                (
+                    rep_r.rows_processed,
+                    rep_r.rows_failed,
+                    rep_r.rows_no_legal,
+                    rep_r.trace_count
+                ),
+                (
+                    rep_l.rows_processed,
+                    rep_l.rows_failed,
+                    rep_l.rows_no_legal,
+                    rep_l.trace_count
+                )
+            );
+            assert_eq!(k, th.traces().len());
+            assert_eq!(
+                &tr_r[..k],
+                &tr_l[..k],
+                "traces carry the life goal and reason"
+            );
+            pos += n;
+        }
+        same(&remote, &local);
+    }
+    let goals: usize = (0..POP as u32)
+        .map(|res| {
+            let a = table.info(res).unwrap();
+            let b = r.life_info(life, res).unwrap();
+            assert_eq!(a, b, "resident {res}");
+            (a.goal_id != NO_ID) as usize
+        })
+        .sum();
+    assert!(goals > POP / 2, "most residents hold a goal: {goals}");
+    assert_eq!(r.life_info(life, 9).unwrap().memory_len, 1);
+    assert_eq!(r.life_info(life, 150).unwrap().memory_len, 0, "cleared");
+
+    // ---- threads in the helper give the same bits as one thread.
+    {
+        let raw = raw_at(9);
+        let cands = cands_at(9);
+        let mut a = vec![Decision::default(); BATCH];
+        let mut b = vec![Decision::default(); BATCH];
+        r.think(
+            rb,
+            5,
+            &raw[..BATCH * fields],
+            &cands[..BATCH],
+            &mut a,
+            &mut tr_l,
+        )
+        .unwrap();
+        r.think(
+            rb_mt,
+            5,
+            &raw[..BATCH * fields],
+            &cands[..BATCH],
+            &mut b,
+            &mut tr_r,
+        )
+        .unwrap();
+        same(&a, &b);
+        assert_eq!(tr_l, tr_r);
+    }
+
+    // ---- budget filler in fixed-rows mode: same rows, same decisions, same traces.
+    let mut cur_l = CrowdCursor::new(POP as u32).unwrap();
+    let mut cur_r = CrowdCursor::new(POP as u32).unwrap();
+    cur_l.set_fixed_rows(100);
+    cur_r.set_fixed_rows(100);
+    let mut live_l = vec![Decision::default(); POP];
+    let mut live_r = vec![Decision::default(); POP];
+    let mut squads = Squads::new(POP as u32).unwrap();
+    for f in 0..POP as u32 {
+        if f % 10 != 0 {
+            squads.set_leader(f, f - f % 10).unwrap();
+        }
+    }
+    let mut log_l = ReplayLog::new(&brain, &adapter, 1 << 22, POP as u32).unwrap();
+    let mut log_r = ReplayLog::new(&brain, &adapter, 1 << 22, POP as u32).unwrap();
+    for frame in 0..5u64 {
+        let raw = raw_at(20 + frame);
+        let cands = cands_at(20 + frame);
+        let before = live_l.clone();
+        let mut fresh_l = live_l.clone();
+        let mut fresh_r = live_r.clone();
+        let rep_l = th
+            .think_budget(
+                &brain,
+                &mut cur_l,
+                0,
+                frame,
+                Some(&adapter),
+                &raw,
+                fields,
+                &cands,
+                &mut fresh_l,
+            )
+            .unwrap();
+        let rep_r = r
+            .think_budget(
+                rb,
+                &mut cur_r,
+                0,
+                frame,
+                &raw,
+                &cands,
+                &mut fresh_r,
+                &mut tr_r,
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                rep_r.rows_decided,
+                rep_r.rows_processed,
+                rep_r.first_row,
+                rep_r.next_row,
+                rep_r.chunks
+            ),
+            (
+                rep_l.rows_decided,
+                rep_l.rows_processed,
+                rep_l.first_row,
+                rep_l.next_row,
+                rep_l.chunks
+            )
+        );
+        assert_eq!(
+            (rep_r.rows_decided, rep_r.chunks),
+            (100, 2),
+            "100 rows in two chunks of 64"
+        );
+        assert_eq!(rep_r.trace_count, rep_l.trace_count);
+        assert_eq!(&tr_r[..rep_r.trace_count as usize], th.traces());
+        same(&fresh_r, &fresh_l);
+        apply_budget(&rep_l, frame, &fresh_l, &mut live_l).unwrap();
+        apply_budget(&rep_r, frame, &fresh_r, &mut live_r).unwrap();
+        same(&live_r, &live_l);
+        // Squads and the replay log work on the decisions the game holds.
+        let fr_l = squads.apply(&cands, &mut live_l).unwrap();
+        let fr_r = squads.apply(&cands, &mut live_r).unwrap();
+        assert_eq!(fr_l, fr_r);
+        same(&live_r, &live_l);
+        let tr = uae_core::ThinkReport {
+            rows_processed: rep_l.rows_processed,
+            rows_failed: rep_l.rows_failed,
+            rows_no_legal: rep_l.rows_no_legal,
+            trace_count: rep_l.trace_count,
+            used_gpu: 0,
+            reserved: 0,
+            measured_cpu_ns: 0,
+            state_version: frame,
+        };
+        log_l
+            .record(frame, &raw, fields, &cands, &before, &live_l, &tr)
+            .unwrap();
+        log_r
+            .record(frame, &raw, fields, &cands, &before, &live_r, &tr)
+            .unwrap();
+    }
+    assert_eq!(
+        log_l.to_bytes(),
+        log_r.to_bytes(),
+        "the replay files are identical"
+    );
+
+    // Budgeted mode over the wire: the game's clock, the round trip included.
+    let mut cur_b = CrowdCursor::new(POP as u32).unwrap();
+    let raw = raw_at(30);
+    let cands = cands_at(30);
+    let mut fresh = live_r.clone();
+    let rep = r
+        .think_budget(
+            rb, &mut cur_b, 2_000_000, 1, &raw, &cands, &mut fresh, &mut tr_r,
+        )
+        .unwrap();
+    println!(
+        "remote budget frame: {} rows in {} chunks, {:.3} ms of a 2 ms budget, next cap {}, {:.0} ns/row",
+        rep.rows_decided,
+        rep.chunks,
+        rep.spent_ns as f64 / 1e6,
+        rep.next_row_cap,
+        cur_b.ns_per_row()
+    );
+    assert!(rep.rows_decided >= 1 && rep.rows_decided <= POP as u32);
+    assert!(cur_b.ns_per_row() > 0.0);
+    apply_budget(&rep, 1, &fresh, &mut live_r).unwrap();
+    assert!(matches!(
+        r.think_budget(rb, &mut cur_b, 0, 1, &raw, &cands, &mut fresh, &mut tr_r),
+        Err(RemoteError::InvalidArgument(_))
+    ));
+
+    // ---- hot-swap: the local check and the host slot stay in step.
+    const REPLAY_RAW: [f32; 4 * 5] = [
+        100.0, 10.0, 5.0, 0.0, 0.0, //
+        100.0, 0.0, 5.0, 0.0, 0.0, //
+        30.0, 5.0, 1.0, 2.0, 0.0, //
+        80.0, 6.0, 0.5, 0.5, 0.5, //
+    ];
+    let replay: Vec<NpcCandidates> = cands_at(0)[..4].to_vec();
+    let mut local_slots =
+        BrainSlots::new(brain.clone(), adapter.clone(), &REPLAY_RAW, fields, &replay).unwrap();
+    let mut slots = RemoteSlots::new(
+        &mut r,
+        brain_txt,
+        adapter_txt,
+        &REPLAY_RAW,
+        fields,
+        &replay,
+        &opts,
+    )
+    .unwrap();
+    let first_live = slots.live();
+    let edited = brain_txt.replacen("feature ammo_ratio 2.0", "feature ammo_ratio 3.5", 1);
+    assert_ne!(edited, brain_txt);
+    let want = local_slots.stage_text(&edited, adapter_txt).unwrap();
+    let got = slots.stage_text(&mut r, &edited, adapter_txt).unwrap();
+    assert_eq!(got, want);
+    assert!(slots.has_staged());
+    assert_eq!(slots.live(), first_live, "live until the flip");
+    // A refused stage leaves nothing staged, here and in the host.
+    let bad = brain_txt.replacen("feature ammo_ratio 2.0", "feature mana 2.0", 1);
+    assert!(slots.stage_text(&mut r, &bad, adapter_txt).is_err());
+    assert!(!slots.has_staged());
+    assert!(!slots.flip());
+    slots.stage_text(&mut r, &edited, adapter_txt).unwrap();
+    local_slots.stage_text(&edited, adapter_txt).unwrap();
+    assert!(slots.flip());
+    assert!(local_slots.flip());
+    assert_ne!(slots.live(), first_live);
+    assert_eq!(slots.generation(), 1);
+    {
+        let raw = raw_at(40);
+        let cands = cands_at(40);
+        let mut th2 = CpuThinker::new(local_slots.live_brain(), BATCH as u32, 0).unwrap();
+        let mut a = vec![Decision::default(); BATCH];
+        let mut b = vec![Decision::default(); BATCH];
+        th2.think_batch(
+            local_slots.live_brain(),
+            3,
+            Some(local_slots.live_adapter()),
+            &raw[..BATCH * fields],
+            fields,
+            &cands[..BATCH],
+            &mut a,
+            BATCH as u32,
+        )
+        .unwrap();
+        r.think(
+            slots.live(),
+            3,
+            &raw[..BATCH * fields],
+            &cands[..BATCH],
+            &mut b,
+            &mut [],
+        )
+        .unwrap();
+        same(&b, &a);
+        // The old slot still answers (the thinker was not torn down under the game).
+        r.think(
+            first_live,
+            3,
+            &raw[..BATCH * fields],
+            &cands[..BATCH],
+            &mut b,
+            &mut [],
+        )
+        .unwrap();
+    }
+    // The life table is not tied to a brain slot: goals survive the flip.
+    assert_eq!(r.life_info(life, 0).unwrap(), table.info(0).unwrap());
+
+    // ---- error paths the client decides, and ones the host decides.
+    let raw = raw_at(0);
+    let cands = cands_at(0);
+    let mut d = vec![Decision::default(); 4];
+    assert!(matches!(
+        r.think_life(
+            rb,
+            life,
+            &[0, 1, 2],
+            0,
+            0,
+            &raw[..4 * fields],
+            &cands[..4],
+            &mut d,
+            &mut []
+        ),
+        Err(RemoteError::Shape(_))
+    ));
+    assert!(matches!(
+        r.think_life(
+            rb,
+            life,
+            &[0, 1, 2, POP as u32],
+            0,
+            0,
+            &raw[..4 * fields],
+            &cands[..4],
+            &mut d,
+            &mut []
+        ),
+        Err(RemoteError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        r.life_push_event(life, POP as u32, 1),
+        Err(RemoteError::InvalidArgument(_))
+    ));
+    let m = uae_remote::proto::LifeMsg {
+        life_id: 15,
+        a: 0,
+        b: 0,
+    }
+    .encode();
+    assert!(matches!(
+        r.debug_raw_request(req::LIFE_INFO, &m, m.len() as u32),
+        Err(RemoteError::Host {
+            code: code::UNKNOWN_LIFE,
+            ..
+        })
+    ));
+    let m = ThinkMsg {
+        brain_id: rb.id(),
+        rows: 1,
+        state_version: 0,
+        life: Some(15),
+        pulse: 0,
+    }
+    .encode();
+    assert!(matches!(
+        r.debug_raw_request(req::THINK, &m, m.len() as u32),
+        Err(RemoteError::Host {
+            code: code::UNKNOWN_LIFE,
+            ..
+        })
+    ));
+    assert!(r.debug_raw_request(req::LIFE_EVENT, &m[..5], 5).is_err());
+    // A 12-byte message cannot make the host allocate a giant table.
+    let huge = uae_remote::proto::LifeMsg {
+        life_id: 14,
+        a: u32::MAX,
+        b: 0,
+    }
+    .encode();
+    assert!(matches!(
+        r.debug_raw_request(req::LIFE_CREATE, &huge, huge.len() as u32),
+        Err(RemoteError::Host {
+            code: code::CAPACITY,
+            ..
+        })
+    ));
+    assert!(matches!(
+        r.life_create(u32::MAX),
+        Err(RemoteError::InvalidArgument(_))
+    ));
+    r.check().unwrap();
+
+    // ---- host loss: brains and both swap slots come back; the life table
+    // comes back empty (documented).
+    r.kill_host();
+    let t0 = Instant::now();
+    while r.check().is_ok() {
+        assert!(t0.elapsed() < LOSS_BOUND, "host loss not detected");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    r.respawn().unwrap();
+    let mut b = vec![Decision::default(); BATCH];
+    r.think(
+        slots.live(),
+        3,
+        &raw[..BATCH * fields],
+        &cands[..BATCH],
+        &mut b,
+        &mut [],
+    )
+    .unwrap();
+    let info = r.life_info(life, 0).unwrap();
+    assert_eq!((info.goal_id, info.memory_len), (NO_ID, 0));
+    r.life_push_event(life, 0, 3).unwrap();
+    assert_eq!(r.life_info(life, 0).unwrap().memory_len, 1);
+    r.life_destroy(life).unwrap();
+    assert!(r.life_info(life, 0).is_err());
+    slots.unload(&mut r).unwrap();
+    r.unload_brain(rb_mt).unwrap();
+    r.unload_brain(rb).unwrap();
 }
