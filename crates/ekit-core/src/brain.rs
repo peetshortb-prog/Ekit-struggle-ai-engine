@@ -41,8 +41,13 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// long-term goals (`goal` blocks, `interrupt_goal`, `goal_weight`, `plan_bonus`).
 /// Version 6 added `plan_len`. Version 7 added each goal's target weights.
 /// Version 8 added response curves. Version 9 added per-action
-/// `switch_cost` / `keep_bonus` and `consider` lines.
-pub const BRAIN_FORMAT_VERSION: u32 = 12;
+/// `switch_cost` / `keep_bonus` and `consider` lines. Version 12 added
+/// `variety`. Version 13 added `times <feature>` on derived input columns
+/// (per-NPC parameters).
+pub const BRAIN_FORMAT_VERSION: u32 = 13;
+
+/// Binary curve tag of a derived column without a curve (`times` only).
+const NO_CURVE_TAG: u32 = u32::MAX;
 
 /// Most playstyles one brain may author (`styles = ...`).
 pub const MAX_STYLES: usize = 8;
@@ -379,12 +384,22 @@ impl Brain {
             return Err(CoreError::InvalidBrain("too many curves"));
         }
         for (i, c) in curves.iter().enumerate() {
-            if c.feature as usize >= feature_names.len() {
+            if c.feature as usize >= feature_names.len()
+                || c.times.is_some_and(|t| t as usize >= feature_names.len())
+            {
                 return Err(CoreError::InvalidBrain(
                     "curve names a feature the brain lacks",
                 ));
             }
-            c.kind.validate()?;
+            match &c.kind {
+                Some(k) => k.validate()?,
+                None if c.times.is_none() => {
+                    return Err(CoreError::InvalidBrain(
+                        "a derived column needs a curve or a 'times' feature",
+                    ))
+                }
+                None => {}
+            }
             if curves[..i].contains(c) {
                 return Err(CoreError::InvalidBrain("the same curve is declared twice"));
             }
@@ -987,22 +1002,50 @@ impl Brain {
         if col < f {
             None
         } else {
-            self.curves.get((col - f) as usize).map(|c| &c.kind)
+            self.curves
+                .get((col - f) as usize)
+                .and_then(|c| c.kind.as_ref())
         }
     }
 
-    /// An input column as a brain file writes it: `threat_level`, or
-    /// `threat_level curve logistic mid=0.7 k=8.0`.
+    /// The feature an input column is multiplied by (`times <feature>`), if any.
+    pub fn input_times(&self, col: u32) -> Option<u32> {
+        let f = self.feature_names.len() as u32;
+        if col < f {
+            None
+        } else {
+            self.curves.get((col - f) as usize).and_then(|c| c.times)
+        }
+    }
+
+    /// `curve <kind> ...` and ` times <feature>` tail of an input column.
+    fn input_tail(&self, col: u32) -> String {
+        let mut s = String::new();
+        if let Some(k) = self.input_curve(col) {
+            s.push_str(" curve ");
+            s.push_str(&k.to_text());
+        }
+        if let Some(t) = self.input_times(col) {
+            s.push_str(" times ");
+            s.push_str(
+                self.feature_names
+                    .get(t as usize)
+                    .map_or("?", String::as_str),
+            );
+        }
+        s
+    }
+
+    /// An input column as a brain file writes it: `threat_level`,
+    /// `threat_level curve logistic mid=0.7 k=8.0` or
+    /// `threat_level times bravery`.
     pub fn input_label(&self, col: u32) -> String {
         let feat = self.input_feature(col);
         let name = self
             .feature_names
             .get(feat as usize)
             .map_or("?", String::as_str);
-        match self.input_curve(col) {
-            Some(k) => format!("{name} curve {}", k.to_text()),
-            None => name.to_owned(),
-        }
+        format!("{name}{}", self.input_tail(col))
     }
 
     /// A feature line's tail for an input column and weight, as a brain file
@@ -1013,10 +1056,7 @@ impl Brain {
             .feature_names
             .get(feat as usize)
             .map_or("?", String::as_str);
-        match self.input_curve(col) {
-            Some(k) => format!("{name} {weight:?} curve {}", k.to_text()),
-            None => format!("{name} {weight:?}"),
-        }
+        format!("{name} {weight:?}{}", self.input_tail(col))
     }
 
     /// Fill the curved columns of one input row from its feature columns.
@@ -1026,7 +1066,7 @@ impl Brain {
     pub fn expand_inputs(&self, row: &mut [f32]) {
         let f = self.feature_names.len();
         for (i, c) in self.curves.iter().enumerate() {
-            row[f + i] = c.kind.apply(row[c.feature as usize]);
+            row[f + i] = c.value(row);
         }
     }
 
@@ -1383,7 +1423,8 @@ impl Brain {
         let mut target_curve_lines: Vec<TargetCurve> = Vec::new();
         let mut event_names: Vec<String> = Vec::new();
         let mut remember_lines: Vec<Remember> = Vec::new();
-        // Resolve `<name> <weight> [curve <kind> <params>]` to (input column, weight).
+        // Resolve `<name> <weight> [curve <kind> <params>] [times <name>]` to
+        // (input column, weight).
         fn feature_term<'a>(
             ln: usize,
             feats: &[String],
@@ -1399,13 +1440,41 @@ impl Brain {
                 .position(|f| f == fname)
                 .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
             let wv = utility(ln, "weight", num(ln, fname, wtxt)?)?;
-            match words.next() {
-                None => Ok((fi, wv)),
-                Some("curve") => {
-                    let kind = CurveKind::parse_words(words).map_err(|m| err(ln, m))?;
+            let rest: Vec<&str> = words.collect();
+            let (rest, times) = match rest.iter().position(|&w| w == "times") {
+                Some(p) => {
+                    let (Some(tname), None) = (rest.get(p + 1), rest.get(p + 2)) else {
+                        return Err(err(ln, "'times' needs exactly one feature name, last"));
+                    };
+                    let ti = feats.iter().position(|f| f == tname).ok_or_else(|| {
+                        err(ln, format!("unknown feature '{tname}' after 'times'"))
+                    })?;
+                    (&rest[..p], Some(ti as u32))
+                }
+                None => (&rest[..], None),
+            };
+            let kind = match rest.split_first() {
+                None => None,
+                Some((&"curve", kw)) => {
+                    Some(CurveKind::parse_words(kw.iter().copied()).map_err(|m| err(ln, m))?)
+                }
+                Some((other, _)) => {
+                    return Err(err(
+                        ln,
+                        format!(
+                            "expected '{form}' then optionally 'curve <kind> ...' \
+                             and 'times <feature>', got '{other}'"
+                        ),
+                    ))
+                }
+            };
+            match (kind, times) {
+                (None, None) => Ok((fi, wv)),
+                (kind, times) => {
                     let c = Curve {
                         feature: fi as u32,
                         kind,
+                        times,
                     };
                     let ci = match curves.iter().position(|x| *x == c) {
                         Some(i) => i,
@@ -1419,10 +1488,6 @@ impl Brain {
                     };
                     Ok((feats.len() + ci, wv))
                 }
-                Some(other) => Err(err(
-                    ln,
-                    format!("expected '{form}' then optionally 'curve <kind> ...', got '{other}'"),
-                )),
             }
         }
 
@@ -2467,7 +2532,14 @@ impl Brain {
         }
         for c in &self.curves {
             out.extend_from_slice(&c.feature.to_le_bytes());
-            c.kind.encode(&mut out);
+            match &c.kind {
+                Some(k) => k.encode(&mut out),
+                None => {
+                    out.extend_from_slice(&NO_CURVE_TAG.to_le_bytes());
+                    out.extend_from_slice(&0u32.to_le_bytes());
+                }
+            }
+            out.extend_from_slice(&c.times.unwrap_or(NO_ID).to_le_bytes());
         }
         for &dim in &self.layer_out_dims {
             out.extend_from_slice(&dim.to_le_bytes());
@@ -2633,8 +2705,21 @@ impl Brain {
             for _ in 0..n {
                 params.push(f32::from_bits(r.read_u32()?));
             }
-            let kind = CurveKind::decode(tag, &params)?;
-            curves.push(Curve { feature, kind });
+            let kind = if fmt_ver >= 13 && tag == NO_CURVE_TAG && params.is_empty() {
+                None
+            } else {
+                Some(CurveKind::decode(tag, &params)?)
+            };
+            let times = if fmt_ver >= 13 {
+                Some(r.read_u32()?).filter(|&t| t != NO_ID)
+            } else {
+                None
+            };
+            curves.push(Curve {
+                feature,
+                kind,
+                times,
+            });
         }
         let n_inputs = n_features + n_curves;
         let mut layer_out_dims = Vec::with_capacity(n_layers);
