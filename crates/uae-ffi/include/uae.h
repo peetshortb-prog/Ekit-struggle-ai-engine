@@ -28,14 +28,16 @@
 #define UAE_TARGET_FEATURE_SLOTS 32
 
 // ABI version; bumped on any breaking change.
-#define UAE_ABI_VERSION 8
+#define UAE_ABI_VERSION 9
 
 // `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 // that slot. Never one of the game's own ids. (ABI 7)
 #define UAE_NO_ID 4294967295u
 
-// Fixed plan length of every goal and resident (ABI 7).
-#define UAE_PLAN_LEN 4
+// Plan storage of every goal and resident: the most steps a plan can have.
+// A brain sets its own `plan_len` (`1..=8`, default 4); `UaeResidentInfo.plan`
+// is padded with `UAE_NO_ID` past it. Was 4 before ABI 9 (ABI 7, ABI 9).
+#define UAE_PLAN_LEN 8
 
 // Fixed number of remembered events per resident (ABI 7).
 #define UAE_MEMORY_LEN 8
@@ -1356,6 +1358,14 @@ enum UaeStatus uae_decisions_apply(const struct UaeThinkReport *report,
                                    struct UaeDecision *live,
                                    uint32_t rows);
 
+// Steps a goal's plan may have in this brain: the file's `plan_len`
+// (`1..=UAE_PLAN_LEN`, 4 when the file does not say). `UaeResidentInfo.plan`
+// is `UAE_NO_ID` past it. (ABI 9)
+//
+// # Safety
+// `brain` must be a live handle; `out_plan_len` valid for a write.
+enum UaeStatus uae_brain_plan_len(const struct UaeBrain *brain, uint32_t *out_plan_len);
+
 // Look up a goal id (`0..goal_count`) by its NUL-terminated `name` from the
 // loaded brain file. Returns `UAE_STATUS_INVALID_ARGUMENT` if `name` is not a
 // goal in `brain`. (ABI 7)
@@ -2179,7 +2189,7 @@ enum UaeStatus uae_remote_brain_load_file_threaded(struct UaeRemote *remote,
 // `gpu_rows` (`1..=max_batch`; `0` = none) prepares `uae_gpu_thinker_create`
 // there, so `uae_remote_think_gpu` runs the brain's layers on the host's GPU
 // with the same three ids. The helper owns the GPU; the game process never
-// touches it. (ABI 9, protocol 6)
+// touches it. (ABI 9, protocol 7)
 //
 // # Safety
 // As `uae_remote_brain_load_file`.
@@ -2239,7 +2249,7 @@ enum UaeStatus uae_remote_think_cpu(struct UaeRemote *remote,
 // layers on the host's GPU (the slot's GPU thinker from
 // `uae_remote_brain_load_file_gpu`, `batch_rows <= gpu_rows`), the same three
 // ids except where two verbs tie within GPU float noise; `used_gpu = 1`.
-// (ABI 9, protocol 6)
+// (ABI 9, protocol 7)
 //
 // # Safety
 // As `uae_remote_think_cpu`.

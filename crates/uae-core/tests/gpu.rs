@@ -3356,3 +3356,139 @@ fn gpu_thinker_returns_the_cpu_thinkers_three_ids() {
         Err(uae_core::CoreError::ShapeMismatch(_))
     ));
 }
+
+/// Hot-swap on the GPU profile: the GPU thinker uploads the live brain's
+/// weights on every call, so a staged pair goes live at `flip` with no
+/// re-preparation, and the GPU decides as the CPU does before and after.
+/// (The handoff's "no GPU profile for hot-swap" limit, lifted.)
+#[test]
+fn gpu_thinker_follows_a_hot_swap() {
+    use uae_core::gpu::GpuThinker;
+    use uae_core::{Brain, BrainSlots, CpuThinker, Decision, NpcCandidates, ObservationAdapter};
+    let Some(mut eng) = engine(RingConfig::default()) else {
+        return;
+    };
+    let brain_txt = include_str!("../../../examples/sample_role.brain");
+    let adapter_txt = include_str!("../../../examples/sample_role.adapter");
+    let brain = Brain::from_text(brain_txt).unwrap();
+    let adapter = ObservationAdapter::from_text(adapter_txt, &brain).unwrap();
+    let f = adapter.num_fields() as usize;
+    let rows = 256u32;
+    let b = rows as usize;
+    // Plausible rows: health %, rounds, cover m, danger 0..1, objective 0..1.
+    let raw: Vec<f32> = (0..b * f)
+        .map(|i| {
+            let (r, k) = (i / f, i % f);
+            match k {
+                0 => ((r * 7) % 101) as f32,
+                1 => ((r * 3) % 11) as f32,
+                2 => (r % 6) as f32,
+                3 => (r % 7) as f32 * 0.15,
+                _ => (r % 4) as f32 * 0.25,
+            }
+        })
+        .collect();
+    let cands: Vec<NpcCandidates> = (0..b)
+        .map(|r| {
+            let mut c = NpcCandidates {
+                npc_id: r as u32,
+                last_verb_id: (r % 4) as u32,
+                target_mask: 0b11,
+                waypoint_mask: 1,
+                legal_count: 4,
+                ..NpcCandidates::default()
+            };
+            c.target_ids = [70, 80, 0, 0, 0, 0, 0, 0];
+            c.target_scores[1] = 0.6;
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+            c.target_features[4] = (r % 5) as f32;
+            c
+        })
+        .collect();
+    let mut slots = BrainSlots::new(
+        brain.clone(),
+        adapter.clone(),
+        &raw[..4 * f],
+        f,
+        &cands[..4],
+    )
+    .unwrap();
+    let mut th = CpuThinker::new(&brain, rows, 0).unwrap();
+    let mut gt = GpuThinker::new(&eng, &brain, rows).unwrap();
+    let same_as_cpu = |eng: &mut uae_core::gpu::GpuEngine,
+                       gt: &mut GpuThinker,
+                       th: &mut CpuThinker,
+                       s: &BrainSlots|
+     -> Vec<Decision> {
+        let mut cpu = vec![Decision::default(); b];
+        let mut gpu = vec![Decision::default(); b];
+        th.think_batch(
+            s.live_brain(),
+            1,
+            Some(s.live_adapter()),
+            &raw,
+            f,
+            &cands,
+            &mut cpu,
+            rows,
+        )
+        .unwrap();
+        gt.think_batch(
+            eng,
+            s.live_brain(),
+            th,
+            1,
+            Some(s.live_adapter()),
+            &raw,
+            f,
+            &cands,
+            &mut gpu,
+            rows,
+        )
+        .unwrap();
+        let differ = cpu
+            .iter()
+            .zip(&gpu)
+            .filter(|(c, g)| (c.action_id, c.target_id) != (g.action_id, g.target_id))
+            .count();
+        assert!(
+            differ * 100 <= b,
+            "{differ} of {b} rows differ from the CPU"
+        );
+        gpu
+    };
+    let before = same_as_cpu(&mut eng, &mut gt, &mut th, &slots);
+    // Stage a brain that favours advancing, flip, decide again on the GPU:
+    // the same plan, the new weights, decisions changed with the CPU's.
+    // Flank gets a huge ammo weight: a row with ammo now flanks instead.
+    let edited = brain_txt.replacen(
+        "  feature ammo_ratio 1.0\n",
+        "  feature ammo_ratio 9.0\n",
+        1,
+    );
+    assert_ne!(edited, brain_txt);
+    let rep = slots.stage_text(&edited, adapter_txt).unwrap();
+    assert!(slots.flip());
+    let after = same_as_cpu(&mut eng, &mut gt, &mut th, &slots);
+    let changed = before
+        .iter()
+        .zip(&after)
+        .filter(|(x, y)| x.action_id != y.action_id)
+        .count();
+    println!(
+        "gpu hot-swap: stage replayed {} rows ({} changed), flip changed {changed} of {b} GPU decisions",
+        rep.replay_rows, rep.changed_rows
+    );
+    assert!(
+        changed > 0,
+        "the new weights must show in the GPU's decisions"
+    );
+    // A pair with other layer shapes is refused by the stage, so the GPU plan
+    // can never meet a brain it was not built for through a swap.
+    let other = edited.replacen(
+        "features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress",
+        "features = hp_ratio, ammo_ratio, cover_dist, threat_level",
+        1,
+    );
+    assert!(slots.stage_text(&other, adapter_txt).is_err());
+}
