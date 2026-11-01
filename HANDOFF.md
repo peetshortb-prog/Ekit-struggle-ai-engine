@@ -471,7 +471,7 @@ Results: 111 tests pass on llvmpipe/GL, and all five C examples print `ok:`. `th
 **Not in step 3 (left for later):**
 - **Remote:** life does not go through `uae-remote` yet; the host uses `think_batch`.
 - **GPU profile:** ignores goals, because life stays on the CPU by spec.
-- **Per-goal targets:** `goal_target_id` is the best nominated target at pick time; there is no per-goal target scoring.
+- ~~**Per-goal targets:** `goal_target_id` is the best nominated target at pick time; there is no per-goal target scoring.~~ Done: `target <feature> <weight>` lines in a `goal` block (`GoalDef::target_weights`, brain format 7, `tests/life.rs::a_goal_aims_at_the_target_its_weights_prefer`).
 - **Batch residents:** a resident must appear at most once per batch. This is documented, not checked. The validator confirmed a duplicate causes no panic or unsafety; it only counts the goal's age twice.
 - **Overflowing goals:** a goal whose attractiveness overflows to +Inf is skipped. This needs pathological inputs (raw value 3e38 times weight 1e6).
 
