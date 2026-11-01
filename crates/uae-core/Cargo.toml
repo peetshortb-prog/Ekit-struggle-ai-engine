@@ -7,10 +7,17 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# The CPU thinker, brains, adapters, hot-swap, crowd, goals and replay need
+# no GPU and no `wgpu`. `gpu` adds the headless wgpu context, the fixed ring,
+# the graph executor and the GPU thinker.
+default = []
+gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
 [dependencies]
-wgpu.workspace = true
-pollster.workspace = true
-bytemuck.workspace = true
+wgpu = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
 thiserror.workspace = true
 
 # Plain `main`, no test harness: libtest's own thread allocates at random
@@ -19,6 +26,39 @@ thiserror.workspace = true
 [[test]]
 name = "thinker_alloc"
 harness = false
+
+# GPU tests and examples need the `gpu` feature; without it they are not built.
+[[test]]
+name = "gpu"
+required-features = ["gpu"]
+
+[[test]]
+name = "row_ops"
+required-features = ["gpu"]
+
+[[test]]
+name = "tick_alloc"
+required-features = ["gpu"]
+
+[[example]]
+name = "adapter_probe"
+required-features = ["gpu"]
+
+[[example]]
+name = "crowd_vs_script"
+required-features = ["gpu"]
+
+[[example]]
+name = "matmul_bench"
+required-features = ["gpu"]
+
+[[example]]
+name = "measure"
+required-features = ["gpu"]
+
+[[example]]
+name = "shader_probe"
+required-features = ["gpu"]
 
 [dev-dependencies]
 # `counters` lets the zero-allocation test read wgpu-hal's live object counts.

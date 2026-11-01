@@ -82,15 +82,15 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
+        run: cargo run -p uae-core --features gpu --example matmul_bench -- --min-ms 0 64 256
       - name: Measurement report (step 9, this runner's hardware)
         # Release build of the CPU thinker and the GPU profile on this runner,
         # posted as a notice annotation so the numbers can be read without
         # the log host. Not a gate: it reports, it does not judge.
         shell: bash
         run: |
-          UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --example measure -- --rows 8192 2>&1 | tee measure.md
-          cargo run --release -q -p uae-core --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
+          UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
+          cargo run --release -q -p uae-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build uae-ffi and the uae-host helper
         run: cargo build -p uae-ffi -p uae-remote
@@ -135,6 +135,51 @@ jobs:
           ./target/uae_remote_loop 2>&1 | tee remote_loop.log
           grep -q '^ok: ' remote_loop.log
 
+  cpu_only:
+    name: CPU-only build (no wgpu) + C thinker example
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: uae-core alone pulls no GPU crate
+        run: |
+          cargo tree -p uae-core -e normal --prefix none | sort -u | tee deps.txt
+          if grep -qE '^(wgpu|naga|pollster) ' deps.txt; then
+            echo "::error::uae-core without the gpu feature still depends on a GPU crate"
+            exit 1
+          fi
+          echo "uae-core (CPU-only) dependency count: $(wc -l < deps.txt)"
+      - name: cargo clippy (CPU-only)
+        run: cargo clippy -p uae-core -p uae-ffi --no-default-features --all-targets -- -D warnings
+      - name: cargo test uae-core (CPU-only)
+        run: cargo test -p uae-core
+      - name: cargo test uae-ffi (CPU-only)
+        run: cargo test -p uae-ffi --no-default-features
+      - name: Build the CPU-only uae-ffi (release)
+        run: |
+          cargo build -p uae-ffi --release --no-default-features
+          ls -la target/release/libuae_ffi.so target/release/libuae_ffi.a
+          n=$(nm -D target/release/libuae_ffi.so | grep -c ' T uae_')
+          echo "exported uae_* symbols: $n"
+          [ "$n" -ge 140 ]
+      - name: Build and run the C CPU-thinker example against it
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
+            crates/uae-ffi/examples/c/think_cpu.c target/release/libuae_ffi.a \
+            -lpthread -ldl -lm -o target/uae_think_cpu_only
+          ./target/uae_think_cpu_only 2>&1 | tee think_cpu_only.log
+          grep -q '^ok: ' think_cpu_only.log
+      - name: A GPU call answers plainly
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/uae-ffi/include \
+            crates/uae-ffi/examples/c/smoke.c target/release/libuae_ffi.a \
+            -lpthread -ldl -lm -o target/uae_smoke_cpu_only
+          ./target/uae_smoke_cpu_only 2>&1 | tee smoke_cpu_only.log || true
+          grep -q 'built without GPU support' smoke_cpu_only.log
+
   header:
     name: C header in sync (cbindgen 0.29.4)
     runs-on: ubuntu-latest
@@ -167,7 +212,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Probe GPU adapters
-        run: cargo run -p uae-core --example adapter_probe
+        run: cargo run -p uae-core --features gpu --example adapter_probe
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo clippy
@@ -204,15 +249,15 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
+        run: cargo run -p uae-core --features gpu --example matmul_bench -- --min-ms 0 64 256
       - name: Measurement report (step 9, this runner's hardware)
         # Release build of the CPU thinker and the GPU profile on this runner,
         # posted as a notice annotation so the numbers can be read without
         # the log host. Not a gate: it reports, it does not judge.
         shell: bash
         run: |
-          UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --example measure -- --rows 8192 2>&1 | tee measure.md
-          cargo run --release -q -p uae-core --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
+          UAE_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p uae-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
+          cargo run --release -q -p uae-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build uae-ffi (cdylib + staticlib) and query native libs
         run: |
@@ -255,7 +300,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Probe GPU adapters
-        run: cargo run -p uae-core --example adapter_probe
+        run: cargo run -p uae-core --features gpu --example adapter_probe
       - name: cargo check
         run: cargo check --workspace --all-targets
       - name: cargo clippy
@@ -292,7 +337,7 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p uae-core --example matmul_bench -- --min-ms 0 64 256
+        run: cargo run -p uae-core --features gpu --example matmul_bench -- --min-ms 0 64 256
       - name: Build uae-ffi (cdylib + staticlib) and query native libs
         run: |
           touch crates/uae-ffi/src/lib.rs

@@ -33,29 +33,49 @@ use std::path::PathBuf;
 use std::ptr;
 use std::time::Duration;
 
+#[cfg(feature = "remote")]
 use uae_core::gpu::{MatmulKernel, RingConfig};
+#[cfg(feature = "remote")]
 use uae_core::{Decision, NpcCandidates, TraceEntry};
+#[cfg(feature = "remote")]
 use uae_remote::proto::code;
+#[cfg(feature = "remote")]
 use uae_remote::{
     GpuMode, PrepareOpts, RemoteBrain, RemoteBrainOptions, RemoteEngine, RemoteError, RemoteLife,
     RemoteOptions, RemotePlan, RemoteSlots, RemoteTicket,
 };
 
+#[cfg(feature = "remote")]
 use super::{
-    bind_inputs, bind_outputs, byte_range, fail, guard, overlaps, set_last_error, slice_options,
-    write_out, UaeBudgetReport, UaeCrowd, UaeDecision, UaeEngineOptions, UaeGraph,
+    bind_inputs, bind_outputs, byte_range, overlaps, set_last_error, slice_options, write_out,
+};
+use super::{
+    fail, guard, UaeBudgetReport, UaeCrowd, UaeDecision, UaeEngineOptions, UaeGraph,
     UaeNpcCandidates, UaeResidentInfo, UaeRingConfig, UaeSliceOptions, UaeStageReport, UaeStatus,
     UaeTensorView, UaeTensorViewMut, UaeThinkReport, UaeTraceEntry, UAE_REMOTE_GPU_OFF,
     UAE_REMOTE_GPU_OPTIONAL, UAE_REMOTE_GPU_REQUIRED,
 };
 
+/// The status every `uae_remote_*` entry point returns in a build without
+/// the `remote` cargo feature: the header and the symbols are the same, only
+/// the helper process is missing.
+#[cfg(not(feature = "remote"))]
+fn not_built_remote() -> UaeStatus {
+    fail(
+        UaeStatus::HostSpawnFailed,
+        "this uae_ffi was built without the helper process (cargo feature `remote`)",
+    )
+}
+
 /// Opaque handle to a helper-process engine.
 pub struct UaeRemote {
+    #[cfg(feature = "remote")]
     inner: RemoteEngine,
 }
 
 /// Opaque hot-swap slots of a brain in the host (ABI 8, protocol 5).
 pub struct UaeRemoteSlots {
+    #[cfg(feature = "remote")]
     inner: RemoteSlots,
 }
 
@@ -93,6 +113,7 @@ pub struct UaeRemoteOptions {
     pub gpu_mode: u32,
 }
 
+#[cfg(feature = "remote")]
 fn map_remote(e: RemoteError) -> UaeStatus {
     set_last_error(&e.to_string());
     match e {
@@ -121,6 +142,7 @@ fn map_remote(e: RemoteError) -> UaeStatus {
     }
 }
 
+#[cfg(feature = "remote")]
 fn defaults() -> UaeRemoteOptions {
     let o = RemoteOptions::default();
     let ns = |d: Duration| d.as_nanos().min(u64::MAX as u128) as u64;
@@ -150,8 +172,14 @@ fn defaults() -> UaeRemoteOptions {
 /// `out` must be valid for a write.
 #[no_mangle]
 pub unsafe extern "C" fn uae_remote_options_default(out: *mut UaeRemoteOptions) -> UaeStatus {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = out;
+        return not_built_remote();
+    }
     // SAFETY: forwarded caller contract.
-    guard(|| unsafe { write_out(out, defaults()) })
+    #[cfg(feature = "remote")]
+    return guard(|| unsafe { write_out(out, defaults()) });
 }
 
 /// Start a `uae-host` helper process and create its engine. Blocks until the
@@ -168,7 +196,17 @@ pub unsafe extern "C" fn uae_remote_create(
     options: *const UaeRemoteOptions,
     out: *mut *mut UaeRemote,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (options, out);
+        if !out.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out.write(ptr::null_mut()) };
+        }
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         unsafe { write_out(out, ptr::null_mut())? };
         let o = if options.is_null() {
@@ -228,7 +266,7 @@ pub unsafe extern "C" fn uae_remote_create(
         // SAFETY: as above.
         unsafe { out.write(h) };
         Ok(())
-    })
+    });
 }
 
 /// Stop the host (asks it to exit, then kills it), reap it and delete the
@@ -249,6 +287,7 @@ pub unsafe extern "C" fn uae_remote_destroy(remote: *mut UaeRemote) {
 
 /// # Safety
 /// `remote` must be NULL or a live handle.
+#[cfg(feature = "remote")]
 unsafe fn handle<'a>(remote: *mut UaeRemote) -> Result<&'a mut RemoteEngine, UaeStatus> {
     if remote.is_null() {
         return Err(fail(UaeStatus::NullPointer, "remote is NULL"));
@@ -274,7 +313,13 @@ pub unsafe extern "C" fn uae_remote_plan_create(
     cap_ns: u64,
     out_plan: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, graph, slice, cap_ns, out_plan);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if graph.is_null() {
@@ -296,7 +341,7 @@ pub unsafe extern "C" fn uae_remote_plan_create(
             .map_err(map_remote)?;
         // SAFETY: caller contract.
         unsafe { write_out(out_plan, plan.id()) }
-    })
+    });
 }
 
 /// Free a plan in the host (init-time call). `UAE_STATUS_BUSY` while a job of
@@ -306,12 +351,18 @@ pub unsafe extern "C" fn uae_remote_plan_create(
 /// `remote` must be a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn uae_remote_plan_destroy(remote: *mut UaeRemote, plan: u32) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, plan);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         r.destroy_plan(RemotePlan::from_id(plan))
             .map_err(map_remote)
-    })
+    });
 }
 
 /// Copy the inputs to shared memory and start a job. Never waits.
@@ -327,7 +378,13 @@ pub unsafe extern "C" fn uae_remote_submit(
     n_inputs: usize,
     out_ticket: *mut u64,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, plan, inputs, n_inputs, out_ticket);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if out_ticket.is_null() {
@@ -340,7 +397,7 @@ pub unsafe extern "C" fn uae_remote_submit(
             .map_err(map_remote)?;
         // SAFETY: non-null checked; valid by contract.
         unsafe { write_out(out_ticket, t.raw()) }
-    })
+    });
 }
 
 /// Non-blocking: `*out_ready` = 1 when the job can be read. Returns
@@ -354,7 +411,13 @@ pub unsafe extern "C" fn uae_remote_poll(
     ticket: u64,
     out_ready: *mut i32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, ticket, out_ready);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if out_ready.is_null() {
@@ -363,7 +426,7 @@ pub unsafe extern "C" fn uae_remote_poll(
         let ready = r.poll(RemoteTicket::from_raw(ticket)).map_err(map_remote)?;
         // SAFETY: non-null checked; valid by contract.
         unsafe { write_out(out_ready, ready as i32) }
-    })
+    });
 }
 
 /// Copy a finished job's outputs and retire the ticket. Never waits:
@@ -379,7 +442,13 @@ pub unsafe extern "C" fn uae_remote_read(
     outputs: *const UaeTensorViewMut,
     n_outputs: usize,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, plan, ticket, outputs, n_outputs);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         // SAFETY: caller contract (same as uae_plan_run).
@@ -390,7 +459,7 @@ pub unsafe extern "C" fn uae_remote_read(
             &mut outs[..n_outputs],
         )
         .map_err(map_remote)
-    })
+    });
 }
 
 /// Non-blocking health check: `UAE_STATUS_OK` or `UAE_STATUS_HOST_LOST`.
@@ -399,11 +468,17 @@ pub unsafe extern "C" fn uae_remote_read(
 /// `remote` must be a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn uae_remote_check(remote: *mut UaeRemote) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = remote;
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         r.check().map_err(map_remote)
-    })
+    });
 }
 
 /// Whether the host has a GPU engine (`gpu_mode` and what the machine has).
@@ -416,7 +491,13 @@ pub unsafe extern "C" fn uae_remote_has_gpu(
     remote: *mut UaeRemote,
     out_has_gpu: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, out_has_gpu);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if out_has_gpu.is_null() {
@@ -424,7 +505,7 @@ pub unsafe extern "C" fn uae_remote_has_gpu(
         }
         // SAFETY: non-null checked; valid by contract.
         unsafe { write_out(out_has_gpu, u32::from(r.has_gpu())) }
-    })
+    });
 }
 
 /// Stop the old host if needed, start a new one, re-create every plan and
@@ -436,11 +517,17 @@ pub unsafe extern "C" fn uae_remote_has_gpu(
 /// `remote` must be a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn uae_remote_respawn(remote: *mut UaeRemote) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = remote;
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         r.respawn().map_err(map_remote)
-    })
+    });
 }
 
 /// Hard-kill the host process (as a crash would), for tests and demos. The
@@ -450,14 +537,21 @@ pub unsafe extern "C" fn uae_remote_respawn(remote: *mut UaeRemote) -> UaeStatus
 /// `remote` must be a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn uae_remote_kill_host(remote: *mut UaeRemote) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = remote;
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         r.kill_host();
         Ok(())
-    })
+    });
 }
 
+#[cfg(feature = "remote")]
 fn read_text(path: *const c_char, what: &str) -> Result<String, UaeStatus> {
     // SAFETY: non-null checked by callers; valid C string by contract.
     let p = unsafe { CStr::from_ptr(path) }
@@ -492,7 +586,20 @@ pub unsafe extern "C" fn uae_remote_brain_load_file(
     max_trace: u32,
     out_brain: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (
+            remote,
+            brain_path,
+            adapter_path,
+            max_batch,
+            max_trace,
+            out_brain,
+        );
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if brain_path.is_null() {
@@ -512,7 +619,7 @@ pub unsafe extern "C" fn uae_remote_brain_load_file(
             .map_err(map_remote)?;
         // SAFETY: non-null checked; valid by contract.
         unsafe { write_out(out_brain, b.id()) }
-    })
+    });
 }
 
 /// `uae_remote_brain_load_file` with the host thinker's worker threads:
@@ -534,7 +641,21 @@ pub unsafe extern "C" fn uae_remote_brain_load_file_threaded(
     threads: u32,
     out_brain: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (
+            remote,
+            brain_path,
+            adapter_path,
+            max_batch,
+            max_trace,
+            threads,
+            out_brain,
+        );
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if brain_path.is_null() {
@@ -563,7 +684,7 @@ pub unsafe extern "C" fn uae_remote_brain_load_file_threaded(
             .map_err(map_remote)?;
         // SAFETY: non-null checked; valid by contract.
         unsafe { write_out(out_brain, b.id()) }
-    })
+    });
 }
 
 /// `uae_remote_brain_load_file_threaded` plus a GPU thinker in the host:
@@ -586,7 +707,25 @@ pub unsafe extern "C" fn uae_remote_brain_load_file_gpu(
     gpu_rows: u32,
     out_brain: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (
+            remote,
+            brain_path,
+            adapter_path,
+            max_batch,
+            max_trace,
+            threads,
+            gpu_rows,
+        );
+        if !out_brain.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_brain.write(0) };
+        }
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if brain_path.is_null() {
@@ -615,7 +754,7 @@ pub unsafe extern "C" fn uae_remote_brain_load_file_gpu(
             .map_err(map_remote)?;
         // SAFETY: non-null checked; valid by contract.
         unsafe { write_out(out_brain, b.id()) }
-    })
+    });
 }
 
 /// Threads the host's thinker runs `brain` on (`uae_thinker_threads` of the
@@ -629,7 +768,13 @@ pub unsafe extern "C" fn uae_remote_brain_threads(
     brain: u32,
     out_threads: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, brain, out_threads);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if out_threads.is_null() {
@@ -640,7 +785,7 @@ pub unsafe extern "C" fn uae_remote_brain_threads(
             .ok_or_else(|| fail(UaeStatus::InvalidArgument, "unknown remote brain"))?;
         // SAFETY: non-null checked; valid by contract.
         unsafe { write_out(out_threads, t) }
-    })
+    });
 }
 
 /// Free a brain in the host. Init-time call. (ABI 7)
@@ -649,12 +794,18 @@ pub unsafe extern "C" fn uae_remote_brain_threads(
 /// `remote` must be a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn uae_remote_brain_unload(remote: *mut UaeRemote, brain: u32) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, brain);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         r.unload_brain(RemoteBrain::from_id(brain))
             .map_err(map_remote)
-    })
+    });
 }
 
 /// `uae_thinker_think_cpu` in the host: same arguments (the row stride and
@@ -688,7 +839,24 @@ pub unsafe extern "C" fn uae_remote_think_cpu(
     max_traces_out: usize,
     out_report: *mut UaeThinkReport,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (
+            remote,
+            brain,
+            state_version,
+            raw_or_features,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+        );
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         reset_think_report(out_report)?;
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
@@ -717,7 +885,7 @@ pub unsafe extern "C" fn uae_remote_think_cpu(
         // SAFETY: NULL or valid by contract (alignment checked above).
         unsafe { write_think_report(out_report, &rep, n) };
         Ok(())
-    })
+    });
 }
 
 /// `uae_thinker_think_gpu` in the host: `uae_remote_think_cpu` with the brain's
@@ -742,7 +910,24 @@ pub unsafe extern "C" fn uae_remote_think_gpu(
     max_traces_out: usize,
     out_report: *mut UaeThinkReport,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (
+            remote,
+            brain,
+            state_version,
+            raw_or_features,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+        );
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         reset_think_report(out_report)?;
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
@@ -771,7 +956,7 @@ pub unsafe extern "C" fn uae_remote_think_gpu(
         // SAFETY: NULL or valid by contract (alignment checked above).
         unsafe { write_think_report(out_report, &rep, n) };
         Ok(())
-    })
+    });
 }
 
 /// `uae_thinker_think_life` in the host: `uae_remote_think_cpu` on the
@@ -799,7 +984,27 @@ pub unsafe extern "C" fn uae_remote_think_cpu_life(
     max_traces_out: usize,
     out_report: *mut UaeThinkReport,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (
+            remote,
+            brain,
+            life,
+            residents,
+            pulse,
+            state_version,
+            raw_or_features,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+        );
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         reset_think_report(out_report)?;
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
@@ -834,7 +1039,7 @@ pub unsafe extern "C" fn uae_remote_think_cpu_life(
         // SAFETY: NULL or valid by contract (alignment checked above).
         unsafe { write_think_report(out_report, &rep, n) };
         Ok(())
-    })
+    });
 }
 
 /// `uae_thinker_think_budget` through the host: walk `crowd` over its
@@ -865,7 +1070,25 @@ pub unsafe extern "C" fn uae_remote_think_budget(
     max_traces_out: usize,
     out_report: *mut UaeBudgetReport,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (
+            remote,
+            brain,
+            crowd,
+            budget_ns,
+            state_version,
+            raw_or_features,
+            candidates,
+            decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+        );
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         if !out_report.is_null() {
             if !out_report.is_aligned() {
                 return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
@@ -909,7 +1132,7 @@ pub unsafe extern "C" fn uae_remote_think_budget(
             unsafe { out_report.cast::<uae_core::BudgetReport>().write(rep) };
         }
         Ok(())
-    })
+    });
 }
 
 /// Create a life table of `max_residents` residents in the host
@@ -925,7 +1148,13 @@ pub unsafe extern "C" fn uae_remote_life_create(
     max_residents: u32,
     out_life: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, max_residents, out_life);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if out_life.is_null() {
@@ -934,7 +1163,7 @@ pub unsafe extern "C" fn uae_remote_life_create(
         let l = r.life_create(max_residents).map_err(map_remote)?;
         // SAFETY: non-null checked; valid by contract.
         unsafe { write_out(out_life, l.id()) }
-    })
+    });
 }
 
 /// Free a life table in the host. Init-time call. (ABI 8)
@@ -943,12 +1172,18 @@ pub unsafe extern "C" fn uae_remote_life_create(
 /// `remote` must be a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn uae_remote_life_destroy(remote: *mut UaeRemote, life: u32) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, life);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         r.life_destroy(RemoteLife::from_id(life))
             .map_err(map_remote)
-    })
+    });
 }
 
 /// `uae_life_push_event` in the host: one small request, answered before it
@@ -963,12 +1198,18 @@ pub unsafe extern "C" fn uae_remote_life_push_event(
     resident: u32,
     event_id: u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, life, resident, event_id);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         r.life_push_event(RemoteLife::from_id(life), resident, event_id)
             .map_err(map_remote)
-    })
+    });
 }
 
 /// `uae_life_clear` in the host. (ABI 8)
@@ -981,12 +1222,18 @@ pub unsafe extern "C" fn uae_remote_life_clear(
     life: u32,
     resident: u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, life, resident);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         r.life_clear(RemoteLife::from_id(life), resident)
             .map_err(map_remote)
-    })
+    });
 }
 
 /// `uae_life_info` in the host: the resident's snapshot into `*out`. (ABI 8)
@@ -1000,7 +1247,13 @@ pub unsafe extern "C" fn uae_remote_life_info(
     resident: u32,
     out: *mut UaeResidentInfo,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, life, resident, out);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: caller contract.
         let r = unsafe { handle(remote)? };
         if out.is_null() {
@@ -1028,7 +1281,7 @@ pub unsafe extern "C" fn uae_remote_life_info(
         // SAFETY: non-null, aligned and writable by contract.
         unsafe { out.write(o) };
         Ok(())
-    })
+    });
 }
 
 /// Hot-swap slots through the host (`uae_slots_create` + the host): load the
@@ -1056,7 +1309,29 @@ pub unsafe extern "C" fn uae_remote_slots_create(
     threads: u32,
     out: *mut *mut UaeRemoteSlots,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (
+            remote,
+            brain_path,
+            adapter_path,
+            replay_raw,
+            row_stride,
+            replay,
+            replay_rows,
+            max_batch,
+            max_trace,
+            threads,
+            out,
+        );
+        if !out.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out.write(ptr::null_mut()) };
+        }
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         if out.is_null() {
             return Err(fail(UaeStatus::NullPointer, "out is NULL"));
         }
@@ -1111,7 +1386,7 @@ pub unsafe extern "C" fn uae_remote_slots_create(
         // SAFETY: as above.
         unsafe { out.write(h) };
         Ok(())
-    })
+    });
 }
 
 /// Free the slots. With a live `remote`, both host brain slots are unloaded
@@ -1129,6 +1404,14 @@ pub unsafe extern "C" fn uae_remote_slots_destroy(
     if slots.is_null() {
         return;
     }
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = remote;
+        // SAFETY: created by `Box::into_raw` in `uae_remote_slots_create`.
+        drop(unsafe { Box::from_raw(slots) });
+        return;
+    }
+    #[cfg(feature = "remote")]
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: created by `Box::into_raw` in `uae_remote_slots_create`.
         let s = unsafe { Box::from_raw(slots) };
@@ -1158,7 +1441,13 @@ pub unsafe extern "C" fn uae_remote_slots_stage_files(
     adapter_path: *const c_char,
     out_report: *mut UaeStageReport,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (remote, slots, brain_path, adapter_path, out_report);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         if !out_report.is_null() {
             if !out_report.is_aligned() {
                 return Err(fail(UaeStatus::InvalidArgument, "out_report is misaligned"));
@@ -1195,7 +1484,7 @@ pub unsafe extern "C" fn uae_remote_slots_stage_files(
             };
         }
         Ok(())
-    })
+    });
 }
 
 /// `uae_slots_flip` through the host: at a pulse boundary, make the staged
@@ -1209,7 +1498,13 @@ pub unsafe extern "C" fn uae_remote_slots_flip(
     slots: *mut UaeRemoteSlots,
     out_flipped: *mut u32,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (slots, out_flipped);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness is caller contract.
         let s = unsafe { slots.as_mut() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
@@ -1219,7 +1514,7 @@ pub unsafe extern "C" fn uae_remote_slots_flip(
             unsafe { write_out(out_flipped, u32::from(f))? };
         }
         Ok(())
-    })
+    });
 }
 
 /// The host brain slot the game thinks with (changes at every flip) and the
@@ -1234,7 +1529,13 @@ pub unsafe extern "C" fn uae_remote_slots_live(
     out_brain: *mut u32,
     out_generation: *mut u64,
 ) -> UaeStatus {
-    guard(|| {
+    #[cfg(not(feature = "remote"))]
+    {
+        let _ = (slots, out_brain, out_generation);
+        return not_built_remote();
+    }
+    #[cfg(feature = "remote")]
+    return guard(|| {
         // SAFETY: NULL rejected; liveness is caller contract.
         let s = unsafe { slots.as_ref() }
             .ok_or_else(|| fail(UaeStatus::NullPointer, "slots is NULL"))?;
@@ -1248,10 +1549,11 @@ pub unsafe extern "C" fn uae_remote_slots_live(
             unsafe { write_out(out_generation, s.inner.generation())? };
         }
         Ok(())
-    })
+    });
 }
 
 /// The validated row buffers of one remote think call.
+#[cfg(feature = "remote")]
 struct ThinkRows<'a> {
     raw: &'a [f32],
     cands: &'a [NpcCandidates],
@@ -1260,6 +1562,7 @@ struct ThinkRows<'a> {
     residents: &'a [u32],
 }
 
+#[cfg(feature = "remote")]
 /// Check NULLs, alignment, overflow and overlap of a think call's buffers
 /// and turn them into slices. `residents` NULL = no life path.
 ///
@@ -1359,6 +1662,7 @@ unsafe fn think_rows<'a>(
 }
 
 /// Check that `out_report` is NULL or aligned, and zero it.
+#[cfg(feature = "remote")]
 fn reset_think_report(out_report: *mut UaeThinkReport) -> Result<(), UaeStatus> {
     if !out_report.is_null() {
         if !out_report.is_aligned() {
@@ -1370,6 +1674,7 @@ fn reset_think_report(out_report: *mut UaeThinkReport) -> Result<(), UaeStatus> 
     Ok(())
 }
 
+#[cfg(feature = "remote")]
 /// Write a think report with `n` traces copied back.
 ///
 /// # Safety
@@ -1397,6 +1702,7 @@ unsafe fn write_think_report(
 }
 
 /// `true` when `out` overlaps none of `ins`.
+#[cfg(feature = "remote")]
 fn no_overlap(out: (usize, usize), ins: &[(usize, usize)]) -> bool {
     ins.iter().all(|&i| !overlaps(out, i))
 }
