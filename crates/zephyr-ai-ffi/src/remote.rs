@@ -17,7 +17,7 @@
 //!   `request_timeout_ns`). Same file, same ids. Brains are re-loaded by
 //!   `zai_remote_respawn`. (ABI 7)
 //! * The whole pulse through the host (protocol 5): the host's thinker runs
-//!   on worker threads of the helper process (`zai_remote_brain_load_file_threaded`;
+//!   on worker threads of the helper process (`threads` of `zai_remote_brain_load_file`;
 //!   the game process spawns none), life tables live in the host
 //!   (`zai_remote_life_*`, `zai_remote_think_cpu_life`), the crowd filler
 //!   walks a `ZaiCrowd` over the wire (`zai_remote_think_budget`) and a brain
@@ -307,7 +307,7 @@ unsafe fn handle<'a>(remote: *mut ZaiRemote) -> Result<&'a mut RemoteEngine, Zai
 
 /// Compile `graph` in the host (tiled matmul). `slice` NULL and `cap_ns` 0:
 /// one dispatch per op; `slice` set and `cap_ns` 0: sliced under the default
-/// 2 ms dispatch cap; `cap_ns` > 0: capped (see `zai_plan_create_capped`).
+/// 2 ms dispatch cap; `cap_ns` > 0: capped (see `zai_plan_create`).
 /// Init-time call: blocks up to `request_timeout_ns`. The graph may be
 /// destroyed afterwards; the plan id stays valid across respawns.
 ///
@@ -581,132 +581,26 @@ fn read_text(path: *const c_char, what: &str) -> Result<String, ZaiStatus> {
 /// `ZAI_STATUS_INVALID_ARGUMENT` with the plain, line-numbered message in
 /// `zai_last_error_message`. `ZAI_STATUS_INVALID_ARGUMENT` also when the rows
 /// do not fit `data_bytes`. Init-time call. `*out_brain` stays valid across
-/// `zai_remote_respawn`. (ABI 7)
+/// `zai_remote_respawn`.
+///
+/// `threads` sizes the host thinker's worker threads: 1 = single-threaded, 0
+/// = one per core of the host machine, n = n (capped like
+/// `zai_thinker_create`). The threads live in the helper process, so a game
+/// whose engine forbids libraries from spawning threads in the tick still
+/// gets a multi-core thinker; same ids, scores and traces as one thread.
+///
+/// `gpu_rows` (`1..=max_batch`; `0` = none) also prepares a GPU thinker in the
+/// host, so `zai_remote_think_gpu` runs the brain's layers on the host's GPU
+/// with the same three ids. The helper owns the GPU; the game process never
+/// touches it. (ABI 13: replaces `zai_remote_brain_load_file_threaded` and
+/// `_gpu`.)
 ///
 /// # Safety
 /// `remote` live; `brain_path` a valid C string; `adapter_path` NULL or a
 /// valid C string; `out_brain` valid for a write.
 #[no_mangle]
-pub unsafe extern "C" fn zai_remote_brain_load_file(
-    remote: *mut ZaiRemote,
-    brain_path: *const c_char,
-    adapter_path: *const c_char,
-    max_batch: u32,
-    max_trace: u32,
-    out_brain: *mut u32,
-) -> ZaiStatus {
-    #[cfg(not(feature = "remote"))]
-    {
-        let _ = (
-            remote,
-            brain_path,
-            adapter_path,
-            max_batch,
-            max_trace,
-            out_brain,
-        );
-        return not_built_remote();
-    }
-    #[cfg(feature = "remote")]
-    return guard(|| {
-        // SAFETY: caller contract.
-        let r = unsafe { handle(remote)? };
-        if brain_path.is_null() {
-            return Err(fail(ZaiStatus::NullPointer, "brain_path is NULL"));
-        }
-        if out_brain.is_null() {
-            return Err(fail(ZaiStatus::NullPointer, "out_brain is NULL"));
-        }
-        let brain = read_text(brain_path, "brain")?;
-        let adapter = if adapter_path.is_null() {
-            None
-        } else {
-            Some(read_text(adapter_path, "adapter")?)
-        };
-        let b = r
-            .load_brain(&brain, adapter.as_deref(), max_batch, max_trace)
-            .map_err(map_remote)?;
-        // SAFETY: non-null checked; valid by contract.
-        unsafe { write_out(out_brain, b.id()) }
-    });
-}
-
-/// `zai_remote_brain_load_file` with the host thinker's worker threads:
-/// `threads` 1 = single-threaded, 0 = one per core of the host machine, n =
-/// n (capped like `zai_thinker_create_threaded`). The threads live in the
-/// helper process, so a game whose engine forbids libraries from spawning
-/// threads in the tick still gets a multi-core thinker. Same ids, scores and
-/// traces as one thread. (ABI 8, protocol 5)
-///
-/// # Safety
-/// As `zai_remote_brain_load_file`.
-#[no_mangle]
-pub unsafe extern "C" fn zai_remote_brain_load_file_threaded(
-    remote: *mut ZaiRemote,
-    brain_path: *const c_char,
-    adapter_path: *const c_char,
-    max_batch: u32,
-    max_trace: u32,
-    threads: u32,
-    out_brain: *mut u32,
-) -> ZaiStatus {
-    #[cfg(not(feature = "remote"))]
-    {
-        let _ = (
-            remote,
-            brain_path,
-            adapter_path,
-            max_batch,
-            max_trace,
-            threads,
-            out_brain,
-        );
-        return not_built_remote();
-    }
-    #[cfg(feature = "remote")]
-    return guard(|| {
-        // SAFETY: caller contract.
-        let r = unsafe { handle(remote)? };
-        if brain_path.is_null() {
-            return Err(fail(ZaiStatus::NullPointer, "brain_path is NULL"));
-        }
-        if out_brain.is_null() {
-            return Err(fail(ZaiStatus::NullPointer, "out_brain is NULL"));
-        }
-        let brain = read_text(brain_path, "brain")?;
-        let adapter = if adapter_path.is_null() {
-            None
-        } else {
-            Some(read_text(adapter_path, "adapter")?)
-        };
-        let b = r
-            .load_brain_with(
-                &brain,
-                adapter.as_deref(),
-                &RemoteBrainOptions {
-                    max_batch,
-                    max_trace,
-                    threads,
-                    gpu_rows: 0,
-                },
-            )
-            .map_err(map_remote)?;
-        // SAFETY: non-null checked; valid by contract.
-        unsafe { write_out(out_brain, b.id()) }
-    });
-}
-
-/// `zai_remote_brain_load_file_threaded` plus a GPU thinker in the host:
-/// `gpu_rows` (`1..=max_batch`; `0` = none) prepares `zai_gpu_thinker_create`
-/// there, so `zai_remote_think_gpu` runs the brain's layers on the host's GPU
-/// with the same three ids. The helper owns the GPU; the game process never
-/// touches it. (ABI 9, protocol 7)
-///
-/// # Safety
-/// As `zai_remote_brain_load_file`.
-#[no_mangle]
 #[allow(clippy::too_many_arguments)]
-pub unsafe extern "C" fn zai_remote_brain_load_file_gpu(
+pub unsafe extern "C" fn zai_remote_brain_load_file(
     remote: *mut ZaiRemote,
     brain_path: *const c_char,
     adapter_path: *const c_char,
@@ -797,12 +691,13 @@ pub unsafe extern "C" fn zai_remote_brain_threads(
     });
 }
 
-/// Free a brain in the host. Init-time call. (ABI 7)
+/// Free a brain in the host. Init-time call. (ABI 7; was
+/// `zai_remote_brain_unload` before ABI 13)
 ///
 /// # Safety
 /// `remote` must be a live handle.
 #[no_mangle]
-pub unsafe extern "C" fn zai_remote_brain_unload(remote: *mut ZaiRemote, brain: u32) -> ZaiStatus {
+pub unsafe extern "C" fn zai_remote_brain_destroy(remote: *mut ZaiRemote, brain: u32) -> ZaiStatus {
     #[cfg(not(feature = "remote"))]
     {
         let _ = (remote, brain);
@@ -899,7 +794,7 @@ pub unsafe extern "C" fn zai_remote_think_cpu(
 
 /// `zai_thinker_think_gpu` in the host: `zai_remote_think_cpu` with the brain's
 /// layers on the host's GPU (the slot's GPU thinker from
-/// `zai_remote_brain_load_file_gpu`, `batch_rows <= gpu_rows`), the same three
+/// `gpu_rows` of `zai_remote_brain_load_file`, `batch_rows <= gpu_rows`), the same three
 /// ids except where two verbs tie within GPU float noise; `used_gpu = 1`.
 /// (ABI 9, protocol 7)
 ///
@@ -1295,7 +1190,7 @@ pub unsafe extern "C" fn zai_remote_life_info(
 
 /// Hot-swap slots through the host (`zai_slots_create` + the host): load the
 /// live pair from files into a host brain slot sized by `max_batch`,
-/// `max_trace` and `threads` (as `zai_remote_brain_load_file_threaded`) and
+/// `max_trace` and `threads` (as `zai_remote_brain_load_file`) and
 /// keep a copy here with the held-out replay rows for the stage check. The
 /// game thinks with `zai_remote_slots_live`. Init-time call. (ABI 8)
 ///
@@ -1399,8 +1294,10 @@ pub unsafe extern "C" fn zai_remote_slots_create(
 }
 
 /// Free the slots. With a live `remote`, both host brain slots are unloaded
-/// first (init-time call); with `remote` NULL only the local copy is freed
-/// (after the remote handle is gone). NULL `slots` is a no-op. (ABI 8)
+/// first (init-time call) and an unload failure is returned (the slots are
+/// freed either way); with `remote` NULL only the local copy is freed (after
+/// the remote handle is gone). NULL `slots` is a no-op. (ABI 8; returns a
+/// status since ABI 13)
 ///
 /// # Safety
 /// `slots` must be NULL or a handle from `zai_remote_slots_create` not freed
@@ -1409,29 +1306,28 @@ pub unsafe extern "C" fn zai_remote_slots_create(
 pub unsafe extern "C" fn zai_remote_slots_destroy(
     remote: *mut ZaiRemote,
     slots: *mut ZaiRemoteSlots,
-) {
+) -> ZaiStatus {
     if slots.is_null() {
-        return;
+        return ZaiStatus::Ok;
     }
     #[cfg(not(feature = "remote"))]
     {
         let _ = remote;
         // SAFETY: created by `Box::into_raw` in `zai_remote_slots_create`.
         drop(unsafe { Box::from_raw(slots) });
-        return;
+        return ZaiStatus::Ok;
     }
     #[cfg(feature = "remote")]
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    return guard(|| {
         // SAFETY: created by `Box::into_raw` in `zai_remote_slots_create`.
         let s = unsafe { Box::from_raw(slots) };
         if !remote.is_null() {
             // SAFETY: live by contract.
             let r = unsafe { &mut (*remote).inner };
-            if let Err(e) = s.inner.unload(r) {
-                set_last_error(&e.to_string());
-            }
+            s.inner.unload(r).map_err(map_remote)?;
         }
-    }));
+        Ok(())
+    });
 }
 
 /// `zai_slots_stage_files` through the host: check the new pair against the

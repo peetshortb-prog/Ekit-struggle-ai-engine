@@ -195,9 +195,9 @@ static int think_same(ZaiRemote *r) {
     fv.len = TROWS * 5u;
     CHECK(zai_brain_load_file(bp, &brain));
     CHECK(zai_adapter_load_file(ap, brain, &ad));
-    CHECK(zai_thinker_create(brain, TROWS, TROWS, &th));
+    CHECK(zai_thinker_create(brain, TROWS, TROWS, 1, &th));
     CHECK(zai_thinker_think_cpu(th, brain, 5, ad, fv, 5, c, TROWS, local, tr, TROWS, &lrep));
-    CHECK(zai_remote_brain_load_file(r, bp, ap, TROWS, TROWS, &rb));
+    CHECK(zai_remote_brain_load_file(r, bp, ap, TROWS, TROWS, 1, 0, &rb));
     CHECK(zai_remote_think_cpu(r, rb, 5, fv, c, TROWS, remote, tr, TROWS, &rrep));
     if (memcmp(local, remote, sizeof local) != 0 || rrep.state_version != 5 ||
         rrep.rows_processed != lrep.rows_processed) {
@@ -209,7 +209,7 @@ static int think_same(ZaiRemote *r) {
         return 1;
     }
     CHECK(zai_decisions_apply(&rrep, 5, remote, live, TROWS));
-    CHECK(zai_remote_brain_unload(r, rb));
+    CHECK(zai_remote_brain_destroy(r, rb));
     zai_thinker_destroy(th);
     zai_adapter_destroy(ad);
     zai_brain_destroy(brain);
@@ -268,9 +268,9 @@ static int pulse_same(ZaiRemote *r) {
     fv.len = PPOP * 5u;
     CHECK(zai_brain_load_file(bp, &brain));
     CHECK(zai_adapter_load_file(ap, brain, &ad));
-    CHECK(zai_thinker_create(brain, PBATCH, PBATCH, &th));
+    CHECK(zai_thinker_create(brain, PBATCH, PBATCH, 1, &th));
     CHECK(zai_life_create(PPOP, &life));
-    CHECK(zai_remote_brain_load_file_threaded(r, bp, ap, PBATCH, PBATCH, 0, &rb));
+    CHECK(zai_remote_brain_load_file(r, bp, ap, PBATCH, PBATCH, 0, 0, &rb));
     CHECK(zai_remote_brain_threads(r, rb, &threads));
     CHECK(zai_remote_life_create(r, PPOP, &rlife));
     /* Life: four pulses in batches, an event on resident 3 between them. */
@@ -350,14 +350,14 @@ static int pulse_same(ZaiRemote *r) {
             fprintf(stderr, "flipped remote brain differs from in-process\n");
             return 1;
         }
-        zai_remote_slots_destroy(r, slots);
+        CHECK(zai_remote_slots_destroy(r, slots));
     }
     /* The GPU thinker in the host: the layers on the helper's GPU, the same
      * three ids (a flip only on a near-tie). */
     {
         uint32_t rg_brain = 0, differ = 0;
         ZaiThinkReport rgpu;
-        CHECK(zai_remote_brain_load_file_gpu(r, bp, ap, PBATCH, PBATCH, 1, PBATCH, &rg_brain));
+        CHECK(zai_remote_brain_load_file(r, bp, ap, PBATCH, PBATCH, 1, PBATCH, &rg_brain));
         fv.len = PBATCH * 5u;
         CHECK(zai_remote_think_cpu(r, rb, 11, fv, pc, PBATCH, pfl, NULL, 0, &rrep));
         CHECK(zai_remote_think_gpu(r, rg_brain, 11, fv, pc, PBATCH, pfr, NULL, 0, &rgpu));
@@ -373,10 +373,10 @@ static int pulse_same(ZaiRemote *r) {
             fprintf(stderr, "remote gpu think on a slot without a GPU thinker was accepted\n");
             return 1;
         }
-        CHECK(zai_remote_brain_unload(r, rg_brain));
+        CHECK(zai_remote_brain_destroy(r, rg_brain));
     }
     CHECK(zai_remote_life_destroy(r, rlife));
-    CHECK(zai_remote_brain_unload(r, rb));
+    CHECK(zai_remote_brain_destroy(r, rb));
     zai_crowd_destroy(cl);
     zai_crowd_destroy(cr);
     zai_life_destroy(life);
@@ -435,13 +435,12 @@ int main(void) {
             fprintf(stderr, "cpu-only host reports a GPU\n");
             return 1;
         }
-        if (zai_remote_brain_load_file_gpu(cpu, "examples/sample_role.brain", "examples/sample_role.adapter", 8,
-                                           0, 1, 8, &rb) != ZAI_STATUS_NO_ADAPTER) {
+        if (zai_remote_brain_load_file(cpu, "examples/sample_role.brain", "examples/sample_role.adapter", 8, 0, 1, 8, &rb) != ZAI_STATUS_NO_ADAPTER) {
             fprintf(stderr, "cpu-only host accepted a GPU brain\n");
             return 1;
         }
-        CHECK(zai_remote_brain_load_file(cpu, "examples/sample_role.brain", "examples/sample_role.adapter", 8, 0, &rb));
-        CHECK(zai_remote_brain_unload(cpu, rb));
+        CHECK(zai_remote_brain_load_file(cpu, "examples/sample_role.brain", "examples/sample_role.adapter", 8, 0, 1, 0, &rb));
+        CHECK(zai_remote_brain_destroy(cpu, rb));
         zai_remote_destroy(cpu);
         printf("ok: cpu-only helper: no GPU touched, the thinker loads, GPU work answers NO_ADAPTER\n");
     }

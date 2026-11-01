@@ -25,8 +25,8 @@
 //!   about `budget_ns` of estimated GPU work per tick. They return the same
 //!   tickets, readable once every dispatch has run. A job's ring slot stays
 //!   reserved until its ticket is read or released.
-//! * Dispatch cap (`zai_plan_create_capped`; `zai_plan_create_sliced` uses
-//!   `ZAI_DEFAULT_DISPATCH_CAP_NS`): every dispatch of the plan is *estimated*
+//! * Dispatch cap (`zai_plan_create` with `cap_ns`, or with a `slice` and
+//!   `cap_ns` 0 for `ZAI_DEFAULT_DISPATCH_CAP_NS`): every dispatch of the plan is *estimated*
 //!   (conservative cost model) to run at most `cap_ns` on the GPU. This is an
 //!   estimate-based bound, not preemption: a dispatch that runs slower than
 //!   estimated still runs to completion. With GPU timing, overruns are
@@ -103,7 +103,7 @@ pub const ZAI_MAX_TARGET_FEATURES: usize = 4;
 pub const ZAI_TARGET_FEATURE_SLOTS: usize = 128;
 
 /// ABI version; bumped on any breaking change.
-pub const ZAI_ABI_VERSION: u32 = 12;
+pub const ZAI_ABI_VERSION: u32 = 13;
 
 /// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
 /// that slot. Never one of the game's own ids. (ABI 7)
@@ -129,10 +129,10 @@ pub const ZAI_DEFAULT_TICK_BUDGET_NS: u64 = 1_000_000;
 /// `ZaiTickReport::previous_slice_gpu_ns` value meaning "not measured".
 pub const ZAI_NO_GPU_TIME: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
-/// Per-dispatch GPU time cap of `zai_plan_create_sliced`: 2 ms.
+/// Per-dispatch GPU time cap of a sliced plan created with `cap_ns` 0: 2 ms.
 pub const ZAI_DEFAULT_DISPATCH_CAP_NS: u64 = 2_000_000;
 
-/// Largest `cap_ns` `zai_plan_create_capped` accepts: 100 ms, far below the
+/// Largest `cap_ns` `zai_plan_create` accepts: 100 ms, far below the
 /// 2 s default GPU timeout (TDR) of Windows.
 pub const ZAI_MAX_DISPATCH_CAP_NS: u64 = 100_000_000;
 
@@ -241,7 +241,7 @@ pub struct ZaiRingConfig {
     pub reserved_tail: [u64; 4],
 }
 
-/// Engine options for `zai_engine_create_with_options`.
+/// Engine options for `zai_engine_create`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ZaiEngineOptions {
@@ -258,7 +258,7 @@ pub struct ZaiEngineOptions {
     pub reserved_tail: [u64; 4],
 }
 
-/// How finely `zai_plan_create_sliced` cuts work into dispatches.
+/// How finely `zai_plan_create` cuts work into dispatches.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct ZaiSliceOptions {
@@ -1026,64 +1026,17 @@ pub unsafe extern "C" fn zai_engine_options_default(out: *mut ZaiEngineOptions) 
 }
 
 /// Create a headless GPU engine. All GPU memory (the fixed ring) is allocated
-/// here. `config` may be NULL for defaults. On success `*out` receives the
-/// handle; on failure `*out` is set to NULL.
-///
-/// # Safety
-/// `config` must be NULL or point to a valid `ZaiRingConfig`; `out` must be
-/// valid for a pointer write.
-#[no_mangle]
-pub unsafe extern "C" fn zai_engine_create(
-    config: *const ZaiRingConfig,
-    out: *mut *mut ZaiEngine,
-) -> ZaiStatus {
-    #[cfg(not(feature = "gpu"))]
-    {
-        let _ = (config, out);
-        if !out.is_null() {
-            // SAFETY: non-null and writable by contract.
-            unsafe { out.write(ptr::null_mut()) };
-        }
-        return not_built_gpu();
-    }
-    #[cfg(feature = "gpu")]
-    return guard(|| {
-        if out.is_null() {
-            return Err(fail(ZaiStatus::NullPointer, "out is NULL"));
-        }
-        // SAFETY: `out` is non-null and writable by contract.
-        unsafe { out.write(ptr::null_mut()) };
-        let cfg = if config.is_null() {
-            RingConfig::default()
-        } else {
-            // SAFETY: non-null and points to a valid, initialised config by contract.
-            let c = unsafe { &*config };
-            ring_tail_ok(c)?;
-            RingConfig {
-                frames_in_flight: c.frames_in_flight,
-                arena_bytes: c.arena_bytes,
-                upload_bytes: c.upload_bytes,
-                readback_bytes: c.readback_bytes,
-                max_dispatches: c.max_dispatches,
-            }
-        };
-        let engine = GpuEngine::new_headless(&ContextOptions::default(), cfg).map_err(map_err)?;
-        let handle = Box::into_raw(Box::new(ZaiEngine { inner: engine }));
-        // SAFETY: as above.
-        unsafe { out.write(handle) };
-        Ok(())
-    });
-}
-
-/// `zai_engine_create` with options. `options` may be NULL for defaults
-/// (no GPU timing). With `gpu_timing` set, the device is created with
-/// timestamp queries when the adapter has them; otherwise timing is off.
+/// here. `config` may be NULL for the `zai_ring_config_default` ring and
+/// `options` NULL for `zai_engine_options_default`. With `gpu_timing` set, the
+/// device is created with timestamp queries when the adapter has them;
+/// otherwise timing is off. On success `*out` receives the handle; on failure
+/// `*out` is set to NULL.
 ///
 /// # Safety
 /// `config` and `options` must be NULL or point to valid structs; `out` must
 /// be valid for a pointer write.
 #[no_mangle]
-pub unsafe extern "C" fn zai_engine_create_with_options(
+pub unsafe extern "C" fn zai_engine_create(
     config: *const ZaiRingConfig,
     options: *const ZaiEngineOptions,
     out: *mut *mut ZaiEngine,
@@ -1373,160 +1326,37 @@ pub unsafe extern "C" fn zai_graph_mark_output(graph: *mut ZaiGraph, value: u32)
     });
 }
 
-/// Compile `graph` for `engine`. The graph is copied; it may be destroyed or
-/// modified afterwards. On failure `*out` is set to NULL.
+/// Compile `graph` (tiled matmul) into a plan, the same rule as
+/// `zai_remote_plan_create`:
+/// * `slice` NULL and `cap_ns` 0: one dispatch per op (fastest whole-frame
+///   runs with `zai_plan_run` / `zai_plan_submit`);
+/// * `slice` set and `cap_ns` 0: every op cut into small dispatches (see
+///   `ZaiSliceOptions`) under the default per-dispatch cap
+///   `ZAI_DEFAULT_DISPATCH_CAP_NS`, so `zai_engine_tick` can spread it over
+///   frames;
+/// * `cap_ns` > 0: no single dispatch is *estimated* to run longer than
+///   `cap_ns` of GPU time, also applying the work caps of `slice` if set.
 ///
-/// # Safety
-/// `engine` and `graph` must be live handles; `out` valid for a pointer write.
-#[no_mangle]
-pub unsafe extern "C" fn zai_plan_create(
-    engine: *const ZaiEngine,
-    graph: *const ZaiGraph,
-    out: *mut *mut ZaiPlan,
-) -> ZaiStatus {
-    #[cfg(not(feature = "gpu"))]
-    {
-        let _ = (engine, graph, out);
-        if !out.is_null() {
-            // SAFETY: non-null and writable by contract.
-            unsafe { out.write(ptr::null_mut()) };
-        }
-        return not_built_gpu();
-    }
-    #[cfg(feature = "gpu")]
-    return guard(|| {
-        if out.is_null() {
-            return Err(fail(ZaiStatus::NullPointer, "out is NULL"));
-        }
-        // SAFETY: non-null, writable by contract.
-        unsafe { out.write(ptr::null_mut()) };
-        // SAFETY: NULL rejected; liveness is the caller's contract.
-        let e = unsafe { engine.as_ref() }
-            .ok_or_else(|| fail(ZaiStatus::NullPointer, "engine is NULL"))?;
-        // SAFETY: as above.
-        let g = unsafe { graph.as_ref() }
-            .ok_or_else(|| fail(ZaiStatus::NullPointer, "graph is NULL"))?;
-        let plan = e.inner.prepare(&g.inner).map_err(map_err)?;
-        let h = Box::into_raw(Box::new(ZaiPlan { inner: plan }));
-        // SAFETY: as above.
-        unsafe { out.write(h) };
-        Ok(())
-    });
-}
-
-/// Fill `out` with the default slice options (65536 elements per
-/// element-wise dispatch, 2^20 multiply-adds per matmul dispatch).
-///
-/// # Safety
-/// `out` must be NULL or valid for a write of `ZaiSliceOptions`.
-#[no_mangle]
-pub unsafe extern "C" fn zai_slice_options_default(out: *mut ZaiSliceOptions) -> ZaiStatus {
-    guard(|| {
-        let d = SliceOptions::default();
-        let s = ZaiSliceOptions {
-            reserved_tail: Default::default(),
-            max_elementwise_elems: d.max_elementwise_elems,
-            reserved: 0,
-            max_matmul_macs: d.max_matmul_macs,
-        };
-        // SAFETY: forwarded caller contract.
-        unsafe { write_out(out, s) }
-    })
-}
-
-/// Compile `graph` like `zai_plan_create`, but cut every op into small
-/// dispatches (see `ZaiSliceOptions`; NULL = defaults) so
-/// `zai_engine_tick` can spread it over frames in budget-sized slices, under
-/// the default per-dispatch cap `ZAI_DEFAULT_DISPATCH_CAP_NS` (same as
-/// `zai_plan_create_capped(engine, graph, slice, ZAI_DEFAULT_DISPATCH_CAP_NS,
-/// out)` with non-NULL `slice`). The plan also works with `zai_plan_run` /
-/// `zai_plan_submit`. Results are bit-identical to the unsliced plan unless
-/// a matmul is split along K (then equal to rounding).
-///
-/// # Safety
-/// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
-/// valid for a pointer write.
-#[no_mangle]
-pub unsafe extern "C" fn zai_plan_create_sliced(
-    engine: *const ZaiEngine,
-    graph: *const ZaiGraph,
-    slice: *const ZaiSliceOptions,
-    out: *mut *mut ZaiPlan,
-) -> ZaiStatus {
-    #[cfg(not(feature = "gpu"))]
-    {
-        let _ = (engine, graph, slice, out);
-        if !out.is_null() {
-            // SAFETY: non-null and writable by contract.
-            unsafe { out.write(ptr::null_mut()) };
-        }
-        return not_built_gpu();
-    }
-    #[cfg(feature = "gpu")]
-    return guard(|| {
-        if out.is_null() {
-            return Err(fail(ZaiStatus::NullPointer, "out is NULL"));
-        }
-        // SAFETY: non-null, writable by contract.
-        unsafe { out.write(ptr::null_mut()) };
-        // SAFETY: NULL rejected; liveness is the caller's contract.
-        let e = unsafe { engine.as_ref() }
-            .ok_or_else(|| fail(ZaiStatus::NullPointer, "engine is NULL"))?;
-        // SAFETY: as above.
-        let g = unsafe { graph.as_ref() }
-            .ok_or_else(|| fail(ZaiStatus::NullPointer, "graph is NULL"))?;
-        // SAFETY: forwarded caller contract.
-        let so = unsafe { slice_options(slice) }?.unwrap_or_default();
-        let plan = e
-            .inner
-            .prepare_sliced(&g.inner, PlanOptions::default(), so)
-            .map_err(map_err)?;
-        let h = Box::into_raw(Box::new(ZaiPlan { inner: plan }));
-        // SAFETY: as above.
-        unsafe { out.write(h) };
-        Ok(())
-    });
-}
-
-/// `ZaiSliceOptions` -> `SliceOptions` (`None` for NULL).
-///
-/// # Safety
-/// `slice` must be NULL or valid for a read.
-unsafe fn slice_options(slice: *const ZaiSliceOptions) -> Result<Option<SliceOptions>, ZaiStatus> {
-    if slice.is_null() {
-        return Ok(None);
-    }
-    // SAFETY: non-null and valid by contract.
-    let c = unsafe { *slice };
-    if c.reserved != 0 || c.reserved_tail != [0; 4] {
-        return Err(fail(ZaiStatus::InvalidArgument, "reserved must be 0"));
-    }
-    Ok(Some(SliceOptions {
-        max_elementwise_elems: c.max_elementwise_elems,
-        max_matmul_macs: c.max_matmul_macs,
-    }))
-}
-
-/// Compile `graph` (tiled matmul) so that no single dispatch is *estimated*
-/// to run longer than `cap_ns` of GPU time, optionally also applying the
-/// work caps of `slice` (NULL = only the time cap). Element-wise ops are
-/// chunked; matmuls are split by rows, then columns, then K (partial sums
-/// accumulated in the output); a tiled matmul whose smallest block cannot
-/// fit uses the naive kernel. The plan works with every execution path
-/// (`zai_plan_run`, `zai_plan_submit`, `zai_plan_submit_budgeted`).
+/// Element-wise ops are chunked; matmuls are split by rows, then columns,
+/// then K (partial sums accumulated in the output); a tiled matmul whose
+/// smallest block cannot fit uses the naive kernel. Every plan works with
+/// every execution path (`zai_plan_run`, `zai_plan_submit`,
+/// `zai_plan_submit_budgeted`). Results are bit-identical to the one-dispatch
+/// plan unless a matmul is split along K (then equal to rounding).
 ///
 /// Estimates use the engine's conservative cost model at creation time.
 /// This bounds estimates, it does not preempt the GPU (see the crate notes
 /// on the dispatch cap). Errors: `ZAI_STATUS_INVALID_ARGUMENT` if `cap_ns`
-/// is 0 or above `ZAI_MAX_DISPATCH_CAP_NS`; `ZAI_STATUS_CAPACITY_EXCEEDED`
-/// if an op cannot be split under the cap (or would need more than
-/// `max_dispatches` dispatches). (ABI 4)
+/// is above `ZAI_MAX_DISPATCH_CAP_NS`; `ZAI_STATUS_CAPACITY_EXCEEDED` if an
+/// op cannot be split under the cap (or would need more than
+/// `max_dispatches` dispatches). (ABI 13: replaces `zai_plan_create_sliced`
+/// and `zai_plan_create_capped`.)
 ///
 /// # Safety
 /// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
 /// valid for a pointer write.
 #[no_mangle]
-pub unsafe extern "C" fn zai_plan_create_capped(
+pub unsafe extern "C" fn zai_plan_create(
     engine: *const ZaiEngine,
     graph: *const ZaiGraph,
     slice: *const ZaiSliceOptions,
@@ -1557,20 +1387,61 @@ pub unsafe extern "C" fn zai_plan_create_capped(
             .ok_or_else(|| fail(ZaiStatus::NullPointer, "graph is NULL"))?;
         // SAFETY: forwarded caller contract.
         let so = unsafe { slice_options(slice) }?;
-        let plan = e
-            .inner
-            .prepare_capped(
+        let plan = match (so, cap_ns) {
+            (None, 0) => e.inner.prepare(&g.inner),
+            (Some(so), 0) => e.inner.prepare_sliced(&g.inner, PlanOptions::default(), so),
+            (so, cap) => e.inner.prepare_capped(
                 &g.inner,
                 PlanOptions::default(),
                 so,
-                Duration::from_nanos(cap_ns),
-            )
-            .map_err(map_err)?;
+                Duration::from_nanos(cap),
+            ),
+        }
+        .map_err(map_err)?;
         let h = Box::into_raw(Box::new(ZaiPlan { inner: plan }));
         // SAFETY: as above.
         unsafe { out.write(h) };
         Ok(())
     });
+}
+
+/// Fill `out` with the default slice options (65536 elements per
+/// element-wise dispatch, 2^20 multiply-adds per matmul dispatch).
+///
+/// # Safety
+/// `out` must be NULL or valid for a write of `ZaiSliceOptions`.
+#[no_mangle]
+pub unsafe extern "C" fn zai_slice_options_default(out: *mut ZaiSliceOptions) -> ZaiStatus {
+    guard(|| {
+        let d = SliceOptions::default();
+        let s = ZaiSliceOptions {
+            reserved_tail: Default::default(),
+            max_elementwise_elems: d.max_elementwise_elems,
+            reserved: 0,
+            max_matmul_macs: d.max_matmul_macs,
+        };
+        // SAFETY: forwarded caller contract.
+        unsafe { write_out(out, s) }
+    })
+}
+
+/// `ZaiSliceOptions` -> `SliceOptions` (`None` for NULL).
+///
+/// # Safety
+/// `slice` must be NULL or valid for a read.
+unsafe fn slice_options(slice: *const ZaiSliceOptions) -> Result<Option<SliceOptions>, ZaiStatus> {
+    if slice.is_null() {
+        return Ok(None);
+    }
+    // SAFETY: non-null and valid by contract.
+    let c = unsafe { *slice };
+    if c.reserved != 0 || c.reserved_tail != [0; 4] {
+        return Err(fail(ZaiStatus::InvalidArgument, "reserved must be 0"));
+    }
+    Ok(Some(SliceOptions {
+        max_elementwise_elems: c.max_elementwise_elems,
+        max_matmul_macs: c.max_matmul_macs,
+    }))
 }
 
 /// Set `*out_within` to 1 if every dispatch of `plan` is still estimated to
@@ -2358,8 +2229,7 @@ pub unsafe extern "C" fn zai_brain_max_batch(
 
 /// Build the batched compute graph for `batch_rows` NPC rows (`>= 1`) and write
 /// the new `ZaiGraph` handle to `*out_graph` (destroy with `zai_graph_destroy`).
-/// The resulting graph can be compiled with `zai_plan_create`,
-/// `zai_plan_create_sliced`, `zai_plan_create_capped`, or
+/// The resulting graph can be compiled with `zai_plan_create` or
 /// `zai_remote_plan_create`. (ABI 7)
 ///
 /// # Safety
@@ -2890,7 +2760,7 @@ pub unsafe extern "C" fn zai_adapter_load_file(
 /// valid for a pointer write.
 #[no_mangle]
 pub unsafe extern "C" fn zai_adapter_load_text(
-    text: *const u8,
+    text: *const c_char,
     len: usize,
     brain: *const ZaiBrain,
     out: *mut *mut ZaiAdapter,
@@ -2911,7 +2781,7 @@ pub unsafe extern "C" fn zai_adapter_load_text(
         let b = unsafe { brain.as_ref() }
             .ok_or_else(|| fail(ZaiStatus::NullPointer, "brain is NULL"))?;
         // SAFETY: non-null and valid for `len` reads by contract.
-        let slice = unsafe { std::slice::from_raw_parts(text, len) };
+        let slice = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), len) };
         let s = std::str::from_utf8(slice).map_err(|_| {
             fail(
                 ZaiStatus::InvalidArgument,
@@ -2969,50 +2839,22 @@ pub unsafe extern "C" fn zai_adapter_destroy(adapter: *mut ZaiAdapter) {
 /// Create a pre-allocated deterministic CPU thinker workspace for `brain`
 /// supporting up to `max_batch` rows and `max_trace` sampled trace records per
 /// call. Both must be at most 16777216 (`1 << 24`); a larger value returns
-/// `ZAI_STATUS_CAPACITY_EXCEEDED` without allocating. (ABI 7)
-///
-/// # Safety
-/// `brain` must be a live handle; `out` valid for a pointer write.
-#[no_mangle]
-pub unsafe extern "C" fn zai_thinker_create(
-    brain: *const ZaiBrain,
-    max_batch: u32,
-    max_trace: u32,
-    out: *mut *mut ZaiThinker,
-) -> ZaiStatus {
-    guard(|| {
-        if out.is_null() {
-            return Err(fail(ZaiStatus::NullPointer, "out is NULL"));
-        }
-        // SAFETY: non-null and writable by contract.
-        unsafe { out.write(ptr::null_mut()) };
-        // SAFETY: NULL rejected; liveness is caller contract.
-        let b = unsafe { brain.as_ref() }
-            .ok_or_else(|| fail(ZaiStatus::NullPointer, "brain is NULL"))?;
-        let t = CpuThinker::new(&b.inner, max_batch, max_trace).map_err(map_err)?;
-        let handle = Box::into_raw(Box::new(ZaiThinker { inner: t }));
-        // SAFETY: as above.
-        unsafe { out.write(handle) };
-        Ok(())
-    })
-}
-
-/// `zai_thinker_create` with `threads` threads deciding each
-/// `zai_thinker_think_cpu` call: `0` = one per available core (at most 64),
-/// `1` = the calling thread only, exactly like `zai_thinker_create`.
+/// `ZAI_STATUS_CAPACITY_EXCEEDED` without allocating. `threads` threads decide
+/// each `zai_thinker_think_cpu` call: `1` = the calling thread only, `0` = one
+/// per available core (at most 64).
 ///
 /// The `threads - 1` worker threads are started here, once, and park between
 /// calls; a think call wakes them and waits for them, but never starts a
 /// thread and never allocates. A batch below 512 rows stays on the calling
 /// thread. Decisions, report and traces are bit-identical to one thread.
 /// `zai_thinker_think_life` always runs on the calling thread. If the game
-/// forbids a library's own threads, pass `1` (or use `zai_thinker_create`).
+/// forbids a library's own threads, pass `1`.
 /// `zai_thinker_destroy` stops and joins the workers. (ABI 7)
 ///
 /// # Safety
 /// `brain` must be a live handle; `out` valid for a pointer write.
 #[no_mangle]
-pub unsafe extern "C" fn zai_thinker_create_threaded(
+pub unsafe extern "C" fn zai_thinker_create(
     brain: *const ZaiBrain,
     max_batch: u32,
     max_trace: u32,
@@ -3038,29 +2880,44 @@ pub unsafe extern "C" fn zai_thinker_create_threaded(
 }
 
 /// Threads that decide each `zai_thinker_think_cpu` call: 1 plus the worker
-/// threads (0 for a NULL handle). (ABI 7)
+/// threads. (ABI 7; a status since ABI 13)
 ///
 /// # Safety
-/// `thinker` must be NULL or a live handle.
+/// `thinker` must be a live handle; `out_threads` valid for a write.
 #[no_mangle]
-pub unsafe extern "C" fn zai_thinker_threads(thinker: *const ZaiThinker) -> u32 {
-    // SAFETY: NULL checked; liveness is caller contract.
-    unsafe { thinker.as_ref() }.map_or(0, |t| t.inner.threads())
+pub unsafe extern "C" fn zai_thinker_threads(
+    thinker: *const ZaiThinker,
+    out_threads: *mut u32,
+) -> ZaiStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(ZaiStatus::NullPointer, "thinker is NULL"))?;
+        // SAFETY: forwarded caller contract.
+        unsafe { write_out(out_threads, t.inner.threads()) }
+    })
 }
 
 /// The batch size from which `zai_thinker_think_cpu` callers should send a
 /// batch to the GPU instead: `batch_rows >= cutoff`. `UINT32_MAX` (the
-/// default, and for a NULL handle) means never. Set by
-/// `zai_engine_measure_cutoff`, or by `zai_thinker_set_gpu_cutoff_rows`.
-/// The thinker itself never submits GPU work; this is the measured advice.
-/// (ABI 7)
+/// default) means never. Set by `zai_engine_measure_cutoff`, or by
+/// `zai_thinker_set_gpu_cutoff_rows`. The thinker itself never submits GPU
+/// work; this is the measured advice. (ABI 7; a status since ABI 13)
 ///
 /// # Safety
-/// `thinker` must be NULL or a live handle.
+/// `thinker` must be a live handle; `out_rows` valid for a write.
 #[no_mangle]
-pub unsafe extern "C" fn zai_thinker_gpu_cutoff_rows(thinker: *const ZaiThinker) -> u32 {
-    // SAFETY: NULL checked; liveness is caller contract.
-    unsafe { thinker.as_ref() }.map_or(u32::MAX, |t| t.inner.gpu_cutoff_rows())
+pub unsafe extern "C" fn zai_thinker_gpu_cutoff_rows(
+    thinker: *const ZaiThinker,
+    out_rows: *mut u32,
+) -> ZaiStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(ZaiStatus::NullPointer, "thinker is NULL"))?;
+        // SAFETY: forwarded caller contract.
+        unsafe { write_out(out_rows, t.inner.gpu_cutoff_rows()) }
+    })
 }
 
 /// Set the GPU cutoff by hand (for example from a value a previous run of
@@ -3919,9 +3776,9 @@ pub unsafe extern "C" fn zai_slots_stage_files(
 #[no_mangle]
 pub unsafe extern "C" fn zai_slots_stage_text(
     slots: *mut ZaiSlots,
-    brain_text: *const u8,
+    brain_text: *const c_char,
     brain_len: usize,
-    adapter_text: *const u8,
+    adapter_text: *const c_char,
     adapter_len: usize,
     out_report: *mut ZaiStageReport,
 ) -> ZaiStatus {
@@ -3939,9 +3796,9 @@ pub unsafe extern "C" fn zai_slots_stage_text(
             return Err(fail(ZaiStatus::InvalidArgument, "text buffer too large"));
         }
         // SAFETY: non-null and valid for the given lengths by contract.
-        let bt = unsafe { std::slice::from_raw_parts(brain_text, brain_len) };
+        let bt = unsafe { std::slice::from_raw_parts(brain_text.cast::<u8>(), brain_len) };
         // SAFETY: as above.
-        let at = unsafe { std::slice::from_raw_parts(adapter_text, adapter_len) };
+        let at = unsafe { std::slice::from_raw_parts(adapter_text.cast::<u8>(), adapter_len) };
         let bs = std::str::from_utf8(bt)
             .map_err(|_| fail(ZaiStatus::InvalidArgument, "brain text is not valid UTF-8"))?;
         let as_ = std::str::from_utf8(at).map_err(|_| {
@@ -5154,15 +5011,28 @@ pub unsafe extern "C" fn zai_squads_clear(squads: *mut ZaiSquads, npc: u32) -> Z
     })
 }
 
-/// The leader `npc` follows, or `ZAI_NO_ID` (also for a NULL handle or an
-/// index out of range). A follower is a row the think list can skip. (ABI 7)
+/// The leader `npc` follows, or `ZAI_NO_ID` if it follows no one. A follower
+/// is a row the think list can skip. `ZAI_STATUS_INVALID_ARGUMENT` for an
+/// `npc` out of range. (ABI 7; a status since ABI 13)
 ///
 /// # Safety
-/// `squads` must be NULL or a live handle.
+/// `squads` must be a live handle; `out_leader` valid for a write.
 #[no_mangle]
-pub unsafe extern "C" fn zai_squads_leader_of(squads: *const ZaiSquads, npc: u32) -> u32 {
-    // SAFETY: NULL checked; liveness is caller contract.
-    unsafe { squads.as_ref() }.map_or(ZAI_NO_ID, |s| s.inner.leader_of(npc))
+pub unsafe extern "C" fn zai_squads_leader_of(
+    squads: *const ZaiSquads,
+    npc: u32,
+    out_leader: *mut u32,
+) -> ZaiStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let q = unsafe { squads.as_ref() }
+            .ok_or_else(|| fail(ZaiStatus::NullPointer, "squads is NULL"))?;
+        if npc >= q.inner.population() {
+            return Err(fail(ZaiStatus::InvalidArgument, "npc out of range"));
+        }
+        // SAFETY: forwarded caller contract.
+        unsafe { write_out(out_leader, q.inner.leader_of(npc)) }
+    })
 }
 
 /// Copy each leader's decision onto its followers. `candidates` and
