@@ -457,7 +457,7 @@ down. Rust: `zephyr_ai_remote::RemoteEngine`; C: `zai_remote_*` (example
   the shared file can make the other side fault on access (SIGBUS); only a same-user process can
   do that. Hosts are not sandboxed beyond running as the same user.
 
-## Brain file and CPU thinker (C ABI 10)
+## Brain file and CPU thinker (C ABI 11)
 
 One text file per NPC role. It is a readable utility, not a weight matrix:
 each action's score is `bias + sum(feature * weight)`, and features not
@@ -584,10 +584,15 @@ action advance
   `waypoint_id` per NPC. Each NPC's row carries its legal list
   (`legal_verbs`, `legal_count`, brain ids from `zai_brain_verb_id`);
   `verb_id` is the index into that list (`action_id` is the brain's id), so a
-  verb the game did not send cannot come back. The game nominates up to 8
-  targets (each with up to 4 `target_features`) and 8 waypoints. Every legal
-  verb is scored against every legal target (`target <feature> <weight>`
-  lines), and each verb aims at its own best target.
+  verb the game did not send cannot come back. The game nominates up to 32
+  targets (each with up to 4 `target_features`) and 8 waypoints, and allows
+  up to 64 verbs per NPC (C ABI 11; it was 8 targets and 16 verbs). Every
+  legal verb is scored against every legal target (`target <feature>
+  <weight>` lines), and each verb aims at its own best target; only the set
+  bits of `target_mask` are visited, so a row with 3 targets costs what it
+  did. The row struct is 1,140 bytes (was 372). Replay format 4 and
+  training format 2 store the wider rows; older files are widened on read,
+  and CI re-decides an ABI 10 golden battle widened this way.
 - **Supervisor (CPU rules).** A verb that is not in the legal list (or that
   a consider vetoed) never wins. A winner under `confidence_threshold`
   (measured among the legal verbs) becomes `safe_action` if that verb is

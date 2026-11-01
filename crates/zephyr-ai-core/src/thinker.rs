@@ -1564,7 +1564,7 @@ impl CpuThinker {
             let sbase = self.row_style[r] as usize * a;
             let row = &mut self.logits[r * a..(r + 1) * a];
             let bt = &mut self.best_t[r * a..(r + 1) * a];
-            let legal_slots = cand.target_mask & ((1u32 << MAX_TARGETS) - 1);
+            let legal_slots = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
             // The choice of a verb without target weights: best game score,
             // first slot on ties, a non-finite score ranking last.
             let mut plain_slot = u8::MAX;
@@ -2169,8 +2169,8 @@ mod tests {
             goal_age_pulses: 12,
             ..NpcCandidates::default()
         };
-        c.target_ids = [10, 20, 30, 0, 0, 0, 0, 0];
-        c.target_scores = [0.2, 0.9, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+        c.target_ids[..3].copy_from_slice(&[10, 20, 30]);
+        c.target_scores[..3].copy_from_slice(&[0.2, 0.9, 0.5]);
         c.target_mask = 0b111; // slot 1 (target 20) has the best score
         c.waypoint_ids = [500, 501, 502, 0, 0, 0, 0, 0];
         c.waypoint_costs = [9.0, 2.5, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -2815,6 +2815,44 @@ mod tests {
     }
 
     #[test]
+    fn thirty_two_targets_and_sixty_four_legal_verbs() {
+        // 32 nominated targets: the best is in the last slot.
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5];
+        let mut c = cand(1);
+        for t in 0..MAX_TARGETS {
+            c.target_ids[t] = 1000 + t as u32;
+            c.target_scores[t] = t as f32 * 0.01;
+        }
+        c.target_mask = u32::MAX;
+        let only_flank = [0.0, 0.0, 1.0, 0.0];
+        let r = run(&brain, &raw, &only_flank, &[c], &[Decision::default()], 0);
+        assert_eq!(r.decisions[0].target_id, 1000 + MAX_TARGETS as u32 - 1);
+
+        // A brain of 70 verbs; the game allows 64 of them, the last one best.
+        let mut text = String::from(
+            "brain_version = 1\nschema_version = 1\nmin_abi = 11\nconfidence_threshold = 0.0\nsafe_action = v0\nsurvive_action = v0\nfeatures = x\n",
+        );
+        for v in 0..70 {
+            text.push_str(&format!("action v{v}\n  bias {}\n", v as f32 * 0.1));
+        }
+        let big = Brain::from_text(&text).unwrap();
+        let mut c = NpcCandidates {
+            legal_count: MAX_LEGAL_VERBS as u32,
+            ..NpcCandidates::default()
+        };
+        for i in 0..MAX_LEGAL_VERBS {
+            c.legal_verbs[i] = (i + 3) as u32; // v3 ..= v66
+        }
+        let mut th = CpuThinker::new(&big, 1, 0).unwrap();
+        let mut d = [Decision::default()];
+        th.think_batch(&big, 0, None, &[0.5], 1, &[c], &mut d, 1)
+            .unwrap();
+        assert_eq!(d[0].action_id, 66, "v67..v69 are not legal");
+        assert_eq!(d[0].verb_id, MAX_LEGAL_VERBS as u32 - 1);
+    }
+
+    #[test]
     fn deterministic_and_stale_state_version_is_not_applied() {
         let brain = Brain::from_text(BRAIN).unwrap();
         let raw = [
@@ -2980,8 +3018,8 @@ mod tests {
         let threat = brain.target_feature_id("threat").unwrap() as usize;
         // Two targets: slot 0 is near but dangerous, slot 1 far but safe.
         let mut c = cand(1);
-        c.target_ids = [100, 200, 0, 0, 0, 0, 0, 0];
-        c.target_scores = [0.0; 8];
+        c.target_ids[..2].copy_from_slice(&[100, 200]);
+        c.target_scores = [0.0; MAX_TARGETS];
         c.target_mask = 0b11;
         c.target_features[dist] = 1.0;
         c.target_features[threat] = 3.0;
@@ -3107,8 +3145,8 @@ mod tests {
             d[0]
         };
         let mut c = cand(1);
-        c.target_ids = [100, 200, 0, 0, 0, 0, 0, 0];
-        c.target_scores = [0.0; 8];
+        c.target_ids[..2].copy_from_slice(&[100, 200]);
+        c.target_scores = [0.0; MAX_TARGETS];
         c.target_mask = 0b11;
         // Equal distances: the first slot wins the tie.
         c.target_features[dist] = 1.0;

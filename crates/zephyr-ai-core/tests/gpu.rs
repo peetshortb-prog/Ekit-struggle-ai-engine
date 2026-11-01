@@ -3111,8 +3111,8 @@ fn gpu_thinker_returns_the_cpu_thinkers_three_ids() {
                     waypoint_mask: 0b11,
                     ..NpcCandidates::default()
                 };
-                c.target_ids = [70, 80, 90, 0, 0, 0, 0, 0];
-                c.target_scores = [0.1, (r % 3) as f32 * 0.4, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+                c.target_ids[..3].copy_from_slice(&[70, 80, 90]);
+                c.target_scores[..3].copy_from_slice(&[0.1, (r % 3) as f32 * 0.4, 0.5]);
                 c.waypoint_ids = [50, 51, 0, 0, 0, 0, 0, 0];
                 c.waypoint_costs = [(r % 2) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                 // Legal list: every verb except one, reversed; row 11 mod 29: nothing legal.
@@ -3419,7 +3419,7 @@ fn gpu_thinker_follows_a_hot_swap() {
                 legal_count: 4,
                 ..NpcCandidates::default()
             };
-            c.target_ids = [70, 80, 0, 0, 0, 0, 0, 0];
+            c.target_ids[..2].copy_from_slice(&[70, 80]);
             c.target_scores[1] = 0.6;
             c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
             c.target_features[4] = (r % 5) as f32;

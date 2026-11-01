@@ -46,7 +46,7 @@ pub const BRAIN_FORMAT_VERSION: u32 = 11;
 pub const MAX_STYLES: usize = 8;
 
 /// Highest C ABI version supported by this build of `zephyr-ai-core`.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 10;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 11;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside
@@ -60,7 +60,7 @@ pub const MAX_NAME_BYTES: usize = 256;
 pub const MAX_BRAIN_IO: usize = 4096;
 
 /// Maximum candidate targets nominated per NPC row (`target_id` in `0..MAX_TARGETS`).
-pub const MAX_TARGETS: usize = 8;
+pub const MAX_TARGETS: usize = 32;
 
 /// Maximum candidate waypoints nominated per NPC row (`waypoint_id` in `0..MAX_WAYPOINTS`).
 pub const MAX_WAYPOINTS: usize = 8;
@@ -74,7 +74,7 @@ pub const NO_ID: u32 = u32::MAX;
 pub const MAX_TARGET_FEATURES: usize = 4;
 
 /// Maximum verbs in one NPC's legal list.
-pub const MAX_LEGAL_VERBS: usize = 16;
+pub const MAX_LEGAL_VERBS: usize = 64;
 
 /// Largest `|weight|`, `|bias|` or `switch_cost` a text brain may use, so a
 /// sum of terms cannot overflow `f32` for sensible feature values.
