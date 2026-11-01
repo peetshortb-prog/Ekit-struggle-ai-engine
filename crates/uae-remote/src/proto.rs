@@ -279,7 +279,7 @@ pub struct InitMsg {
     pub readback_bytes: u64,
     pub gpu_timing: bool,
     /// `gpu_mode::*`: whether the host must, may or must not create a GPU
-    /// engine. (protocol 6)
+    /// engine. (protocol 7)
     pub gpu_mode: u32,
     pub max_binding_bytes: u64,
     pub tick_budget_ns: u64,
@@ -287,7 +287,7 @@ pub struct InitMsg {
 
 /// `InitMsg::gpu_mode` values.
 pub mod gpu_mode {
-    /// Create the GPU engine; no adapter fails `INIT` (the behaviour before protocol 6).
+    /// Create the GPU engine; no adapter fails `INIT` (the behaviour before protocol 7).
     pub const REQUIRED: u32 = 0;
     /// Create the GPU engine if an adapter exists, else run CPU-only.
     pub const OPTIONAL: u32 = 1;
