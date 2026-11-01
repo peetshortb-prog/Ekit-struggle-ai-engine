@@ -1397,9 +1397,10 @@ enum EktStatus ekt_thinker_set_gpu_cutoff_rows(struct EktThinker *thinker, uint3
 // (`max_out` must hold them all). The decision's `score` is the chosen
 // verb's value divided by the sum over the legal verbs: this is what a trace
 // viewer draws as score bars. `EKT_STATUS_INVALID_ARGUMENT` for a row the
-// call did not score here: past the batch, a failed row (kept decision), or
-// any row of a thinker with more than one thread (inspect with a one-thread
-// thinker). Writes `*out_count` (may be NULL).
+// call did not score here: past the batch, a failed row or a row with no
+// legal verb (both keep their decision), or any row of a thinker with more
+// than one thread (inspect with a one-thread thinker). Writes `*out_count`
+// (may be NULL).
 //
 // # Safety
 // `thinker` must be a live handle; `out` valid for `max_out` writes;
