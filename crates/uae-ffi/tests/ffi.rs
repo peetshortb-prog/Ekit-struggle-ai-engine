@@ -2064,6 +2064,35 @@ fn styles_through_c_abi() {
             "an unknown style keeps the row"
         );
         assert_eq!((traces[0].style_id, traces[1].style_id), (0, 1));
+        // Per-verb scores behind row 0: action_count values summing to 1; the
+        // decision's score is the chosen verb's share among the legal verbs.
+        let mut scores = [0.0f32; 8];
+        let mut n = 0usize;
+        assert_eq!(
+            uae_thinker_row_scores(th, 0, scores.as_mut_ptr(), 8, &mut n),
+            UaeStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(n, 4);
+        assert!((scores[..4].iter().sum::<f32>() - 1.0).abs() < 1e-5);
+        assert!(
+            (scores[decs[0].action_id as usize] - decs[0].score).abs() < 1e-6,
+            "all 4 verbs legal"
+        );
+        assert_eq!(
+            uae_thinker_row_scores(th, 2, scores.as_mut_ptr(), 8, &mut n),
+            UaeStatus::InvalidArgument,
+            "row 2 failed (unknown style)"
+        );
+        assert_eq!(
+            uae_thinker_row_scores(th, 0, scores.as_mut_ptr(), 2, &mut n),
+            UaeStatus::CapacityExceeded
+        );
+        assert_eq!(
+            uae_thinker_row_scores(th, 0, ptr::null_mut(), 8, ptr::null_mut()),
+            UaeStatus::NullPointer
+        );
 
         // GPU profile: bind a style's slice.
         let feats = [0.9f32, 0.2, 0.1, 1.5, 0.0];

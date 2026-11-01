@@ -524,6 +524,9 @@ pub struct CpuThinker {
     tw_len: Vec<u8>,
     /// Effective style of each row of the current call (`[max_batch]`).
     row_style: Vec<u8>,
+    /// Rows the last call scored in this workspace (`0` after a call that
+    /// went to the worker threads or failed), for [`Self::row_scores`].
+    scored_rows: u32,
     /// Per row: the verb the brain scored highest before the mask (for the trace).
     raw_top: Vec<u32>,
     /// Pre-allocated single-row hidden activations `[MAX_BRAIN_LAYERS * max_dim]` for trace attribution.
@@ -620,6 +623,7 @@ impl CpuThinker {
             )?,
             tw_len: try_filled(mul(MAX_STYLES, a)?, 0u8)?,
             row_style: try_filled(b, 0u8)?,
+            scored_rows: 0,
             raw_top: try_filled(b, 0u32)?,
             attr_acts: try_filled(mul(crate::brain::MAX_BRAIN_LAYERS, max_dim)?, 0.0f32)?,
             attr_grad: try_filled(mul(2, max_dim)?, 0.0f32)?,
@@ -715,6 +719,22 @@ impl CpuThinker {
     /// Sampled trace entries recorded during the most recent [`Self::think_batch`] call.
     pub fn traces(&self) -> &[TraceEntry] {
         &self.traces
+    }
+
+    /// Every verb's score for `row` of the most recent call: the softmax
+    /// probability of each brain action (`action_count()` values, by action
+    /// id), before the legal mask. The decision's `score` is the chosen
+    /// verb's value divided by the sum over the legal verbs. This is what a
+    /// trace viewer draws as score bars. `None` for a row the call did not
+    /// score in this workspace: a row past the batch, a failed row (kept
+    /// decision), or any row of a call that ran on worker threads (use a
+    /// one-thread thinker to inspect).
+    pub fn row_scores(&self, row: u32) -> Option<&[f32]> {
+        if row >= self.scored_rows || !self.row_valid[row as usize] {
+            return None;
+        }
+        let a = self.layer_sig[self.num_layers - 1].1 as usize;
+        self.probs.get(row as usize * a..(row as usize + 1) * a)
     }
 
     /// Run a deterministic, zero-allocation CPU batch decision pass over `batch_rows` NPCs.
@@ -952,6 +972,8 @@ impl CpuThinker {
         let t0 = Instant::now();
         let b = batch_rows as usize;
         let pool = self.pool.take().expect("checked by the caller");
+        // Rows past the first chunk are scored in the workers' workspaces.
+        self.scored_rows = 0;
         // At least MIN rows per chunk, so a chunk is never more than
         // ceil(max_batch / threads) rows or 1.5 * MIN: within the workers'
         // workspaces (sized at creation).
@@ -1015,6 +1037,8 @@ impl CpuThinker {
             }
         });
         self.pool = Some(pool);
+        // Scores of a threaded call are spread over the workspaces: not inspectable.
+        self.scored_rows = 0;
         if let Some(e) = first_err {
             return Err(e);
         }
@@ -1096,6 +1120,7 @@ impl CpuThinker {
         mut life: Option<(&mut LifeTable, &[u32], u64)>,
     ) -> Result<ThinkReport> {
         let t0 = Instant::now();
+        self.scored_rows = 0;
         if batch_rows == 0 {
             return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
         }
@@ -1455,6 +1480,7 @@ impl CpuThinker {
             }
         }
         cpu::softmax_rows(&self.logits[..out_len], &mut self.probs[..out_len], a)?;
+        self.scored_rows = batch_rows;
 
         // 3. Supervisor veto, target/waypoint selection, and sampled trace recording.
         self.traces.clear();

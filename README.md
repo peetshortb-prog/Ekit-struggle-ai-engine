@@ -419,6 +419,10 @@ action advance
   in the report. `uae_decisions_apply` copies the result into the live
   decisions only while the versions still match; otherwise it returns
   `UAE_STATUS_STALE_STATE`.
+- **Score bars.** `uae_thinker_row_scores(thinker, row, out, max, &n)` gives
+  every verb's softmax score behind a row of the last call (one-thread
+  thinkers), so a trace viewer can draw why one verb won over the others; the
+  decision's `score` is the chosen verb's share among the legal verbs.
 - **Trace.** Sampled rows only, into a buffer sized at create. Each record
   names the feature that moved the score most against the runner-up
   (`UAE_NO_ID` when the action's bias decided) and the supervisor's reason.
