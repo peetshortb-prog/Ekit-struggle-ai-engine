@@ -22,8 +22,10 @@ use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, Th
 
 /// File magic: `UAEREPL1`.
 pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
-/// Format version of the replay file.
-pub const REPLAY_FORMAT_VERSION: u32 = 1;
+/// Format version of the replay file. Version 2 added the decision-math
+/// version ([`crate::dmath::DECISION_MATH_VERSION`]) after the format
+/// version; version 1 files are still read, as math version 1.
+pub const REPLAY_FORMAT_VERSION: u32 = 2;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
@@ -204,6 +206,7 @@ impl ReplayLog {
         let mut out = Vec::with_capacity(64 + self.brain.len() + self.adapter.len() + self.len * 4);
         out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
         out.extend_from_slice(&REPLAY_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&crate::dmath::DECISION_MATH_VERSION.to_le_bytes());
         out.extend_from_slice(&(self.brain.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.adapter.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.records as u32).to_le_bytes());
@@ -316,6 +319,10 @@ pub struct ReplayFile {
     pub records: Vec<ReplayRecord>,
     /// Records the log dropped before the file was written (ring full).
     pub dropped_before: u32,
+    /// The decision-math version the calls were decided with
+    /// ([`crate::dmath::DECISION_MATH_VERSION`]; `1` for a format-1 file).
+    /// A file from other math is not expected to re-decide bit for bit.
+    pub math_version: u32,
 }
 
 impl ReplayFile {
@@ -330,15 +337,19 @@ impl ReplayFile {
         if u64::from_le_bytes(buf[..8].try_into().unwrap()) != REPLAY_MAGIC {
             return Err(bad("bad magic"));
         }
-        if u32_at(8) != REPLAY_FORMAT_VERSION {
-            return Err(bad("unsupported format version"));
-        }
-        let brain_len = u32_at(12) as usize;
-        let ad_len = u32_at(16) as usize;
-        let n_records = u32_at(20) as usize;
-        let dropped_before = u32_at(24);
-        let words = u32_at(28) as usize;
-        let mut off = 32usize;
+        // Format 1 has no math version (it was the platform's exp); format 2
+        // has it right after the format version.
+        let (math_version, h) = match u32_at(8) {
+            1 => (1, 12),
+            2 if buf.len() >= 36 => (u32_at(12), 16),
+            _ => return Err(bad("unsupported format version")),
+        };
+        let brain_len = u32_at(h) as usize;
+        let ad_len = u32_at(h + 4) as usize;
+        let n_records = u32_at(h + 8) as usize;
+        let dropped_before = u32_at(h + 12);
+        let words = u32_at(h + 16) as usize;
+        let mut off = h + 20;
         let brain_bytes = off
             .checked_add(brain_len)
             .and_then(|e| buf.get(off..e))
@@ -427,6 +438,7 @@ impl ReplayFile {
             adapter,
             records,
             dropped_before,
+            math_version,
         })
     }
 

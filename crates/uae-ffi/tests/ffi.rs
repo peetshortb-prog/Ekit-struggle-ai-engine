@@ -2686,11 +2686,13 @@ fn replay_log_through_c_abi() {
 struct ReplayProbe;
 impl ReplayProbe {
     fn find_after_decision(bytes: &[u8]) -> usize {
-        // Header: magic 8, version 4, brain_len 4, ad_len 4, records 4, dropped 4, words 4.
+        // Header (format 2): magic 8, version 4, math version 4, brain_len 4,
+        // ad_len 4, records 4, dropped 4, words 4.
         let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap()) as usize;
-        let brain_len = u32_at(12);
-        let ad_len = u32_at(16);
-        let words_off = 32 + brain_len + ad_len;
+        assert_eq!(u32_at(8), 2, "replay format");
+        let brain_len = u32_at(16);
+        let ad_len = u32_at(20);
+        let words_off = 36 + brain_len + ad_len;
         // Last record: walk the records (marker, rows, stride, raw_len, sv lo, sv hi).
         let cand_words = std::mem::size_of::<UaeNpcCandidates>() / 4;
         let mut p = words_off;
