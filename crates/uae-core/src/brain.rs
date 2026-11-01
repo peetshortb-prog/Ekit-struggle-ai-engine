@@ -23,6 +23,7 @@
 //!   `arena_bytes`, `upload_bytes` and `readback_bytes`.
 
 use crate::cpu;
+use crate::curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 use crate::error::{CoreError, Result};
 use crate::gpu::RingConfig;
 use crate::graph::Graph;
@@ -37,7 +38,8 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// `action_count * target_feature_count` target weights). Version 4 added the
 /// long-term goals (`goal` blocks, `interrupt_goal`, `goal_weight`, `plan_bonus`).
 /// Version 6 added `plan_len`. Version 7 added each goal's target weights.
-pub const BRAIN_FORMAT_VERSION: u32 = 7;
+/// Version 8 added response curves.
+pub const BRAIN_FORMAT_VERSION: u32 = 8;
 
 /// Most playstyles one brain may author (`styles = ...`).
 pub const MAX_STYLES: usize = 8;
@@ -142,7 +144,7 @@ pub struct GoalDef {
     pub name: String,
     /// Attractiveness bias.
     pub bias: f32,
-    /// Attractiveness weight per feature (`len == feature_count`).
+    /// Attractiveness weight per input column (`len == input_count`).
     pub weights: Vec<f32>,
     /// How much each action advances this goal (`len == action_count`).
     pub advance: Vec<f32>,
@@ -166,6 +168,9 @@ pub struct Brain {
     schema_version: u32,
     min_abi: u32,
     feature_names: Vec<String>,
+    /// Response curves; each is one extra input column after the features
+    /// (`input_count() == feature_count() + curves.len()`).
+    curves: Vec<Curve>,
     action_names: Vec<String>,
     /// Output width of each layer `0..L`: `hidden_dims` followed by `action_count`.
     layer_out_dims: Vec<u32>,
@@ -224,6 +229,39 @@ impl Brain {
         confidence_threshold: f32,
         safe_action_id: u32,
     ) -> Result<Self> {
+        Self::new_with_curves(
+            brain_version,
+            schema_version,
+            min_abi,
+            feature_names,
+            Vec::new(),
+            action_names,
+            hidden_dims,
+            weights,
+            style_count,
+            confidence_threshold,
+            safe_action_id,
+        )
+    }
+
+    /// [`Brain::new`] with response curves: layer 0 then has
+    /// `feature_names.len() + curves.len()` inputs, the curved columns after
+    /// the features in the order given. Each curve names a feature id and a
+    /// valid [`CurveKind`]; the same `(feature, curve)` pair may not repeat.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_curves(
+        brain_version: u32,
+        schema_version: u32,
+        min_abi: u32,
+        feature_names: Vec<String>,
+        curves: Vec<Curve>,
+        action_names: Vec<String>,
+        hidden_dims: &[u32],
+        weights: Vec<f32>,
+        style_count: u32,
+        confidence_threshold: f32,
+        safe_action_id: u32,
+    ) -> Result<Self> {
         if brain_version == 0 {
             return Err(CoreError::InvalidBrain("brain_version must be >= 1"));
         }
@@ -253,6 +291,20 @@ impl Brain {
             &action_names,
             "action_names contains empty or duplicate entry",
         )?;
+        if curves.len() > MAX_CURVES || feature_names.len() + curves.len() > MAX_BRAIN_IO {
+            return Err(CoreError::InvalidBrain("too many curves"));
+        }
+        for (i, c) in curves.iter().enumerate() {
+            if c.feature as usize >= feature_names.len() {
+                return Err(CoreError::InvalidBrain(
+                    "curve names a feature the brain lacks",
+                ));
+            }
+            c.kind.validate()?;
+            if curves[..i].contains(c) {
+                return Err(CoreError::InvalidBrain("the same curve is declared twice"));
+            }
+        }
 
         let num_layers = hidden_dims
             .len()
@@ -294,7 +346,7 @@ impl Brain {
 
         let mut layer_slices = Vec::with_capacity(num_layers);
         let mut cursor = 0usize;
-        let mut in_dim = feature_names.len();
+        let mut in_dim = feature_names.len() + curves.len();
         for &out_u32 in &layer_out_dims {
             let out_dim = out_u32 as usize;
             let w_len = in_dim
@@ -326,6 +378,7 @@ impl Brain {
             schema_version,
             min_abi,
             feature_names,
+            curves,
             action_names,
             layer_out_dims,
             weights,
@@ -589,9 +642,84 @@ impl Brain {
         self.min_abi
     }
 
-    /// Number of input features per NPC row (`in_0`).
+    /// Number of features the game supplies per NPC row.
     pub fn feature_count(&self) -> u32 {
         self.feature_names.len() as u32
+    }
+
+    /// Number of inputs of layer 0: the features, then one column per
+    /// response curve ([`Brain::curves`]). The thinker fills the curved
+    /// columns itself; the game never sees them.
+    pub fn input_count(&self) -> u32 {
+        (self.feature_names.len() + self.curves.len()) as u32
+    }
+
+    /// The brain's response curves, in input-column order (column
+    /// `feature_count() + i` is `curves()[i]`).
+    pub fn curves(&self) -> &[Curve] {
+        &self.curves
+    }
+
+    /// The feature id an input column reads: itself for a feature column,
+    /// the curve's feature for a curved column.
+    pub fn input_feature(&self, col: u32) -> u32 {
+        let f = self.feature_names.len() as u32;
+        if col < f {
+            col
+        } else {
+            self.curves
+                .get((col - f) as usize)
+                .map_or(NO_ID, |c| c.feature)
+        }
+    }
+
+    /// The curve of an input column, if it is a curved column.
+    pub fn input_curve(&self, col: u32) -> Option<&CurveKind> {
+        let f = self.feature_names.len() as u32;
+        if col < f {
+            None
+        } else {
+            self.curves.get((col - f) as usize).map(|c| &c.kind)
+        }
+    }
+
+    /// An input column as a brain file writes it: `threat_level`, or
+    /// `threat_level curve logistic mid=0.7 k=8.0`.
+    pub fn input_label(&self, col: u32) -> String {
+        let feat = self.input_feature(col);
+        let name = self
+            .feature_names
+            .get(feat as usize)
+            .map_or("?", String::as_str);
+        match self.input_curve(col) {
+            Some(k) => format!("{name} curve {}", k.to_text()),
+            None => name.to_owned(),
+        }
+    }
+
+    /// A feature line's tail for an input column and weight, as a brain file
+    /// writes it: `threat_level 1.5` or `threat_level 1.5 curve step at=0.2`.
+    pub fn input_text(&self, col: u32, weight: f32) -> String {
+        let feat = self.input_feature(col);
+        let name = self
+            .feature_names
+            .get(feat as usize)
+            .map_or("?", String::as_str);
+        match self.input_curve(col) {
+            Some(k) => format!("{name} {weight:?} curve {}", k.to_text()),
+            None => format!("{name} {weight:?}"),
+        }
+    }
+
+    /// Fill the curved columns of one input row from its feature columns.
+    /// `row` is `input_count()` long with the first `feature_count()` values
+    /// set; a brain without curves leaves it untouched.
+    #[inline]
+    pub fn expand_inputs(&self, row: &mut [f32]) {
+        let f = self.feature_names.len();
+        for (i, c) in self.curves.iter().enumerate() {
+            row[f + i] = c.kind.apply(row[c.feature as usize]);
+        }
     }
 
     /// Number of candidate actions per NPC row (`out_{L-1}`).
@@ -618,7 +746,7 @@ impl Brain {
     pub fn layer_shape(&self, l: usize) -> Option<(u32, u32)> {
         let out_dim = *self.layer_out_dims.get(l)?;
         let in_dim = if l == 0 {
-            self.feature_count()
+            self.input_count()
         } else {
             self.layer_out_dims[l - 1]
         };
@@ -743,6 +871,7 @@ impl Brain {
             ));
         }
         let a = self.action_count() as usize;
+        let e = self.input_count() as usize;
         let w = self.layer_weights(0).unwrap();
         let b = self.layer_bias(0).unwrap();
         for (o, name) in self.action_names.iter().enumerate() {
@@ -750,10 +879,10 @@ impl Brain {
             if b[o] != 0.0 {
                 s.push_str(&format!("  bias {:?}\n", b[o]));
             }
-            for (k, feat) in self.feature_names.iter().enumerate() {
+            for k in 0..e {
                 let wv = w[k * a + o];
                 if wv != 0.0 {
-                    s.push_str(&format!("  feature {feat} {wv:?}\n"));
+                    s.push_str(&format!("  feature {}\n", self.input_text(k as u32, wv)));
                 }
             }
             for (k, tname) in self.target_feature_names.iter().enumerate() {
@@ -772,9 +901,12 @@ impl Brain {
                 if sb[o] != b[o] {
                     s.push_str(&format!("  {name} bias {:?}\n", sb[o]));
                 }
-                for (k, feat) in self.feature_names.iter().enumerate() {
+                for k in 0..e {
                     if sw[k * a + o] != w[k * a + o] {
-                        s.push_str(&format!("  {name} feature {feat} {:?}\n", sw[k * a + o]));
+                        s.push_str(&format!(
+                            "  {name} feature {}\n",
+                            self.input_text(k as u32, sw[k * a + o])
+                        ));
                     }
                 }
                 let tf = self.target_feature_names.len();
@@ -790,9 +922,12 @@ impl Brain {
             if g.bias != 0.0 {
                 s.push_str(&format!("  bias {:?}\n", g.bias));
             }
-            for (k, feat) in self.feature_names.iter().enumerate() {
+            for k in 0..e {
                 if g.weights[k] != 0.0 {
-                    s.push_str(&format!("  feature {feat} {:?}\n", g.weights[k]));
+                    s.push_str(&format!(
+                        "  feature {}\n",
+                        self.input_text(k as u32, g.weights[k])
+                    ));
                 }
             }
             for (o, act) in self.action_names.iter().enumerate() {
@@ -866,6 +1001,50 @@ impl Brain {
             }
         }
         const BLOB: &str = "an unlabeled weight matrix is not allowed; write 'action <name>' blocks with 'feature <name> <weight>' lines";
+        // Response curves seen so far; column `feats.len() + i` is `curves[i]`.
+        let mut curves: Vec<Curve> = Vec::new();
+        // Resolve `<name> <weight> [curve <kind> <params>]` to (input column, weight).
+        fn feature_term<'a>(
+            ln: usize,
+            feats: &[String],
+            curves: &mut Vec<Curve>,
+            mut words: impl Iterator<Item = &'a str>,
+            form: &str,
+        ) -> Result<(usize, f32)> {
+            let (Some(fname), Some(wtxt)) = (words.next(), words.next()) else {
+                return Err(err(ln, format!("expected '{form}'")));
+            };
+            let fi = feats
+                .iter()
+                .position(|f| f == fname)
+                .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
+            let wv = utility(ln, "weight", num(ln, fname, wtxt)?)?;
+            match words.next() {
+                None => Ok((fi, wv)),
+                Some("curve") => {
+                    let kind = CurveKind::parse_words(words).map_err(|m| err(ln, m))?;
+                    let c = Curve {
+                        feature: fi as u32,
+                        kind,
+                    };
+                    let ci = match curves.iter().position(|x| *x == c) {
+                        Some(i) => i,
+                        None => {
+                            if curves.len() >= MAX_CURVES {
+                                return Err(err(ln, format!("more than {MAX_CURVES} curves")));
+                            }
+                            curves.push(c);
+                            curves.len() - 1
+                        }
+                    };
+                    Ok((feats.len() + ci, wv))
+                }
+                Some(other) => Err(err(
+                    ln,
+                    format!("expected '{form}' then optionally 'curve <kind> ...', got '{other}'"),
+                )),
+            }
+        }
 
         let mut brain_version: Option<(usize, u32)> = None;
         let mut schema_version: Option<(usize, u32)> = None;
@@ -932,16 +1111,14 @@ impl Brain {
                             let feats = feature_names.as_ref().ok_or_else(|| {
                                 err(ln, "put 'features = ...' before the first action")
                             })?;
-                            let (Some(fname), Some(wtxt), None) =
-                                (words.next(), words.next(), words.next())
-                            else {
-                                return Err(err(ln, "expected '<action> feature <name> <weight>'"));
-                            };
-                            let fi = feats
-                                .iter()
-                                .position(|f| f == fname)
-                                .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
-                            (0u8, fi, utility(ln, "weight", num(ln, fname, wtxt)?)?)
+                            let (col, wv) = feature_term(
+                                ln,
+                                feats,
+                                &mut curves,
+                                words.by_ref(),
+                                "<action> feature <name> <weight>",
+                            )?;
+                            (0u8, col, wv)
                         }
                         "bias" => {
                             let (Some(btxt), None) = (words.next(), words.next()) else {
@@ -1177,16 +1354,14 @@ impl Brain {
                     let feats = feature_names
                         .as_ref()
                         .ok_or_else(|| err(ln, "put 'features = ...' before the first action"))?;
-                    let (Some(fname), Some(wtxt), None) =
-                        (words.next(), words.next(), words.next())
-                    else {
-                        return Err(err(ln, "expected 'feature <name> <weight>'"));
-                    };
-                    let fi = feats
-                        .iter()
-                        .position(|f| f == fname)
-                        .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
-                    let wv = utility(ln, "weight", num(ln, fname, wtxt)?)?;
+                    let (fi, wv) = feature_term(
+                        ln,
+                        feats,
+                        &mut curves,
+                        words.by_ref(),
+                        "feature <name> <weight>",
+                    )?;
+                    let fname = &feats[fi.min(feats.len() - 1)];
                     if in_goal {
                         let g = goals.last_mut().expect("in_goal implies a goal");
                         if g.weights.iter().any(|&(i, _)| i == fi) {
@@ -1505,7 +1680,7 @@ impl Brain {
 
         // Compile to one linear layer: W[F x A] (row = feature, column = action), b[A].
         // Every value was range-checked above, so `Brain::new` cannot fail on it.
-        let f = feats.len();
+        let f = feats.len() + curves.len();
         let a = actions.len();
         let mut weights = vec![0.0f32; f * a + a];
         for (o, (_, bias, terms)) in actions.iter().enumerate() {
@@ -1565,11 +1740,12 @@ impl Brain {
         };
         let action_names: Vec<String> = actions.into_iter().map(|(n, _, _)| n).collect();
 
-        let brain = Self::new(
+        let brain = Self::new_with_curves(
             bv,
             sv,
             min_abi.1,
             feats,
+            curves,
             action_names,
             &[],
             weights,
@@ -1678,6 +1854,7 @@ impl Brain {
         out.extend_from_slice(&self.goal_weight.to_bits().to_le_bytes());
         out.extend_from_slice(&self.plan_bonus.to_bits().to_le_bytes());
         out.extend_from_slice(&self.plan_len.to_le_bytes());
+        out.extend_from_slice(&(self.curves.len() as u32).to_le_bytes());
 
         for name in &self.feature_names {
             let b = name.as_bytes();
@@ -1693,6 +1870,10 @@ impl Brain {
             let b = name.as_bytes();
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
             out.extend_from_slice(b);
+        }
+        for c in &self.curves {
+            out.extend_from_slice(&c.feature.to_le_bytes());
+            c.kind.encode(&mut out);
         }
         for &dim in &self.layer_out_dims {
             out.extend_from_slice(&dim.to_le_bytes());
@@ -1760,6 +1941,7 @@ impl Brain {
         let goal_weight = f32::from_bits(r.read_u32()?);
         let plan_bonus = f32::from_bits(r.read_u32()?);
         let plan_len = r.read_u32()?;
+        let n_curves = r.read_u32()? as usize;
 
         let in_range = |v: f32| v.is_finite() && (0.0..=MAX_UTILITY_WEIGHT).contains(&v);
         if n_goals > MAX_GOALS
@@ -1776,6 +1958,9 @@ impl Brain {
         }
         if n_features == 0 || n_features > MAX_BRAIN_IO {
             return Err(CoreError::InvalidBrain("feature_count out of range"));
+        }
+        if n_curves > MAX_CURVES || n_features + n_curves > MAX_BRAIN_IO {
+            return Err(CoreError::InvalidBrain("curve count out of range"));
         }
         if n_actions == 0 || n_actions > MAX_BRAIN_IO {
             return Err(CoreError::InvalidBrain("action_count out of range"));
@@ -1803,6 +1988,22 @@ impl Brain {
             target_names.push(name);
         }
 
+        let mut curves: Vec<Curve> = Vec::with_capacity(n_curves);
+        for _ in 0..n_curves {
+            let feature = r.read_u32()?;
+            let tag = r.read_u32()?;
+            let n = r.read_u32()? as usize;
+            if n > 2 * MAX_CURVE_POINTS {
+                return Err(CoreError::InvalidBrain("malformed curve"));
+            }
+            let mut params = Vec::with_capacity(n);
+            for _ in 0..n {
+                params.push(f32::from_bits(r.read_u32()?));
+            }
+            let kind = CurveKind::decode(tag, &params)?;
+            curves.push(Curve { feature, kind });
+        }
+        let n_inputs = n_features + n_curves;
         let mut layer_out_dims = Vec::with_capacity(n_layers);
         for _ in 0..n_layers {
             layer_out_dims.push(r.read_u32()?);
@@ -1830,8 +2031,8 @@ impl Brain {
                 return Err(CoreError::InvalidBrain("invalid or repeated goal name"));
             }
             let bias = f32::from_bits(r.read_u32()?);
-            let mut weights = Vec::with_capacity(n_features);
-            for _ in 0..n_features {
+            let mut weights = Vec::with_capacity(n_inputs);
+            for _ in 0..n_inputs {
                 weights.push(f32::from_bits(r.read_u32()?));
             }
             let mut advance = Vec::with_capacity(n_actions);
@@ -1912,11 +2113,12 @@ impl Brain {
         }
 
         let hidden_dims = &layer_out_dims[..n_layers - 1];
-        let brain = Self::new(
+        let brain = Self::new_with_curves(
             brain_version,
             schema_version,
             min_abi,
             feature_names,
+            curves,
             action_names,
             hidden_dims,
             weights,
@@ -1964,7 +2166,7 @@ impl Brain {
             return 0;
         }
 
-        let f = self.feature_count() as u64;
+        let f = self.input_count() as u64;
         let a = self.action_count() as u64;
         let w_total = self.weights.len() as u64;
         let h_sum: u64 = self.layer_out_dims[..num_layers - 1]
@@ -2067,7 +2269,9 @@ impl Brain {
     /// Build the static batched compute [`Graph`] for `batch_rows` NPC rows.
     ///
     /// Graph inputs (in order):
-    /// * `0`: `features` of shape `[batch_rows, feature_count]`
+    /// * `0`: `features` of shape `[batch_rows, input_count]` (the game's
+    ///   features then the response-curve columns, see [`Brain::expand_inputs`];
+    ///   the same as `feature_count` for a brain without curves)
     /// * `1`: `mask` of shape `[batch_rows, action_count]` (`0.0` = masked, `1.0` = legal)
     /// * `2 + 2*l`: `W_l` of shape `[in_l, out_l]` for `l in 0..num_layers()`
     /// * `2 + 2*l + 1`: `b_l` of shape `[out_l]` for `l in 0..num_layers()`
@@ -2079,7 +2283,7 @@ impl Brain {
             return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
         }
         let mut g = Graph::new();
-        let f = self.feature_count();
+        let f = self.input_count();
         let a = self.action_count();
         let features = g.input(Shape::matrix(batch_rows, f)?)?;
         let mask = g.input(Shape::matrix(batch_rows, a)?)?;
@@ -2120,7 +2324,7 @@ impl Brain {
     /// the pre-softmax logits the CPU thinker continues from
     /// ([`crate::CpuThinker::think_batch_with_logits`]).
     ///
-    /// Graph inputs (in order): `0`: `features` `[batch_rows, feature_count]`;
+    /// Graph inputs (in order): `0`: `features` `[batch_rows, input_count]`;
     /// `1 + 2*l`: `W_l`; `2 + 2*l`: `b_l`. Output `0`: `logits`
     /// `[batch_rows, action_count]`.
     pub fn build_logits_graph(&self, batch_rows: u32) -> Result<Graph> {
@@ -2128,7 +2332,7 @@ impl Brain {
             return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
         }
         let mut g = Graph::new();
-        let f = self.feature_count();
+        let f = self.input_count();
         let features = g.input(Shape::matrix(batch_rows, f)?)?;
         let num_layers = self.num_layers();
         let mut weights_ids = Vec::with_capacity(num_layers);
@@ -2173,7 +2377,7 @@ impl Brain {
             return Err(CoreError::InvalidId("style the brain lacks"));
         }
         let expected_feat = (batch_rows as usize)
-            .checked_mul(self.feature_count() as usize)
+            .checked_mul(self.input_count() as usize)
             .ok_or(CoreError::InvalidShape("feature length overflow"))?;
         if features.len() != expected_feat {
             return Err(CoreError::LengthMismatch {
@@ -2214,7 +2418,7 @@ impl Brain {
             return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
         }
         let expected_feat = (batch_rows as usize)
-            .checked_mul(self.feature_count() as usize)
+            .checked_mul(self.input_count() as usize)
             .ok_or(CoreError::InvalidShape("feature length overflow"))?;
         if features.len() != expected_feat {
             return Err(CoreError::LengthMismatch {
@@ -2393,7 +2597,7 @@ impl Brain {
             return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
         }
         let b = batch_rows as usize;
-        let f = self.feature_count() as usize;
+        let f = self.input_count() as usize;
         let a = self.action_count() as usize;
         if features.len() != b * f {
             return Err(CoreError::LengthMismatch {
