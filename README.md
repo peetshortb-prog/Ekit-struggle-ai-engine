@@ -736,3 +736,23 @@ C smoke tests: `crates/uae-ffi/examples/c/smoke.c` (sync, plus the ABI 6 row ops
 `crates/uae-ffi/examples/c/tick_loop.c` (budgeted job driven by `uae_engine_tick`),
 `crates/uae-ffi/examples/c/remote_loop.c` (out-of-process helper with kill + respawn) and
 `crates/uae-ffi/examples/c/think_cpu.c` (text brain + adapter on the CPU thinker, no GPU).
+
+## Licence
+
+Copyright (c) 2026 Struggle.
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Both allow use in closed-source and console games; keep the
+copyright notice and the licence text with the library.
+
+Unless you explicitly state otherwise, any contribution intentionally
+submitted for inclusion in this project by you, as defined in the
+Apache-2.0 license, shall be dual licensed as above, without any additional
+terms or conditions.
+
+The Brain Workbench (the designer tools in the separate `uae-workbench`
+repository) is not covered by this licence.
