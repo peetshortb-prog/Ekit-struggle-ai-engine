@@ -405,3 +405,81 @@ fn a_row_with_no_legal_verb_leaves_its_resident_alone() {
     assert_eq!(g, stay_alive);
     let _ = take_hill;
 }
+
+/// A goal's `target <feature> <weight>` lines decide which nominated target
+/// the goal is aimed at when it is picked; without them the best game score
+/// wins, as before.
+#[test]
+fn a_goal_aims_at_the_target_its_weights_prefer() {
+    let plain = World::new(BRAIN);
+    // take_hill prefers the near target: distance weighs against.
+    let near = BRAIN.replacen(
+        "goal take_hill\n  bias 1.0\n",
+        "goal take_hill\n  bias 1.0\n  target distance -1.0\n",
+        1,
+    );
+    assert_ne!(near, BRAIN);
+    let mut w = World::new(&near);
+    let g = w.brain.goal_id("take_hill").unwrap();
+    assert_eq!(w.brain.goals()[g as usize].target_weights, vec![-1.0, 0.0]);
+    assert_eq!(
+        plain.brain.goals()[g as usize].target_weights,
+        vec![0.0, 0.0]
+    );
+    // Two targets: 70 scores 0.9 but is 5 m away; 80 scores 0.1 at 0.5 m.
+    let mut c = cand(false);
+    c.target_scores = [0.9, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    c.target_features[0] = 5.0; // slot 0 distance
+    c.target_features[4] = 0.5; // slot 1 distance
+    let mut d = [Decision::default()];
+    for (world, want) in [(&mut World::new(BRAIN), 70u32), (&mut w, 80u32)] {
+        world
+            .th
+            .think_batch_life(
+                &world.brain,
+                &mut world.life,
+                &[1],
+                1,
+                1,
+                Some(&world.adapter),
+                &CALM,
+                5,
+                &[c],
+                &mut d,
+                1,
+            )
+            .unwrap();
+        let info = world.life.info(1).unwrap();
+        assert_eq!(info.goal_id, g);
+        assert_eq!(info.goal_target_id, want, "{info:?}");
+    }
+    // Text and binary round trips keep the goal's target weights.
+    let again = Brain::from_text(&w.brain.to_text().unwrap()).unwrap();
+    assert_eq!(again, w.brain);
+    assert!(w
+        .brain
+        .to_text()
+        .unwrap()
+        .contains("  target distance -1.0\n"));
+    assert_eq!(Brain::from_bytes(&w.brain.to_bytes()).unwrap(), w.brain);
+    // Plain errors: an unknown target feature, a feature weighed twice, a
+    // target line outside any block.
+    for (to, needle) in [
+        (
+            "goal take_hill\n  bias 1.0\n  target range -1.0\n",
+            "unknown target feature 'range'",
+        ),
+        (
+            "goal take_hill\n  bias 1.0\n  target distance -1.0\n  target distance 2.0\n",
+            "twice",
+        ),
+    ] {
+        let bad = BRAIN.replacen("goal take_hill\n  bias 1.0\n", to, 1);
+        match Brain::from_text(&bad) {
+            Err(uae_core::CoreError::FileSyntax { msg, .. }) => {
+                assert!(msg.contains(needle), "{msg}")
+            }
+            other => panic!("expected a plain error, got {other:?}"),
+        }
+    }
+}
