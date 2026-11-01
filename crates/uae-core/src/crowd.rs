@@ -22,8 +22,10 @@
 //! each frame the filler decides the rows with the highest `priority +
 //! starvation_boost * frames_since_think`. The age term guarantees that the
 //! same near NPCs cannot eat every frame: an NPC's score grows every frame it
-//! waits, so it is reached within a bounded number of frames whatever the
-//! others' priorities. The chosen rows are gathered into a scratch sized at
+//! waits, so it is reached within about `(highest priority - its priority) /
+//! boost` frames plus the drain. That holds while priorities stay within
+//! about 2^24 boost units of each other (f32 precision; the age saturates at
+//! `u32::MAX`); a game that uses wild priority ranges raises the boost. The chosen rows are gathered into a scratch sized at
 //! creation (no allocation per frame), decided most important first, and
 //! their decisions scattered back; [`CrowdCursor::decided_rows`] lists them
 //! and [`apply_budget_rows`] applies them. Same priorities, same ages, same
@@ -143,7 +145,8 @@ pub fn apply_budget_rows(
     let covered = u64::from(report.rows_processed)
         + u64::from(report.rows_failed)
         + u64::from(report.rows_no_legal);
-    if rows.is_empty()
+    if report.first_row != u32::MAX
+        || rows.is_empty()
         || rows.len() != report.rows_decided as usize
         || covered != u64::from(report.rows_decided)
         || rows.iter().any(|&r| r as usize >= n)
@@ -190,7 +193,13 @@ pub fn apply_budget(
         + u64::from(report.rows_no_legal);
     // A real frame decides at least one row; a zeroed report (a failed call)
     // decides none and is refused, like `apply_decisions` refuses it.
-    if n == 0 || rows == 0 || first >= n || rows > n || covered != rows as u64 {
+    if report.first_row == u32::MAX
+        || n == 0
+        || rows == 0
+        || first >= n
+        || rows > n
+        || covered != rows as u64
+    {
         return Err(CoreError::InvalidShape(
             "budget report does not fit these decisions (different population)",
         ));
@@ -236,6 +245,8 @@ impl CrowdCursor {
     /// the brain's features are passed directly is not allowed, pass the
     /// feature count). Every priority starts at `0`, every age at `0`, the
     /// starvation boost at [`DEFAULT_STARVATION_BOOST`]. Allocates here only.
+    /// A waiting NPC is reached within about `(highest priority - its
+    /// priority) / boost` frames plus the drain (see the module docs).
     pub fn with_priority(population: u32, max_rows: u32, row_stride: usize) -> Result<Self> {
         let mut c = Self::new(population)?;
         if max_rows == 0 || row_stride == 0 {
@@ -607,7 +618,8 @@ impl CrowdCursor {
             self.row_cap = fit
                 .min(planned.saturating_mul(2))
                 .max(planned.saturating_add(1))
-                .min(self.population);
+                .min(self.population)
+                .min(self.max_rows());
         }
         // Stopped short of the plan by the in-frame check without overrunning:
         // the cap was right or high, keep it; the next frame stops early again.

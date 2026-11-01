@@ -497,8 +497,9 @@ action advance
   its own units) and each frame the filler decides the rows with the highest `priority +
   starvation_boost * frames_since_think`, most important first. The age term
   (`uae_crowd_set_starvation_boost`, default 1.0 per frame) guarantees the same near NPCs
-  cannot eat every frame: a waiting NPC's score grows until it is reached, whatever the others'
-  priorities; boost `0` is pure priority order. The chosen rows are gathered into a scratch
+  cannot eat every frame: a waiting NPC's score grows until it is reached, within about
+  `(highest priority - its own) / boost` frames (priorities within ~2^24 boost units of each
+  other); boost `0` is pure priority order. The chosen rows are gathered into a scratch
   sized at creation (no allocation per frame), their decisions scattered back, and the frame
   is applied with `uae_budget_apply_rows` + `uae_crowd_decided_rows` (the contiguous
   `uae_budget_apply` refuses a priority frame: `first_row` is `UINT32_MAX`). Same priorities,

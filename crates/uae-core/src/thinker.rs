@@ -821,7 +821,8 @@ impl CpuThinker {
     /// A cursor in priority mode ([`CrowdCursor::with_priority`]) replaces the
     /// walk: the frame's rows are the ones with the highest `priority +
     /// starvation_boost * frames_since_think`, gathered into the cursor's
-    /// scratch (its `row_stride` must equal this call's), decided most
+    /// scratch (its `row_stride` must be this call's `row_stride` with an
+    /// adapter, the brain's feature count without), decided most
     /// important first, and scattered back. The report's `first_row` is
     /// `u32::MAX`; apply with [`crate::apply_budget_rows`] and
     /// [`CrowdCursor::decided_rows`]. Traces are in decided order.
