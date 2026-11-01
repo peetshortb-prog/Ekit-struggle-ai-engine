@@ -84,40 +84,44 @@ use zephyr_ai_core::{
 /// (bindings are kept in fixed stack arrays so the call never allocates).
 pub const ZAI_MAX_BINDINGS: usize = 16;
 
-/// Maximum candidate targets nominated per NPC row (was 8 before ABI 11).
+/// Maximum candidate targets nominated per NPC row.
 pub const ZAI_MAX_TARGETS: usize = 32;
 
-/// Maximum candidate waypoints nominated per NPC row (ABI 7).
+/// Maximum candidate waypoints nominated per NPC row.
 pub const ZAI_MAX_WAYPOINTS: usize = 8;
 
-/// Maximum verbs in one NPC's legal list (`ZaiNpcCandidates::legal_verbs`;
-/// was 16 before ABI 11).
+/// Maximum verbs in one NPC's legal list (`ZaiNpcCandidates::legal_verbs`).
 pub const ZAI_MAX_LEGAL_VERBS: usize = 64;
 
-/// Maximum per-target features a brain may declare (ABI 7).
+/// Maximum per-target features a brain may declare.
 pub const ZAI_MAX_TARGET_FEATURES: usize = 4;
 
 /// Floats in `ZaiNpcCandidates::target_features`: `ZAI_MAX_TARGETS *
 /// ZAI_MAX_TARGET_FEATURES`; feature `k` of target slot `t` is at
-/// `t * ZAI_MAX_TARGET_FEATURES + k` (ABI 7; 128 since ABI 11).
+/// `t * ZAI_MAX_TARGET_FEATURES + k`.
 pub const ZAI_TARGET_FEATURE_SLOTS: usize = 128;
 
-/// ABI version; bumped on any breaking change.
-pub const ZAI_ABI_VERSION: u32 = 13;
+/// ABI version. 1 is the frozen 1.0 interface: no struct changes size and no
+/// function changes signature while it is 1. New functions, and new meanings
+/// for reserved words (with 0 meaning the old behaviour), keep it at 1; only a
+/// breaking change makes it 2. Check `zai_abi_version() == ZAI_ABI_VERSION` at
+/// startup. (Pre-release builds counted 1 to 13 before the reset; none was
+/// released.)
+pub const ZAI_ABI_VERSION: u32 = 1;
 
 /// `verb_id`, `target_id` or `waypoint_id` when nothing legal was nominated for
-/// that slot. Never one of the game's own ids. (ABI 7)
+/// that slot. Never one of the game's own ids.
 pub const ZAI_NO_ID: u32 = 0xFFFF_FFFFu32;
 
 /// Plan storage of every goal and resident: the most steps a plan can have.
 /// A brain sets its own `plan_len` (`1..=8`, default 4); `ZaiResidentInfo.plan`
-/// is padded with `ZAI_NO_ID` past it. Was 4 before ABI 9 (ABI 7, ABI 9).
+/// is padded with `ZAI_NO_ID` past it.
 pub const ZAI_PLAN_LEN: usize = 8;
 
-/// Fixed number of remembered events per resident (ABI 7).
+/// Fixed number of remembered events per resident.
 pub const ZAI_MEMORY_LEN: usize = 8;
 
-/// `ZaiResidentInfo::deadline_pulse` value meaning "no deadline" (ABI 7).
+/// `ZaiResidentInfo::deadline_pulse` value meaning "no deadline".
 pub const ZAI_NO_DEADLINE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 
 /// `timeout_ns` value for `zai_ticket_wait` meaning "no time limit".
@@ -136,11 +140,11 @@ pub const ZAI_DEFAULT_DISPATCH_CAP_NS: u64 = 2_000_000;
 /// 2 s default GPU timeout (TDR) of Windows.
 pub const ZAI_MAX_DISPATCH_CAP_NS: u64 = 100_000_000;
 
-/// `ZaiRemoteOptions::gpu_mode`: the host needs a GPU (ABI 9).
+/// `ZaiRemoteOptions::gpu_mode`: the host needs a GPU.
 pub const ZAI_REMOTE_GPU_REQUIRED: u32 = 0;
-/// `ZaiRemoteOptions::gpu_mode`: the host uses a GPU if it finds one (ABI 9).
+/// `ZaiRemoteOptions::gpu_mode`: the host uses a GPU if it finds one.
 pub const ZAI_REMOTE_GPU_OPTIONAL: u32 = 1;
-/// `ZaiRemoteOptions::gpu_mode`: the host never touches the GPU (ABI 9).
+/// `ZaiRemoteOptions::gpu_mode`: the host never touches the GPU.
 pub const ZAI_REMOTE_GPU_OFF: u32 = 2;
 
 /// Result code of every C entry point.
@@ -174,18 +178,18 @@ pub enum ZaiStatus {
     /// was never issued.
     InvalidTicket = 10,
     /// The `zai-host` helper process crashed, was killed or stopped
-    /// answering (heartbeat timeout). Call `zai_remote_respawn`. (ABI 5)
+    /// answering (heartbeat timeout). Call `zai_remote_respawn`.
     HostLost = 11,
-    /// The `zai-host` executable could not be found or started. (ABI 5)
+    /// The `zai-host` executable could not be found or started.
     HostSpawnFailed = 12,
-    /// The helper process sent a malformed or unexpected message. (ABI 5)
+    /// The helper process sent a malformed or unexpected message.
     ProtocolError = 13,
     /// A result was computed for a `state_version` the game has moved past.
-    /// It was not applied; every NPC keeps its last decision. (ABI 7)
+    /// It was not applied; every NPC keeps its last decision.
     StaleState = 14,
     /// Never returned. It fixes the enum at 32 bits on every compiler (even
     /// with `-fshort-enums`), so codes added after the freeze fit; treat any
-    /// code you do not know as an error. (ABI 12)
+    /// code you do not know as an error.
     ReservedMax = 0x7fff_ffff,
 }
 
@@ -199,19 +203,19 @@ pub enum ZaiOp {
     Mul = 1,
     /// Row-major matmul `[m,k] x [k,n]`.
     Matmul = 2,
-    /// `x < 0 ? 0 : x` element-wise (unary; ABI 6).
+    /// `x < 0 ? 0 : x` element-wise (unary).
     Relu = 3,
-    /// Softmax along the last axis, max-subtracted (unary; ABI 6). `-inf`
+    /// Softmax along the last axis, max-subtracted (unary). `-inf`
     /// entries give 0; an all `-inf` row gives NaN.
     Softmax = 4,
-    /// Sum along the last axis, `[.., n] -> [.., 1]` (unary; ABI 6).
+    /// Sum along the last axis, `[.., n] -> [.., 1]` (unary).
     SumLast = 5,
-    /// Maximum along the last axis, `[.., n] -> [.., 1]` (unary; ABI 6).
+    /// Maximum along the last axis, `[.., n] -> [.., 1]` (unary).
     /// NaN handling is backend-defined.
     MaxLast = 6,
-    /// Sum of all elements, `-> [1]` (unary; ABI 6).
+    /// Sum of all elements, `-> [1]` (unary).
     SumAll = 7,
-    /// Maximum of all elements, `-> [1]` (unary; ABI 6).
+    /// Maximum of all elements, `-> [1]` (unary).
     MaxAll = 8,
 }
 
@@ -302,13 +306,13 @@ pub struct ZaiTickReport {
     pub previous_slice_gpu_ns: u64,
     /// Longest single dispatch of the previous slice, attributed from its
     /// measured time in proportion to the estimates (exact for a one-dispatch
-    /// slice, e.g. `budget_ns == 0`), or `ZAI_NO_GPU_TIME`. (ABI 4)
+    /// slice, e.g. `budget_ns == 0`), or `ZAI_NO_GPU_TIME`.
     pub previous_slice_max_dispatch_ns: u64,
     /// Engine total of dispatches of capped plans whose GPU time exceeded
-    /// their plan's cap (needs GPU timing). (ABI 4)
+    /// their plan's cap (needs GPU timing).
     pub cap_overruns: u64,
     /// Engine-wide longest attributed dispatch of a capped plan so far, or
-    /// `ZAI_NO_GPU_TIME`. (ABI 4)
+    /// `ZAI_NO_GPU_TIME`.
     pub worst_dispatch_ns: u64,
     /// Reserved for fields added after the ABI freeze; always written as 0.
     pub reserved_tail: [u32; 8],
@@ -379,7 +383,7 @@ pub struct ZaiEngine {
     inner: GpuEngine,
 }
 
-/// Opaque GPU side of a CPU thinker (ABI 8): the brain's layers as a prepared
+/// Opaque GPU side of a CPU thinker: the brain's layers as a prepared
 /// plan for a batch size, for `zai_thinker_think_gpu`.
 pub struct ZaiGpuThinker {
     #[cfg(feature = "gpu")]
@@ -397,56 +401,56 @@ pub struct ZaiPlan {
     inner: GpuPlan,
 }
 
-/// Opaque NPC role brain handle (ABI 7).
+/// Opaque NPC role brain handle.
 pub struct ZaiBrain {
     inner: Brain,
 }
 
-/// Opaque observation-adapter handle (ABI 7).
+/// Opaque observation-adapter handle.
 pub struct ZaiAdapter {
     inner: ObservationAdapter,
 }
 
 /// Opaque replay log: a fixed ring of recorded CPU decision calls for one
-/// brain + adapter pair (ABI 8).
+/// brain + adapter pair.
 pub struct ZaiReplay {
     inner: ReplayLog,
 }
 
 /// Opaque share table: one tick budget split across brains by weight, the
-/// split set as data at init (ABI 8).
+/// split set as data at init.
 pub struct ZaiShares {
     inner: BudgetShares,
 }
 
-/// Opaque squad table: who follows whom in one population (ABI 7).
+/// Opaque squad table: who follows whom in one population.
 pub struct ZaiSquads {
     inner: Squads,
 }
 
 /// Opaque training log: a fixed ring of decided rows with their rewards, for
-/// the out-of-band training job (ABI 8).
+/// the out-of-band training job.
 pub struct ZaiTrain {
     inner: TrainLog,
 }
 
-/// Opaque deterministic CPU thinker handle (ABI 7).
+/// Opaque deterministic CPU thinker handle.
 pub struct ZaiThinker {
     inner: CpuThinker,
 }
 
 /// Opaque crowd cursor: round-robin position and adaptive row cap over one
-/// population for `zai_thinker_think_budget` (ABI 7).
+/// population for `zai_thinker_think_budget`.
 pub struct ZaiCrowd {
     inner: CrowdCursor,
 }
 
-/// Opaque resident table for long-term life (ABI 7).
+/// Opaque resident table for long-term life.
 pub struct ZaiLife {
     inner: LifeTable,
 }
 
-/// Snapshot of one resident's long-term life (ABI 7).
+/// Snapshot of one resident's long-term life.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ZaiResidentInfo {
@@ -475,7 +479,7 @@ pub struct ZaiResidentInfo {
 }
 
 /// Opaque hot-swap slots: two brain + adapter pairs with a checked flip at a
-/// pulse boundary (ABI 7).
+/// pulse boundary.
 pub struct ZaiSlots {
     inner: BrainSlots,
     /// C handles of each slot's pair, refreshed by a successful stage.
@@ -483,7 +487,7 @@ pub struct ZaiSlots {
     adapters: [ZaiAdapter; 2],
 }
 
-/// What a successful `zai_slots_stage_*` checked (ABI 7).
+/// What a successful `zai_slots_stage_*` checked.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ZaiStageReport {
@@ -499,7 +503,7 @@ pub struct ZaiStageReport {
     pub reserved_tail: [u32; 8],
 }
 
-/// What `zai_engine_warmup` ran (ABI 7). Index `g` of the time arrays is
+/// What `zai_engine_warmup` ran. Index `g` of the time arrays is
 /// warmup graph `g`: 0 add, 1 mul, 2 matmul (naive), 3 matmul (tiled), 4 relu,
 /// 5 row sum, 6 softmax; 7 is unused (`0`).
 #[repr(C)]
@@ -520,7 +524,7 @@ pub struct ZaiWarmupReport {
     pub reserved_tail: [u32; 8],
 }
 
-/// What one `zai_thinker_think_budget` frame did (ABI 7).
+/// What one `zai_thinker_think_budget` frame did.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ZaiBudgetReport {
@@ -556,7 +560,7 @@ pub struct ZaiBudgetReport {
     pub reserved_tail: [u32; 8],
 }
 
-/// What `zai_engine_measure_cutoff` measured on this machine (ABI 7). Index
+/// What `zai_engine_measure_cutoff` measured on this machine. Index
 /// `i < sizes_measured` of the arrays is one batch size.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -585,7 +589,7 @@ pub struct ZaiCutoffReport {
     pub reserved_tail: [u32; 8],
 }
 
-/// Where a share table's current frame stands (`zai_shares_report`, ABI 8).
+/// Where a share table's current frame stands (`zai_shares_report`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ZaiSharesReport {
@@ -607,7 +611,7 @@ pub struct ZaiSharesReport {
     pub reserved_tail: [u32; 8],
 }
 
-/// What one `zai_squads_apply` did (ABI 7).
+/// What one `zai_squads_apply` did.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ZaiFollowReport {
@@ -624,7 +628,7 @@ pub struct ZaiFollowReport {
     pub reserved_tail: [u32; 8],
 }
 
-/// What `zai_replay_check_file` found (ABI 8).
+/// What `zai_replay_check_file` found.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ZaiReplayReport {
@@ -647,7 +651,7 @@ pub struct ZaiReplayReport {
     pub reserved_tail: [u32; 8],
 }
 
-/// What `zai_train_file` did (ABI 8).
+/// What `zai_train_file` did.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ZaiTrainReport {
@@ -671,7 +675,7 @@ pub struct ZaiTrainReport {
     pub reserved_tail: [u32; 8],
 }
 
-/// Reason why a decision was selected or vetoed by the supervisor (ABI 7).
+/// Reason why a decision was selected or vetoed by the supervisor.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZaiTraceReason {
@@ -692,7 +696,7 @@ pub enum ZaiTraceReason {
     SupervisorVeto = 5,
 }
 
-/// Three-ID decision output for one NPC row (ABI 7).
+/// Three-ID decision output for one NPC row.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ZaiDecision {
@@ -714,7 +718,7 @@ pub struct ZaiDecision {
     pub score: f32,
 }
 
-/// One sampled decision trace record stored in the fixed trace buffer (ABI 7).
+/// One sampled decision trace record stored in the fixed trace buffer.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ZaiTraceEntry {
@@ -744,13 +748,13 @@ pub struct ZaiTraceEntry {
     /// Number of pulses the current goal has been active.
     pub goal_age_pulses: u32,
     /// The playstyle that scored this row: the row's `style_id`, or the
-    /// brain's `interrupt_style` while the row's interrupt flag was up. (ABI 8)
+    /// brain's `interrupt_style` while the row's interrupt flag was up.
     pub style_id: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
     pub reserved_tail: [u32; 4],
 }
 
-/// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags (ABI 7).
+/// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct ZaiNpcCandidates {
@@ -770,7 +774,7 @@ pub struct ZaiNpcCandidates {
     /// `zai_brain_style_id`; `0` is the default). While `interrupt` is up and
     /// the brain names an `interrupt_style`, that style is used instead, and
     /// this one returns when the flag clears. A style the brain lacks fails
-    /// the row (it keeps its last decision). (ABI 8)
+    /// the row (it keeps its last decision).
     pub style_id: u32,
     /// Verb the NPC is doing now, as a **brain action id** (the last decision's
     /// `action_id`, not its `verb_id` index), or `ZAI_NO_ID` if none. Every
@@ -800,12 +804,12 @@ pub struct ZaiNpcCandidates {
     pub target_features: [f32; ZAI_TARGET_FEATURE_SLOTS],
     /// Pulses the NPC has been doing `last_verb_id` (`0` = it started this
     /// pulse). Read by the brain's `min_commit` and `cooldown` lines; a brain
-    /// without them ignores it. (ABI 10)
+    /// without them ignores it.
     pub verb_age_pulses: u32,
     /// The verb the NPC did before `last_verb_id`, as a brain action id, or
     /// `ZAI_NO_ID`. It ended `verb_age_pulses` pulses ago; the brain's
     /// `cooldown` lines read it. Set it to `ZAI_NO_ID` when unknown: `0` is a
-    /// verb. (ABI 10)
+    /// verb.
     pub prev_verb_id: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
@@ -813,7 +817,7 @@ pub struct ZaiNpcCandidates {
     pub reserved: [u32; 4],
 }
 
-/// Summary of one `zai_thinker_think_cpu` call, including self-timed CPU nanoseconds (ABI 7).
+/// Summary of one `zai_thinker_think_cpu` call, including self-timed CPU nanoseconds.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ZaiThinkReport {
@@ -1015,7 +1019,7 @@ fn ring_tail_ok(c: &ZaiRingConfig) -> Result<(), ZaiStatus> {
 }
 
 /// Write the default `ZaiEngineOptions` (no GPU timing, the device's binding
-/// limit, reserved words 0) to `*out`. (ABI 12)
+/// limit, reserved words 0) to `*out`.
 ///
 /// # Safety
 /// `out` must be valid for a write (NULL rejected).
@@ -1272,7 +1276,7 @@ pub unsafe extern "C" fn zai_graph_op(
 /// Append the one-operand op `op(a)` (`ZAI_OP_RELU`, `ZAI_OP_SOFTMAX`,
 /// `ZAI_OP_SUM_LAST`, `ZAI_OP_MAX_LAST`, `ZAI_OP_SUM_ALL`, `ZAI_OP_MAX_ALL`)
 /// and write the result value id to `*out_value`. Two-operand codes and
-/// unknown codes return `ZAI_STATUS_INVALID_ARGUMENT`. (ABI 6)
+/// unknown codes return `ZAI_STATUS_INVALID_ARGUMENT`.
 ///
 /// # Safety
 /// `graph` must be a live handle and `out_value` valid for a write.
@@ -1349,8 +1353,7 @@ pub unsafe extern "C" fn zai_graph_mark_output(graph: *mut ZaiGraph, value: u32)
 /// on the dispatch cap). Errors: `ZAI_STATUS_INVALID_ARGUMENT` if `cap_ns`
 /// is above `ZAI_MAX_DISPATCH_CAP_NS`; `ZAI_STATUS_CAPACITY_EXCEEDED` if an
 /// op cannot be split under the cap (or would need more than
-/// `max_dispatches` dispatches). (ABI 13: replaces `zai_plan_create_sliced`
-/// and `zai_plan_create_capped`.)
+/// `max_dispatches` dispatches).
 ///
 /// # Safety
 /// `engine` and `graph` must be live handles; `slice` NULL or valid; `out`
@@ -1447,7 +1450,7 @@ unsafe fn slice_options(slice: *const ZaiSliceOptions) -> Result<Option<SliceOpt
 /// Set `*out_within` to 1 if every dispatch of `plan` is still estimated to
 /// fit the cap it was created under (always 1 for uncapped plans), else 0:
 /// after the watchdog saw an overrun, re-create the plan outside the frame
-/// loop to get finer dispatches. Does not allocate. (ABI 4)
+/// loop to get finer dispatches. Does not allocate.
 ///
 /// # Safety
 /// `engine` and `plan` must be live handles; `out_within` valid for a write.
@@ -1480,7 +1483,7 @@ pub unsafe extern "C" fn zai_plan_within_cap(
 /// (attributed) GPU time exceeded their plan's cap, and the longest such
 /// dispatch time seen (`ZAI_NO_GPU_TIME` if none was measured). Covers tick
 /// slices and timed frames of capped plans; needs GPU timing. Either output
-/// may be NULL. Does not allocate. (ABI 4)
+/// may be NULL. Does not allocate.
 ///
 /// # Safety
 /// `engine` must be a live handle; outputs NULL or valid for a write.
@@ -2080,7 +2083,7 @@ const _: () = assert!(MAX_DISPATCH_CAP.as_nanos() == ZAI_MAX_DISPATCH_CAP_NS as 
 /// opaque handle to `*out`. On failure `*out` is set to NULL. The bytes are a
 /// readable utility text brain, or a binary `UAEBRN01` brain (for example from
 /// an offline job). Files on disk go through `zai_brain_load_file`, which only
-/// accepts the text form. (ABI 7)
+/// accepts the text form.
 ///
 /// # Safety
 /// `bytes` must be valid for `len` byte reads (NULL rejected); `out` must be
@@ -2126,7 +2129,7 @@ pub unsafe extern "C" fn zai_brain_load(
     })
 }
 
-/// Destroy a brain handle. NULL is a no-op. (ABI 7)
+/// Destroy a brain handle. NULL is a no-op.
 ///
 /// # Safety
 /// `brain` must be NULL or a live handle from `zai_brain_load` that is not
@@ -2144,7 +2147,7 @@ pub unsafe extern "C" fn zai_brain_destroy(brain: *mut ZaiBrain) {
 }
 
 /// Query a brain's dimensions and supervisor settings. Any output pointer may
-/// be NULL if the caller does not need that field. (ABI 7)
+/// be NULL if the caller does not need that field.
 ///
 /// # Safety
 /// `brain` must be a live handle; any non-NULL output pointer must be valid
@@ -2188,7 +2191,7 @@ pub unsafe extern "C" fn zai_brain_info(
 
 /// Compute the maximum NPC batch size (`batch_rows`) that fits inside `ring`
 /// (or the `zai_ring_config_default` ring when `ring` is NULL) without resizing the ring.
-/// Writes the result to `*out_max_batch`. (ABI 7)
+/// Writes the result to `*out_max_batch`.
 ///
 /// # Safety
 /// `brain` must be a live handle; `ring` NULL or valid for a read;
@@ -2230,7 +2233,7 @@ pub unsafe extern "C" fn zai_brain_max_batch(
 /// Build the batched compute graph for `batch_rows` NPC rows (`>= 1`) and write
 /// the new `ZaiGraph` handle to `*out_graph` (destroy with `zai_graph_destroy`).
 /// The resulting graph can be compiled with `zai_plan_create` or
-/// `zai_remote_plan_create`. (ABI 7)
+/// `zai_remote_plan_create`.
 ///
 /// # Safety
 /// `brain` must be a live handle; `out_graph` valid for a pointer write.
@@ -2261,7 +2264,7 @@ pub unsafe extern "C" fn zai_brain_build_graph(
 /// for a batch of `batch_rows` NPC rows without heap allocation, and write the
 /// number of populated views to `*out_n_views`. The weight views borrow
 /// directly from `brain`, so `brain` must outlive the `zai_plan_run` /
-/// `zai_plan_submit*` / `zai_remote_submit` call that consumes `out_views`. (ABI 7)
+/// `zai_plan_submit*` / `zai_remote_submit` call that consumes `out_views`.
 ///
 /// # Safety
 /// `brain` must be a live handle; `features.data` and `mask.data` valid for
@@ -2322,7 +2325,7 @@ pub unsafe extern "C" fn zai_brain_bind_inputs(
 /// the same graph scores a batch of rows that share one style with that
 /// style's weights. Group the rows by style (the brain's `interrupt_style`
 /// for rows whose interrupt flag is up) and run one pass per group.
-/// `ZAI_STATUS_INVALID_ARGUMENT` for a style the brain lacks. (ABI 8)
+/// `ZAI_STATUS_INVALID_ARGUMENT` for a style the brain lacks.
 ///
 /// # Safety
 /// As `zai_brain_bind_inputs`.
@@ -2381,7 +2384,7 @@ pub unsafe extern "C" fn zai_brain_bind_inputs_styled(
 /// Apply the action mask and confidence-threshold supervisor to `scores`
 /// (`[batch_rows, action_count]`), writing one winning action ID per row into
 /// `out_actions` (`n_actions_out == batch_rows`). Masked-out actions
-/// (`mask <= 0.0`) have their score zeroed in `scores` and never win. (ABI 7)
+/// (`mask <= 0.0`) have their score zeroed in `scores` and never win.
 ///
 /// # Safety
 /// `brain` must be a live handle; `mask.data` valid for `mask.len` float reads;
@@ -2433,7 +2436,7 @@ pub unsafe extern "C" fn zai_brain_select_actions(
 
 /// Load and check a readable utility text brain file from disk at `path`
 /// (NUL-terminated UTF-8 path) and write the handle to `*out`. A binary
-/// brain blob is refused here. (ABI 7)
+/// brain blob is refused here.
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated string; `out` valid for a pointer write.
@@ -2465,7 +2468,7 @@ pub unsafe extern "C" fn zai_brain_load_file(
 }
 
 /// Check a brain file on disk without replacing any live state. On failure,
-/// `zai_last_error_message` holds the plain validation error. (ABI 7)
+/// `zai_last_error_message` holds the plain validation error.
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated string.
@@ -2486,7 +2489,7 @@ pub unsafe extern "C" fn zai_brain_check_file(path: *const c_char) -> ZaiStatus 
 
 /// Look up the action/verb ID (`0..action_count`) by its NUL-terminated `name`
 /// from the loaded brain file. Returns `ZAI_STATUS_INVALID_ARGUMENT` if `name`
-/// is not an action in `brain`. (ABI 7)
+/// is not an action in `brain`.
 ///
 /// # Safety
 /// `brain` must be a live handle; `name` a valid NUL-terminated string;
@@ -2524,7 +2527,7 @@ pub unsafe extern "C" fn zai_brain_verb_id(
 /// Look up an event id (`0..event count`) by its NUL-terminated `name`
 /// (`events = ...` in the brain file). Push that id with
 /// `zai_life_push_event`; the brain's `remember` lines read it. Returns
-/// `ZAI_STATUS_INVALID_ARGUMENT` if `brain` declares no such event. (ABI 10)
+/// `ZAI_STATUS_INVALID_ARGUMENT` if `brain` declares no such event.
 ///
 /// # Safety
 /// `brain` must be a live handle; `name` a valid NUL-terminated string;
@@ -2562,7 +2565,7 @@ pub unsafe extern "C" fn zai_brain_event_id(
 /// Look up a playstyle id (`0..style_count`) by its NUL-terminated `name`
 /// (`styles = ...` in the brain file; a brain without that line has one
 /// style, `default`). Returns `ZAI_STATUS_INVALID_ARGUMENT` if `name` is not
-/// a style in `brain`. Put the id in `ZaiNpcCandidates::style_id`. (ABI 8)
+/// a style in `brain`. Put the id in `ZaiNpcCandidates::style_id`.
 ///
 /// # Safety
 /// `brain` must be a live handle; `name` a valid NUL-terminated string;
@@ -2599,7 +2602,7 @@ pub unsafe extern "C" fn zai_brain_style_id(
 
 /// Look up the feature ID (`0..feature_count`) by its NUL-terminated `name`
 /// from the loaded brain file. Returns `ZAI_STATUS_INVALID_ARGUMENT` if `name`
-/// is not a feature in `brain`. (ABI 7)
+/// is not a feature in `brain`.
 ///
 /// # Safety
 /// `brain` must be a live handle; `name` a valid NUL-terminated string;
@@ -2637,7 +2640,7 @@ pub unsafe extern "C" fn zai_brain_feature_id(
 /// Look up a per-target feature index (`0..target_feature_count`, the `k` in
 /// `target_features[t * ZAI_MAX_TARGET_FEATURES + k]`) by its NUL-terminated
 /// `name` from the brain's `target_features = ...` line.
-/// `ZAI_STATUS_INVALID_ARGUMENT` if `name` is not one. (ABI 7)
+/// `ZAI_STATUS_INVALID_ARGUMENT` if `name` is not one.
 ///
 /// # Safety
 /// `brain` must be a live handle; `name` a valid NUL-terminated string;
@@ -2674,7 +2677,7 @@ pub unsafe extern "C" fn zai_brain_target_feature_id(
 
 /// Copy the NUL-terminated name of `feature_id` (`0..feature_count`) into
 /// `buf` (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
-/// If `out_len` is non-NULL, writes the full name length in bytes (excluding NUL). (ABI 7)
+/// If `out_len` is non-NULL, writes the full name length in bytes (excluding NUL).
 ///
 /// # Safety
 /// `brain` must be a live handle; `buf` valid for `buf_len` writes (NULL allowed
@@ -2717,7 +2720,7 @@ pub unsafe extern "C" fn zai_brain_feature_name(
 }
 
 /// Load and validate a plain-text observation adapter file at `path` against
-/// `brain` and write the handle to `*out`. (ABI 7)
+/// `brain` and write the handle to `*out`.
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated string; `brain` a live handle; `out`
@@ -2753,7 +2756,7 @@ pub unsafe extern "C" fn zai_adapter_load_file(
 }
 
 /// Load and validate a plain-text observation adapter buffer (`len` UTF-8 bytes
-/// at `text`) against `brain` and write the handle to `*out`. (ABI 7)
+/// at `text`) against `brain` and write the handle to `*out`.
 ///
 /// # Safety
 /// `text` must be valid for `len` byte reads; `brain` a live handle; `out`
@@ -2797,7 +2800,7 @@ pub unsafe extern "C" fn zai_adapter_load_text(
 }
 
 /// Check an observation adapter file on disk against `brain` without replacing
-/// any live state. (ABI 7)
+/// any live state.
 ///
 /// # Safety
 /// `path` must be a valid NUL-terminated string; `brain` a live handle.
@@ -2821,7 +2824,7 @@ pub unsafe extern "C" fn zai_adapter_check_file(
     })
 }
 
-/// Destroy an observation adapter handle. NULL is a no-op. (ABI 7)
+/// Destroy an observation adapter handle. NULL is a no-op.
 ///
 /// # Safety
 /// `adapter` must be NULL or a live handle from `zai_adapter_load_*`.
@@ -2849,7 +2852,7 @@ pub unsafe extern "C" fn zai_adapter_destroy(adapter: *mut ZaiAdapter) {
 /// thread. Decisions, report and traces are bit-identical to one thread.
 /// `zai_thinker_think_life` always runs on the calling thread. If the game
 /// forbids a library's own threads, pass `1`.
-/// `zai_thinker_destroy` stops and joins the workers. (ABI 7)
+/// `zai_thinker_destroy` stops and joins the workers.
 ///
 /// # Safety
 /// `brain` must be a live handle; `out` valid for a pointer write.
@@ -2880,7 +2883,7 @@ pub unsafe extern "C" fn zai_thinker_create(
 }
 
 /// Threads that decide each `zai_thinker_think_cpu` call: 1 plus the worker
-/// threads. (ABI 7; a status since ABI 13)
+/// threads.
 ///
 /// # Safety
 /// `thinker` must be a live handle; `out_threads` valid for a write.
@@ -2902,7 +2905,7 @@ pub unsafe extern "C" fn zai_thinker_threads(
 /// batch to the GPU instead: `batch_rows >= cutoff`. `UINT32_MAX` (the
 /// default) means never. Set by `zai_engine_measure_cutoff`, or by
 /// `zai_thinker_set_gpu_cutoff_rows`. The thinker itself never submits GPU
-/// work; this is the measured advice. (ABI 7; a status since ABI 13)
+/// work; this is the measured advice.
 ///
 /// # Safety
 /// `thinker` must be a live handle; `out_rows` valid for a write.
@@ -2921,7 +2924,7 @@ pub unsafe extern "C" fn zai_thinker_gpu_cutoff_rows(
 }
 
 /// Set the GPU cutoff by hand (for example from a value a previous run of
-/// `zai_engine_measure_cutoff` saved to disk). `UINT32_MAX` = never. (ABI 7)
+/// `zai_engine_measure_cutoff` saved to disk). `UINT32_MAX` = never.
 ///
 /// # Safety
 /// `thinker` must be a live handle.
@@ -2947,7 +2950,7 @@ pub unsafe extern "C" fn zai_thinker_set_gpu_cutoff_rows(
 /// viewer draws as score bars. `ZAI_STATUS_INVALID_ARGUMENT` for a row the
 /// call did not score here: past the batch, a failed row (kept decision), or
 /// any row of a thinker with more than one thread (inspect with a one-thread
-/// thinker). Writes `*out_count` (may be NULL). (ABI 8)
+/// thinker). Writes `*out_count` (may be NULL).
 ///
 /// # Safety
 /// `thinker` must be a live handle; `out` valid for `max_out` writes;
@@ -2993,7 +2996,7 @@ pub unsafe extern "C" fn zai_thinker_row_scores(
     })
 }
 
-/// Destroy a CPU thinker handle. NULL is a no-op. (ABI 7)
+/// Destroy a CPU thinker handle. NULL is a no-op.
 ///
 /// # Safety
 /// `thinker` must be NULL or a live handle from `zai_thinker_create*`.
@@ -3025,7 +3028,7 @@ pub unsafe extern "C" fn zai_thinker_destroy(thinker: *mut ZaiThinker) {
 /// `verb_id` re-indexed into this batch's list (`ZAI_NO_ID` if the kept verb is
 /// no longer listed). `state_version`
 /// is the game's world version for this batch; it is echoed in
-/// `out_report->state_version` for `zai_decisions_apply`. (ABI 7)
+/// `out_report->state_version` for `zai_decisions_apply`.
 ///
 /// # Safety
 /// `thinker` and `brain` must be live handles; `adapter` NULL or a live handle;
@@ -3083,7 +3086,7 @@ pub unsafe extern "C" fn zai_thinker_think_cpu(
 /// `SUPERVISOR_VETO`. Rows with no legal verb do not touch their resident. The
 /// trace's goal fields come from `life` when the brain has goals.
 /// `pulse` is the game's sim pulse counter (drives deadlines). CPU only;
-/// allocates nothing. (ABI 7)
+/// allocates nothing.
 ///
 /// # Safety
 /// As `zai_thinker_think_cpu`; `life` a live handle used by one thread;
@@ -3358,7 +3361,7 @@ unsafe fn think_common(
 /// cover `rows` (for example the zeroed report of a failed call) is refused
 /// with `ZAI_STATUS_SHAPE_MISMATCH`. Use it when a batch is
 /// computed on another thread or in `zai-host` and the world may have moved
-/// on before the result is read. (ABI 7)
+/// on before the result is read.
 ///
 /// # Safety
 /// `report` valid for a read; `fresh` and `live` valid for `rows` reads /
@@ -3414,7 +3417,7 @@ pub unsafe extern "C" fn zai_decisions_apply(
 
 /// Steps a goal's plan may have in this brain: the file's `plan_len`
 /// (`1..=ZAI_PLAN_LEN`, 4 when the file does not say). `ZaiResidentInfo.plan`
-/// is `ZAI_NO_ID` past it. (ABI 9)
+/// is `ZAI_NO_ID` past it.
 ///
 /// # Safety
 /// `brain` must be a live handle; `out_plan_len` valid for a write.
@@ -3437,7 +3440,7 @@ pub unsafe extern "C" fn zai_brain_plan_len(
 
 /// Look up a goal id (`0..goal_count`) by its NUL-terminated `name` from the
 /// loaded brain file. Returns `ZAI_STATUS_INVALID_ARGUMENT` if `name` is not a
-/// goal in `brain`. (ABI 7)
+/// goal in `brain`.
 ///
 /// # Safety
 /// `brain` must be a live handle; `name` a valid NUL-terminated string;
@@ -3473,7 +3476,7 @@ pub unsafe extern "C" fn zai_brain_goal_id(
 }
 
 /// Create the fixed resident table for `max_residents` residents (sized from
-/// the game's own RAM budget; nothing grows later). (ABI 7)
+/// the game's own RAM budget; nothing grows later).
 ///
 /// # Safety
 /// `out` valid for a pointer write.
@@ -3493,7 +3496,7 @@ pub unsafe extern "C" fn zai_life_create(max_residents: u32, out: *mut *mut ZaiL
     })
 }
 
-/// Destroy a resident table. NULL is a no-op. (ABI 7)
+/// Destroy a resident table. NULL is a no-op.
 ///
 /// # Safety
 /// `life` must be NULL or a live handle from `zai_life_create`.
@@ -3510,7 +3513,7 @@ pub unsafe extern "C" fn zai_life_destroy(life: *mut ZaiLife) {
 
 /// Record an event the game reported for `resident` (betrayed, helped, won,
 /// lost ...). Keeps the last `ZAI_MEMORY_LEN`. The engine never invents
-/// events. (ABI 7)
+/// events.
 ///
 /// # Safety
 /// `life` must be a live handle.
@@ -3528,7 +3531,7 @@ pub unsafe extern "C" fn zai_life_push_event(
     })
 }
 
-/// Forget `resident` (it left the game); its slot can be reused. (ABI 7)
+/// Forget `resident` (it left the game); its slot can be reused.
 ///
 /// # Safety
 /// `life` must be a live handle.
@@ -3542,7 +3545,7 @@ pub unsafe extern "C" fn zai_life_clear(life: *mut ZaiLife, resident: u32) -> Za
     })
 }
 
-/// Read one resident's goal, plan, progress and memory. (ABI 7)
+/// Read one resident's goal, plan, progress and memory.
 ///
 /// # Safety
 /// `life` must be a live handle; `out` valid for a write.
@@ -3587,7 +3590,7 @@ pub unsafe extern "C" fn zai_life_info(
 /// `replay_raw` holds `replay_rows * row_stride` raw game fields and
 /// `replay` the rows' candidates (`1..=16777216` rows). The live pair must
 /// decide every row. A new pair is checked against these rows before it can
-/// go live. (ABI 7)
+/// go live.
 ///
 /// # Safety
 /// `brain` and `adapter` must be live handles; `replay_raw` valid for its
@@ -3664,7 +3667,7 @@ pub unsafe extern "C" fn zai_slots_create(
 }
 
 /// Destroy hot-swap slots. NULL is a no-op. Handles from `zai_slots_live`
-/// become invalid. (ABI 7)
+/// become invalid.
 ///
 /// # Safety
 /// `slots` must be NULL or a live handle from `zai_slots_create`.
@@ -3727,7 +3730,7 @@ fn reset_report(out_report: *mut ZaiStageReport) -> Result<(), ZaiStatus> {
 /// layer shapes and adapter fields) and replays the held-out rows. On any
 /// error the live pair is untouched, nothing is staged, and
 /// `zai_last_error_message` says why. Handles from `zai_slots_live` stay
-/// valid until this call. `out_report` may be NULL. (ABI 7)
+/// valid until this call. `out_report` may be NULL.
 ///
 /// # Safety
 /// `slots` must be a live handle used by one thread; the paths valid
@@ -3768,7 +3771,7 @@ pub unsafe extern "C" fn zai_slots_stage_files(
 }
 
 /// `zai_slots_stage_files` from text buffers (`brain_len` and `adapter_len`
-/// UTF-8 bytes). (ABI 7)
+/// UTF-8 bytes).
 ///
 /// # Safety
 /// `slots` must be a live handle used by one thread; each text valid for
@@ -3815,7 +3818,7 @@ pub unsafe extern "C" fn zai_slots_stage_text(
 /// At a pulse boundary: make the staged pair live. `*out_flipped` (may be
 /// NULL) is 1 if it flipped, 0 if nothing was staged. Allocates nothing;
 /// decisions, legal lists and `ZaiLife` tables stay valid. Fetch the new
-/// handles with `zai_slots_live` afterwards. (ABI 7)
+/// handles with `zai_slots_live` afterwards.
 ///
 /// # Safety
 /// `slots` must be a live handle used by one thread; `out_flipped` NULL or
@@ -3838,7 +3841,7 @@ pub unsafe extern "C" fn zai_slots_flip(slots: *mut ZaiSlots, out_flipped: *mut 
 /// The live brain and adapter handles (pass them to `zai_thinker_think_*`)
 /// and, if `out_generation` is not NULL, the number of flips so far. The
 /// handles stay valid until the next `zai_slots_stage_*` call or
-/// `zai_slots_destroy`; do not free them. (ABI 7)
+/// `zai_slots_destroy`; do not free them.
 ///
 /// # Safety
 /// `slots` must be a live handle; `out_brain` and `out_adapter` valid for a
@@ -3885,7 +3888,7 @@ pub unsafe extern "C" fn zai_slots_live(
 /// Windows WARP the tiled matmul's first dispatch has taken tens of seconds).
 /// Call it at load, after `zai_engine_create*`, before play. Blocks until the
 /// GPU is done; creates no GPU buffers; not for the hot path. `out_report`
-/// may be NULL. (ABI 7)
+/// may be NULL.
 ///
 /// # Safety
 /// `engine` must be a live handle used by one thread; `out_report` NULL or
@@ -3946,7 +3949,7 @@ pub unsafe extern "C" fn zai_engine_warmup(
 /// from which the GPU stays faster at every larger measured size; if it never
 /// is, the cutoff is `UINT32_MAX` and every batch stays on the CPU (the right
 /// answer on a software adapter). Allocates host memory: load time only.
-/// `out_report` may be NULL. (ABI 7)
+/// `out_report` may be NULL.
 ///
 /// # Safety
 /// `engine`, `brain` and `thinker` must be live handles used by one thread;
@@ -3997,7 +4000,7 @@ pub unsafe extern "C" fn zai_engine_measure_cutoff(
     });
 }
 
-/// The GPU profile that returns the same three ids (ABI 8): prepare `brain`'s
+/// The GPU profile that returns the same three ids: prepare `brain`'s
 /// layers as a GPU plan for batches of up to `rows` rows (`1..=` what the ring
 /// fits, see `zai_brain_max_batch`), with the staging buffers. Load time.
 /// Then `zai_thinker_think_gpu` runs the layers on the GPU and everything that
@@ -4047,7 +4050,7 @@ pub unsafe extern "C" fn zai_gpu_thinker_create(
     });
 }
 
-/// Destroy a GPU thinker. NULL is a no-op. (ABI 8)
+/// Destroy a GPU thinker. NULL is a no-op.
 ///
 /// # Safety
 /// `gpu_thinker` must be NULL or a live handle from `zai_gpu_thinker_create`.
@@ -4063,7 +4066,7 @@ pub unsafe extern "C" fn zai_gpu_thinker_destroy(gpu_thinker: *mut ZaiGpuThinker
 }
 
 /// Rows a GPU thinker was prepared for, and the GPU passes its last call
-/// made (one per style present). Either output may be NULL. (ABI 8)
+/// made (one per style present). Either output may be NULL.
 ///
 /// # Safety
 /// `gpu_thinker` live; non-NULL outputs valid for a write.
@@ -4096,7 +4099,7 @@ pub unsafe extern "C" fn zai_gpu_thinker_state(
     });
 }
 
-/// `zai_thinker_think_cpu` with the brain's layers on the GPU (ABI 8): same
+/// `zai_thinker_think_cpu` with the brain's layers on the GPU: same
 /// arguments plus the engine and a `zai_gpu_thinker_create`d plan of at least
 /// `batch_rows` rows; same report (`used_gpu = 1`, `measured_cpu_ns` the whole
 /// call, GPU wait included), same traces, and the same three ids as the CPU
@@ -4169,7 +4172,7 @@ pub unsafe extern "C" fn zai_thinker_think_gpu(
 /// Create a crowd cursor over `population` NPCs (at least 1) for
 /// `zai_thinker_think_budget`: the round-robin position (starting at NPC 0)
 /// and the adaptive row cap. There is no population cap: the population is
-/// whatever the game sized its arrays for. (ABI 7)
+/// whatever the game sized its arrays for.
 ///
 /// # Safety
 /// `out` valid for a pointer write.
@@ -4189,7 +4192,7 @@ pub unsafe extern "C" fn zai_crowd_create(population: u32, out: *mut *mut ZaiCro
     })
 }
 
-/// Create a crowd cursor in priority mode (ABI 8): each frame decides the
+/// Create a crowd cursor in priority mode: each frame decides the
 /// NPCs with the highest `priority + starvation_boost * frames_since_think`
 /// instead of walking round-robin. At most `max_rows` NPCs per frame
 /// (`1..`), gathered into a scratch of `max_rows` rows of `row_stride` raw
@@ -4228,7 +4231,7 @@ pub unsafe extern "C" fn zai_crowd_create_prioritized(
 }
 
 /// Set one NPC's priority (any finite number, the game's units: camera,
-/// combat, quest ...). Priority mode only. Allocates nothing. (ABI 8)
+/// combat, quest ...). Priority mode only. Allocates nothing.
 ///
 /// # Safety
 /// `crowd` must be a live handle.
@@ -4247,7 +4250,7 @@ pub unsafe extern "C" fn zai_crowd_set_priority(
 }
 
 /// Set every NPC's priority from `priorities` (`population` floats). A
-/// non-finite value refuses the whole call. Allocates nothing. (ABI 8)
+/// non-finite value refuses the whole call. Allocates nothing.
 ///
 /// # Safety
 /// `crowd` live; `priorities` valid for its `len` reads.
@@ -4268,7 +4271,7 @@ pub unsafe extern "C" fn zai_crowd_set_priorities(
 }
 
 /// Priority units added per frame an NPC waits (finite, `>= 0`; default 1.0).
-/// `0` turns starvation protection off: pure priority order. (ABI 8)
+/// `0` turns starvation protection off: pure priority order.
 ///
 /// # Safety
 /// `crowd` must be a live handle.
@@ -4288,7 +4291,7 @@ pub unsafe extern "C" fn zai_crowd_set_starvation_boost(
 }
 
 /// One NPC's priority and frames since it was last decided (both 0 outside
-/// priority mode or out of range). Either output may be NULL. (ABI 8)
+/// priority mode or out of range). Either output may be NULL.
 ///
 /// # Safety
 /// `crowd` live; non-NULL outputs valid for a write.
@@ -4321,7 +4324,6 @@ pub unsafe extern "C" fn zai_crowd_priority_state(
 /// stays valid until the next frame or the cursor's destruction;
 /// `*out_count` is their number (0, with `*out_rows` NULL, outside priority
 /// mode or before the first frame). Feed them to `zai_budget_apply_rows`.
-/// (ABI 8)
 ///
 /// # Safety
 /// `crowd` live; `out_rows` and `out_count` valid for a write.
@@ -4360,7 +4362,7 @@ pub unsafe extern "C" fn zai_crowd_decided_rows(
     })
 }
 
-/// Destroy a crowd cursor. NULL is a no-op. (ABI 7)
+/// Destroy a crowd cursor. NULL is a no-op.
 ///
 /// # Safety
 /// `crowd` must be NULL or a live handle from `zai_crowd_create`.
@@ -4377,7 +4379,7 @@ pub unsafe extern "C" fn zai_crowd_destroy(crowd: *mut ZaiCrowd) {
 
 /// `rows = 0` (the default): budgeted frames. `rows > 0`: every frame decides
 /// exactly `min(rows, population)` NPCs round-robin and ignores time, so a
-/// strategy game's daily pulse is repeatable. (ABI 7)
+/// strategy game's daily pulse is repeatable.
 ///
 /// # Safety
 /// `crowd` must be a live handle.
@@ -4393,7 +4395,7 @@ pub unsafe extern "C" fn zai_crowd_set_fixed_rows(crowd: *mut ZaiCrowd, rows: u3
 }
 
 /// Start the next frame at NPC `row` (wraps), for example after the game
-/// reordered its NPC arrays. (ABI 7)
+/// reordered its NPC arrays.
 ///
 /// # Safety
 /// `crowd` must be a live handle.
@@ -4411,7 +4413,7 @@ pub unsafe extern "C" fn zai_crowd_seek(crowd: *mut ZaiCrowd, row: u32) -> ZaiSt
 /// The cursor's state: NPC the next frame starts at, the row cap the next
 /// budgeted frame plans with, the smoothed measured nanoseconds per row
 /// (`0` before the first frame), and budgeted frames that overran. Any output
-/// may be NULL. (ABI 7)
+/// may be NULL.
 ///
 /// # Safety
 /// `crowd` must be a live handle; each non-NULL output valid for a write.
@@ -4463,7 +4465,7 @@ pub unsafe extern "C" fn zai_crowd_state(
 /// `0`) and decides exactly that many NPCs. A budgeted cursor needs
 /// `budget_ns > 0` (`ZAI_STATUS_SHAPE_MISMATCH` otherwise). Several brains
 /// share one frame budget by subtracting each report's `spent_ns` before the
-/// next brain's call. Allocates nothing. (ABI 7)
+/// next brain's call. Allocates nothing.
 ///
 /// # Safety
 /// `thinker`, `brain` and `crowd` must be live handles; `adapter` NULL or a
@@ -4613,7 +4615,7 @@ pub unsafe extern "C" fn zai_thinker_think_budget(
 /// the population), only while the game is still at `report->state_version`;
 /// the other NPCs' entries in `live` are untouched. Returns
 /// `ZAI_STATUS_STALE_STATE` and copies nothing when the versions differ, and
-/// `ZAI_STATUS_SHAPE_MISMATCH` for a report that does not fit `rows`. (ABI 7)
+/// `ZAI_STATUS_SHAPE_MISMATCH` for a report that does not fit `rows`.
 ///
 /// # Safety
 /// `report` valid for a read; `fresh` and `live` valid for `rows` reads /
@@ -4665,7 +4667,7 @@ pub unsafe extern "C" fn zai_budget_apply(
 /// (`row_count` of them, from `zai_crowd_decided_rows`; must equal
 /// `report->rows_decided`) from `fresh` into `live` (both `rows` long, the
 /// population), only while the game is still at `report->state_version`. A
-/// row out of range refuses the whole call before anything is copied. (ABI 8)
+/// row out of range refuses the whole call before anything is copied.
 ///
 /// # Safety
 /// `report` valid for a read; `decided_rows` valid for `row_count` reads;
@@ -4720,7 +4722,7 @@ pub unsafe extern "C" fn zai_budget_apply_rows(
     })
 }
 
-/// Several brains share one tick budget; the split is data (ABI 8). One
+/// Several brains share one tick budget; the split is data. One
 /// weight per brain (`count` of them, `1..=64`, each finite and `> 0`);
 /// combat brains get a larger weight than ambient ones. Each frame:
 /// `zai_shares_begin(frame_ns)`, then for every brain in index order
@@ -4766,7 +4768,7 @@ pub unsafe extern "C" fn zai_shares_create(
 
 /// `zai_shares_create` from a text table: one `name weight` per line (`#`
 /// comments, blank lines), for example `"combat 3\nambient 1"`. Look a brain
-/// up with `zai_shares_id`. A bad line is a plain, line-numbered error. (ABI 8)
+/// up with `zai_shares_id`. A bad line is a plain, line-numbered error.
 ///
 /// # Safety
 /// `text` valid for `text_len` bytes; `out` valid for a pointer write.
@@ -4800,7 +4802,7 @@ pub unsafe extern "C" fn zai_shares_load_text(
     })
 }
 
-/// Destroy a share table. NULL is a no-op. (ABI 8)
+/// Destroy a share table. NULL is a no-op.
 ///
 /// # Safety
 /// `shares` must be NULL or a live handle from `zai_shares_create` /
@@ -4817,7 +4819,7 @@ pub unsafe extern "C" fn zai_shares_destroy(shares: *mut ZaiShares) {
 }
 
 /// Index of the brain named `name` (NUL-terminated) in a table from
-/// `zai_shares_load_text`; `ZAI_STATUS_INVALID_ARGUMENT` if absent. (ABI 8)
+/// `zai_shares_load_text`; `ZAI_STATUS_INVALID_ARGUMENT` if absent.
 ///
 /// # Safety
 /// `shares` live; `name` NUL-terminated; `out_id` valid for a write.
@@ -4847,7 +4849,7 @@ pub unsafe extern "C" fn zai_shares_id(
     })
 }
 
-/// Start a frame of `budget_ns` (`> 0`). (ABI 8)
+/// Start a frame of `budget_ns` (`> 0`).
 ///
 /// # Safety
 /// `shares` must be a live handle.
@@ -4862,7 +4864,7 @@ pub unsafe extern "C" fn zai_shares_begin(shares: *mut ZaiShares, budget_ns: u64
 }
 
 /// Nanoseconds for brain `brain` this frame (brains ask in index order, one
-/// per frame); `0` = sit this frame out. (ABI 8)
+/// per frame); `0` = sit this frame out.
 ///
 /// # Safety
 /// `shares` live; `out_ns` valid for a write.
@@ -4887,7 +4889,7 @@ pub unsafe extern "C" fn zai_shares_slice(
 
 /// Record what brain `brain` spent (the budget report's `spent_ns`); it must
 /// be the brain whose slice was just taken. `*out_overrun` (may be NULL) is 1
-/// if the frame is now over budget. (ABI 8)
+/// if the frame is now over budget.
 ///
 /// # Safety
 /// `shares` live; `out_overrun` NULL or valid for a write.
@@ -4911,7 +4913,7 @@ pub unsafe extern "C" fn zai_shares_spent(
     })
 }
 
-/// Where the current frame stands. (ABI 8)
+/// Where the current frame stands.
 ///
 /// # Safety
 /// `shares` live; `out` valid for a write.
@@ -4941,7 +4943,7 @@ pub unsafe extern "C" fn zai_shares_report(
 /// Create a squad table for `population` NPCs (at least 1), nobody following
 /// anyone. A follower copies its leader's decision and takes no row of
 /// thinking, on the CPU or the GPU: the visible crowd can be larger than the
-/// think list. Sized here; never grows. (ABI 7)
+/// think list. Sized here; never grows.
 ///
 /// # Safety
 /// `out` valid for a pointer write.
@@ -4961,7 +4963,7 @@ pub unsafe extern "C" fn zai_squads_create(population: u32, out: *mut *mut ZaiSq
     })
 }
 
-/// Destroy a squad table. NULL is a no-op. (ABI 7)
+/// Destroy a squad table. NULL is a no-op.
 ///
 /// # Safety
 /// `squads` must be NULL or a live handle from `zai_squads_create`.
@@ -4979,7 +4981,7 @@ pub unsafe extern "C" fn zai_squads_destroy(squads: *mut ZaiSquads) {
 /// Make NPC `follower` copy NPC `leader` from the next `zai_squads_apply` on.
 /// `ZAI_STATUS_INVALID_ARGUMENT` when an index is out of range, the two are the
 /// same NPC, `leader` is itself a follower, or `follower` leads someone (no
-/// chains: a follower copies a thought decision, never another copy). (ABI 7)
+/// chains: a follower copies a thought decision, never another copy).
 ///
 /// # Safety
 /// `squads` must be a live handle.
@@ -4997,7 +4999,7 @@ pub unsafe extern "C" fn zai_squads_set_leader(
     })
 }
 
-/// NPC `npc` thinks for itself again (a no-op for a non-follower). (ABI 7)
+/// NPC `npc` thinks for itself again (a no-op for a non-follower).
 ///
 /// # Safety
 /// `squads` must be a live handle.
@@ -5013,7 +5015,7 @@ pub unsafe extern "C" fn zai_squads_clear(squads: *mut ZaiSquads, npc: u32) -> Z
 
 /// The leader `npc` follows, or `ZAI_NO_ID` if it follows no one. A follower
 /// is a row the think list can skip. `ZAI_STATUS_INVALID_ARGUMENT` for an
-/// `npc` out of range. (ABI 7; a status since ABI 13)
+/// `npc` out of range.
 ///
 /// # Safety
 /// `squads` must be a live handle; `out_leader` valid for a write.
@@ -5042,7 +5044,7 @@ pub unsafe extern "C" fn zai_squads_leader_of(
 /// A follower whose legal list lacks the leader's action keeps its last
 /// decision, with `verb_id` re-indexed into its own list: a verb the game did
 /// not send a follower never comes back from it. Allocates nothing.
-/// `out_report` may be NULL. (ABI 7)
+/// `out_report` may be NULL.
 ///
 /// # Safety
 /// `squads` must be a live handle; `candidates` valid for `population` reads;
@@ -5113,7 +5115,7 @@ pub unsafe extern "C" fn zai_squads_apply(
 /// `max_rows` rows. Recording copies plain data and allocates nothing; when
 /// the ring is full the oldest records go, so the log holds the latest calls.
 /// The log is bound to this pair: after a hot-swap, write it and create a
-/// new one. (ABI 8)
+/// new one.
 ///
 /// # Safety
 /// `brain` and `adapter` must be live handles; `out` valid for a pointer write.
@@ -5144,7 +5146,7 @@ pub unsafe extern "C" fn zai_replay_create(
     })
 }
 
-/// Destroy a replay log. NULL is a no-op. (ABI 8)
+/// Destroy a replay log. NULL is a no-op.
 ///
 /// # Safety
 /// `replay` must be NULL or a live handle from `zai_replay_create`.
@@ -5164,7 +5166,7 @@ pub unsafe extern "C" fn zai_replay_destroy(replay: *mut ZaiReplay) {
 /// `candidates`, and `before`, the decisions it started from) and what it
 /// returned (`after`, `report`); all row arrays are `batch_rows` long. Drops
 /// the oldest records to make room; a call larger than the whole ring is
-/// refused with `ZAI_STATUS_CAPACITY_EXCEEDED`. Allocates nothing. (ABI 8)
+/// refused with `ZAI_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 ///
 /// # Safety
 /// `replay` must be a live handle; `raw_or_features` valid for its `len`
@@ -5227,7 +5229,7 @@ pub unsafe extern "C" fn zai_replay_record(
 }
 
 /// Records held, and records dropped because the ring was full. Either
-/// output may be NULL. (ABI 8)
+/// output may be NULL.
 ///
 /// # Safety
 /// `replay` must be a live handle; each non-NULL output valid for a write.
@@ -5257,7 +5259,7 @@ pub unsafe extern "C" fn zai_replay_state(
 /// Write the log to `path` as one self-contained file: the brain, the
 /// adapter and the recorded calls, oldest first. Call it off the pulse (it
 /// allocates the file image). This file is the bug report: `zai_replay_check_file`
-/// re-decides it anywhere. (ABI 8)
+/// re-decides it anywhere.
 ///
 /// # Safety
 /// `replay` must be a live handle; `path` a valid NUL-terminated string.
@@ -5285,7 +5287,7 @@ pub unsafe extern "C" fn zai_replay_write(
 /// carries on the deterministic CPU thinker, and compare bit for bit
 /// (decisions; the report's counts and `state_version`). The first mismatch
 /// is named in `*out_report`. A file that cannot be read or decoded returns
-/// `ZAI_STATUS_INVALID_ARGUMENT` with a plain message. (ABI 8)
+/// `ZAI_STATUS_INVALID_ARGUMENT` with a plain message.
 ///
 /// # Safety
 /// `path` a valid NUL-terminated string; `out_report` valid for a write.
@@ -5323,7 +5325,6 @@ pub unsafe extern "C" fn zai_replay_check_file(
 /// Learning never happens here: `zai_train_write` saves the log, the offline
 /// `zai_train_file` turns it into a new brain file, and that file goes in
 /// only through `zai_slots_stage_*`, which replays a held-out batch first.
-/// (ABI 8)
 ///
 /// # Safety
 /// `brain` must be a live handle; `out` valid for a pointer write.
@@ -5350,7 +5351,7 @@ pub unsafe extern "C" fn zai_train_create(
     })
 }
 
-/// Destroy a training log. NULL is a no-op. (ABI 8)
+/// Destroy a training log. NULL is a no-op.
 ///
 /// # Safety
 /// `train` must be NULL or a live handle from `zai_train_create`.
@@ -5371,7 +5372,7 @@ pub unsafe extern "C" fn zai_train_destroy(train: *mut ZaiTrain) {
 /// them (`adapter` NULL = features); `candidates`, `decisions` and `rewards`
 /// are `batch_rows` long. A row with short data or no verb is not recorded.
 /// Writes the rows recorded to `*out_recorded` (may be NULL). Allocates
-/// nothing. (ABI 8)
+/// nothing.
 ///
 /// # Safety
 /// `train` must be a live handle; `adapter` NULL or live; `raw_or_features`
@@ -5446,7 +5447,7 @@ pub unsafe extern "C" fn zai_train_record(
 }
 
 /// Rows held, and rows dropped because the ring was full. Either output may
-/// be NULL. (ABI 8)
+/// be NULL.
 ///
 /// # Safety
 /// `train` must be a live handle; each non-NULL output valid for a write.
@@ -5474,7 +5475,7 @@ pub unsafe extern "C" fn zai_train_state(
 }
 
 /// Write the log to `path` as one file: the brain and the rows, oldest
-/// first. Call it off the pulse (it allocates the file image). (ABI 8)
+/// first. Call it off the pulse (it allocates the file image).
 ///
 /// # Safety
 /// `train` must be a live handle; `path` a valid NUL-terminated string.
@@ -5502,7 +5503,6 @@ pub unsafe extern "C" fn zai_train_write(train: *const ZaiTrain, path: *const c_
 /// in total), and write the new brain as text to `out_path`. Run it outside
 /// the game; install the result only through `zai_slots_stage_files`. The
 /// same log and settings give the same file. `out_report` may be NULL.
-/// (ABI 8)
 ///
 /// # Safety
 /// The paths are valid NUL-terminated strings; `out_report` NULL or valid for
