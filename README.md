@@ -491,6 +491,22 @@ action advance
   (`crates/uae-core/tests/thinker_alloc.rs`); `crates/uae-core/tests/crowd.rs`
   shows a round-robin walk deciding exactly what one big batch decides.
 
+- **Priority and starvation (step 6, rules item).** `uae_crowd_create_prioritized(population,
+  max_rows, row_stride, &crowd)` replaces the round-robin walk: the game sets each NPC's
+  priority (`uae_crowd_set_priority` / `uae_crowd_set_priorities`; camera, combat, quest, in
+  its own units) and each frame the filler decides the rows with the highest `priority +
+  starvation_boost * frames_since_think`, most important first. The age term
+  (`uae_crowd_set_starvation_boost`, default 1.0 per frame) guarantees the same near NPCs
+  cannot eat every frame: a waiting NPC's score grows until it is reached, whatever the others'
+  priorities; boost `0` is pure priority order. The chosen rows are gathered into a scratch
+  sized at creation (no allocation per frame), their decisions scattered back, and the frame
+  is applied with `uae_budget_apply_rows` + `uae_crowd_decided_rows` (the contiguous
+  `uae_budget_apply` refuses a priority frame: `first_row` is `UINT32_MAX`). Same priorities,
+  same ages, same rows, so fixed-rows mode stays repeatable; ties break by lower index.
+  `uae_thinker_think_budget` and `uae_remote_think_budget` take the cursor unchanged
+  (`crates/uae-core/tests/crowd.rs`: 100 NPCs, 10 per frame, 10 in the camera at priority 100:
+  the camera owns 191 of 200 frames and the longest wait is 110 frames; the remote test shows
+  the same rows and bits through the host).
 - **Measured GPU cutoff (step 6).** A fresh thinker's cutoff is "never":
   `uae_thinker_gpu_cutoff_rows` returns `UINT32_MAX`, and no batch should go
   to the GPU until a measurement says so. At load, after `uae_engine_warmup`,

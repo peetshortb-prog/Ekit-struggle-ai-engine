@@ -1794,6 +1794,128 @@ fn budgeted_crowd_through_the_c_abi() {
         assert_eq!(next, 0, "8 fixed rows over 8 NPCs wrap to the start");
         uae_crowd_destroy(crowd);
         uae_crowd_destroy(ptr::null_mut());
+
+        // Priority mode (ABI 8): the two important rows every frame, the
+        // rest by age; the contiguous apply refuses, the rows apply works.
+        let mut pc: *mut UaeCrowd = ptr::null_mut();
+        assert_eq!(
+            uae_crowd_create_prioritized(8, 0, 5, &mut pc),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_crowd_create_prioritized(8, 3, 5, &mut pc),
+            UaeStatus::Ok
+        );
+        assert_eq!(uae_crowd_set_fixed_rows(pc, 3), UaeStatus::Ok);
+        let prios = [0.0f32, 50.0, 0.0, 0.0, 0.0, 0.0, 50.0, 0.0];
+        assert_eq!(uae_crowd_set_priorities(pc, view(&prios)), UaeStatus::Ok);
+        assert_eq!(
+            uae_crowd_set_priorities(pc, view(&prios[..4])),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_crowd_set_priority(pc, 8, 1.0),
+            UaeStatus::InvalidArgument
+        );
+        assert_eq!(
+            uae_crowd_set_priority(pc, 2, f32::NAN),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(
+            uae_crowd_set_starvation_boost(pc, -1.0),
+            UaeStatus::ShapeMismatch
+        );
+        assert_eq!(uae_crowd_set_starvation_boost(pc, 2.0), UaeStatus::Ok);
+        let mut fresh = [UaeDecision::default(); 8];
+        let mut live = [UaeDecision::default(); 8];
+        let mut seen = [0u32; 8];
+        for frame in 1..=6u64 {
+            assert_eq!(
+                uae_thinker_think_budget(
+                    th,
+                    br,
+                    pc,
+                    0,
+                    frame,
+                    ad,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    fresh.as_mut_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut rep,
+                ),
+                UaeStatus::Ok,
+                "{}",
+                last_error()
+            );
+            assert_eq!((rep.rows_decided, rep.first_row), (3, u32::MAX));
+            let (mut rows, mut count) = (ptr::null::<u32>(), 0u32);
+            assert_eq!(
+                uae_crowd_decided_rows(pc, &mut rows, &mut count),
+                UaeStatus::Ok
+            );
+            assert_eq!(count, 3);
+            let rows = std::slice::from_raw_parts(rows, 3);
+            assert_eq!(
+                &rows[..2],
+                &[1, 6],
+                "the two important rows lead every frame"
+            );
+            for &r in rows {
+                seen[r as usize] += 1;
+            }
+            let (mut p, mut age) = (0f32, 0u32);
+            assert_eq!(
+                uae_crowd_priority_state(pc, 1, &mut p, &mut age),
+                UaeStatus::Ok
+            );
+            assert_eq!((p, age), (50.0, 0));
+            assert_eq!(
+                uae_budget_apply(&rep, frame, fresh.as_ptr(), live.as_mut_ptr(), 8),
+                UaeStatus::ShapeMismatch
+            );
+            assert_eq!(
+                uae_budget_apply_rows(
+                    &rep,
+                    frame + 1,
+                    rows.as_ptr(),
+                    3,
+                    fresh.as_ptr(),
+                    live.as_mut_ptr(),
+                    8
+                ),
+                UaeStatus::StaleState
+            );
+            assert_eq!(
+                uae_budget_apply_rows(
+                    &rep,
+                    frame,
+                    rows.as_ptr(),
+                    2,
+                    fresh.as_ptr(),
+                    live.as_mut_ptr(),
+                    8
+                ),
+                UaeStatus::ShapeMismatch
+            );
+            assert_eq!(
+                uae_budget_apply_rows(
+                    &rep,
+                    frame,
+                    rows.as_ptr(),
+                    3,
+                    fresh.as_ptr(),
+                    live.as_mut_ptr(),
+                    8
+                ),
+                UaeStatus::Ok
+            );
+        }
+        assert!(seen.iter().all(|&n| n >= 1), "nobody starves: {seen:?}");
+        assert_eq!(live, decs, "the same brain, the same decisions");
+        uae_crowd_destroy(pc);
         uae_thinker_destroy(th);
         uae_adapter_destroy(ad);
         uae_brain_destroy(br);
