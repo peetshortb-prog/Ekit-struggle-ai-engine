@@ -1,11 +1,11 @@
 name: Release
 
 # Tag `vX.Y.Z` and every platform uploads two archives to the GitHub release:
-#   uae-<tag>-<os>.zip      the full uae_ffi library (GPU + helper process),
-#                           the uae-host helper and include/uae.h
-#   uae-<tag>-<os>-cpu.zip  the CPU-only uae_ffi library (no wgpu) and uae.h
+#   zephyr-<tag>-<os>.zip      the full zai library (GPU + helper process),
+#                           the zai-host helper and include/zai.h
+#   zephyr-<tag>-<os>-cpu.zip  the CPU-only zai library (no wgpu) and zai.h
 # The header is the same file in both; a CPU-only library answers every GPU
-# entry point with UAE_STATUS_NO_ADAPTER. Every archive carries LICENSE-MIT,
+# entry point with ZAI_STATUS_NO_ADAPTER. Every archive carries LICENSE-MIT,
 # LICENSE-APACHE and NOTICE.
 
 on:
@@ -46,50 +46,50 @@ jobs:
         include:
           - os: ubuntu-latest
             name: linux-x86_64
-            lib: libuae_ffi.so libuae_ffi.a
-            host: uae-host
+            lib: libzai.so libzai.a
+            host: zai-host
           - os: macos-latest
             name: macos-arm64
-            lib: libuae_ffi.dylib libuae_ffi.a
-            host: uae-host
+            lib: libzai.dylib libzai.a
+            host: zai-host
           - os: windows-latest
             name: windows-x86_64
-            lib: uae_ffi.dll uae_ffi.dll.lib uae_ffi.lib
-            host: uae-host.exe
+            lib: zai.dll zai.dll.lib zai.lib
+            host: zai-host.exe
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the full library and the helper
-        run: cargo build -p uae-ffi -p uae-remote --release
+        run: cargo build -p zephyr-ai-ffi -p zephyr-ai-remote --release
       - name: Package the full archive
         run: |
-          d="uae-$GITHUB_REF_NAME-${{ matrix.name }}"
+          d="zephyr-$GITHUB_REF_NAME-${{ matrix.name }}"
           mkdir -p "$d/include" "$d/lib" "$d/bin"
-          cp crates/uae-ffi/include/uae.h "$d/include/"
+          cp crates/zephyr-ai-ffi/include/zai.h "$d/include/"
           for f in ${{ matrix.lib }}; do cp "target/release/$f" "$d/lib/"; done
           cp "target/release/${{ matrix.host }}" "$d/bin/"
           cp README.md "$d/"
           cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
-          cp -r crates/uae-ffi/examples/c "$d/examples"
+          cp -r crates/zephyr-ai-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
           7z a -tzip "$d.zip" "$d" >/dev/null
       - name: Build the CPU-only library
         run: |
           # A separate target dir: the same artifact names, other features.
-          cargo build -p uae-ffi --release --no-default-features --target-dir target-cpu
+          cargo build -p zephyr-ai-ffi --release --no-default-features --target-dir target-cpu
       - name: Package the CPU-only archive
         run: |
-          d="uae-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"
+          d="zephyr-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"
           mkdir -p "$d/include" "$d/lib"
-          cp crates/uae-ffi/include/uae.h "$d/include/"
+          cp crates/zephyr-ai-ffi/include/zai.h "$d/include/"
           for f in ${{ matrix.lib }}; do cp "target-cpu/release/$f" "$d/lib/"; done
           cp README.md "$d/"
           cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
-          cp -r crates/uae-ffi/examples/c "$d/examples"
+          cp -r crates/zephyr-ai-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
           7z a -tzip "$d.zip" "$d" >/dev/null
       - name: Upload both archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" uae-*.zip --clobber
+          gh release upload "$GITHUB_REF_NAME" zephyr-*.zip --clobber
