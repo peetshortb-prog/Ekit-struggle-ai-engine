@@ -167,6 +167,9 @@ typedef struct UaePlan UaePlan;
 // Opaque handle to a helper-process engine.
 typedef struct UaeRemote UaeRemote;
 
+// Opaque hot-swap slots of a brain in the host (ABI 8, protocol 5).
+typedef struct UaeRemoteSlots UaeRemoteSlots;
+
 // Opaque replay log: a fixed ring of recorded CPU decision calls for one
 // brain + adapter pair (ABI 8).
 typedef struct UaeReplay UaeReplay;
@@ -1875,6 +1878,32 @@ enum UaeStatus uae_remote_brain_load_file(struct UaeRemote *remote,
                                           uint32_t max_trace,
                                           uint32_t *out_brain);
 
+// `uae_remote_brain_load_file` with the host thinker's worker threads:
+// `threads` 1 = single-threaded, 0 = one per core of the host machine, n =
+// n (capped like `uae_thinker_create_threaded`). The threads live in the
+// helper process, so a game whose engine forbids libraries from spawning
+// threads in the tick still gets a multi-core thinker. Same ids, scores and
+// traces as one thread. (ABI 8, protocol 5)
+//
+// # Safety
+// As `uae_remote_brain_load_file`.
+enum UaeStatus uae_remote_brain_load_file_threaded(struct UaeRemote *remote,
+                                                   const char *brain_path,
+                                                   const char *adapter_path,
+                                                   uint32_t max_batch,
+                                                   uint32_t max_trace,
+                                                   uint32_t threads,
+                                                   uint32_t *out_brain);
+
+// Threads the host's thinker runs `brain` on (`uae_thinker_threads` of the
+// host's thinker). (ABI 8)
+//
+// # Safety
+// `remote` live; `out_threads` valid for a write.
+enum UaeStatus uae_remote_brain_threads(struct UaeRemote *remote,
+                                        uint32_t brain,
+                                        uint32_t *out_threads);
+
 // Free a brain in the host. Init-time call. (ABI 7)
 //
 // # Safety
@@ -1908,6 +1937,158 @@ enum UaeStatus uae_remote_think_cpu(struct UaeRemote *remote,
                                     struct UaeTraceEntry *out_traces,
                                     size_t max_traces_out,
                                     struct UaeThinkReport *out_report);
+
+// `uae_thinker_think_life` in the host: `uae_remote_think_cpu` on the
+// life path against life table `life` (`uae_remote_life_create`).
+// `residents[r]` is row `r`'s resident, `pulse` the game's sim pulse. Same
+// ids, scores and traces as in-process on the same table history. (ABI 8,
+// protocol 5)
+//
+// # Safety
+// As `uae_remote_think_cpu`; `residents` valid for `batch_rows` reads.
+enum UaeStatus uae_remote_think_cpu_life(struct UaeRemote *remote,
+                                         uint32_t brain,
+                                         uint32_t life,
+                                         const uint32_t *residents,
+                                         uint64_t pulse,
+                                         uint64_t state_version,
+                                         struct UaeTensorView raw_or_features,
+                                         const struct UaeNpcCandidates *candidates,
+                                         uint32_t batch_rows,
+                                         struct UaeDecision *out_decisions,
+                                         struct UaeTraceEntry *out_traces,
+                                         size_t max_traces_out,
+                                         struct UaeThinkReport *out_report);
+
+// `uae_thinker_think_budget` through the host: walk `crowd` over its
+// population (`candidates` and `decisions` hold `population` rows,
+// `raw_or_features` `population * stride` floats), deciding as many NPCs as
+// fit `budget_ns` (or exactly the crowd's fixed rows) in chunks of at most
+// the brain's `max_batch`, each one `uae_remote_think_cpu`. The time
+// measured is the game's: the round trips included. Traces of all chunks
+// are written to `out_traces` in row order (`trace_count` says how many).
+// Feed `*out_report` to `uae_budget_apply`. Same decisions as the in-process
+// filler in fixed-rows mode. Allocates nothing on success. (ABI 8, protocol 5)
+//
+// # Safety
+// `remote` and `crowd` live and not aliased during the call; buffers as
+// `uae_remote_think_cpu` with `population` for `batch_rows`.
+enum UaeStatus uae_remote_think_budget(struct UaeRemote *remote,
+                                       uint32_t brain,
+                                       struct UaeCrowd *crowd,
+                                       uint64_t budget_ns,
+                                       uint64_t state_version,
+                                       struct UaeTensorView raw_or_features,
+                                       const struct UaeNpcCandidates *candidates,
+                                       struct UaeDecision *decisions,
+                                       struct UaeTraceEntry *out_traces,
+                                       size_t max_traces_out,
+                                       struct UaeBudgetReport *out_report);
+
+// Create a life table of `max_residents` residents in the host
+// (`uae_life_create` there). Init-time call. Independent of the brain slots,
+// like `UaeLife` is of a brain: a hot-swapped brain keeps thinking against
+// the same residents. Re-created empty by `uae_remote_respawn`. (ABI 8)
+//
+// # Safety
+// `remote` live; `out_life` valid for a write.
+enum UaeStatus uae_remote_life_create(struct UaeRemote *remote,
+                                      uint32_t max_residents,
+                                      uint32_t *out_life);
+
+// Free a life table in the host. Init-time call. (ABI 8)
+//
+// # Safety
+// `remote` must be a live handle.
+enum UaeStatus uae_remote_life_destroy(struct UaeRemote *remote, uint32_t life);
+
+// `uae_life_push_event` in the host: one small request, answered before it
+// returns. Allocates nothing on success. (ABI 8)
+//
+// # Safety
+// `remote` must be a live handle.
+enum UaeStatus uae_remote_life_push_event(struct UaeRemote *remote,
+                                          uint32_t life,
+                                          uint32_t resident,
+                                          uint32_t event_id);
+
+// `uae_life_clear` in the host. (ABI 8)
+//
+// # Safety
+// `remote` must be a live handle.
+enum UaeStatus uae_remote_life_clear(struct UaeRemote *remote, uint32_t life, uint32_t resident);
+
+// `uae_life_info` in the host: the resident's snapshot into `*out`. (ABI 8)
+//
+// # Safety
+// `remote` live; `out` valid for a write.
+enum UaeStatus uae_remote_life_info(struct UaeRemote *remote,
+                                    uint32_t life,
+                                    uint32_t resident,
+                                    struct UaeResidentInfo *out);
+
+// Hot-swap slots through the host (`uae_slots_create` + the host): load the
+// live pair from files into a host brain slot sized by `max_batch`,
+// `max_trace` and `threads` (as `uae_remote_brain_load_file_threaded`) and
+// keep a copy here with the held-out replay rows for the stage check. The
+// game thinks with `uae_remote_slots_live`. Init-time call. (ABI 8)
+//
+// # Safety
+// `remote` live; paths NUL-terminated; `replay_raw` valid for its `len`
+// float reads; `replay` valid for `replay_rows` reads; `out` valid for a
+// pointer write.
+enum UaeStatus uae_remote_slots_create(struct UaeRemote *remote,
+                                       const char *brain_path,
+                                       const char *adapter_path,
+                                       struct UaeTensorView replay_raw,
+                                       size_t row_stride,
+                                       const struct UaeNpcCandidates *replay,
+                                       uint32_t replay_rows,
+                                       uint32_t max_batch,
+                                       uint32_t max_trace,
+                                       uint32_t threads,
+                                       struct UaeRemoteSlots **out);
+
+// Free the slots. With a live `remote`, both host brain slots are unloaded
+// first (init-time call); with `remote` NULL only the local copy is freed
+// (after the remote handle is gone). NULL `slots` is a no-op. (ABI 8)
+//
+// # Safety
+// `slots` must be NULL or a handle from `uae_remote_slots_create` not freed
+// before; `remote` NULL or the live handle the slots were created on.
+void uae_remote_slots_destroy(struct UaeRemote *remote, struct UaeRemoteSlots *slots);
+
+// `uae_slots_stage_files` through the host: check the new pair against the
+// live one here (compatibility, held-out replay) and, if it passes, load it
+// into the host's inactive slot. Off the tick and off the pulse. On any
+// error nothing is staged and the live slot is untouched. (ABI 8)
+//
+// # Safety
+// `remote` and `slots` live; paths NUL-terminated; `out_report` NULL or
+// valid for a write.
+enum UaeStatus uae_remote_slots_stage_files(struct UaeRemote *remote,
+                                            struct UaeRemoteSlots *slots,
+                                            const char *brain_path,
+                                            const char *adapter_path,
+                                            struct UaeStageReport *out_report);
+
+// `uae_slots_flip` through the host: at a pulse boundary, make the staged
+// pair live. `*out_flipped` is 1 if it flipped, 0 if nothing was staged.
+// Sends nothing; allocates nothing. (ABI 8)
+//
+// # Safety
+// `slots` live; `out_flipped` NULL or valid for a write.
+enum UaeStatus uae_remote_slots_flip(struct UaeRemoteSlots *slots, uint32_t *out_flipped);
+
+// The host brain slot the game thinks with (changes at every flip) and the
+// number of flips so far. (ABI 8)
+//
+// # Safety
+// `slots` live; `out_brain` valid for a write; `out_generation` NULL or
+// valid for a write.
+enum UaeStatus uae_remote_slots_live(const struct UaeRemoteSlots *slots,
+                                     uint32_t *out_brain,
+                                     uint64_t *out_generation);
 
 #ifdef __cplusplus
 }  // extern "C"

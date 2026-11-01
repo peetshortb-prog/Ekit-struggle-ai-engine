@@ -185,4 +185,66 @@ fn client_frame_calls_allocate_nothing() {
     }
     println!("remote think: 50 batches of {ROWS} rows, {think_allocs} heap allocations");
     assert_eq!(think_allocs, 0, "remote think allocated");
+
+    // The rest of the pulse through the host (protocol 5): life think and
+    // events, the budget filler (fixed rows and budgeted), the flip.
+    use uae_core::CrowdCursor;
+    use uae_remote::{RemoteBrainOptions, RemoteSlots};
+    let life = r.life_create(ROWS as u32).unwrap();
+    let residents: Vec<u32> = (0..ROWS as u32).collect();
+    let mut cursor = CrowdCursor::new(ROWS as u32).unwrap();
+    cursor.set_fixed_rows(12);
+    let mut budgeted = CrowdCursor::new(ROWS as u32).unwrap();
+    let mut slots = RemoteSlots::new(
+        &mut r,
+        brain_txt,
+        adapter_txt,
+        &raw[..4 * 5],
+        5,
+        &cands[..4],
+        &RemoteBrainOptions {
+            max_batch: ROWS as u32,
+            max_trace: ROWS as u32,
+            threads: 1,
+        },
+    )
+    .unwrap();
+    slots.stage_text(&mut r, brain_txt, adapter_txt).unwrap();
+    let mut pulse_allocs = 0u64;
+    for pulse in 0..20u64 {
+        let ((), a) = count(|| {
+            r.life_push_event(life, (pulse % ROWS as u64) as u32, 4)
+                .unwrap();
+            let (rep, _) = r
+                .think_life(
+                    rb, life, &residents, pulse, pulse, &raw, &cands, &mut dec, &mut tr,
+                )
+                .unwrap();
+            assert_eq!(rep.state_version, pulse);
+            let b = r
+                .think_budget(rb, &mut cursor, 0, pulse, &raw, &cands, &mut dec, &mut tr)
+                .unwrap();
+            assert_eq!(b.rows_decided, 12);
+            let b = r
+                .think_budget(
+                    rb,
+                    &mut budgeted,
+                    5_000_000,
+                    pulse,
+                    &raw,
+                    &cands,
+                    &mut dec,
+                    &mut tr,
+                )
+                .unwrap();
+            assert!(b.rows_decided >= 1);
+            let _ = r.life_info(life, 3).unwrap();
+            if pulse == 10 {
+                assert!(slots.flip());
+            }
+        });
+        pulse_allocs += a;
+    }
+    println!("remote pulse: 20 pulses of life think + events + two budget frames + a flip, {pulse_allocs} heap allocations");
+    assert_eq!(pulse_allocs, 0, "remote pulse calls allocated");
 }
