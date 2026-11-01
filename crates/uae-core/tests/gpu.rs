@@ -3310,11 +3310,11 @@ fn gpu_thinker_returns_the_cpu_thinkers_three_ids() {
     th.think_batch(&deep, 1, None, &feats, 0, &cands, &mut cpu, rows)
         .unwrap();
     let mut margin = vec![f32::INFINITY; b];
-    for r in 0..b {
+    for (r, m) in margin.iter_mut().enumerate() {
         if let Some(sc) = th.row_scores(r as u32) {
             let mut v: Vec<f32> = sc.to_vec();
             v.sort_by(|x, y| y.partial_cmp(x).unwrap());
-            margin[r] = v[0] - v[1];
+            *m = v[0] - v[1];
         }
     }
     let mut gt = GpuThinker::new(&eng, &deep, rows).unwrap();
