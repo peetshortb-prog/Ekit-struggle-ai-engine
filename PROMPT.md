@@ -98,8 +98,6 @@ Endgame, when the PC is already loaded
 - A dispatch that runs far past its estimate can trip Windows' GPU timeout (about 2 s) and lose the device for the whole process. The cap exists to stay under that. Under real load the estimate can still be wrong. Say so in comments. Do not claim the cap prevents device loss.
 - If the OS kills uae-host, the status is HOST_LOST. Respawn. If the device is gone, respawn fails with HOST_SPAWN_FAILED or NO_ADAPTER.
 
-What people are buying
-Ship these. They are the product. A faster matmul alone is not a product.
 
 1. Plug-and-play brain, observation adapter, hot-swap, and the CPU thinker, as specified in the required decision stack. The supervisor stays on the CPU in both profiles. Mask 0 cannot win. A score under the threshold becomes the safe verb if that verb is still legal toward a legal target. The supervisor is rules, not a second neural net.
 2. Decision trace, as specified in the required decision stack. Designers pay for this. Trace the sample only. Never trace the whole population every pulse.
