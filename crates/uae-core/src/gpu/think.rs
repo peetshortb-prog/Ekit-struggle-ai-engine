@@ -53,7 +53,7 @@ impl GpuThinker {
         if rows == 0 {
             return Err(CoreError::InvalidShape("rows must be >= 1"));
         }
-        let f = brain.feature_count() as usize;
+        let f = brain.input_count() as usize;
         let a = brain.action_count() as usize;
         let n = rows as usize;
         let graph = brain.build_logits_graph(rows)?;
@@ -119,7 +119,9 @@ impl GpuThinker {
         }
         let same_layers = brain.num_layers() == self.layer_sig.len()
             && (0..self.layer_sig.len()).all(|l| brain.layer_shape(l) == Some(self.layer_sig[l]));
-        if brain.feature_count() as usize != f
+        // The graph was built for one input width: a brain with a different
+        // set of response curves needs a new GpuThinker.
+        if brain.input_count() as usize != f
             || brain.action_count() as usize != a
             || brain.style_count() != self.styles
             || !same_layers
@@ -156,20 +158,24 @@ impl GpuThinker {
         // Step 1 as the CPU thinker does it: adapted features (zeros for a row
         // that fails) and the style each row is scored with.
         let interrupt_style = brain.interrupt_style();
+        let fc = brain.feature_count() as usize;
         for (r, cand) in candidates.iter().enumerate() {
             let dst = &mut self.feat[r * f..(r + 1) * f];
             let ok = match adapter {
                 Some(ad) => raw_or_features
                     .get(r * row_stride..(r + 1) * row_stride)
-                    .is_some_and(|row| ad.adapt_row(row, dst).is_ok()),
-                None => match raw_or_features.get(r * f..(r + 1) * f) {
+                    .is_some_and(|row| ad.adapt_row(row, &mut dst[..fc]).is_ok()),
+                None => match raw_or_features.get(r * fc..(r + 1) * fc) {
                     Some(src) if src.iter().all(|x| x.is_finite()) => {
-                        dst.copy_from_slice(src);
+                        dst[..fc].copy_from_slice(src);
                         true
                     }
                     _ => false,
                 },
             };
+            if ok {
+                brain.expand_inputs(dst);
+            }
             let st = if cand.interrupt != 0 && interrupt_style != NO_ID {
                 interrupt_style
             } else {

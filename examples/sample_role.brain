@@ -26,6 +26,12 @@
 # style_id; while the game raises an interrupt the row is scored with
 # interrupt_style instead, and its own style returns when the flag clears.
 #
+# Curves (optional): a feature line may end with 'curve <kind> <params>' to
+# reshape the value before it is weighed, e.g.
+#   feature threat_level 8.0 curve logistic mid=0.7 k=8
+# (kinds: clamp lo= hi=, step at=, logistic mid= k=, points x:y x:y ...).
+# This file keeps its weights linear so the numbers below read plainly.
+#
 # Change one number, save, and the decision changes. No Rust, no shader.
 
 brain_version = 1

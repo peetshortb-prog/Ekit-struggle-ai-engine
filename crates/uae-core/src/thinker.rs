@@ -8,6 +8,7 @@ use crate::brain::{
     Brain, MAX_LEGAL_VERBS, MAX_NAME_BYTES, MAX_STYLES, MAX_TARGETS, MAX_TARGET_FEATURES,
     MAX_WAYPOINTS, NO_ID,
 };
+use crate::curve::MAX_CURVES;
 
 /// Floats in `NpcCandidates::target_features` (`MAX_TARGETS * MAX_TARGET_FEATURES`).
 pub const TARGET_FEATURE_SLOTS: usize = MAX_TARGETS * MAX_TARGET_FEATURES;
@@ -578,7 +579,9 @@ impl CpuThinker {
             ));
         }
         let b = max_batch as usize;
-        let f = brain.feature_count() as usize;
+        // Rows are sized for the most response curves a hot-swapped brain
+        // may add, so a brain that gains or loses curves still fits.
+        let f = brain.feature_count() as usize + MAX_CURVES;
         let a = brain.action_count() as usize;
         let mut max_dim = f.max(a);
         for l in 0..brain.num_layers() {
@@ -586,10 +589,7 @@ impl CpuThinker {
                 max_dim = max_dim.max(in_d as usize).max(out_d as usize);
             }
         }
-        let mut layer_sig = [(0u32, 0u32); crate::brain::MAX_BRAIN_LAYERS];
-        for (l, sig) in layer_sig.iter_mut().enumerate().take(brain.num_layers()) {
-            *sig = brain.layer_shape(l).unwrap_or((0, 0));
-        }
+        let layer_sig = shape_sig(brain);
         // Sizes come from the caller (C ABI). A failed allocation must return
         // CapacityExceeded, not abort the game process.
         let mul = |x: usize, y: usize| {
@@ -1026,7 +1026,7 @@ impl CpuThinker {
     /// heap allocation). Rows are processed in runs of equal style, each run
     /// with that style's weight slice.
     fn mlp_logits(&mut self, brain: &Brain, b: usize) -> Result<()> {
-        let f = brain.feature_count() as usize;
+        let f = brain.input_count() as usize;
         let num_layers = brain.num_layers();
         self.act_a[..b * f].copy_from_slice(&self.feat_buf[..b * f]);
         let mut cur_in_a = true;
@@ -1116,7 +1116,7 @@ impl CpuThinker {
         batch_rows >= 1
             && batch_rows <= self.max_batch
             && brain.num_layers() == self.num_layers
-            && (0..self.num_layers).all(|l| brain.layer_shape(l) == Some(self.layer_sig[l]))
+            && shape_sig(brain) == self.layer_sig
             && candidates.len() == b
             && out_decisions.len() == b
             && adapter.is_none_or(|ad| {
@@ -1307,11 +1307,14 @@ impl CpuThinker {
             ));
         }
         let b = batch_rows as usize;
-        let f = brain.feature_count() as usize;
+        // Rows in `feat_buf` are `input_count` wide: the game's features, then
+        // the response-curve columns the thinker fills itself.
+        let f = brain.input_count() as usize;
+        let fc = brain.feature_count() as usize;
         let a = brain.action_count() as usize;
         // The workspace was sized for one brain shape; a different brain would overrun it.
-        let same_shape = brain.num_layers() == self.num_layers
-            && (0..self.num_layers).all(|l| brain.layer_shape(l) == Some(self.layer_sig[l]));
+        let same_shape =
+            brain.num_layers() == self.num_layers && shape_sig(brain) == self.layer_sig;
         if !same_shape {
             return Err(CoreError::ShapeMismatch(
                 "brain shape differs from the brain this thinker was created for",
@@ -1346,7 +1349,7 @@ impl CpuThinker {
                     got: row_stride,
                 });
             }
-            if ad.feature_count != f
+            if ad.feature_count != fc
                 || ad.schema_version != brain.schema_version()
                 || ad.brain_features.as_slice() != brain.feature_names()
             {
@@ -1380,7 +1383,8 @@ impl CpuThinker {
             }
         }
 
-        // 1. Adapt or validate input feature rows into `self.feat_buf[..b * f]`.
+        // 1. Adapt or validate input feature rows into `self.feat_buf[..b * f]`,
+        //    then fill the curve columns from the feature columns.
         #[allow(clippy::needless_range_loop)] // r also indexes raw rows, buffers and candidates
         for r in 0..b {
             let dst = &mut self.feat_buf[r * f..(r + 1) * f];
@@ -1388,15 +1392,15 @@ impl CpuThinker {
                 Some(ad) => {
                     if let Some(raw_row) = raw_or_features.get(r * row_stride..(r + 1) * row_stride)
                     {
-                        ad.adapt_row(raw_row, dst).is_ok()
+                        ad.adapt_row(raw_row, &mut dst[..fc]).is_ok()
                     } else {
                         false
                     }
                 }
                 None => {
-                    if let Some(src) = raw_or_features.get(r * f..(r + 1) * f) {
+                    if let Some(src) = raw_or_features.get(r * fc..(r + 1) * fc) {
                         if src.iter().all(|x| x.is_finite()) {
-                            dst.copy_from_slice(src);
+                            dst[..fc].copy_from_slice(src);
                             true
                         } else {
                             false
@@ -1406,6 +1410,9 @@ impl CpuThinker {
                     }
                 }
             };
+            if ok {
+                brain.expand_inputs(dst);
+            }
             let lc = candidates[r].legal_count as usize;
             let ok = ok && lc <= MAX_LEGAL_VERBS;
             // Build the dense mask from the legal list (ids outside the brain are ignored).
@@ -1742,7 +1749,7 @@ impl CpuThinker {
             if cand.trace_sample != 0 && (self.traces.len() as u32) < self.max_trace {
                 let row_feats = &self.feat_buf[r * f..(r + 1) * f];
                 let style = u32::from(self.row_style[r]);
-                let top_feature_id = if num_layers == 1 {
+                let top_col = if num_layers == 1 {
                     top_feature_utility(brain, style, row_feats, row_mask, chosen_verb as usize)
                 } else {
                     compute_top_feature(
@@ -1754,6 +1761,12 @@ impl CpuThinker {
                         &mut self.attr_acts,
                         &mut self.attr_grad,
                     )
+                };
+                // A curve column names the feature it reads.
+                let top_feature_id = if top_col == NO_ID {
+                    NO_ID
+                } else {
+                    brain.input_feature(top_col)
                 };
                 self.traces.push(TraceEntry {
                     npc_id: cand.npc_id,
@@ -1859,6 +1872,22 @@ fn select_waypoint(cand: &NpcCandidates, max_slots: usize) -> u32 {
 /// separated the chosen verb from the best other legal verb. With no other
 /// legal verb, the feature with the largest `|weight * value|` for the chosen verb.
 /// [`NO_ID`] when no feature pushed the chosen verb ahead (its bias decided).
+/// The layer shapes a thinker's workspace is sized for. Layer 0 is keyed by
+/// the game's feature count, not the input count, so a hot-swapped brain
+/// with different response curves (up to [`MAX_CURVES`]) still fits.
+fn shape_sig(brain: &Brain) -> [(u32, u32); crate::brain::MAX_BRAIN_LAYERS] {
+    let mut sig = [(0u32, 0u32); crate::brain::MAX_BRAIN_LAYERS];
+    for (l, s) in sig.iter_mut().enumerate().take(brain.num_layers()) {
+        let (i, o) = brain.layer_shape(l).unwrap_or((0, 0));
+        *s = if l == 0 {
+            (brain.feature_count(), o)
+        } else {
+            (i, o)
+        };
+    }
+    sig
+}
+
 fn top_feature_utility(
     brain: &Brain,
     style: u32,
