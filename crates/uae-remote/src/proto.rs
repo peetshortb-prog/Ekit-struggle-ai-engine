@@ -25,7 +25,7 @@ use uae_core::{CoreError, Graph, Op, Shape, ValueId, MAX_RANK};
 /// `"UAEHOST1"`.
 pub const MAGIC: u64 = 0x5541_4548_4f53_5431;
 /// Bumped on any change of the layout or the messages.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 /// Page size used for alignment of every region.
 pub const PAGE: usize = 4096;
 /// Bytes reserved for [`Header`].
@@ -724,6 +724,10 @@ pub struct LoadBrainMsg {
     /// `1` = single-threaded, `0` = one per core of the host machine.
     /// (protocol 5)
     pub threads: u32,
+    /// Rows the slot's GPU thinker is prepared for (`GpuThinker::new`,
+    /// `1..=max_batch`); `0` = no GPU thinker, a GPU `THINK` is refused.
+    /// (protocol 7)
+    pub gpu_rows: u32,
     pub brain_text: String,
     pub adapter_text: Option<String>,
 }
@@ -734,6 +738,7 @@ impl LoadBrainMsg {
         put_u32(out, self.max_batch);
         put_u32(out, self.max_trace);
         put_u32(out, self.threads);
+        put_u32(out, self.gpu_rows);
         put_u32(out, self.adapter_text.is_some() as u32);
         put_u32(out, self.brain_text.len() as u32);
         put_u32(
@@ -751,6 +756,7 @@ impl LoadBrainMsg {
         let max_batch = r.u32()?;
         let max_trace = r.u32()?;
         let threads = r.u32()?;
+        let gpu_rows = r.u32()?;
         let has_adapter = match r.u32()? {
             0 => false,
             1 => true,
@@ -779,6 +785,7 @@ impl LoadBrainMsg {
             max_batch,
             max_trace,
             threads,
+            gpu_rows,
             brain_text,
             adapter_text,
         })
@@ -833,10 +840,17 @@ pub struct ThinkMsg {
     /// the game's sim pulse.
     pub life: Option<u32>,
     pub pulse: u64,
+    /// The brain slot's GPU thinker runs the layers (`GpuThinker::think_batch`,
+    /// the same three ids); not with `life` (goals stay on the CPU path).
+    /// (protocol 7)
+    pub gpu: bool,
 }
 
 /// Bytes of an encoded [`ThinkMsg`].
 pub const THINK_MSG_BYTES: usize = 32;
+/// `ThinkMsg` flag bits (word 4 of the message).
+const THINK_FLAG_LIFE: u32 = 1;
+const THINK_FLAG_GPU: u32 = 2;
 
 impl ThinkMsg {
     pub fn encode(&self) -> [u8; THINK_MSG_BYTES] {
@@ -844,7 +858,12 @@ impl ThinkMsg {
         o[..4].copy_from_slice(&self.brain_id.to_le_bytes());
         o[4..8].copy_from_slice(&self.rows.to_le_bytes());
         o[8..16].copy_from_slice(&self.state_version.to_le_bytes());
-        o[16..20].copy_from_slice(&(self.life.is_some() as u32).to_le_bytes());
+        let flags = if self.life.is_some() {
+            THINK_FLAG_LIFE
+        } else {
+            0
+        } | if self.gpu { THINK_FLAG_GPU } else { 0 };
+        o[16..20].copy_from_slice(&flags.to_le_bytes());
         o[20..24].copy_from_slice(&self.life.unwrap_or(0).to_le_bytes());
         o[24..32].copy_from_slice(&self.pulse.to_le_bytes());
         o
@@ -854,14 +873,22 @@ impl ThinkMsg {
         let brain_id = r.u32()?;
         let rows = r.u32()?;
         let state_version = r.u64()?;
-        let flag = r.u32()?;
+        let flags = r.u32()?;
         let life_id = r.u32()?;
-        let life = match flag {
-            0 if life_id == 0 => None,
-            0 => return Err("life id without the life flag"),
-            1 => Some(life_id),
-            _ => return Err("bad life flag"),
+        if flags & !(THINK_FLAG_LIFE | THINK_FLAG_GPU) != 0 {
+            return Err("bad think flags");
+        }
+        let gpu = flags & THINK_FLAG_GPU != 0;
+        let life = if flags & THINK_FLAG_LIFE != 0 {
+            Some(life_id)
+        } else if life_id != 0 {
+            return Err("life id without the life flag");
+        } else {
+            None
         };
+        if gpu && life.is_some() {
+            return Err("gpu think with life (goals stay on the CPU)");
+        }
         let pulse = r.u64()?;
         if life.is_none() && pulse != 0 {
             return Err("pulse without the life flag");
@@ -873,6 +900,7 @@ impl ThinkMsg {
             state_version,
             life,
             pulse,
+            gpu,
         })
     }
 }
@@ -1044,6 +1072,7 @@ mod tests {
             max_batch: 64,
             max_trace: 8,
             threads: 0,
+            gpu_rows: 64,
             brain_text: "brain".into(),
             adapter_text: Some("adapter".into()),
         };
@@ -1054,7 +1083,7 @@ mod tests {
             assert!(LoadBrainMsg::decode(&buf[..cut]).is_err());
         }
         let mut bad = buf.clone();
-        bad[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+        bad[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(LoadBrainMsg::decode(&bad).is_err());
         assert!(ThinkLayout::of(usize::MAX, 2, 1).is_none());
         let lay = ThinkLayout::of(3, 2, 4).unwrap();
@@ -1067,6 +1096,7 @@ mod tests {
             state_version: 77,
             life: Some(3),
             pulse: u64::MAX - 3,
+            gpu: false,
         };
         assert_eq!(ThinkMsg::decode(&tm.encode()).unwrap(), tm);
         let plain = ThinkMsg {
@@ -1075,10 +1105,14 @@ mod tests {
             ..tm
         };
         assert_eq!(ThinkMsg::decode(&plain.encode()).unwrap(), plain);
+        let gpu = ThinkMsg { gpu: true, ..plain };
+        assert_eq!(ThinkMsg::decode(&gpu.encode()).unwrap(), gpu);
+        let gpu_life = ThinkMsg { gpu: true, ..tm };
+        assert!(ThinkMsg::decode(&gpu_life.encode()).is_err());
         let pulse_no_life = ThinkMsg { life: None, ..tm };
         assert!(ThinkMsg::decode(&pulse_no_life.encode()).is_err());
         let mut bad = tm.encode();
-        bad[16] = 2;
+        bad[16] = 4; // unknown flag bit
         assert!(ThinkMsg::decode(&bad).is_err());
         let mut bad = tm.encode();
         bad[16] = 0; // life id without the flag

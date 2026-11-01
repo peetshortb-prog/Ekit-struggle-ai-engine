@@ -227,6 +227,10 @@ pub struct RemoteBrainOptions {
     /// `CpuThinker::with_threads`). The threads live in the helper process;
     /// the game process spawns none.
     pub threads: u32,
+    /// Rows the host prepares a GPU thinker for (`uae_core::gpu::GpuThinker`,
+    /// `1..=max_batch`), so [`RemoteEngine::think_gpu`] can run the brain's
+    /// layers on the host's GPU; `0` = none (the default).
+    pub gpu_rows: u32,
 }
 
 impl Default for RemoteBrainOptions {
@@ -235,6 +239,7 @@ impl Default for RemoteBrainOptions {
             max_batch: 1024,
             max_trace: 0,
             threads: 1,
+            gpu_rows: 0,
         }
     }
 }
@@ -263,6 +268,8 @@ struct BrainRec {
     max_trace: usize,
     /// Threads the host's thinker runs on (from the host's answer).
     threads: u32,
+    /// Rows of the slot's GPU thinker in the host (`0` = none).
+    gpu_rows: u32,
     /// Scratch for word <-> byte copies, sized at load.
     bytes: Vec<u8>,
     words: Vec<u32>,
@@ -463,7 +470,11 @@ impl RemoteEngine {
 
     /// Ask the host to exit, then kill it if needed and reap it.
     fn stop_host(&mut self) {
-        self.stdin = None;
+        // The host deletes the shared file when its stdin closes, because that
+        // is how it learns the client died. So the pipe stays open until the
+        // host is gone: a hung host would otherwise see the close, delete the
+        // file this client still maps, and the respawned host could not open
+        // it (seen as `cannot open shared memory` on macOS).
         if let Some(mut c) = self.child.take() {
             self.shm().header().shutdown.store(1, Ordering::Release);
             let deadline = Instant::now() + Duration::from_millis(200);
@@ -476,6 +487,7 @@ impl RemoteEngine {
             let _ = c.kill();
             let _ = c.wait();
         }
+        self.stdin = None;
         self.pending_submit = None;
         self.job = None;
     }
@@ -863,6 +875,7 @@ impl RemoteEngine {
             max_batch,
             max_trace,
             threads: o.threads,
+            gpu_rows: o.gpu_rows,
             brain_text: brain_text.to_owned(),
             adapter_text: adapter_text.map(str::to_owned),
         }
@@ -885,6 +898,7 @@ impl RemoteEngine {
             max_batch: rows,
             max_trace: traces,
             threads,
+            gpu_rows: o.gpu_rows,
             bytes: vec![0u8; word_cap * 4],
             words: vec![0u32; word_cap],
         });
@@ -992,6 +1006,34 @@ impl RemoteEngine {
         self.think_impl(
             brain,
             None,
+            false,
+            state_version,
+            raw_or_features,
+            candidates,
+            decisions,
+            traces,
+        )
+    }
+
+    /// [`Self::think`] with the brain's layers on the host's GPU
+    /// ([`uae_core::gpu::GpuThinker`]: the same three ids as the CPU thinker
+    /// except where two verbs tie within GPU float noise). The brain must have
+    /// been loaded with [`RemoteBrainOptions::gpu_rows`] `>= rows`. The
+    /// helper owns the GPU, so the game process never touches it. Refused
+    /// with `Busy` while a GPU job is in flight, like `think`. (protocol 7)
+    pub fn think_gpu(
+        &mut self,
+        brain: RemoteBrain,
+        state_version: u64,
+        raw_or_features: &[f32],
+        candidates: &[NpcCandidates],
+        decisions: &mut [Decision],
+        traces: &mut [TraceEntry],
+    ) -> Result<(ThinkReport, usize)> {
+        self.think_impl(
+            brain,
+            None,
+            true,
             state_version,
             raw_or_features,
             candidates,
@@ -1021,6 +1063,7 @@ impl RemoteEngine {
         self.think_impl(
             brain,
             Some((life, residents, pulse)),
+            false,
             state_version,
             raw_or_features,
             candidates,
@@ -1034,6 +1077,7 @@ impl RemoteEngine {
         &mut self,
         brain: RemoteBrain,
         life: Option<(RemoteLife, &[u32], u64)>,
+        gpu: bool,
         state_version: u64,
         raw_or_features: &[f32],
         candidates: &[NpcCandidates],
@@ -1058,6 +1102,20 @@ impl RemoteEngine {
             return Err(RemoteError::Host {
                 code: code::CAPACITY,
                 message: "rows exceed the brain's max_batch".into(),
+            });
+        }
+        if gpu && rows > rec.gpu_rows as usize {
+            return Err(RemoteError::Host {
+                code: if rec.gpu_rows == 0 {
+                    code::INVALID_ARGUMENT
+                } else {
+                    code::CAPACITY
+                },
+                message: if rec.gpu_rows == 0 {
+                    "brain was loaded without a GPU thinker (gpu_rows = 0)".into()
+                } else {
+                    "rows exceed the brain's gpu_rows".into()
+                },
             });
         }
         if decisions.len() != rows || raw_or_features.len() != rows * rec.stride {
@@ -1120,6 +1178,7 @@ impl RemoteEngine {
             state_version,
             life: life.map(|(l, _, _)| l.0),
             pulse: life.map_or(0, |(_, _, p)| p),
+            gpu,
         }
         .encode();
         let timeout = self.opts.request_timeout;
@@ -1405,6 +1464,7 @@ impl RemoteEngine {
                 self.think_impl(
                     brain,
                     None,
+                    false,
                     state_version,
                     &sraw[pos * stride..(pos + n) * stride],
                     &scands[pos..pos + n],
@@ -1415,6 +1475,7 @@ impl RemoteEngine {
                 self.think_impl(
                     brain,
                     None,
+                    false,
                     state_version,
                     &raw_or_features[pos * stride..(pos + n) * stride],
                     &candidates[pos..pos + n],
