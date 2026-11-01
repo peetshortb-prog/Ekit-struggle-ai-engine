@@ -40,7 +40,7 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// Version 6 added `plan_len`. Version 7 added each goal's target weights.
 /// Version 8 added response curves. Version 9 added per-action
 /// `switch_cost` / `keep_bonus` and `consider` lines.
-pub const BRAIN_FORMAT_VERSION: u32 = 10;
+pub const BRAIN_FORMAT_VERSION: u32 = 11;
 
 /// Most playstyles one brain may author (`styles = ...`).
 pub const MAX_STYLES: usize = 8;
@@ -117,6 +117,28 @@ pub struct TargetCurve {
     /// The response.
     pub kind: CurveKind,
 }
+
+/// A `remember <event> <weight> [fade]` line of an action: while the event
+/// is among the resident's last [`crate::life::MEMORY_LEN`] events, the
+/// weight is added to the action's score (scaled down with the event's age
+/// with `fade`). Read on the life path only (`think_batch_life`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Remember {
+    /// Action id the line belongs to.
+    pub action: u32,
+    /// Event id (index into [`Brain::event_names`]).
+    pub event: u32,
+    /// Added to the action's score while the event is remembered.
+    pub weight: f32,
+    /// Scale the weight by recency: `1` for the newest event, `1/8` for the
+    /// oldest of 8.
+    pub fade: bool,
+}
+
+/// Most event names a brain may declare (`events = ...`).
+pub const MAX_EVENTS: usize = 64;
+/// Most `remember` lines one brain may declare.
+pub const MAX_REMEMBERS: usize = 256;
 
 /// Longest `min_commit` / `cooldown` a brain may declare, in pulses.
 pub const MAX_TIMING_PULSES: u32 = 1_000_000;
@@ -232,6 +254,10 @@ pub struct Brain {
     cooldown: Vec<u32>,
     /// Curves on action `target` lines, at most one per (action, target feature).
     target_curves: Vec<TargetCurve>,
+    /// Names of the events the game pushes (`events = ...`); id = index.
+    event_names: Vec<String>,
+    /// `remember` lines, in file order.
+    remembers: Vec<Remember>,
     /// Names of the per-target features (`0..=MAX_TARGET_FEATURES`).
     target_feature_names: Vec<String>,
     /// `[action_count * target_feature_count]` weights: how much each target
@@ -453,6 +479,8 @@ impl Brain {
             min_commit: vec![0; action_count as usize],
             cooldown: vec![0; action_count as usize],
             target_curves: Vec::new(),
+            event_names: Vec::new(),
+            remembers: Vec::new(),
         })
     }
 
@@ -755,6 +783,62 @@ impl Brain {
         self.min_commit = min_commit;
         self.cooldown = cooldown;
         self.target_curves = target_curves;
+        Ok(self)
+    }
+
+    /// Names of the events the game pushes with `zai_life_push_event`, in
+    /// id order (`events = ...`; empty if the brain declares none).
+    pub fn event_names(&self) -> &[String] {
+        &self.event_names
+    }
+
+    /// Look up an event id by name.
+    pub fn event_id(&self, name: &str) -> Option<u32> {
+        self.event_names
+            .iter()
+            .position(|n| n == name)
+            .map(|i| i as u32)
+    }
+
+    /// The `remember` lines, in file order.
+    pub fn remembers(&self) -> &[Remember] {
+        &self.remembers
+    }
+
+    /// The brain with its event names and `remember` lines (used by the text
+    /// parser and the binary reader; checked here).
+    pub fn with_memory(
+        mut self,
+        event_names: Vec<String>,
+        remembers: Vec<Remember>,
+    ) -> Result<Self> {
+        if event_names.len() > MAX_EVENTS || remembers.len() > MAX_REMEMBERS {
+            return Err(CoreError::InvalidBrain("too many events or remember lines"));
+        }
+        for (i, n) in event_names.iter().enumerate() {
+            if n.is_empty() || n.len() > MAX_NAME_BYTES || event_names[..i].contains(n) {
+                return Err(CoreError::InvalidBrain("bad or repeated event name"));
+            }
+        }
+        let a = self.action_count();
+        for (i, m) in remembers.iter().enumerate() {
+            if m.action >= a || m.event as usize >= event_names.len() {
+                return Err(CoreError::InvalidBrain(
+                    "a remember line names an action or event the brain lacks",
+                ));
+            }
+            if !m.weight.is_finite() || m.weight.abs() > MAX_UTILITY_WEIGHT {
+                return Err(CoreError::InvalidBrain("remember weight out of range"));
+            }
+            if remembers[..i]
+                .iter()
+                .any(|o| o.action == m.action && o.event == m.event)
+            {
+                return Err(CoreError::InvalidBrain("two remember lines for one event"));
+            }
+        }
+        self.event_names = event_names;
+        self.remembers = remembers;
         Ok(self)
     }
 
@@ -1068,6 +1152,9 @@ impl Brain {
                 self.target_feature_names.join(", ")
             ));
         }
+        if !self.event_names.is_empty() {
+            s.push_str(&format!("events = {}\n", self.event_names.join(", ")));
+        }
         let a = self.action_count() as usize;
         let e = self.input_count() as usize;
         let w = self.layer_weights(0).unwrap();
@@ -1104,6 +1191,14 @@ impl Brain {
             }
             if let Some(v) = self.verb_switch_cost[o] {
                 s.push_str(&format!("  switch_cost {v:?}\n"));
+            }
+            for m in self.remembers.iter().filter(|m| m.action as usize == o) {
+                s.push_str(&format!(
+                    "  remember {} {:?}{}\n",
+                    self.event_names[m.event as usize],
+                    m.weight,
+                    if m.fade { " fade" } else { "" }
+                ));
             }
             if self.min_commit[o] != 0 {
                 s.push_str(&format!("  min_commit {}\n", self.min_commit[o]));
@@ -1233,6 +1328,8 @@ impl Brain {
         let mut verb_commit: Vec<(usize, u32)> = Vec::new();
         let mut verb_cool: Vec<(usize, u32)> = Vec::new();
         let mut target_curve_lines: Vec<TargetCurve> = Vec::new();
+        let mut event_names: Vec<String> = Vec::new();
+        let mut remember_lines: Vec<Remember> = Vec::new();
         // Resolve `<name> <weight> [curve <kind> <params>]` to (input column, weight).
         fn feature_term<'a>(
             ln: usize,
@@ -1689,6 +1786,46 @@ impl Brain {
                     });
                     continue;
                 }
+                "remember" => {
+                    let Some(ai) = actions.len().checked_sub(1).filter(|_| !in_goal) else {
+                        return Err(err(ln, "'remember' line must be inside an 'action' block"));
+                    };
+                    const RFORM: &str = "expected 'remember <event> <weight> [fade]'";
+                    let (Some(ename), Some(wtxt)) = (words.next(), words.next()) else {
+                        return Err(err(ln, RFORM));
+                    };
+                    let fade = match (words.next(), words.next()) {
+                        (None, _) => false,
+                        (Some("fade"), None) => true,
+                        _ => return Err(err(ln, RFORM)),
+                    };
+                    let ev = event_names.iter().position(|e| e == ename).ok_or_else(|| {
+                        err(ln, format!("unknown event '{ename}' (declare it in 'events = ...' before the actions)"))
+                    })?;
+                    let wv = utility(ln, "weight", num(ln, ename, wtxt)?)?;
+                    if remember_lines
+                        .iter()
+                        .any(|m| m.action as usize == ai && m.event as usize == ev)
+                    {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "event '{ename}' is remembered twice in action '{}'",
+                                actions[ai].0
+                            ),
+                        ));
+                    }
+                    if remember_lines.len() >= MAX_REMEMBERS {
+                        return Err(err(ln, format!("more than {MAX_REMEMBERS} remember lines")));
+                    }
+                    remember_lines.push(Remember {
+                        action: ai as u32,
+                        event: ev as u32,
+                        weight: wv,
+                        fade,
+                    });
+                    continue;
+                }
                 "min_commit" | "cooldown" if !line.contains('=') => {
                     let Some(ai) = actions.len().checked_sub(1).filter(|_| !in_goal) else {
                         return Err(err(
@@ -1888,6 +2025,30 @@ impl Brain {
                     plan_len = n;
                 }
                 "survive_action" => survive_action_name = Some((ln, val.to_owned())),
+                "events" => {
+                    let list: Vec<String> = val
+                        .split(',')
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if list.is_empty() || list.len() > MAX_EVENTS {
+                        return Err(err(ln, format!("'events =' lists 1 to {MAX_EVENTS} names")));
+                    }
+                    if let Some(bad) = list.iter().find(|f| !plain_name(f)) {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "event name '{bad}' may only use letters, digits, '_', '-' and '.'"
+                            ),
+                        ));
+                    }
+                    for (i, f) in list.iter().enumerate() {
+                        if list[..i].contains(f) {
+                            return Err(err(ln, format!("event '{f}' is listed twice")));
+                        }
+                    }
+                    event_names = list;
+                }
                 "target_features" => {
                     let list: Vec<String> = val
                         .split(',')
@@ -2122,6 +2283,7 @@ impl Brain {
         let mut brain = brain
             .with_verb_rules(vs, vk, considers)
             .and_then(|b| b.with_verb_timing(mc, cd, target_curve_lines))
+            .and_then(|b| b.with_memory(event_names, remember_lines))
             .map_err(|e| err(last, format!("{e}")))?;
         if let Some((_, names)) = style_names {
             // Each further style is the default's slice with its overrides applied.
@@ -2273,6 +2435,19 @@ impl Brain {
             out.extend_from_slice(&c.target_feature.to_le_bytes());
             c.kind.encode(&mut out);
         }
+        out.extend_from_slice(&(self.event_names.len() as u32).to_le_bytes());
+        for name in &self.event_names {
+            let b = name.as_bytes();
+            out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        out.extend_from_slice(&(self.remembers.len() as u32).to_le_bytes());
+        for m in &self.remembers {
+            out.extend_from_slice(&m.action.to_le_bytes());
+            out.extend_from_slice(&m.event.to_le_bytes());
+            out.extend_from_slice(&m.weight.to_bits().to_le_bytes());
+            out.extend_from_slice(&u32::from(m.fade).to_le_bytes());
+        }
         for name in &self.style_names {
             let b = name.as_bytes();
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
@@ -2298,9 +2473,10 @@ impl Brain {
             return Err(CoreError::InvalidBrain("bad brain file magic"));
         }
         let fmt_ver = r.read_u32()?;
-        // Format 9 (no min_commit / cooldown / target curves) is still read,
-        // so replays recorded with it still load.
-        if fmt_ver != BRAIN_FORMAT_VERSION && fmt_ver != 9 {
+        // Formats 9 (no min_commit / cooldown / target curves) and 10 (no
+        // events / remember lines) are still read, so replays recorded with
+        // them still load.
+        if !(9..=BRAIN_FORMAT_VERSION).contains(&fmt_ver) {
             return Err(CoreError::InvalidBrain("unsupported brain format version"));
         }
         let brain_version = r.read_u32()?;
@@ -2526,6 +2702,37 @@ impl Brain {
                 kind: CurveKind::decode(tag, &params)?,
             });
         }
+        let mut event_names = Vec::new();
+        let mut remembers = Vec::new();
+        if fmt_ver >= 11 {
+            let n = r.read_u32()? as usize;
+            if n > MAX_EVENTS {
+                return Err(CoreError::InvalidBrain("too many events"));
+            }
+            for _ in 0..n {
+                event_names.push(r.read_name()?);
+            }
+            let n = r.read_u32()? as usize;
+            if n > MAX_REMEMBERS {
+                return Err(CoreError::InvalidBrain("too many remember lines"));
+            }
+            for _ in 0..n {
+                let action = r.read_u32()?;
+                let event = r.read_u32()?;
+                let weight = f32::from_bits(r.read_u32()?);
+                let fade = match r.read_u32()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(CoreError::InvalidBrain("bad remember fade flag")),
+                };
+                remembers.push(Remember {
+                    action,
+                    event,
+                    weight,
+                    fade,
+                });
+            }
+        }
         if style_count == 0 || style_count as usize > MAX_STYLES {
             return Err(CoreError::InvalidBrain("style_count out of range"));
         }
@@ -2587,7 +2794,8 @@ impl Brain {
         brain.plan_len = plan_len;
         let brain = brain
             .with_verb_rules(verb_switch, keep, considers)?
-            .with_verb_timing(min_commit, cooldown, target_curves)?;
+            .with_verb_timing(min_commit, cooldown, target_curves)?
+            .with_memory(event_names, remembers)?;
         let brain = brain.with_styles(
             style_names,
             interrupt_style,

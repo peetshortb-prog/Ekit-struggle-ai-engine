@@ -421,6 +421,30 @@ impl LifeTable {
         brain.goal_weight() * def.advance.get(verb).copied().unwrap_or(0.0) + plan_bonus
     }
 
+    /// The memory term: each `remember` line whose event is among resident
+    /// `i`'s last events adds its weight to its action's logit (times
+    /// `(MEMORY_LEN - k) / MEMORY_LEN` with `fade`, `k` = how many events
+    /// came after its newest occurrence).
+    pub(crate) fn add_memory(&self, brain: &Brain, i: usize, logits: &mut [f32]) {
+        let len = self.mem_len[i] as usize;
+        if len == 0 {
+            return;
+        }
+        let head = self.mem_head[i] as usize;
+        for m in brain.remembers() {
+            let newest = (0..len)
+                .find(|&k| self.memory[i][(head + MEMORY_LEN - 1 - k) % MEMORY_LEN] == m.event);
+            if let (Some(k), Some(l)) = (newest, logits.get_mut(m.action as usize)) {
+                let f = if m.fade {
+                    (MEMORY_LEN - k) as f32 / MEMORY_LEN as f32
+                } else {
+                    1.0
+                };
+                *l += m.weight * f;
+            }
+        }
+    }
+
     /// The action clock: record that resident `i` executed `verb` this pulse.
     pub(crate) fn record_action(&mut self, brain: &Brain, i: usize, verb: usize) {
         let g = self.goal[i];
