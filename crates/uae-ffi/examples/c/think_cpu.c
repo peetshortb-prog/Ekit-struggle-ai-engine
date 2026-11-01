@@ -513,6 +513,116 @@ int main(int argc, char **argv) {
             uae_crowd_destroy(crowd);
         }
 
+        /* Priority mode: the camera's 8 NPCs think every frame, the rest by
+         * age, so nobody starves. The frame's rows come back as a list and
+         * are applied with uae_budget_apply_rows. */
+        {
+            UaeCrowd *pcrowd = NULL;
+            UaeBudgetReport br;
+            const uint32_t *rows = NULL;
+            uint32_t frame, count = 0, j, camera_frames = 0, longest = 0;
+            static uint32_t last_seen[CROWD];
+            static float prio[CROWD];
+            memset(last_seen, 0, sizeof last_seen);
+            for (j = 0; j < CROWD; ++j) prio[j] = j < 8u ? 100.0f : 0.0f;
+            CHECK(uae_crowd_create_prioritized(CROWD, 64, FIELDS, &pcrowd));
+            CHECK(uae_crowd_set_fixed_rows(pcrowd, 64));
+            {
+                UaeTensorView pv;
+                pv.data = prio;
+                pv.len = CROWD;
+                CHECK(uae_crowd_set_priorities(pcrowd, pv));
+            }
+            CHECK(uae_crowd_set_starvation_boost(pcrowd, 2.0f));
+            memset(many, 0, sizeof many);
+            for (frame = 1; frame <= 120; ++frame) {
+                CHECK(uae_thinker_think_budget(single, brain, pcrowd, 0, 1, adapter, fv, FIELDS,
+                                               cand, many, NULL, 0, &br));
+                CHECK(uae_crowd_decided_rows(pcrowd, &rows, &count));
+                if (br.rows_decided != 64 || count != 64 || br.first_row != UINT32_MAX) {
+                    fprintf(stderr, "priority: frame decided %u rows (%u listed)\n",
+                            (unsigned)br.rows_decided, (unsigned)count);
+                    return 1;
+                }
+                if (rows[0] < 8u && rows[7] < 8u) camera_frames++;
+                for (j = 0; j < count; ++j) {
+                    if (frame - last_seen[rows[j]] > longest) longest = frame - last_seen[rows[j]];
+                    last_seen[rows[j]] = frame;
+                }
+                if (uae_budget_apply(&br, 1, many, one, CROWD) != UAE_STATUS_SHAPE_MISMATCH) {
+                    fprintf(stderr, "priority: the contiguous apply accepted a priority frame\n");
+                    return 1;
+                }
+                CHECK(uae_budget_apply_rows(&br, 1, rows, count, many, one, CROWD));
+            }
+            for (j = 0; j < CROWD; ++j) {
+                if (last_seen[j] == 0) {
+                    fprintf(stderr, "priority: NPC %u starved\n", (unsigned)j);
+                    return 1;
+                }
+            }
+            if (memcmp(one, many, sizeof one) != 0) {
+                fprintf(stderr, "priority: applied rows differ from the fresh decisions\n");
+                return 1;
+            }
+            printf("priority: %u NPCs, 64 per frame, camera rows in %u/120 frames, longest wait %u frames\n",
+                   (unsigned)CROWD, (unsigned)camera_frames, (unsigned)longest);
+            uae_crowd_destroy(pcrowd);
+        }
+
+        /* Several brains share one frame budget; the split is data. Here the
+         * same brain plays "combat" (3 shares) and "ambient" (1 share) over
+         * two crowds: combat is offered 3/4 of the frame, ambient gets what
+         * combat left, and the table reports where the frame stands. */
+        {
+            UaeShares *shares = NULL;
+            UaeCrowd *ca = NULL, *cb = NULL;
+            UaeBudgetReport sbr;
+            UaeSharesReport sr;
+            const char table[] = "# the split\ncombat 3\nambient 1\n";
+            uint32_t combat = 9, ambient = 9, sframe, over = 0;
+            uint64_t slice_a = 0, slice_b = 0;
+            CHECK(uae_shares_load_text(table, sizeof table - 1, &shares));
+            CHECK(uae_shares_id(shares, "combat", &combat));
+            CHECK(uae_shares_id(shares, "ambient", &ambient));
+            if (combat != 0 || ambient != 1 ||
+                uae_shares_id(shares, "nobody", &over) != UAE_STATUS_INVALID_ARGUMENT) {
+                fprintf(stderr, "shares: names did not resolve\n");
+                return 1;
+            }
+            CHECK(uae_crowd_create(CROWD, &ca));
+            CHECK(uae_crowd_create(CROWD, &cb));
+            for (sframe = 0; sframe < 10; ++sframe) {
+                CHECK(uae_shares_begin(shares, 400000u)); /* 400 us */
+                CHECK(uae_shares_slice(shares, combat, &slice_a));
+                if (slice_a != 300000u) {
+                    fprintf(stderr, "shares: combat offered %llu ns of 400000\n",
+                            (unsigned long long)slice_a);
+                    return 1;
+                }
+                CHECK(uae_thinker_think_budget(single, brain, ca, slice_a, 1, adapter, fv, FIELDS,
+                                               cand, many, NULL, 0, &sbr));
+                CHECK(uae_shares_spent(shares, combat, sbr.spent_ns, NULL));
+                CHECK(uae_shares_slice(shares, ambient, &slice_b));
+                if (slice_b > 0) {
+                    CHECK(uae_thinker_think_budget(single, brain, cb, slice_b, 1, adapter, fv,
+                                                   FIELDS, cand, many, NULL, 0, &sbr));
+                    CHECK(uae_shares_spent(shares, ambient, sbr.spent_ns, &over));
+                }
+            }
+            CHECK(uae_shares_report(shares, &sr));
+            if (sr.frames != 10 || sr.budget_ns != 400000u) {
+                fprintf(stderr, "shares: report frames %llu budget %llu\n",
+                        (unsigned long long)sr.frames, (unsigned long long)sr.budget_ns);
+                return 1;
+            }
+            printf("shares 3:1: 10 frames of 400 us, last frame spent %llu ns, %llu overruns\n",
+                   (unsigned long long)sr.spent_ns, (unsigned long long)sr.overruns);
+            uae_crowd_destroy(ca);
+            uae_crowd_destroy(cb);
+            uae_shares_destroy(shares);
+        }
+
         /* Squads: every 4th NPC leads the next three. Followers copy the
          * leader's decision and take no row of thinking, so a crowd of 2048
          * costs 512 decisions. A follower whose legal list lacks the leader's
@@ -569,7 +679,7 @@ int main(int argc, char **argv) {
     uae_brain_destroy(brain);
     printf("ok: CPU thinker decided %u NPCs from the text brain; a goal resumed after an "
            "interrupt; a brain was hot-swapped; a crowd was decided on threads, in a frame "
-           "budget, and with squad followers; a style changed a decision; a replay log "
+           "budget shared by weight, by priority without starving anyone, and with squad followers; a style changed a decision; a replay log "
            "re-decided bit for bit\n",
            (unsigned)ROWS);
     return 0;
