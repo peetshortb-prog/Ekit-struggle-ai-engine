@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `ekt_explain_row`: every term behind every verb's score, the engine's own
+  probability and decision, for debuggers.
+- `variety = N` with a per-row `variety_seed`: pick among the N most likely
+  verbs, bit-identically everywhere (seed 0 keeps the best verb).
+- Brain composition: `include`, `const` / `$NAME`, `override action`.
+
 ## 0.1.0 (first public release)
 
 - C ABI 1, frozen: every struct ends in reserved words; one function per job;

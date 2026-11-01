@@ -24,6 +24,8 @@
 
 use crate::cpu;
 use crate::curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
+use std::path::Path;
+
 use crate::error::{CoreError, Result};
 use crate::gpu::RingConfig;
 use crate::graph::Graph;
@@ -1324,6 +1326,30 @@ impl Brain {
     /// action except the one the NPC is already doing. Errors are plain and
     /// carry the line number. An unlabeled `weights = [...]` matrix is refused.
     pub fn from_text(text: &str) -> Result<Self> {
+        Self::from_composed(crate::compose::compose(text, None)?)
+    }
+
+    /// Parse composed lines, pointing errors back into their files.
+    fn from_composed(lines: Vec<crate::compose::SrcLine>) -> Result<Self> {
+        let text: String = lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Self::parse_text(&text).map_err(|e| match e {
+            CoreError::FileSyntax { line, msg, .. } => match lines.get(line.wrapping_sub(1)) {
+                Some(l) => crate::compose::err_at(l, msg),
+                None => CoreError::FileSyntax {
+                    file: "brain",
+                    line,
+                    msg,
+                },
+            },
+            other => other,
+        })
+    }
+
+    fn parse_text(text: &str) -> Result<Self> {
         fn err(line: usize, msg: impl Into<String>) -> CoreError {
             CoreError::FileSyntax {
                 file: "brain",
@@ -2384,7 +2410,14 @@ impl Brain {
         }
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| CoreError::InvalidBrain("brain file is not valid UTF-8 text"))?;
-        Self::from_text(text)
+        let dir = path.parent().map(|d| {
+            if d.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                d
+            }
+        });
+        Self::from_composed(crate::compose::compose(text, dir)?)
     }
 
     /// Validate a brain file on disk without replacing any live state.
