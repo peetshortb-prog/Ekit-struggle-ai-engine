@@ -1,5 +1,8 @@
 //! Drives the C ABI from Rust exactly as a C caller would.
 
+// Without `gpu` the GPU tests are compiled out and their helpers go unused.
+#![cfg_attr(not(feature = "gpu"), allow(dead_code))]
+
 use std::ffi::CStr;
 use std::ptr;
 use std::sync::Mutex;
@@ -26,6 +29,7 @@ fn last_error() -> String {
 }
 
 #[test]
+#[cfg(feature = "gpu")]
 fn null_and_bad_arguments_are_reported() {
     // SAFETY: deliberately passing NULL / bogus values, which the API must reject.
     unsafe {
@@ -162,6 +166,7 @@ fn null_and_bad_arguments_are_reported() {
 }
 
 #[test]
+#[cfg(feature = "gpu")]
 fn end_to_end_through_c_abi() {
     let _serial = gpu_serial();
     // SAFETY: all pointers below reference live locals of the right size.
@@ -350,6 +355,7 @@ fn expected(i: usize) -> [f32; 4] {
 }
 
 #[test]
+#[cfg(feature = "gpu")]
 fn async_submit_poll_read_through_c_abi() {
     let _serial = gpu_serial();
     // SAFETY: all pointers below reference live locals of the right size.
@@ -569,6 +575,7 @@ fn async_submit_poll_read_through_c_abi() {
 /// Budgeted job through the C ABI: sliced plan, one tick per "frame",
 /// result equal to `uae_plan_run` on the same plan.
 #[test]
+#[cfg(feature = "gpu")]
 fn budgeted_tick_loop_through_c_abi() {
     let _serial = gpu_serial();
     // SAFETY: all pointers below reference live locals of the right size.
@@ -737,6 +744,7 @@ fn budgeted_tick_loop_through_c_abi() {
 }
 
 #[test]
+#[cfg(feature = "gpu")]
 fn capped_plan_through_c_abi() {
     let _serial = gpu_serial();
     // SAFETY: all pointers below reference live locals of the right size.
@@ -1639,6 +1647,7 @@ fn hot_swap_through_c_abi() {
 /// Step 5: `uae_engine_warmup` runs every pipeline before play, creates no
 /// GPU buffers, and can run again.
 #[test]
+#[cfg(feature = "gpu")]
 fn warmup_through_c_abi() {
     let _serial = gpu_serial();
     // SAFETY: all pointers below reference live locals of the right size.
@@ -1682,6 +1691,7 @@ fn warmup_through_c_abi() {
 }
 
 #[test]
+#[cfg(feature = "gpu")]
 fn budgeted_crowd_through_the_c_abi() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let brain_path =
@@ -1998,6 +2008,7 @@ fn budgeted_crowd_through_the_c_abi() {
 /// Step 6: the GPU cutoff is measured at load and set on the thinker; a
 /// fresh thinker never sends work to the GPU.
 #[test]
+#[cfg(feature = "gpu")]
 fn measured_cutoff_through_c_abi() {
     let _serial = gpu_serial();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -2890,4 +2901,24 @@ fn training_log_through_c_abi() {
         uae_brain_destroy(br);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A build without the `gpu` feature keeps every entry point: the GPU ones
+/// answer `NoAdapter` with a plain message, and the CPU thinker is whole.
+#[test]
+#[cfg(not(feature = "gpu"))]
+fn a_cpu_only_build_answers_gpu_calls_with_no_adapter() {
+    let mut engine: *mut UaeEngine = std::ptr::NonNull::dangling().as_ptr();
+    let st = unsafe { uae_engine_create(std::ptr::null(), &mut engine) };
+    assert_eq!(st, UaeStatus::NoAdapter);
+    assert!(engine.is_null(), "the out handle is nulled");
+    let msg = last_error();
+    assert!(msg.contains("without GPU support"), "{msg}");
+    let mut graph: *mut UaeGraph = std::ptr::null_mut();
+    assert_eq!(
+        unsafe { uae_graph_create(&mut graph) },
+        UaeStatus::NoAdapter
+    );
+    // Destroying a NULL handle is still a no-op.
+    unsafe { uae_engine_destroy(std::ptr::null_mut()) };
 }

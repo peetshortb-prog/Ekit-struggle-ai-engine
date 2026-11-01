@@ -31,42 +31,7 @@ use std::sync::Arc;
 use crate::error::{CoreError, Result};
 use crate::gpu::context::GpuContext;
 use crate::gpu::kernels::PARAMS_SIZE;
-
-/// Sizes of the fixed ring. All sizes are per frame slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RingConfig {
-    /// Number of ring slots (frames that may be in flight). Must be >= 1.
-    pub frames_in_flight: u32,
-    /// Storage arena bytes per slot (inputs, intermediates and outputs).
-    pub arena_bytes: u64,
-    /// Upload staging bytes per slot for tensor data (params are extra).
-    pub upload_bytes: u64,
-    /// Readback staging bytes per slot.
-    pub readback_bytes: u64,
-    /// Maximum kernel dispatches per slot (one uniform record each).
-    pub max_dispatches: u32,
-}
-
-impl Default for RingConfig {
-    fn default() -> Self {
-        Self {
-            frames_in_flight: 2,
-            arena_bytes: 8 << 20,
-            upload_bytes: 4 << 20,
-            readback_bytes: 4 << 20,
-            max_dispatches: 256,
-        }
-    }
-}
-
-/// Observable ring counters.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct RingStats {
-    /// Number of `wgpu::Buffer`s ever created by the ring. Constant after init.
-    pub buffer_creations: u64,
-    /// Number of slot acquisitions (frames) so far.
-    pub frames: u64,
-}
+pub use crate::gpu::options::{RingConfig, RingStats};
 
 const MAP_PENDING: u8 = 0;
 const MAP_OK: u8 = 1;
