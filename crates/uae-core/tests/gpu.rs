@@ -3060,10 +3060,28 @@ fn gpu_thinker_returns_the_cpu_thinkers_three_ids() {
         include_str!("../../../examples/sample_role.brain").to_owned(),
         include_str!("../../../examples/sample_role.adapter").to_owned(),
     );
+    // The sample role with response curves: the GPU path scores the curve
+    // columns the thinker fills, the same as the CPU path.
+    let curved = (
+        sample
+            .0
+            .replacen(
+                "  feature threat_level 1.5\n",
+                "  feature threat_level 8.0 curve logistic mid=1.8 k=12\n  feature cover_dist 1.0 curve points 0.0:0.0 0.5:0.1 1.0:1.0\n",
+                1,
+            )
+            .replacen(
+                "  feature cover_dist -1.0\n",
+                "  feature cover_dist -1.0 curve clamp lo=0.0 hi=0.6\n",
+                1,
+            ),
+        sample.1.clone(),
+    );
     let mut total_rows = 0usize;
     let mut total_ties = 0usize;
     for (name, (bt, at), rows) in [
         ("sample role", sample, 1024u32),
+        ("sample role with curves", curved, 1024u32),
         ("role 32f x 16a", role(32, 16), 4096u32),
     ] {
         let brain = Brain::from_text(&bt).unwrap();
