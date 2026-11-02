@@ -1,0 +1,7 @@
+# Ekit gallery - boss adapter. feature = raw * scale + bias; NaN = default.
+schema_version = 1
+map health_ratio   -> hp_ratio    scale=1.0   bias=0.0 default=1.0
+map minions_alive  -> adds_alive  scale=0.125 bias=0.0 default=0.0
+map players_melee  -> melee_crowd scale=0.25  bias=0.0 default=0.0
+map party_spread   -> spread      scale=1.0   bias=0.0 default=0.0
+map enrage_timer   -> enrage      scale=1.0   bias=0.0 default=0.0

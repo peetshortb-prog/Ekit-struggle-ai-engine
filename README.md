@@ -35,6 +35,9 @@ Use it from any language that can call C: `#include "ekt.h"`, link `libekt`
 macOS and Linux (full and CPU-only). Licence: MIT OR Apache-2.0.
 
 Every designer line in one file: `examples/showcase_soldier.brain`.
+Ten ready-to-use role brains (worker, soldier, archer, cavalry, guard,
+villager, ruler, companion, wildlife, boss), each with its adapter:
+`gallery/` ([index](gallery/index.md)).
 
 ```c
 EktBrain *brain; EktAdapter *adapter; EktThinker *thinker;
