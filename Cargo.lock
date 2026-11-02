@@ -150,33 +150,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ekit-core"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "pollster",
- "thiserror",
- "wgpu",
-]
-
-[[package]]
-name = "ekit-ffi"
-version = "0.1.0"
-dependencies = [
- "ekit-core",
- "ekit-remote",
-]
-
-[[package]]
-name = "ekit-remote"
-version = "0.1.0"
-dependencies = [
- "ekit-core",
- "memmap2",
- "thiserror",
-]
-
-[[package]]
 name = "equivalent"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -807,6 +780,33 @@ name = "unicode-width"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4ac048d71ede7ee76d585517add45da530660ef4390e49b098733c6e897f254"
+
+[[package]]
+name = "verdikt-core"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "pollster",
+ "thiserror",
+ "wgpu",
+]
+
+[[package]]
+name = "verdikt-ffi"
+version = "0.1.0"
+dependencies = [
+ "verdikt-core",
+ "verdikt-remote",
+]
+
+[[package]]
+name = "verdikt-remote"
+version = "0.1.0"
+dependencies = [
+ "memmap2",
+ "thiserror",
+ "verdikt-core",
+]
 
 [[package]]
 name = "version_check"

@@ -1,11 +1,11 @@
 name: Release
 
 # Tag `vX.Y.Z` and every platform uploads two archives to the GitHub release:
-#   ekit-<tag>-<os>.zip      the full ekt library (GPU + helper process),
-#                           the ekt-host helper and include/ekt.h
-#   ekit-<tag>-<os>-cpu.zip  the CPU-only ekt library (no wgpu) and ekt.h
+#   verdikt-<tag>-<os>.zip      the full vdk library (GPU + helper process),
+#                           the vdk-host helper and include/vdk.h
+#   verdikt-<tag>-<os>-cpu.zip  the CPU-only vdk library (no wgpu) and vdk.h
 # The header is the same file in both; a CPU-only library answers every GPU
-# entry point with EKT_STATUS_NO_ADAPTER. Every archive carries LICENSE-MIT,
+# entry point with VDK_STATUS_NO_ADAPTER. Every archive carries LICENSE-MIT,
 # LICENSE-APACHE and NOTICE.
 
 on:
@@ -46,50 +46,50 @@ jobs:
         include:
           - os: ubuntu-latest
             name: linux-x86_64
-            lib: libekt.so libekt.a
-            host: ekt-host
+            lib: libvdk.so libvdk.a
+            host: vdk-host
           - os: macos-latest
             name: macos-arm64
-            lib: libekt.dylib libekt.a
-            host: ekt-host
+            lib: libvdk.dylib libvdk.a
+            host: vdk-host
           - os: windows-latest
             name: windows-x86_64
-            lib: ekt.dll ekt.dll.lib ekt.lib
-            host: ekt-host.exe
+            lib: vdk.dll vdk.dll.lib vdk.lib
+            host: vdk-host.exe
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the full library and the helper
-        run: cargo build -p ekit-ffi -p ekit-remote --release
+        run: cargo build -p verdikt-ffi -p verdikt-remote --release
       - name: Package the full archive
         run: |
-          d="ekit-$GITHUB_REF_NAME-${{ matrix.name }}"
+          d="verdikt-$GITHUB_REF_NAME-${{ matrix.name }}"
           mkdir -p "$d/include" "$d/lib" "$d/bin"
-          cp crates/ekit-ffi/include/ekt.h "$d/include/"
+          cp crates/verdikt-ffi/include/vdk.h "$d/include/"
           for f in ${{ matrix.lib }}; do cp "target/release/$f" "$d/lib/"; done
           cp "target/release/${{ matrix.host }}" "$d/bin/"
           cp README.md "$d/"
           cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
-          cp -r crates/ekit-ffi/examples/c "$d/examples"
+          cp -r crates/verdikt-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
           7z a -tzip "$d.zip" "$d" >/dev/null
       - name: Build the CPU-only library
         run: |
           # A separate target dir: the same artifact names, other features.
-          cargo build -p ekit-ffi --release --no-default-features --target-dir target-cpu
+          cargo build -p verdikt-ffi --release --no-default-features --target-dir target-cpu
       - name: Package the CPU-only archive
         run: |
-          d="ekit-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"
+          d="verdikt-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"
           mkdir -p "$d/include" "$d/lib"
-          cp crates/ekit-ffi/include/ekt.h "$d/include/"
+          cp crates/verdikt-ffi/include/vdk.h "$d/include/"
           for f in ${{ matrix.lib }}; do cp "target-cpu/release/$f" "$d/lib/"; done
           cp README.md "$d/"
           cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
-          cp -r crates/ekit-ffi/examples/c "$d/examples"
+          cp -r crates/verdikt-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
           7z a -tzip "$d.zip" "$d" >/dev/null
       - name: Upload both archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" ekit-*.zip --clobber
+          gh release upload "$GITHUB_REF_NAME" verdikt-*.zip --clobber

@@ -2,12 +2,12 @@
 
 ## Unreleased
 
-- One name: Ekit. Replay files are now `.ekreplay` and training logs
-  `.ektrain` (the engine reads files by content, so older `.uaereplay` /
-  `.uaetrain` files open unchanged). The 8-byte file magics (`UAEREPL1`,
+- One name: Verdikt. Replay files are now `.vdkreplay` and training logs
+  `.vdktrain` (the engine reads files by content, so older `.vdkreplay` /
+  `.vdktrain` files open unchanged). The 8-byte file magics (`UAEREPL1`,
   `UAEBRN01`, `UAETRN01`, `UAEHOST1`) stay as they are: they identify the
   formats inside existing files and are not shown to users.
-- `ekt_explain_row`: every term behind every verb's score, the engine's own
+- `vdk_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely
   verbs, bit-identically everywhere (seed 0 keeps the best verb).
@@ -16,12 +16,12 @@
   a feature by another feature the game supplies per NPC (`bravery`,
   `caution`), so one brain plays many personalities. Brain format 13 (older
   binary brains still load).
-- `ekt_brain_name` / `ekt_brain_name_count`: every name a brain holds (verbs,
+- `vdk_brain_name` / `vdk_brain_name_count`: every name a brain holds (verbs,
   features, styles, target features, events, goals, input columns) by kind
   and index, so a binding can name a decision's `action_id`.
-- `ekt_brain_lint`: lines that load fine but a call may not use (`remember` and
+- `vdk_brain_lint`: lines that load fine but a call may not use (`remember` and
   goals on a plain think call, features nothing weighs, unused events).
-- `ekt_thinker_think_compact`: a batch as flat arrays of 96-byte rows plus
+- `vdk_thinker_think_compact`: a batch as flat arrays of 96-byte rows plus
   only the targets, waypoints and legal verbs each NPC has (208 bytes for an
   NPC with 3 targets instead of 1,156), deciding bit for bit as full rows.
 
@@ -37,4 +37,4 @@
   included).
 - Up to 32 targets and 64 legal verbs per NPC; budgeted crowds; squads; hot-swap;
   replay and training logs.
-- Experimental: GPU tensor engine and GPU thinker; `ekt-host` helper process.
+- Experimental: GPU tensor engine and GPU thinker; `vdk-host` helper process.

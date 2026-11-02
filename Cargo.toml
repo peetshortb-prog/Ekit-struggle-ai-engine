@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ekit-core", "crates/ekit-ffi", "crates/ekit-remote"]
+members = ["crates/verdikt-core", "crates/verdikt-ffi", "crates/verdikt-remote"]
 
 [workspace.package]
 version = "0.1.0"

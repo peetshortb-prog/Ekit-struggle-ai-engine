@@ -1,0 +1,27 @@
+[package]
+name = "verdikt-ffi"
+description = "C ABI wrapper for verdikt-core."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# The C library is libvdk.a / libvdk.so / vdk.dll; Rust code says `vdk::`.
+name = "vdk"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+# One header, one set of symbols, whatever the build. Without `gpu` every
+# GPU entry point returns VDK_STATUS_NO_ADAPTER ("built without GPU
+# support"); without `remote` every vdk_remote_* entry point returns
+# VDK_STATUS_HOST_SPAWN_FAILED. `--no-default-features` is the CPU-only
+# library: no wgpu, no shader compiler, no helper process.
+default = ["gpu", "remote"]
+gpu = ["verdikt-core/gpu", "verdikt-remote?/gpu"]
+remote = ["dep:verdikt-remote"]
+
+[dependencies]
+verdikt-core = { path = "../verdikt-core" }
+verdikt-remote = { path = "../verdikt-remote", optional = true }

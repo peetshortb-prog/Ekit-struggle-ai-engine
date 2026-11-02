@@ -1,4 +1,4 @@
-# Ekit Observation Adapter v1 - a strategy game's daily ruler fields onto the
+# Verdikt Observation Adapter v1 - a strategy game's daily ruler fields onto the
 # diplomat brain's features. Send NaN for a field the game lacks that day.
 schema_version = 1
 map gold          -> treasury   scale=0.001 bias=0.0 default=0.5
