@@ -48,6 +48,12 @@ required-features = ["gpu"]
 name = "crowd_vs_script"
 required-features = ["gpu"]
 
+# The lockstep / rollback demo (docs/lockstep.md); it lives beside the brain
+# files it plays.
+[[example]]
+name = "lockstep"
+path = "../../examples/lockstep/main.rs"
+
 [[example]]
 name = "matmul_bench"
 required-features = ["gpu"]

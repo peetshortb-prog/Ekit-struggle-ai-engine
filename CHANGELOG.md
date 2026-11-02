@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Lockstep and rollback support (`docs/lockstep.md`). New functions, ABI
+  unchanged (still 1): `ekt_decisions_hash` (`ekit_core::decisions_hash`),
+  the per-tick AI state hash over a decision array (EKIT-AIHASH v1: integer
+  only, the same on every OS, CPU and float mode, about 1 ns a row, written
+  out in the doc with test vectors); `ekt_life_hash`
+  (`LifeTable::state_hash`) over the resident table's goals, plans, progress,
+  interrupts and memory; `ekt_life_copy` (`LifeTable::copy_from`), the
+  allocation-free rollback snapshot / restore of a resident table.
+- Lockstep demo, `cargo run --release -p ekit-core --example lockstep`
+  (`examples/lockstep/`): 4 peers exchanging only inputs run a 200-unit
+  battle for 10,000 ticks with 0 desyncs; `--perturb T` feeds one peer a
+  1 cm-off input and the desync is found at exactly tick `T` with the first
+  differing NPC; `--rollback` predicts late inputs and re-simulates from
+  snapshots, and every final decision equals the plain run bit for bit;
+  `--cross-platform FILE` writes the per-tick hash log. CI runs all modes on
+  Linux and Windows and diffs the logs across them.
 - Desync-check kit: `crates/ekit-ffi/examples/c/desync_check.c` (C99, only
   libekt) and the `desync_check` example (Rust) re-decide the golden battles
   on any target, again with flush-to-zero where the CPU allows, run an FTZ

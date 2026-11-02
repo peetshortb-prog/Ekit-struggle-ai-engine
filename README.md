@@ -18,7 +18,8 @@ action flee
 - **Deterministic everywhere.** The decision path uses only exactly specified
   math (its own `exp`); a battle recorded on Linux re-decides to the same bits
   on macOS ARM and Windows in CI. Replays reproduce players' bugs; lockstep
-  games can run the AI on every client.
+  games can run the AI on every client, with a per-tick AI hash and a
+  4-peer lockstep / rollback demo to prove it (`docs/lockstep.md`).
 - **Replays.** The game records its calls into a replay file; any machine
   re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`). The
   separate, commercial Ekit Workbench builds on this: a decision viewer and
@@ -789,6 +790,16 @@ action advance
   PASS/FAIL report; `docs/desync-check.md`. The expected digests live in
   `crates/ekit-core/tests/golden/digests.txt`, read by both the golden test
   and the kit. `ekt_replay_digest_file` returns a replay's re-decided digest.
+  **Lockstep and rollback:** `ekt_decisions_hash` (and `ekt_life_hash` for
+  goals, plans and memory) checksums a tick's AI state in about a nanosecond
+  a row (EKIT-AIHASH v1, integer-only, fixed forever), and `ekt_life_copy`
+  snapshots the resident table for rollback without allocating. The demo
+  `cargo run --release -p ekit-core --example lockstep` runs 4 peers that
+  exchange only inputs through 10,000 ticks of a 200-unit battle with 0
+  desyncs, catches a 1 cm input bug on the exact tick (`--perturb`), and
+  re-decides every rolled-back tick to the same bits (`--rollback`); CI
+  diffs its per-tick hash logs across Linux and Windows. What to hash, what
+  to snapshot, threading and float modes: `docs/lockstep.md`.
 - **Threads.** `ekt_thinker_create(brain, max_batch, max_trace,
   threads, &thinker)` splits each `ekt_thinker_think_cpu` batch over
   `threads` threads (`0` = one per core, at most 64). The extra threads are
