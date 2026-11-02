@@ -20,7 +20,8 @@ use crate::brain::Brain;
 use crate::error::{CoreError, Result};
 use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
 
-/// File magic: `UAEREPL1`.
+/// File magic: `UAEREPL1` (kept from the engine's first name so every existing
+/// replay file still opens).
 pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// Format version of the replay file. Version 2 added the decision-math
 /// version ([`crate::dmath::DECISION_MATH_VERSION`]) after the format

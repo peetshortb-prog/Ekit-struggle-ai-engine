@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- One name: Ekit. Replay files are now `.ekreplay` and training logs
+  `.ektrain` (the engine reads files by content, so older `.uaereplay` /
+  `.uaetrain` files open unchanged). The 8-byte file magics (`UAEREPL1`,
+  `UAEBRN01`, `UAETRN01`, `UAEHOST1`) stay as they are: they identify the
+  formats inside existing files and are not shown to users.
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely

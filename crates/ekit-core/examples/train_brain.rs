@@ -1,7 +1,7 @@
 //! The offline training job (build-order step 8, on request): turn a
 //! training log written by the game into a new, still readable brain file.
 //!
-//! `cargo run -p ekit-core --example train_brain -- <log.uaetrain> <in.brain> <out.brain> [learning_rate] [passes] [max_change]`
+//! `cargo run -p ekit-core --example train_brain -- <log.ektrain> <in.brain> <out.brain> [learning_rate] [passes] [max_change]`
 //!
 //! Run it outside the game. Install the result only through the hot-swap
 //! (`ekt_slots_stage_files`), which replays a held-out batch and keeps the
@@ -16,7 +16,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
         eprintln!(
-            "usage: train_brain <log.uaetrain> <in.brain> <out.brain> [learning_rate=0.01] [passes=1] [max_change=1.0]"
+            "usage: train_brain <log.ektrain> <in.brain> <out.brain> [learning_rate=0.01] [passes=1] [max_change=1.0]"
         );
         std::process::exit(2);
     }

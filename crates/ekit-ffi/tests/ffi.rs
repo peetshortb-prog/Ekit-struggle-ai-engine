@@ -2632,7 +2632,7 @@ fn replay_log_through_c_abi() {
             .unwrap();
     let dir = std::env::temp_dir().join(format!("ekt_ffi_replay_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let file = dir.join("log.uaereplay");
+    let file = dir.join("log.ekreplay");
     let cpath = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
     // SAFETY: all pointers below reference live locals of the right size.
     unsafe {
@@ -2743,7 +2743,7 @@ fn replay_log_through_c_abi() {
         let mut bytes = std::fs::read(&file).unwrap();
         let orig = ReplayProbe::find_after_decision(&bytes);
         bytes[orig] ^= 1;
-        let bad = dir.join("bad.uaereplay");
+        let bad = dir.join("bad.ekreplay");
         std::fs::write(&bad, &bytes).unwrap();
         let cbad = std::ffi::CString::new(bad.to_str().unwrap()).unwrap();
         assert_eq!(ekt_replay_check_file(cbad.as_ptr(), &mut rr), EktStatus::Ok);
@@ -2817,7 +2817,7 @@ fn training_log_through_c_abi() {
             .unwrap();
     let dir = std::env::temp_dir().join(format!("ekt_ffi_train_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let log_file = std::ffi::CString::new(dir.join("rows.uaetrain").to_str().unwrap()).unwrap();
+    let log_file = std::ffi::CString::new(dir.join("rows.ektrain").to_str().unwrap()).unwrap();
     let out_file = std::ffi::CString::new(dir.join("trained.brain").to_str().unwrap()).unwrap();
     // SAFETY: all pointers below reference live locals of the right size.
     unsafe {

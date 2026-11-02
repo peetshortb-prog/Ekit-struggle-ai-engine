@@ -769,14 +769,14 @@ action advance
   curve use the engine's own (`ekit_core::dmath::exp`, within 2 ulp, built
   from exact operations only). The promise is tested, not assumed:
   `crates/ekit-core/tests/golden.rs` holds a battle recorded once on Linux
-  x86_64 (`tests/golden/battle.uaereplay`: every verb, every curve kind, two
+  x86_64 (`tests/golden/battle.ekreplay`: every verb, every curve kind, two
   styles, interrupts, rows with nothing legal) and CI re-decides it on all
   three operating systems against one digest. Every replay file carries the
   decision-math version it was decided with (`DECISION_MATH_VERSION`, replay
   format 2 and later); a file from other math says so instead of silently
   failing to match. Replay format 3 (ABI 10) also records the verb clock;
   older files still load (format 1 as math version 1) and CI re-decides the
-  last format-2 golden battle too (`tests/golden/battle-format2.uaereplay`). No GPU, no network,
+  last format-2 golden battle too (`tests/golden/battle-format2.ekreplay`). No GPU, no network,
   and no heap allocation per call (`crates/ekit-core/tests/thinker_alloc.rs`).
   The report carries the CPU time the call measured. What this buys a game:
   a replay from a player's PC reproduces on the developer's, lockstep
@@ -1095,5 +1095,5 @@ submitted for inclusion in this project by you, as defined in the
 Apache-2.0 license, shall be dual licensed as above, without any additional
 terms or conditions.
 
-The Brain Workbench (the designer tools in the separate `Ekit-workbench`
+The Brain Workbench (the designer tools in the separate `ekit-workbench`
 repository) is not covered by this licence.

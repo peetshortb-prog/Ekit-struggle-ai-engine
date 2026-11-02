@@ -88,7 +88,7 @@ fn a_recorded_log_replays_bit_for_bit_and_a_changed_brain_is_caught() {
     assert_eq!((log.records(), log.dropped()), (12, 0));
     let dir = std::env::temp_dir().join(format!("ekt_replay_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("calls.uaereplay");
+    let path = dir.join("calls.ekreplay");
     log.write(&path).unwrap();
 
     // The file carries the pair and the calls; replayed, every bit agrees.

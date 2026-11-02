@@ -1,7 +1,7 @@
 //! The determinism contract: a battle recorded on one machine re-decides to
 //! the same bits on every other.
 //!
-//! `tests/golden/battle.uaereplay` was recorded once (on Linux x86_64) from a
+//! `tests/golden/battle.ekreplay` was recorded once (on Linux x86_64) from a
 //! fixed, seeded battle: the sample role plus a variant with every curve
 //! kind, two styles, interrupts, masked verbs and rows with nothing legal.
 //! CI runs this file on Linux x86_64, macOS ARM and Windows x86_64. If any of
@@ -30,7 +30,7 @@ const PULSES: u64 = 12;
 const GOLDEN_DIGEST: u64 = 0x3a9c_c16f_7c64_bc96;
 
 fn golden_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/battle.uaereplay")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/battle.ekreplay")
 }
 
 /// The sample role with all four curve kinds on top.
@@ -230,8 +230,8 @@ fn the_golden_battle_decides_the_same_bits_on_every_platform() {
 /// re-deciding exactly.
 #[test]
 fn a_replay_from_the_previous_format_still_re_decides_bit_for_bit() {
-    let path = golden_path().with_file_name("battle-format2.uaereplay");
-    let bytes = std::fs::read(&path).expect("tests/golden/battle-format2.uaereplay");
+    let path = golden_path().with_file_name("battle-format2.ekreplay");
+    let bytes = std::fs::read(&path).expect("tests/golden/battle-format2.ekreplay");
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.math_version, 3);
@@ -251,8 +251,8 @@ fn a_replay_from_the_previous_format_still_re_decides_bit_for_bit() {
 /// and 64, it must re-decide exactly, to today's digest.
 #[test]
 fn a_replay_from_abi_10_is_widened_and_re_decides_bit_for_bit() {
-    let path = golden_path().with_file_name("battle-format3.uaereplay");
-    let bytes = std::fs::read(&path).expect("tests/golden/battle-format3.uaereplay");
+    let path = golden_path().with_file_name("battle-format3.ekreplay");
+    let bytes = std::fs::read(&path).expect("tests/golden/battle-format3.ekreplay");
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 3);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file.brain.has_verb_timing());
@@ -274,7 +274,7 @@ fn the_committed_golden_replay_re_decides_bit_for_bit_here() {
     if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
         return;
     }
-    let bytes = std::fs::read(golden_path()).expect("tests/golden/battle.uaereplay");
+    let bytes = std::fs::read(golden_path()).expect("tests/golden/battle.ekreplay");
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.math_version, DECISION_MATH_VERSION);
     assert_eq!(file.records.len() as u64, PULSES);

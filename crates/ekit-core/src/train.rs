@@ -24,7 +24,7 @@ use crate::brain::{Brain, MAX_LEGAL_VERBS, MAX_UTILITY_WEIGHT, NO_ID};
 use crate::error::{CoreError, Result};
 use crate::thinker::{Decision, NpcCandidates, ObservationAdapter};
 
-/// File magic: `UAETRN01`.
+/// File magic: `UAETRN01` (kept from the engine's first name for existing logs).
 pub const TRAIN_MAGIC: u64 = 0x3130_4e52_5445_4155;
 /// Format version of the training file. Version 2 (ABI 11) stores 64 legal
 /// verbs per row; version 1 files (16) are still read.

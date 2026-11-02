@@ -4,4 +4,5 @@
 *.adapter text eol=lf
 
 # Replay files are binary: never convert line endings (Windows checkouts).
+*.ekreplay binary
 *.uaereplay binary
