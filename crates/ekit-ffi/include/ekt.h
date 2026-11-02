@@ -100,6 +100,10 @@
 // features, then each curve or `times` column (`threat_level curve step at=0.5`).
 #define EKT_NAME_INPUT 6
 
+// `ekt_brain_name` kinds: modes (`modes = ...`), by mode id; 0 names for a
+// brain without modes.
+#define EKT_NAME_MODE 7
+
 // `EktResidentInfo::deadline_pulse` value meaning "no deadline".
 #define EKT_NO_DEADLINE 18446744073709551615ull
 
@@ -446,10 +450,20 @@ typedef struct EktNpcCandidates {
   // that changes per NPC and pulse (for example a hash of the match seed,
   // the NPC and the pulse) to vary, or a constant to replay.
   uint32_t variety_seed;
+  // The NPC's mode, for a brain with `modes = ...` (`0` = the initial
+  // mode): send back the `mode_id` the last call returned for this NPC
+  // (`ekt_thinker_modes`). Must be 0 for a brain without modes; a mode
+  // the brain lacks fails the row. (Was a reserved word: 0 keeps the old
+  // behaviour.)
+  uint32_t mode_id;
+  // Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
+  // send back the last call's `mode_age_pulses`. Must be 0 for a brain
+  // without modes. (Was a reserved word.)
+  uint32_t mode_age_pulses;
   // Reserved for fields added after the ABI freeze. Must be 0: a row with
   // a non-zero word fails (it keeps its last decision), so a game built
   // for a later version is never silently misread.
-  uint32_t reserved[3];
+  uint32_t reserved[1];
 } EktNpcCandidates;
 
 // Three-ID decision output for one NPC row.
@@ -482,7 +496,8 @@ typedef struct EktExplainVerb {
   uint32_t target_id;
   // 1 if `min_commit` or `cooldown` removed the verb this pulse.
   uint32_t timing_veto;
-  // The verb's bias, in the row's style.
+  // The verb's bias, in the row's style (under `scoring =
+  // considerations`, its `weight`).
   float bias;
   // The best target's term (game score plus target-feature weights).
   float target_term;
@@ -493,6 +508,9 @@ typedef struct EktExplainVerb {
   // `- switch_cost` or `+ keep_bonus`.
   float switch_term;
   // Product of the verb's `consider` factors (1 without any; 0 vetoes).
+  // Under `scoring = considerations`, the product of all its factors,
+  // and `logit` is `bias * consider` plus the goal, memory and switch
+  // terms: the verb's score.
   float consider;
   // The score the terms add up to (before the mask and the softmax).
   float logit;
@@ -502,11 +520,21 @@ typedef struct EktExplainVerb {
   uint32_t first_term;
   // Number of the verb's terms there.
   uint32_t term_count;
+  // The row's mode's `bias` line for this verb, included in `logit` (0
+  // without one). (Was a reserved word.)
+  float mode_term;
   // Written as 0.
-  uint32_t reserved_tail[4];
+  uint32_t reserved_tail[3];
 } EktExplainVerb;
 
 // One input column times its weight, for one verb (`ekt_explain_row`).
+//
+// Under `scoring = considerations` a verb has no weighted columns: each
+// term is one of its considerations, in the order the engine multiplies
+// them. `input` is the feature id of a `consider` line, or `EKT_NO_ID` for
+// a target line (then `feature` is the target feature id and `value` the
+// chosen target's); `weight` is the curve's response clamped to 0..1 and
+// `contribution` the compensated factor that multiplies the score.
 typedef struct EktExplainTerm {
   // Input column: a feature id, or `feature_count + i` for the brain's
   // `i`-th curve column.
@@ -535,9 +563,37 @@ typedef struct EktExplainReport {
   uint32_t verb_count;
   // Terms written in all.
   uint32_t term_count;
+  // The mode the row was decided in (0 without modes). Its legal list
+  // narrows each verb's `legal`. (Was a reserved word.)
+  uint32_t mode_id;
+  // The mode before this pulse (`mode_id` when no transition fired).
+  uint32_t mode_from_id;
+  // The transition that fired, from 1 in file order; 0 = none.
+  // `ekt_explain_mode` says why.
+  uint32_t mode_transition;
+  // Pulses in `mode_id`, this one included.
+  uint32_t mode_age_pulses;
   // Written as 0.
-  uint32_t reserved_tail[8];
+  uint32_t reserved_tail[4];
 } EktExplainReport;
+
+// One NPC row's mode after a think call (`ekt_thinker_modes`). Store it
+// and send `mode_id` and `mode_age_pulses` back in the NPC's next
+// `EktNpcCandidates`. A failed row keeps what it sent; all zero for a
+// brain without modes.
+typedef struct EktModeState {
+  // The mode the row was decided in (after any transition).
+  uint32_t mode_id;
+  // Pulses decided in `mode_id`, this one included (1 on the pulse a
+  // transition entered it).
+  uint32_t mode_age_pulses;
+  // The mode before this pulse (`mode_id` when no transition fired).
+  uint32_t from_mode_id;
+  // The transition that fired, counted from 1 in file order; 0 = none.
+  uint32_t transition;
+  // Written as 0.
+  uint32_t reserved_tail[4];
+} EktModeState;
 
 // One sampled decision trace record stored in the fixed trace buffer.
 typedef struct EktTraceEntry {
@@ -566,11 +622,21 @@ typedef struct EktTraceEntry {
   uint32_t reason;
   // Number of pulses the current goal has been active.
   uint32_t goal_age_pulses;
-  // The playstyle that scored this row: the row's `style_id`, or the
-  // brain's `interrupt_style` while the row's interrupt flag was up.
+  // The playstyle that scored this row: the row's `style_id`, the mode's
+  // `style`, or the brain's `interrupt_style` while the row's interrupt
+  // flag was up.
   uint32_t style_id;
+  // The mode the row was decided in (after any transition); 0 for a
+  // brain without modes. (Was a reserved word.)
+  uint32_t mode_id;
+  // The mode the row was in before this pulse (`mode_id` when no
+  // transition fired). (Was a reserved word.)
+  uint32_t mode_from_id;
+  // The transition that fired this pulse, counted from 1 in file order;
+  // 0 = none. (Was a reserved word.)
+  uint32_t mode_transition;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[4];
+  uint32_t reserved_tail[1];
 } EktTraceEntry;
 
 // Summary of one `ekt_thinker_think_cpu` call, including self-timed CPU nanoseconds.
@@ -634,8 +700,12 @@ typedef struct EktCompactRow {
   uint32_t first_legal;
   // Number of legal verbs (`0..=EKT_MAX_LEGAL_VERBS`; 0 keeps the last decision).
   uint32_t legal_count;
+  // The NPC's mode (`EktNpcCandidates::mode_id`).
+  uint32_t mode_id;
+  // Pulses in that mode (`EktNpcCandidates::mode_age_pulses`).
+  uint32_t mode_age_pulses;
   // Reserved for fields added after the ABI freeze. Must be 0.
-  uint32_t reserved[7];
+  uint32_t reserved[5];
 } EktCompactRow;
 
 // One nominated target of a compact row. 24 bytes.
@@ -1421,9 +1491,13 @@ enum EktStatus ekt_brain_name(const struct EktBrain *brain,
 
 // Lint `brain`: lines that load fine but may not do what they look like
 // (`remember` and `goal` lines a plain think call ignores, features and
-// target features nothing weighs, events no `remember` line uses). Writes
-// one `code: message` line per finding, each ending in `\n`, into `buf`
-// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
+// target features nothing weighs, events no `remember` line uses, verbs
+// that can never be legal or never win under the declared `range` lines,
+// curves outside those ranges, styles that change nothing, weights that
+// saturate the softmax, twin verbs, idle `variety`; see
+// `ekit_core::lint`). A message about a line starts with it (`line 12:`).
+// Writes one `code: message` line per finding, each ending in `\n`, into
+// `buf` (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
 // `*out_len` (may be NULL) is the full text length in bytes (excluding
 // NUL); `*out_count` (may be NULL) the number of findings, 0 for a clean
 // brain. Call with `buf_len == 0` to size the buffer.
@@ -1575,6 +1649,60 @@ enum EktStatus ekt_explain_row(const struct EktBrain *brain,
                                struct EktExplainTerm *terms,
                                size_t max_terms,
                                struct EktExplainReport *out_report);
+
+// Why a row is in its mode: the mode part of `ekt_explain_row` as plain
+// lines (`mode searching: entered from suspicious by transition 5 ...`,
+// then one line per transition out of the row's mode: fired, held by
+// `min_stay`, waiting for its `after`, or which condition failed, with the
+// values it read). Same arguments as `ekt_explain_row` (`prev` the row's
+// live decision; no life table: modes do not read it). Writes the text
+// into `buf` (up to `buf_len` bytes, always NUL-terminated when
+// `buf_len > 0`); `*out_len` (may be NULL) is its full length. Empty for a
+// brain without modes. Tools use: it allocates.
+//
+// # Safety
+// As `ekt_explain_row`; `buf` valid for `buf_len` writes (NULL allowed
+// when `buf_len == 0`); `out_len` NULL or valid for a write.
+enum EktStatus ekt_explain_mode(const struct EktBrain *brain,
+                                const struct EktAdapter *adapter,
+                                const float *raw,
+                                size_t raw_len,
+                                const struct EktNpcCandidates *cand,
+                                struct EktDecision prev,
+                                char *buf,
+                                size_t buf_len,
+                                size_t *out_len);
+
+// Every row's mode after the thinker's last decision call
+// (`ekt_thinker_think_cpu`, `_life`, `_compact` or `_gpu`; threads
+// included), in batch order: one `EktModeState` per row. Store each and
+// send its `mode_id` and `mode_age_pulses` back in the NPC's next
+// `EktNpcCandidates`, the way `last_verb_id` comes from the last decision.
+// `*out_count` (may be NULL) is the number of rows; it is 0 after an
+// `ekt_thinker_think_budget` frame (whose rows span several calls: decide
+// a mode brain's rows with plain calls) or a call that failed. With
+// `max_rows` smaller than that count nothing is copied and
+// `EKT_STATUS_CAPACITY_EXCEEDED` is returned. All zero for a brain
+// without modes. Allocates nothing.
+//
+// # Safety
+// `thinker` must be a live handle; `out` valid for `max_rows` writes (NULL
+// allowed when `max_rows == 0`); `out_count` NULL or valid for a write.
+enum EktStatus ekt_thinker_modes(const struct EktThinker *thinker,
+                                 struct EktModeState *out,
+                                 uint32_t max_rows,
+                                 uint32_t *out_count);
+
+// Look up a mode id by its NUL-terminated `name` (`modes = ...` order; 0 is
+// the initial mode). `EKT_STATUS_INVALID_ARGUMENT` if `brain` has no such
+// mode.
+//
+// # Safety
+// `brain` must be a live handle; `name` a valid NUL-terminated string;
+// `out_mode_id` valid for a write.
+enum EktStatus ekt_brain_mode_id(const struct EktBrain *brain,
+                                 const char *name,
+                                 uint32_t *out_mode_id);
 
 // Destroy a CPU thinker handle. NULL is a no-op.
 //
@@ -2337,6 +2465,24 @@ enum EktStatus ekt_replay_record(struct EktReplay *replay,
                                  const struct EktDecision *before,
                                  const struct EktDecision *after,
                                  const struct EktThinkReport *report);
+
+// `ekt_replay_record` plus each row's mode after the call (`modes`,
+// `batch_rows` long, from `ekt_thinker_modes`), so `ekt_replay_check_file`
+// checks the modes bit for bit too (replay format 6). Use it for a brain
+// with modes.
+//
+// # Safety
+// As `ekt_replay_record`; `modes` valid for `batch_rows` reads.
+enum EktStatus ekt_replay_record_modes(struct EktReplay *replay,
+                                       uint64_t state_version,
+                                       struct EktTensorView raw_or_features,
+                                       size_t row_stride,
+                                       const struct EktNpcCandidates *candidates,
+                                       uint32_t batch_rows,
+                                       const struct EktDecision *before,
+                                       const struct EktDecision *after,
+                                       const struct EktThinkReport *report,
+                                       const struct EktModeState *modes);
 
 // Records held, and records dropped because the ring was full. Either
 // output may be NULL.

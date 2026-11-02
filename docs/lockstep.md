@@ -5,8 +5,9 @@ inputs over the network and has every peer simulate the whole world. That
 works only if every peer computes the same bits from the same inputs, every
 tick, for the whole match. Ekit's decision path is built for exactly that:
 given the same brain, adapter, rows and candidates, every machine decides the
-same verb, target, waypoint and score bits (see the determinism section of
-the README, and `docs/desync-check.md` for checking a target yourself).
+same verb, target, waypoint and score bits (see
+[determinism.md](determinism.md), and [desync-check.md](desync-check.md)
+for checking a target yourself).
 
 This page says what the game has to do so it stays that way, what to
 snapshot for rollback, and how to check it every tick with the AI state hash.
@@ -155,9 +156,9 @@ In a lockstep game decide every NPC every tick, or call
 regardless of time.
 
 **GPU path.** The GPU computes the layers in floating point that is not
-bit-identical across GPUs (README, GPU thinker). Use the CPU thinker for
-anything inside the lockstep simulation; the GPU path is for crowds that
-only one machine simulates.
+bit-identical across GPUs ([GPU thinker](integration.md#gpu-thinker)). Use
+the CPU thinker for anything inside the lockstep simulation; the GPU path is
+for crowds that only one machine simulates.
 
 ## Threading
 
@@ -175,14 +176,14 @@ only one machine simulates.
 Game engines often switch a thread to flush-to-zero / denormals-are-zero
 (x86 MXCSR FTZ/DAZ, Arm FPCR FZ) for speed. Those modes belong to the
 thread, so a peer whose sim thread flushes subnormals could decide a row
-differently from one that does not wherever a value is subnormal. PR #66
-("Decisions ignore the host's FTZ/DAZ and rounding modes") makes every
-decision call set the IEEE defaults for its own duration and restore the
-host's modes afterwards; with it, the host's float modes no longer matter.
-On a build without it, call Ekit from a thread with the default float modes,
-or the same modes on every peer. The desync-check kit's FTZ probe
-(`docs/desync-check.md`) tells you which kind of build you have. The hash
-itself is integer-only and unaffected either way.
+differently from one that does not wherever a value is subnormal. On
+x86_64 and AArch64 every decision call sets the IEEE defaults for its own
+duration and restores the host's modes afterwards (`ekit_core::fpenv`), so
+the host's float modes no longer matter. Elsewhere, or on an older build,
+call Ekit from a thread with the default float modes, or the same modes on
+every peer. The desync-check kit's FTZ probe
+([desync-check.md](desync-check.md)) tells you which kind of build you
+have. The hash itself is integer-only and unaffected either way.
 
 ## Rollback: what to snapshot
 

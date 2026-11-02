@@ -18,6 +18,7 @@ use std::path::Path;
 
 use crate::brain::Brain;
 use crate::error::{CoreError, Result};
+use crate::modes::ModeState;
 use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
 
 /// File magic: `UAEREPL1`.
@@ -30,7 +31,12 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// 32 target slots and 64 legal verbs per row; older files (8 and 16) are
 /// widened on read, the new slots empty. Version 5 (ABI 12) adds the
 /// candidates' reserved words (always 0); format 4 rows read without them.
-pub const REPLAY_FORMAT_VERSION: u32 = 5;
+/// Version 6 (brain modes) may store each row's [`ModeState`] after the
+/// decisions (a record written by [`ReplayLog::record_modes`]); the mode a
+/// row was in is already in its candidates (`mode_id`, `mode_age_pulses`,
+/// once reserved words), so a format-5 file reads as format 6 without
+/// recorded modes.
+pub const REPLAY_FORMAT_VERSION: u32 = 6;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
@@ -50,6 +56,10 @@ const _: () = assert!(std::mem::offset_of!(ThinkReport, reserved_tail) == REPORT
 /// Record header words: marker, rows, row_stride, raw_len, state_version (2).
 const HEAD_WORDS: usize = 6;
 const RECORD_MARKER: u32 = 0x5245_4344; // "RECD"
+/// A record that also stores each row's [`ModeState`] (format 6).
+const RECORD_MARKER_MODES: u32 = 0x5245_434d; // "RECM"
+/// Words of one recorded [`ModeState`]: its fields before `reserved_tail`.
+const MODE_WORDS: usize = 4;
 
 /// Fixed ring of recorded decision calls for one brain + adapter pair.
 #[derive(Clone, Debug)]
@@ -153,6 +163,63 @@ impl ReplayLog {
         after: &[Decision],
         report: &ThinkReport,
     ) -> Result<()> {
+        self.record_impl(
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            None,
+        )
+    }
+
+    /// [`Self::record`] plus each row's mode after the call
+    /// ([`CpuThinker::row_modes`], one per row), so the replay checks the
+    /// modes bit for bit too. Use it for a brain with modes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_modes(
+        &mut self,
+        state_version: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        report: &ThinkReport,
+        modes: &[ModeState],
+    ) -> Result<()> {
+        if modes.len() != candidates.len() {
+            return Err(CoreError::LengthMismatch {
+                expected: candidates.len(),
+                got: modes.len(),
+            });
+        }
+        self.record_impl(
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            Some(modes),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_impl(
+        &mut self,
+        state_version: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        report: &ThinkReport,
+        modes: Option<&[ModeState]>,
+    ) -> Result<()> {
         let rows = candidates.len();
         if before.len() != rows || after.len() != rows {
             return Err(CoreError::LengthMismatch {
@@ -163,7 +230,11 @@ impl ReplayLog {
         if rows == 0 || rows > u32::MAX as usize || row_stride > u32::MAX as usize {
             return Err(CoreError::InvalidShape("replay record of 0 rows"));
         }
-        let need = HEAD_WORDS + raw.len() + rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS;
+        let mode_words = if modes.is_some() { MODE_WORDS } else { 0 };
+        let need = HEAD_WORDS
+            + raw.len()
+            + rows * (CAND_WORDS + 2 * DEC_WORDS + mode_words)
+            + REPORT_WORDS;
         let cap = self.ring.len();
         if need > cap {
             return Err(CoreError::CapacityExceeded(
@@ -178,7 +249,11 @@ impl ReplayLog {
             self.ring[pos] = v;
             pos = (pos + 1) % cap;
         };
-        put(RECORD_MARKER);
+        put(if modes.is_some() {
+            RECORD_MARKER_MODES
+        } else {
+            RECORD_MARKER
+        });
         put(rows as u32);
         put(row_stride as u32);
         put(raw.len() as u32);
@@ -197,6 +272,12 @@ impl ReplayLog {
                 put(w);
             }
         }
+        for m in modes.unwrap_or(&[]) {
+            put(m.mode_id);
+            put(m.mode_age_pulses);
+            put(m.from_mode_id);
+            put(m.transition);
+        }
         for &w in report_words(report) {
             put(w);
         }
@@ -207,9 +288,15 @@ impl ReplayLog {
 
     fn drop_oldest(&mut self) {
         let cap = self.ring.len();
+        let mode_words = if self.ring[self.head] == RECORD_MARKER_MODES {
+            MODE_WORDS
+        } else {
+            0
+        };
         let rows = self.ring[(self.head + 1) % cap] as usize;
         let raw_len = self.ring[(self.head + 3) % cap] as usize;
-        let n = HEAD_WORDS + raw_len + rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS;
+        let n =
+            HEAD_WORDS + raw_len + rows * (CAND_WORDS + 2 * DEC_WORDS + mode_words) + REPORT_WORDS;
         self.head = (self.head + n) % cap;
         self.len -= n;
         self.records -= 1;
@@ -369,6 +456,9 @@ pub struct ReplayRecord {
     pub after: Vec<Decision>,
     /// The call's report.
     pub report: ThinkReport,
+    /// Each row's mode after the call, when the record stored them
+    /// ([`ReplayLog::record_modes`]).
+    pub modes: Option<Vec<ModeState>>,
 }
 
 /// A replay file, decoded: the pair and the records, oldest first.
@@ -407,7 +497,7 @@ impl ReplayFile {
             2 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V2),
             3 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V3),
             4 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V4),
-            5 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
+            5 | 6 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
             _ => return Err(bad("unsupported format version")),
         };
         let brain_len = u32_at(h) as usize;
@@ -447,9 +537,11 @@ impl ReplayFile {
             let head = w
                 .get(p..p + HEAD_WORDS)
                 .ok_or_else(|| bad("record header cut short"))?;
-            if head[0] != RECORD_MARKER {
+            let with_modes = head[0] == RECORD_MARKER_MODES && u32_at(8) >= 6;
+            if head[0] != RECORD_MARKER && !with_modes {
                 return Err(bad("record marker missing"));
             }
+            let mw = if with_modes { MODE_WORDS } else { 0 };
             let rows = head[1] as usize;
             let row_stride = head[2] as usize;
             let raw_len = head[3] as usize;
@@ -458,7 +550,7 @@ impl ReplayFile {
                 return Err(bad("record of 0 rows"));
             }
             let total = rows
-                .checked_mul(cw + 2 * DEC_WORDS)
+                .checked_mul(cw + 2 * DEC_WORDS + mw)
                 .and_then(|n| n.checked_add(HEAD_WORDS + REPORT_WORDS))
                 .and_then(|n| n.checked_add(raw_len))
                 .ok_or_else(|| bad("record cut short"))?;
@@ -484,6 +576,21 @@ impl ReplayFile {
                 .map(|i| dec_from_words(&rec[q + i * DEC_WORDS..]))
                 .collect();
             q += rows * DEC_WORDS;
+            let modes = with_modes.then(|| {
+                (0..rows)
+                    .map(|i| {
+                        let m = &rec[q + i * MODE_WORDS..];
+                        ModeState {
+                            mode_id: m[0],
+                            mode_age_pulses: m[1],
+                            from_mode_id: m[2],
+                            transition: m[3],
+                            reserved_tail: [0; 4],
+                        }
+                    })
+                    .collect()
+            });
+            q += rows * mw;
             let report = report_from_words(&rec[q..q + REPORT_WORDS]);
             records.push(ReplayRecord {
                 state_version,
@@ -493,6 +600,7 @@ impl ReplayFile {
                 before,
                 after,
                 report,
+                modes,
             });
             p += total;
         }
@@ -520,7 +628,7 @@ impl ReplayFile {
     /// is also the digest of the file's recorded decisions; the desync-check
     /// kit compares it with the committed golden digest.
     pub fn replay_with_digest(&self) -> Result<(ReplayReport, u64)> {
-        let t0 = std::time::Instant::now();
+        let t0 = crate::clock::Instant::now();
         let mut digest = Digest::new();
         let mut rep = ReplayReport {
             records: self.records.len() as u32,
@@ -560,7 +668,16 @@ impl ReplayFile {
                 Err(_) => false,
             };
             dec.iter().for_each(|d| digest.eat(d));
-            let first_row = dec.iter().zip(&r.after).position(|(a, b)| !same_bits(a, b));
+            let mut first_row = dec.iter().zip(&r.after).position(|(a, b)| !same_bits(a, b));
+            // Recorded modes must come out the same too.
+            if let Some(m) = &r.modes {
+                let got = th.row_modes();
+                let bad_mode = (0..m.len()).find(|&i| got.get(i) != Some(&m[i]));
+                first_row = match (first_row, bad_mode) {
+                    (Some(x), Some(y)) => Some(x.min(y)),
+                    (x, y) => x.or(y),
+                };
+            }
             if !same_report || first_row.is_some() {
                 rep.mismatched_records += 1;
                 if rep.first_mismatch_record == u32::MAX {

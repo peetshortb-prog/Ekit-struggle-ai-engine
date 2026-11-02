@@ -1,0 +1,266 @@
+# ABI layout of every #[repr(C)] type in crates/ekit-ffi/src (64-bit targets).
+# Checked by tests/abi_layout.rs; regenerate with EKT_WRITE_ABI_LAYOUT=1.
+enum EktStatus size=4 align=4
+enum EktOp size=4 align=4
+struct EktRingConfig size=64 align=8
+  EktRingConfig.frames_in_flight @0
+  EktRingConfig.max_dispatches @4
+  EktRingConfig.arena_bytes @8
+  EktRingConfig.upload_bytes @16
+  EktRingConfig.readback_bytes @24
+  EktRingConfig.reserved_tail @32
+struct EktEngineOptions size=48 align=8
+  EktEngineOptions.gpu_timing @0
+  EktEngineOptions.reserved @4
+  EktEngineOptions.max_binding_bytes @8
+  EktEngineOptions.reserved_tail @16
+struct EktSliceOptions size=48 align=8
+  EktSliceOptions.max_elementwise_elems @0
+  EktSliceOptions.reserved @4
+  EktSliceOptions.max_matmul_macs @8
+  EktSliceOptions.reserved_tail @16
+struct EktTickReport size=96 align=8
+  EktTickReport.dispatches @0
+  EktTickReport.waiting_for_gpu @4
+  EktTickReport.finished_submitting @8
+  EktTickReport.jobs_pending @12
+  EktTickReport.previous_slice_dispatches @16
+  EktTickReport.reserved @20
+  EktTickReport.estimated_gpu_ns @24
+  EktTickReport.previous_slice_gpu_ns @32
+  EktTickReport.previous_slice_max_dispatch_ns @40
+  EktTickReport.cap_overruns @48
+  EktTickReport.worst_dispatch_ns @56
+  EktTickReport.reserved_tail @64
+struct EktTensorView size=16 align=8
+  EktTensorView.data @0
+  EktTensorView.len @8
+struct EktTensorViewMut size=16 align=8
+  EktTensorViewMut.data @0
+  EktTensorViewMut.len @8
+struct EktTicket size=24 align=8
+  EktTicket.engine_id @0
+  EktTicket.generation @8
+  EktTicket.slot @16
+  EktTicket.reserved @20
+struct EktResidentInfo size=104 align=8
+  EktResidentInfo.goal_id @0
+  EktResidentInfo.goal_target_id @4
+  EktResidentInfo.plan @8
+  EktResidentInfo.plan_step @40
+  EktResidentInfo.interrupted @44
+  EktResidentInfo.progress @48
+  EktResidentInfo.pulses_on_goal @52
+  EktResidentInfo.deadline_pulse @56
+  EktResidentInfo.memory @64
+  EktResidentInfo.memory_len @96
+  EktResidentInfo.reserved @100
+struct EktStageReport size=48 align=4
+  EktStageReport.replay_rows @0
+  EktStageReport.changed_rows @4
+  EktStageReport.brain_version @8
+  EktStageReport.reserved @12
+  EktStageReport.reserved_tail @16
+struct EktWarmupReport size=176 align=8
+  EktWarmupReport.graphs @0
+  EktWarmupReport.dispatches @4
+  EktWarmupReport.wall_ns @8
+  EktWarmupReport.first_run_ns @16
+  EktWarmupReport.second_run_ns @80
+  EktWarmupReport.reserved_tail @144
+struct EktBudgetReport size=96 align=8
+  EktBudgetReport.rows_decided @0
+  EktBudgetReport.rows_processed @4
+  EktBudgetReport.rows_failed @8
+  EktBudgetReport.rows_no_legal @12
+  EktBudgetReport.trace_count @16
+  EktBudgetReport.first_row @20
+  EktBudgetReport.next_row @24
+  EktBudgetReport.next_row_cap @28
+  EktBudgetReport.chunks @32
+  EktBudgetReport.overrun @36
+  EktBudgetReport.budget_ns @40
+  EktBudgetReport.spent_ns @48
+  EktBudgetReport.state_version @56
+  EktBudgetReport.reserved_tail @64
+struct EktCutoffReport size=216 align=8
+  EktCutoffReport.sizes_measured @0
+  EktCutoffReport.cutoff_rows @4
+  EktCutoffReport.gpu_max_batch @8
+  EktCutoffReport.runs @12
+  EktCutoffReport.wall_ns @16
+  EktCutoffReport.rows @24
+  EktCutoffReport.cpu_ns @56
+  EktCutoffReport.gpu_ns @120
+  EktCutoffReport.reserved_tail @184
+struct EktSharesReport size=80 align=8
+  EktSharesReport.budget_ns @0
+  EktSharesReport.spent_ns @8
+  EktSharesReport.remaining_ns @16
+  EktSharesReport.brains_done @24
+  EktSharesReport.overrun @28
+  EktSharesReport.frames @32
+  EktSharesReport.overruns @40
+  EktSharesReport.reserved_tail @48
+struct EktFollowReport size=48 align=4
+  EktFollowReport.followers @0
+  EktFollowReport.copied @4
+  EktFollowReport.kept @8
+  EktFollowReport.reserved @12
+  EktFollowReport.reserved_tail @16
+struct EktReplayReport size=64 align=8
+  EktReplayReport.records @0
+  EktReplayReport.rows @4
+  EktReplayReport.mismatched_records @8
+  EktReplayReport.first_mismatch_record @12
+  EktReplayReport.first_mismatch_row @16
+  EktReplayReport.dropped_before @20
+  EktReplayReport.wall_ns @24
+  EktReplayReport.reserved_tail @32
+struct EktTrainReport size=64 align=4
+  EktTrainReport.rows @0
+  EktTrainReport.rows_used @4
+  EktTrainReport.rows_skipped @8
+  EktTrainReport.passes @12
+  EktTrainReport.weights_changed @16
+  EktTrainReport.dropped_before @20
+  EktTrainReport.mean_reward @24
+  EktTrainReport.max_abs_change @28
+  EktTrainReport.reserved_tail @32
+enum EktTraceReason size=4 align=4
+struct EktDecision size=20 align=4
+  EktDecision.verb_id @0
+  EktDecision.action_id @4
+  EktDecision.target_id @8
+  EktDecision.waypoint_id @12
+  EktDecision.score @16
+struct EktTraceEntry size=60 align=4
+  EktTraceEntry.npc_id @0
+  EktTraceEntry.goal_id @4
+  EktTraceEntry.plan_step @8
+  EktTraceEntry.action_id @12
+  EktTraceEntry.target_id @16
+  EktTraceEntry.waypoint_id @20
+  EktTraceEntry.score @24
+  EktTraceEntry.top_feature_id @28
+  EktTraceEntry.reason @32
+  EktTraceEntry.goal_age_pulses @36
+  EktTraceEntry.style_id @40
+  EktTraceEntry.mode_id @44
+  EktTraceEntry.mode_from_id @48
+  EktTraceEntry.mode_transition @52
+  EktTraceEntry.reserved_tail @56
+struct EktNpcCandidates size=1156 align=4
+  EktNpcCandidates.npc_id @0
+  EktNpcCandidates.interrupt @4
+  EktNpcCandidates.trace_sample @8
+  EktNpcCandidates.goal_id @12
+  EktNpcCandidates.plan_step @16
+  EktNpcCandidates.goal_age_pulses @20
+  EktNpcCandidates.style_id @24
+  EktNpcCandidates.last_verb_id @28
+  EktNpcCandidates.target_ids @32
+  EktNpcCandidates.target_scores @160
+  EktNpcCandidates.target_mask @288
+  EktNpcCandidates.waypoint_ids @292
+  EktNpcCandidates.waypoint_costs @324
+  EktNpcCandidates.waypoint_mask @356
+  EktNpcCandidates.legal_count @360
+  EktNpcCandidates.legal_verbs @364
+  EktNpcCandidates.target_features @620
+  EktNpcCandidates.verb_age_pulses @1132
+  EktNpcCandidates.prev_verb_id @1136
+  EktNpcCandidates.variety_seed @1140
+  EktNpcCandidates.mode_id @1144
+  EktNpcCandidates.mode_age_pulses @1148
+  EktNpcCandidates.reserved @1152
+struct EktCompactRow size=96 align=4
+  EktCompactRow.npc_id @0
+  EktCompactRow.interrupt @4
+  EktCompactRow.trace_sample @8
+  EktCompactRow.goal_id @12
+  EktCompactRow.plan_step @16
+  EktCompactRow.goal_age_pulses @20
+  EktCompactRow.style_id @24
+  EktCompactRow.last_verb_id @28
+  EktCompactRow.verb_age_pulses @32
+  EktCompactRow.prev_verb_id @36
+  EktCompactRow.variety_seed @40
+  EktCompactRow.first_target @44
+  EktCompactRow.target_count @48
+  EktCompactRow.first_waypoint @52
+  EktCompactRow.waypoint_count @56
+  EktCompactRow.first_legal @60
+  EktCompactRow.legal_count @64
+  EktCompactRow.mode_id @68
+  EktCompactRow.mode_age_pulses @72
+  EktCompactRow.reserved @76
+struct EktCompactTarget size=24 align=4
+  EktCompactTarget.id @0
+  EktCompactTarget.score @4
+  EktCompactTarget.features @8
+struct EktCompactWaypoint size=8 align=4
+  EktCompactWaypoint.id @0
+  EktCompactWaypoint.cost @4
+struct EktThinkReport size=72 align=8
+  EktThinkReport.rows_processed @0
+  EktThinkReport.rows_failed @4
+  EktThinkReport.rows_no_legal @8
+  EktThinkReport.trace_count @12
+  EktThinkReport.used_gpu @16
+  EktThinkReport.reserved @20
+  EktThinkReport.measured_cpu_ns @24
+  EktThinkReport.state_version @32
+  EktThinkReport.reserved_tail @40
+struct EktExplainTerm size=24 align=4
+  EktExplainTerm.input @0
+  EktExplainTerm.feature @4
+  EktExplainTerm.value @8
+  EktExplainTerm.weight @12
+  EktExplainTerm.contribution @16
+  EktExplainTerm.reserved @20
+struct EktExplainVerb size=72 align=4
+  EktExplainVerb.action_id @0
+  EktExplainVerb.legal @4
+  EktExplainVerb.target_id @8
+  EktExplainVerb.timing_veto @12
+  EktExplainVerb.bias @16
+  EktExplainVerb.target_term @20
+  EktExplainVerb.goal_term @24
+  EktExplainVerb.memory_term @28
+  EktExplainVerb.switch_term @32
+  EktExplainVerb.consider @36
+  EktExplainVerb.logit @40
+  EktExplainVerb.probability @44
+  EktExplainVerb.first_term @48
+  EktExplainVerb.term_count @52
+  EktExplainVerb.mode_term @56
+  EktExplainVerb.reserved_tail @60
+struct EktExplainReport size=68 align=4
+  EktExplainReport.decision @0
+  EktExplainReport.reason @20
+  EktExplainReport.style_id @24
+  EktExplainReport.verb_count @28
+  EktExplainReport.term_count @32
+  EktExplainReport.mode_id @36
+  EktExplainReport.mode_from_id @40
+  EktExplainReport.mode_transition @44
+  EktExplainReport.mode_age_pulses @48
+  EktExplainReport.reserved_tail @52
+struct EktModeState size=32 align=4
+  EktModeState.mode_id @0
+  EktModeState.mode_age_pulses @4
+  EktModeState.from_mode_id @8
+  EktModeState.transition @12
+  EktModeState.reserved_tail @16
+struct EktRemoteOptions size=200 align=8
+  EktRemoteOptions.ring @0
+  EktRemoteOptions.engine @64
+  EktRemoteOptions.data_bytes @112
+  EktRemoteOptions.tick_budget_ns @120
+  EktRemoteOptions.startup_timeout_ns @128
+  EktRemoteOptions.request_timeout_ns @136
+  EktRemoteOptions.heartbeat_timeout_ns @144
+  EktRemoteOptions.host_path @152
+  EktRemoteOptions.gpu_mode @160
+  EktRemoteOptions.reserved_tail @168

@@ -115,15 +115,15 @@ Ekit desync check (C kit)
   battle.uaereplay             PASS  fmt 4 math 3   12 records    576 rows  digest 0x3a9cc16f7c64bc96
   battle-format3.uaereplay     PASS  fmt 3 math 3   12 records    576 rows  digest 0x3a9cc16f7c64bc96
   battle-format2.uaereplay     PASS  fmt 2 math 3   12 records    576 rows  digest 0x20857905d62f95c1
+  battle-considerations.ekreplay PASS  fmt 5 math 3   12 records    576 rows  digest 0xf89aa2f52136984f
 
 [2] flush-to-zero (x86 MXCSR FTZ+DAZ)
   subnormals flush on this thread: yes
   battle.uaereplay             PASS  ...
-  probe (a decision that hinges on a subnormal): DIFFERENT with flush-to-zero (action 1 -> 0, ...)
+  probe (a decision that hinges on a subnormal): same with and without flush-to-zero: the engine guards its float modes
 
 PASS: this machine re-decided every golden battle to the committed bits, with and without flush-to-zero.
-NOTE: the FTZ probe shows this engine build follows the host thread's flush modes. ...
-EKIT-DESYNC v1 result=PASS default=3/3 ftz=PASS:3/3 probe=sensitive os=linux arch=x86_64 compiler=gcc-13.3.0 abi=1 kit=c
+EKIT-DESYNC v1 result=PASS default=4/4 ftz=PASS:4/4 probe=guarded os=linux arch=x86_64 compiler=gcc-13.3.0 abi=1 kit=c
 ```
 
 `fmt` is the replay file's format and `math` the decision-math version it
@@ -164,7 +164,7 @@ this one, and lockstep clients on this hardware will agree with the others.
   run.
 - *Paths outside the promise.* These are which rows a *time-budgeted* crowd
   call reaches (use fixed rows for lockstep), and the GPU paths (driver float
-  sums differ). See README, "What the determinism promise covers".
+  sums differ). See [determinism.md](determinism.md), "What is not".
 - *Inputs.* If two machines feed the engine different floats (a physics
   result, a distance from a different `sqrt`), they get different decisions.
   The kit checks the engine, not the game around it.
@@ -184,8 +184,8 @@ you about the engine build:
   one match run with different modes, a decision that touches a subnormal
   can desync. Call Ekit from a thread with the default float modes, or make
   sure every client sets the same modes. Builds that include the float-mode
-  guard report `guarded`. Once your build does, run with `--strict-ftz` to
-  keep it that way.
+  guard (x86_64 and AArch64, since the float-mode guard landed) report
+  `guarded`; run with `--strict-ftz` to keep it that way.
 
 ## Sending a report
 
