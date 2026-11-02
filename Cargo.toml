@@ -16,3 +16,14 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["vulkan", "m
 pollster = "1.0.1"
 bytemuck = { version = "1.25", features = ["derive"] }
 thiserror = "2"
+
+# Shipped libraries (libekt.so / .dylib / ekt.dll, libekt.a): one codegen
+# unit and fat LTO across ekit-core and the C ABI, symbols stripped (the
+# exported ekt_* functions stay). panic stays "unwind": every C entry point
+# catches panics with catch_unwind and returns EKT_STATUS_PANIC, which
+# "abort" would turn into a process abort.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"

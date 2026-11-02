@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Decisions no longer depend on the host thread's CPU float modes: every
+  decision call and worker thread runs with IEEE defaults (no flush-to-zero,
+  no denormals-are-zero, round-to-nearest) and restores the host's modes on
+  return (x86_64 MXCSR, AArch64 FPCR). Game hosts that set FTZ/DAZ for speed
+  used to get different bits wherever a value was subnormal.
+- Docs split: a short README, a 10-minute quickstart, a designer guide, an
+  integration guide, the determinism contract and a "when not to use" page
+  under `docs/`. Release archives include `docs/`.
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely
@@ -26,10 +34,15 @@
   (`include /dev/zero` ran out of memory, a FIFO hung); `override action` is
   linear (a long override block was quadratic).
 
-## 0.1.0 (first public release)
+## 0.1.0 (unreleased)
+
+What the first public release will contain, together with the list above.
+No version has been tagged yet.
+
 
 - C ABI 1, frozen: every struct ends in reserved words; one function per job;
-  every call that can fail returns a status. See README "C ABI 1".
+  every call that can fail returns a status. See docs/integration.md
+  "Stability: C ABI 1".
 - Brain language: response curves, `consider` vetoes, per-verb `switch_cost` /
   `keep_bonus`, `min_commit` / `cooldown`, curves on target lines, `events` and
   `remember` (memory), styles, goals with plans. `min_format` (was `min_abi`).
