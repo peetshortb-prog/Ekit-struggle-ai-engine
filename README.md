@@ -751,7 +751,43 @@ action advance
   `ekt_thinker_think_cpu` call ignores; only `ekt_thinker_think_life` reads
   them), `unread-feature` / `unread-target-feature` (declared, but no line
   weighs it), `unused-event` (no `remember` line uses it). It never refuses a
-  brain; call it once at load and log what it says.
+  brain; call it once at load and log what it says. A message about a line
+  starts with it, like a load error (`line 12: ...`, or
+  `line 3 (base.brain line 12): ...` for an included file).
+
+  **Declared ranges** make it check what the numbers mean. In the header,
+  after `features =` / `target_features =`:
+
+  ```text
+  range hp_ratio 0 1           # what the game sends for this feature
+  range cover_dist 0 6
+  target_range distance 0 50
+  ```
+
+  They change no decision (and are kept by the text form only; a binary
+  brain has none). With them the lint also reports:
+  * `never-legal`: a verb vetoed in every situation (a `consider` curve that
+    is 0 over the whole range; under considerations, `weight 0` in every
+    style). Not even the supervisor can play it.
+  * `never-wins`: a verb whose best score over the ranges is below another
+    verb's worst in every style, so it loses whenever both are legal (with
+    `variety = N`, below N others). Goal, memory and switch terms are
+    counted at their extremes; `safe_action` and `survive_action` are
+    exempt.
+  * `curve-range`: a curve set outside its feature's range: `step` always 0
+    or 1, a `logistic` midpoint outside, a `clamp` that clamps nothing,
+    `points` breakpoints the feature never reaches, a constant curve.
+  * `saturating-weights` (utility): a verb whose score spans more than 20
+    over the ranges; past a gap of about 10 the softmax gives one verb
+    ~100%, so `confidence_threshold`, `variety` and the score bars stop
+    telling verbs apart.
+
+  And without ranges: `idle-style` (a style, or a line of it, that sets the
+  default's value), `twin-actions` (two verbs with identical lines: they
+  split one verb's probability, or under considerations the later never
+  wins) and `idle-variety` (`variety` under considerations with
+  `temperature = 0`). A feature without a range may take any value, except
+  where a curve bounds it, so the checks only conclude what is certain.
 - **Checker.** `ekt_brain_check_file` / `ekt_adapter_check_file` return
   `EKT_STATUS_INVALID_ARGUMENT` and leave a plain message in
   `ekt_last_error_message`, for example `brain line 29: unknown feature 'mana'`.

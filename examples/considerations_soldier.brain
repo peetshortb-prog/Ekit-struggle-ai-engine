@@ -35,6 +35,15 @@ safe_action = hold_cover
 survive_action = flee
 features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
 target_features = distance, threat
+# Declared ranges: what the game sends. Lint checks the curves against them
+# (and can then tell when a verb can never win).
+range hp_ratio 0 1
+range ammo_ratio 0 2
+range cover_dist 0 6
+range threat_level 0 4
+range goal_progress 0 1
+target_range distance 0 10
+target_range threat 0 3
 styles = steady, aggressive
 interrupt_style = aggressive
 

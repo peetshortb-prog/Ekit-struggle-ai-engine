@@ -3273,7 +3273,15 @@ fn lint_through_c_abi() {
             EktStatus::Ok
         );
         let s = std::ffi::CStr::from_ptr(buf.as_ptr()).to_str().unwrap();
-        assert!(s.starts_with("life-only: 3 remember line(s)"), "{s}");
+        let first = text
+            .lines()
+            .position(|l| l.trim_start().starts_with("remember "))
+            .unwrap()
+            + 1;
+        assert!(
+            s.starts_with(&format!("life-only: line {first}: 3 remember line(s)")),
+            "{s}"
+        );
         assert!(s.ends_with('\n'));
         // A short buffer is cut and still NUL-terminated.
         let mut small = [1 as std::ffi::c_char; 8];
@@ -3291,6 +3299,27 @@ fn lint_through_c_abi() {
                 ptr::null_mut()
             ),
             EktStatus::NullPointer
+        );
+        ekt_brain_destroy(br);
+
+        // The semantic codes come through the same call (no ABI change).
+        let ranged = "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.0\nsafe_action = hold\nfeatures = hp\nrange hp 0 1\naction hold\n  bias 0.5\naction crawl\n  bias -1.0\n  feature hp 0.2\n";
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(ranged.as_ptr(), ranged.len(), &mut br),
+            EktStatus::Ok
+        );
+        let mut buf = vec![0 as std::ffi::c_char; 1024];
+        let mut count = 0u32;
+        assert_eq!(
+            ekt_brain_lint(br, buf.as_mut_ptr(), buf.len(), ptr::null_mut(), &mut count),
+            EktStatus::Ok
+        );
+        let s = std::ffi::CStr::from_ptr(buf.as_ptr()).to_str().unwrap();
+        assert_eq!(count, 1, "{s}");
+        assert!(
+            s.starts_with("never-wins: line 9: action 'crawl' can never win"),
+            "{s}"
         );
         ekt_brain_destroy(br);
     }

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Semantic lint: `range <feature> <lo> <hi>` / `target_range` header lines
+  declare what the game sends (no decision changes; text form only), and
+  `ekt_brain_lint` gains `never-legal`, `never-wins`, `curve-range`,
+  `saturating-weights`, `idle-style`, `twin-actions` and `idle-variety`.
+  Every message about a line names it (`line 12: ...`). No ABI change.
 - `scoring = considerations`: bounded, multiplicative ("infinite axis")
   scoring. Each action scores `weight * product of its considerations`, each
   a curve output clamped to 0..1 with Dave Mark's compensation for their
