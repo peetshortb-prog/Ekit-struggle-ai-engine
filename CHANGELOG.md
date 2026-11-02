@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Modes (brain format 15): `modes = unaware, suspicious, alert` names an
+  NPC's states (the first is the initial one); `transition <from|*> -> <to>
+  when <feature> <op> <n> [and ...] [after <n> pulses]` (or `when
+  interrupt`) moves between them, tried in file order once per pulse before
+  scoring, first match wins; `mode <name>` blocks narrow the legal verbs
+  (`legal`), pick a style (`style`), add `bias <verb> <n>` and hold the NPC
+  (`min_stay`, which interrupt transitions ignore). Works under both
+  scoring modes. The game keeps the mode in two once-reserved candidates
+  words (`mode_id`, `mode_age_pulses`; zeros = a fresh NPC, and a brain
+  without modes needs zeros) and reads the new one with
+  `ekt_thinker_modes` (`EktModeState`) after any plain, life, compact,
+  threaded or GPU call. Traces and `ekt_explain_row` report the mode and
+  the transition (`EktTraceEntry.mode_id` / `mode_from_id` /
+  `mode_transition`, `EktExplainReport.mode_*`, `EktExplainVerb.mode_term`,
+  all once reserved words); `ekt_explain_mode` says why a transition fired
+  or did not. `ekt_brain_mode_id`, `EKT_NAME_MODE`. Replay format 6:
+  `ekt_replay_record_modes` stores each row's mode and the check re-decides
+  it bit for bit (older files still load). New lints `unreachable-mode`,
+  `mode-no-legal`, `mode-no-exit`, `min-stay-exit`, `mode-condition-range`,
+  `idle-mode-bias`. `examples/stealth_guard_modes.brain` and the golden
+  replay `tests/golden/battle-modes.ekreplay`. C ABI stays 1 (struct sizes
+  unchanged, functions only added); decision math unchanged (3); every
+  existing golden digest unchanged.
 - Semantic lint: `range <feature> <lo> <hi>` / `target_range` header lines
   declare what the game sends (no decision changes; text form only), and
   `ekt_brain_lint` gains `never-legal`, `never-wins`, `curve-range`,

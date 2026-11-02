@@ -364,3 +364,202 @@ fn the_committed_considerations_replay_re_decides_bit_for_bit_here() {
         CONSIDERATIONS_DIGEST
     );
 }
+
+/// Modes (brain format 15, replay format 6): a squad of stealth guards
+/// walks its alert levels for 24 pulses, recorded once on Linux x86_64 with
+/// every row's mode, and re-decided on every CI platform: decisions and
+/// modes, bit for bit.
+const GUARD: &str = include_str!("../../../examples/stealth_guard_modes.brain");
+const GUARD_ADAPTER: &str = "schema_version = 1\n\
+map noise -> noise scale=1 bias=0 default=0\n\
+map seen -> seen scale=1 bias=0 default=0\n\
+map health -> hp_ratio scale=0.01 bias=0 default=1\n\
+map cover_m -> cover scale=1 bias=0 default=5\n\
+map alarm -> alarm scale=1 bias=0 default=0\n";
+const MODES_PULSES: u64 = 24;
+const MODES_DIGEST: u64 = 0xdc97_389a_3330_c094;
+
+fn modes_path() -> PathBuf {
+    golden_path().with_file_name("battle-modes.ekreplay")
+}
+
+/// FNV-1a over the decisions, then every row's mode words.
+fn modes_digest(decisions: &[Decision], modes: &[ekit_core::ModeState]) -> u64 {
+    let mut h = digest(decisions);
+    for m in modes {
+        for w in [m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition] {
+            for b in w.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    h
+}
+
+fn record_guards() -> (Vec<u8>, Vec<Decision>, Vec<ekit_core::ModeState>) {
+    let brain = Brain::from_text(GUARD).unwrap();
+    let ad = ObservationAdapter::from_text(GUARD_ADAPTER, &brain).unwrap();
+    let mut th = CpuThinker::new(&brain, ROWS as u32, 0).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 4 << 20, ROWS as u32).unwrap();
+    let mut live = vec![
+        Decision {
+            verb_id: NO_ID,
+            action_id: NO_ID,
+            target_id: NO_ID,
+            waypoint_id: NO_ID,
+            score: 0.0,
+        };
+        ROWS
+    ];
+    let mut seed = 0x9a7d_u64;
+    let mut rnd = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 40) as u32) as f32 / (1u32 << 24) as f32
+    };
+    let mut modes = vec![ekit_core::ModeState::default(); ROWS];
+    let mut age = [0u32; ROWS];
+    let mut prev = [NO_ID; ROWS];
+    let (mut all, mut all_modes) = (Vec::new(), Vec::new());
+    let a = brain.action_count();
+    for pulse in 0..MODES_PULSES {
+        // The player sneaks past: noise rises mid-battle, then fades.
+        let loud = if (6..14).contains(&pulse) { 0.6 } else { 0.15 };
+        let mut raw = Vec::with_capacity(ROWS * 5);
+        let mut cands = Vec::with_capacity(ROWS);
+        #[allow(clippy::needless_range_loop)] // i also numbers the NPC
+        for i in 0..ROWS {
+            let near = (i % 8) as f32 / 8.0;
+            raw.extend_from_slice(&[
+                (rnd() * loud * 1.6 * (1.0 - near)).min(1.0),
+                if rnd() < 0.15 { rnd() } else { 0.0 },
+                100.0 - pulse as f32 * rnd() * 3.0,
+                rnd() * 10.0,
+                if pulse >= 10 && i % 4 == 0 { 1.0 } else { 0.0 },
+            ]);
+            let mut c = NpcCandidates {
+                npc_id: 900 + i as u32,
+                interrupt: u32::from(rnd() < 0.03),
+                style_id: u32::from(i % 5 == 2),
+                last_verb_id: live[i].action_id,
+                verb_age_pulses: age[i],
+                prev_verb_id: prev[i],
+                target_mask: 0b11,
+                mode_id: modes[i].mode_id,
+                mode_age_pulses: modes[i].mode_age_pulses,
+                ..NpcCandidates::default()
+            };
+            c.target_ids[..2].copy_from_slice(&[31, 32]);
+            for t in 0..2 {
+                c.target_scores[t] = rnd();
+                c.target_features[t * 4] = rnd() * 40.0;
+            }
+            c.waypoint_ids[0] = 5;
+            c.waypoint_mask = 1;
+            // Most guards may do anything; some never shoot.
+            let n = if i % 6 == 0 { a - 1 } else { a };
+            c.legal_count = n;
+            for (v, slot) in c.legal_verbs[..n as usize].iter_mut().enumerate() {
+                *slot = if i % 6 == 0 && v as u32 >= brain.verb_id("shoot").unwrap() {
+                    v as u32 + 1
+                } else {
+                    v as u32
+                };
+            }
+            cands.push(c);
+        }
+        let mut fresh = live.clone();
+        let rep = th
+            .think_batch(
+                &brain,
+                2000 + pulse,
+                Some(&ad),
+                &raw,
+                5,
+                &cands,
+                &mut fresh,
+                ROWS as u32,
+            )
+            .unwrap();
+        log.record_modes(
+            2000 + pulse,
+            &raw,
+            5,
+            &cands,
+            &live,
+            &fresh,
+            &rep,
+            th.row_modes(),
+        )
+        .unwrap();
+        modes.copy_from_slice(th.row_modes());
+        for i in 0..ROWS {
+            if fresh[i].action_id != live[i].action_id {
+                prev[i] = live[i].action_id;
+                age[i] = 0;
+            } else {
+                age[i] += 1;
+            }
+        }
+        all.extend_from_slice(&fresh);
+        all_modes.extend_from_slice(&modes);
+        live = fresh;
+    }
+    (log.to_bytes(), all, all_modes)
+}
+
+#[test]
+fn the_modes_battle_decides_the_same_bits_on_every_platform() {
+    let (bytes, decisions, modes) = record_guards();
+    let got = modes_digest(&decisions, &modes);
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        std::fs::write(modes_path(), &bytes).unwrap();
+        println!(
+            "wrote {} ({} bytes); set MODES_DIGEST = {got:#018x}",
+            modes_path().display(),
+            bytes.len()
+        );
+        return;
+    }
+    // Every mode is entered and left somewhere.
+    let brain = Brain::from_text(GUARD).unwrap();
+    for m in 0..brain.modes().count() {
+        assert!(
+            modes.iter().any(|s| s.mode_id == m),
+            "mode {m} never entered"
+        );
+    }
+    assert!(modes.iter().filter(|s| s.transition != 0).count() > 50);
+    assert_eq!(
+        got, MODES_DIGEST,
+        "this machine decides the modes battle differently ({got:#018x})"
+    );
+}
+
+#[test]
+fn the_committed_modes_replay_re_decides_bit_for_bit_here() {
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        return;
+    }
+    let bytes = std::fs::read(modes_path()).expect("tests/golden/battle-modes.ekreplay");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 6);
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    assert_eq!(file.math_version, DECISION_MATH_VERSION);
+    assert!(file.brain.has_modes());
+    assert_eq!(file.records.len() as u64, MODES_PULSES);
+    let rep = file.replay().unwrap();
+    assert_eq!(
+        rep.mismatched_records, 0,
+        "record {} row {} re-decided differently on this machine",
+        rep.first_mismatch_record, rep.first_mismatch_row
+    );
+    let decisions: Vec<Decision> = file.records.iter().flat_map(|r| r.after.clone()).collect();
+    let modes: Vec<ekit_core::ModeState> = file
+        .records
+        .iter()
+        .flat_map(|r| r.modes.clone().expect("modes recorded"))
+        .collect();
+    assert_eq!(modes_digest(&decisions, &modes), MODES_DIGEST);
+}
