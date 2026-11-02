@@ -112,8 +112,8 @@ pub fn decisions_hash(decisions: &[Decision], seed: u64) -> u64 {
     // Eight rows are 40 u32s, 20 words: five steps of each lane, the four
     // lanes' multiplies overlapping. The rest goes word by word.
     let mut lane = [seed ^ K[0], seed ^ K[1], seed ^ K[2], seed ^ K[3]];
-    let mut chunks = decisions.chunks_exact(8);
-    for c in &mut chunks {
+    let (chunks, rest) = decisions.as_chunks::<8>();
+    for c in chunks {
         let mut u = [0u32; 40];
         for (r, d) in c.iter().enumerate() {
             u[r * 5] = d.verb_id;
@@ -131,7 +131,7 @@ pub fn decisions_hash(decisions: &[Decision], seed: u64) -> u64 {
     }
     let mut h = Lanes { lane, words: 0 };
     let mut half: Option<u32> = None;
-    for d in chunks.remainder() {
+    for d in rest {
         for v in [
             d.verb_id,
             d.action_id,
