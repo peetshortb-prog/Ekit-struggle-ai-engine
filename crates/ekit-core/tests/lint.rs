@@ -20,6 +20,8 @@ fn the_example_brains_are_clean_apart_from_life_lines() {
         "../../examples/roles/guard_params.brain",
         "../../examples/roles/sniper.brain",
         "../../examples/considerations_soldier.brain",
+        "../../examples/stealth_guard_perception.brain",
+        "../../examples/companion_perception.brain",
     ] {
         for f in findings(p) {
             assert!(f.starts_with("life-only: "), "{p}: {f}");
