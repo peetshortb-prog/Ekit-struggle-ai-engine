@@ -43,6 +43,38 @@ fn too_big() -> String {
 /// Read a brain or adapter file of at most [`MAX_BRAIN_TEXT_BYTES`]. Only a
 /// regular file is read: a device or pipe (`/dev/zero`, a FIFO) could hang
 /// the load or never end.
+/// `path` made canonical, for the include stack. Where the platform has no
+/// `canonicalize` (WASI), an existing file's path is normalised lexically
+/// instead (`.` dropped, `..` folded), which still finds an include cycle
+/// spelt the same way; `MAX_INCLUDE_DEPTH` bounds any other.
+fn canonical(path: &Path) -> Option<PathBuf> {
+    if let Ok(c) = path.canonicalize() {
+        return Some(c);
+    }
+    std::fs::metadata(path).ok()?;
+    Some(lexical(path))
+}
+
+/// `.` dropped and `name/..` folded, without touching the file system.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+                if matches!(
+                    out.components().next_back(),
+                    Some(std::path::Component::Normal(_))
+                ) =>
+            {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 pub(crate) fn read_text_file(path: &Path) -> std::result::Result<Vec<u8>, &'static str> {
     use std::io::Read;
     let f = std::fs::File::open(path).map_err(|_| "cannot open")?;
@@ -131,9 +163,7 @@ fn expand(
                 )));
             }
             let path = dir.join(name);
-            let canon = path
-                .canonicalize()
-                .map_err(|_| place(format!("cannot open '{name}'")))?;
+            let canon = canonical(&path).ok_or_else(|| place(format!("cannot open '{name}'")))?;
             if stack.contains(&canon) {
                 return Err(place(format!("'{name}' includes itself")));
             }
@@ -347,6 +377,17 @@ mod tests {
     use crate::Brain;
 
     const BASE: &str = include_str!("../../../examples/sample_role.brain");
+
+    #[test]
+    fn lexical_paths_fold_dot_and_dot_dot() {
+        assert_eq!(
+            lexical(Path::new(
+                "/w/crates/core/../../examples/roles/./../sample.brain"
+            )),
+            PathBuf::from("/w/examples/sample.brain")
+        );
+        assert_eq!(lexical(Path::new("../a/../b")), PathBuf::from("../b"));
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let d =
