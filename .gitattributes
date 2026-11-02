@@ -5,3 +5,7 @@
 
 # Replay files are binary: never convert line endings (Windows checkouts).
 *.uaereplay binary
+
+# Conformance vectors are compared with what the reference engine generates.
+conformance/**/*.json text eol=lf
+*.checks text eol=lf

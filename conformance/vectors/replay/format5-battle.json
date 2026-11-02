@@ -1,0 +1,27 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "id": "replay/format5-battle",
+  "kind": "replay",
+  "description": "A replay log (format 5, decision math 3) of 4 calls of 6 NPCs: header, embedded binary brain, adapter text, records.",
+  "covers": ["replay format 5", "replay header", "replay record"],
+  "file": "format5-battle.uaereplay",
+  "bytes": 31046,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 4,
+      "rows": 24,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 5,
+    "math_version": 3,
+    "records": 4,
+    "after_digest_fnv1a64": "0x5dac9b36f48e56e2"
+  }
+}

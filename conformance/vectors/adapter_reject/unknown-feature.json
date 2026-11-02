@@ -1,0 +1,19 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "id": "adapter_reject/unknown-feature",
+  "kind": "adapter_reject",
+  "description": "An observation adapter the loader must refuse.",
+  "covers": ["adapter", "error"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 13\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\n\naction hold\n  bias 0.25\naction attack\n  feature a 1.0\n  feature b -0.5\naction flee\n  feature c 2.0\n  bias -0.5\n"
+  },
+  "adapter": "schema_version = 1\nmap x -> z\n",
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "line": 2,
+    "message": "adapter line 2: unknown feature 'z'"
+  }
+}

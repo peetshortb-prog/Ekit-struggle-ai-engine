@@ -1,0 +1,169 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "id": "think/subnormal-intermediates",
+  "kind": "think",
+  "description": "Products and logits in the subnormal range decide as IEEE 754 says (no flush to zero).",
+  "covers": ["subnormal", "float modes"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 13\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\n\naction hold\n  bias 0.0\naction attack\n  feature a 0.000001\n  feature b -0.000001\naction flee\n  feature c 0.000001\n"
+  },
+  "max_batch": 4,
+  "calls": [
+    {
+      "state_version": 26,
+      "row_stride": 3,
+      "rows": ["0x08a6274c", "0x00000000", "0x00000000", "0x0554ad2e", "0x0554ad2e", "0x05d4ad2e", "0x87c7625b", "0x00000000", "0x0704ec3d", "0x0a742401", "0x00000000", "0x0a7423fe"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3eaaaaab"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3eaaaaab"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3eaaaaab"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3eaaaaab"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 26
+        },
+        "traces": [
+          {
+            "npc_id": 0,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3eaaaaab",
+            "top_feature_id": 4294967295,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3eaaaaab",
+            "top_feature_id": 4294967295,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 2,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3eaaaaab",
+            "top_feature_id": 4294967295,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 3,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3eaaaaab",
+            "top_feature_id": 4294967295,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          }
+        ]
+      }
+    }
+  ]
+}

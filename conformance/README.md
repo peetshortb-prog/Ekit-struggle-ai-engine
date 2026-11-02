@@ -1,0 +1,266 @@
+# Ekit conformance suite
+
+Language-neutral test vectors for the [Ekit specifications](../spec/README.md):
+inputs (a brain, an adapter, rows, candidates, the decisions a call starts
+from) and the exact outputs the reference engine produced (decision bits,
+report counts, traces, statuses). An implementation of Ekit, in any
+language, conforms to a suite version when it passes every vector of it.
+
+Suite 1.0.0: **165 vectors**.
+
+| Kind | Vectors | Checks | Reachable through the C ABI |
+|---|---|---|---|
+| `think` | 40 (55 calls, 1,155 rows) | Decisions, reports and traces of `ekt_thinker_think_cpu` | yes |
+| `life` | 4 | `ekt_thinker_think_life` sequences, events, and the resident table after each call (`ekt_life_info`) | yes |
+| `brain_reject` | 70 | Text, composed and binary brains that MUST be refused | yes |
+| `adapter_reject` | 10 | Adapters that MUST be refused | yes |
+| `replay` | 14 | Replay files of formats 1 to 5 and malformed files, through `ekt_replay_check_file` | yes |
+| `exp` | 1 (2,306 cases) | The engine's `exp`, bit for bit | no (reference-only) |
+| `curve` | 1 (12 curves x 24 inputs) | Every curve kind on edge inputs | no (reference-only) |
+| `brain_binary` | 3 | A text brain's binary form, byte for byte | no (reference-only) |
+| `checks` | 22 | The Workbench's `.checks` language | no (the Workbench) |
+
+The reference-only kinds have no C entry point: an implementation checks
+them with its own unit tests (they pin the pieces the decision vectors
+depend on, so a failure there points at the cause).
+
+## Layout
+
+```text
+conformance/
+  manifest.json            suite name and version, spec versions, every vector
+  vectors/<kind>/<id>.json one vector per file
+  vectors/replay/*.uaereplay
+  tools/checks_vectors.rs  generator of vectors/checks (runs in the Workbench)
+```
+
+`manifest.json` lists the vectors in order with their `kind`, `file` and
+`covers` (the brain keywords and behaviours each one exercises), and the
+versions the suite was generated for: `decision_math_version` (3),
+`brain_format_version` (13), `brain_max_min_format` (13),
+`replay_format_version` (5), `c_abi_version` (1).
+
+## Vector format
+
+Every vector is a JSON object with `suite`, `suite_version`, `id`, `kind`,
+`description` and `covers`. Conventions:
+
+* **Every `f32` is a string of its bits**: `"0x3f800000"` is 1.0. NaN
+  payloads, infinities and the sign of zero are exact. Compare outputs by
+  bits, never by value.
+* `NO_ID` is the number `4294967295`.
+* `brain` is `{"text": "..."}`, `{"binary_hex": "..."}` (a binary brain,
+  load it from memory), or `{"files": {"name": "text", ...}, "main": "name"}`
+  (write the files into a fresh folder, keeping the relative paths, and load
+  `main` from disk: these vectors use `include`).
+* `adapter`, when present, is the adapter's text.
+
+### `think`
+
+```json
+{
+  "kind": "think",
+  "brain": {"text": "..."},
+  "adapter": "...",            // absent: rows are direct features
+  "max_batch": 8,              // the thinker's max_batch and max_trace
+  "calls": [{
+    "state_version": 3,
+    "row_stride": 2,
+    "rows": ["0x3e800000", ...],          // the flat raw buffer, exactly this long
+    "candidates": [{"npc_id": 0, "trace_sample": 1, "legal_count": 3,
+                    "legal_verbs": [0, 1, 2]}, ...],
+    "before": [{"verb_id": ..., "action_id": ..., "target_id": ...,
+                "waypoint_id": ..., "score": "0x..."}, ...],
+    "expect": {
+      "status": 0,
+      "decisions": [...],                 // all B rows, bit for bit
+      "report": {"rows_processed": ..., "rows_failed": ..., "rows_no_legal": ...,
+                 "trace_count": ..., "used_gpu": 0, "state_version": 3},
+      "traces": [{"npc_id": ..., "goal_id": ..., "plan_step": ..., "action_id": ...,
+                  "target_id": ..., "waypoint_id": ..., "score": "0x...",
+                  "top_feature_id": ..., "reason": ..., "goal_age_pulses": ...,
+                  "style_id": ...}, ...]
+    }
+  }]
+}
+```
+
+Create one thinker per vector (`max_batch` rows, `max_batch` traces, one
+thread) and make the calls in order, each starting from its own `before`.
+A candidate lists only the fields that differ from the defaults; arrays are
+prefixes (the rest keep their defaults). The defaults are those of
+`EktNpcCandidates` with every field 0 except `last_verb_id = NO_ID`,
+`prev_verb_id = NO_ID` and `legal_verbs[*] = NO_ID`. When `expect.status`
+is not 0 the call MUST return that status (`3` shape mismatch, `4` capacity
+exceeded, `2` invalid argument); `reference_error` is the reference
+engine's message.
+
+### `life`
+
+As `think`, plus `max_residents` and a list of `steps` run against one
+resident table (`ekt_life_create(max_residents)`), in order:
+
+* `{"op": "event", "resident": r, "event": e}`: `ekt_life_push_event`; a
+  `status` is given when it MUST be refused.
+* `{"op": "think", ...call fields..., "residents": [...], "pulse": p}`:
+  `ekt_thinker_think_life`, checked like a `think` call.
+* `{"op": "info", "resident": r, "expect": {...}}`: `ekt_life_info`; every
+  field of `EktResidentInfo` but `reserved` (`progress` as bits; `memory`
+  oldest first).
+
+### `brain_reject`, `adapter_reject`
+
+Loading the brain (or, for `adapter_reject`, the adapter against the brain,
+which loads) MUST fail with `expect.status` (2). `reference.line` and
+`reference.message` are the reference engine's error; an implementation
+SHOULD report the same line.
+
+### `replay`
+
+`file` is a replay file beside the vector. `ekt_replay_check_file` MUST
+return `expect.status`, and for 0 the report `expect.report` (`records`,
+`rows`, `mismatched_records`, `first_mismatch_record`,
+`first_mismatch_row`, `dropped_before`). `reference` adds the file's
+`format_version`, `math_version`, record count and an FNV-1a 64 digest of
+every stored `after` decision (each of the 5 words as 4 little-endian bytes)
+for implementations that decode replays themselves.
+
+### `exp`, `curve`, `brain_binary`, `checks`
+
+* `exp`: `cases` is a list of `[x, exp(x)]` bit pairs.
+* `curve`: `cases` is a list of `{"curve": "<text after 'curve'>",
+  "points": [[x, y], ...]}`.
+* `brain_binary`: `binary_hex` is `brain.text`'s binary form; loading it
+  gives the same brain.
+* `checks`: `brain`, `checks` (the file's text), `rows` (decided rows:
+  `record`, `npc`, `style`, `interrupt`, `legal`, `verb`, `recorded`,
+  `reason`, `kept`, `features` as bits) and `expect`: `{"status": "ok",
+  "results": [{name, line, status, pass, rows, offenders_total, fails_run,
+  details}]}` or `{"status": "error", "message": ...}`.
+
+## Running the suite against your library: `certify`
+
+If your implementation is a C library exporting the Ekit C ABI 1 entry
+points below, `certify` runs everything for you:
+
+```sh
+cargo run --release -p ekit-ffi --example certify -- \
+    --lib /path/to/libyourekt.so \
+    --implementation "Your Engine 2.1.0" \
+    --compiler "clang 18.1.8 -O2 -ffp-contract=off" \
+    --out report.json
+```
+
+Without `--lib` it certifies this engine. It needs these symbols, with the
+signatures of [`crates/ekit-ffi/include/ekt.h`](../crates/ekit-ffi/include/ekt.h):
+`ekt_abi_version`, `ekt_brain_load`, `ekt_brain_load_file`,
+`ekt_brain_destroy`, `ekt_adapter_load_text`, `ekt_adapter_destroy`,
+`ekt_thinker_create`, `ekt_thinker_destroy`, `ekt_thinker_think_cpu`,
+`ekt_thinker_think_life`, `ekt_life_create`, `ekt_life_destroy`,
+`ekt_life_push_event`, `ekt_life_info`, `ekt_replay_create`,
+`ekt_replay_destroy`, `ekt_replay_record`, `ekt_replay_write`,
+`ekt_replay_check_file`.
+
+It runs every vector once, then the **desync checks**:
+
+| Check | What it proves |
+|---|---|
+| `threads` | The decision vectors on a thinker with 4 threads (a 520-row call is split across them) decide the same bits. |
+| `row-by-row` | Every think call decided one row per call gives the same bits as the batch (rows are independent). |
+| `host-float-modes` | With flush-to-zero and denormals-are-zero set on the calling thread (x86_64 MXCSR, AArch64 FPCR), the bits do not change: the library must restore IEEE defaults itself. |
+| `repeat` | The whole suite run again in the same process gives the same outcomes (no state leaks). |
+| `replay-round-trip` | Each `think` vector with an adapter is recorded with the library's own replay log, written, and re-decided by its own `ekt_replay_check_file` with no mismatch. |
+
+Run it on every platform you claim (each OS, CPU and compiler
+configuration); each run is one report. The exit status is 0 only when
+every vector and every check passed.
+
+### Running the vectors yourself
+
+An implementation in another language, or one without the C ABI, runs the
+vectors with its own harness: read `manifest.json`, open each vector, and
+apply the rules of the section above. The reference harness is
+[`crates/ekit-ffi/tests/conformance/suite.rs`](../crates/ekit-ffi/tests/conformance/suite.rs)
+(about 1,200 lines of Rust; the JSON reader it uses is
+[`json.rs`](../crates/ekit-ffi/tests/conformance/json.rs)).
+
+## The report
+
+```json
+{
+  "report_format": "ekit-certify-report/1",
+  "implementation": {"name": "...", "library": "...", "abi_version": 1},
+  "platform": {"os": "linux", "arch": "x86_64", "family": "unix", "endian": "little"},
+  "compiler": "...",
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "suite_manifest_sha256": "...",
+  "generated_unix": 1793000000,
+  "summary": {"vectors": 165, "passed": 138, "failed": 0, "skipped": 27,
+              "desync_checks": 5, "desync_failed": 0},
+  "verdict": "pass",
+  "results": [{"id": "think/targets", "kind": "think", "status": "pass"}, ...],
+  "desync": [{"check": "threads", "what": "...", "status": "pass",
+              "vectors": 44, "failures": []}, ...],
+  "sha256": "..."
+}
+```
+
+`sha256` is the SHA-256 of the report's **canonical form**: the report
+object without `sha256` (and without `signature`), serialised as compact
+JSON (no whitespace, keys in the order written, strings escaped only for `"`,
+`\`, and control characters). Anyone can recompute it:
+
+```python
+import json, hashlib
+r = json.load(open("report.json")); want = r.pop("sha256"); r.pop("signature", None)
+assert hashlib.sha256(json.dumps(r, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest() == want
+```
+
+`suite_manifest_sha256` pins the exact suite that was run (LF line ends).
+
+### Signing (the vendor's step)
+
+`certify` does not sign. Ekit holds an **Ed25519** signing key and signs
+reports it has verified; the public key is published with the
+specifications. The signature covers the same canonical bytes as `sha256`:
+
+1. Recompute `sha256` as above and reject the report if it differs.
+2. Re-run `certify` (or review the submitter's run) for the platform.
+3. Sign: `sig = Ed25519.sign(vendor_key, canonical_bytes)`.
+4. Add `"signature": {"alg": "ed25519", "key_id": "<published key id>",
+   "value": "<base64 of sig>"}` after `sha256`.
+
+Verifying a signed report: drop `signature` and `sha256`, serialise
+canonically, check `sha256`, then check the Ed25519 signature against the
+published key. Keys are rotated by publishing a new `key_id`; reports signed
+with a retired key stay valid for the suite version they name.
+
+## The Verified mark
+
+"**Ekit Verified**" (to become "Fatelock Verified") may be used for an
+implementation, on a named platform, for a named suite version, when Ekit
+has signed a report for it whose `verdict` is `pass`. The mark names what was
+verified: "Ekit Verified: suite 1.0.0, linux/x86_64, clang 18". It is not
+transferable to other platforms, compilers or suite versions; a new suite
+version requires a new report. Ekit maintains the specifications and the
+suite, and decides what the mark means; implementing the specifications needs
+no permission.
+
+## Regenerating (maintainers)
+
+The vectors are generated by the reference engine
+([`tests/conformance/gen.rs`](../crates/ekit-ffi/tests/conformance/gen.rs));
+CI checks the committed files are exactly what it generates and that the
+engine passes them through its own C ABI, on Linux, macOS and Windows.
+After a deliberate change (a decision-math bump, a new vector):
+
+```sh
+EKT_WRITE_CONFORMANCE=1 cargo test -p ekit-ffi --test conformance
+```
+
+The `checks` vectors come from the Workbench: copy
+[`tools/checks_vectors.rs`](tools/checks_vectors.rs) to its `examples/`
+folder and run it with `vectors/checks` as the output folder, then
+regenerate the manifest as above. Bump `SUITE_VERSION` (in `suite.rs`)
+whenever the vector set changes.

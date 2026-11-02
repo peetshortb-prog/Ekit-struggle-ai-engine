@@ -1,0 +1,30 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "id": "brain_reject/include-too-deep",
+  "kind": "brain_reject",
+  "description": "A composed brain the loader must refuse.",
+  "covers": ["include", "error"],
+  "brain": {
+    "files": {
+      "main.brain": "include d1.brain\n",
+      "d1.brain": "include d2.brain\n",
+      "d2.brain": "include d3.brain\n",
+      "d3.brain": "include d4.brain\n",
+      "d4.brain": "include d5.brain\n",
+      "d5.brain": "include d6.brain\n",
+      "d6.brain": "include d7.brain\n",
+      "d7.brain": "include d8.brain\n",
+      "d8.brain": "include d9.brain\n",
+      "d9.brain": "brain_version = 1\n"
+    },
+    "main": "main.brain"
+  },
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "line": 1,
+    "message": "brain line 1: d1.brain > d2.brain > d3.brain > d4.brain > d5.brain > d6.brain > d7.brain > d8.brain line 1: includes nest deeper than 8"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "id": "think/adapter-row-stride-mismatch",
+  "kind": "think",
+  "description": "A row_stride other than the adapter's field count refuses the whole call (EKT_STATUS_SHAPE_MISMATCH).",
+  "covers": ["call error", "row_stride"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 13\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\n\naction hold\n  bias 0.25\naction attack\n  feature a 1.0\n  feature b -0.5\naction flee\n  feature c 2.0\n  bias -0.5\n"
+  },
+  "adapter": "schema_version = 1\nmap f_a -> a scale=2.0 bias=0.5 default=1.0\nmap f_c -> c scale=-1.0\n",
+  "max_batch": 2,
+  "calls": [
+    {
+      "state_version": 4,
+      "row_stride": 3,
+      "rows": ["0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "legal_count": 2,
+          "legal_verbs": [0, 1]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "legal_count": 2,
+          "legal_verbs": [0, 1]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 3,
+        "reference_error": "length mismatch: expected 2 elements, got 3"
+      }
+    }
+  ]
+}

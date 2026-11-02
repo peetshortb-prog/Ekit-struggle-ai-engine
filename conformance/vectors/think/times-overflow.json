@@ -1,0 +1,169 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "id": "think/times-overflow",
+  "kind": "think",
+  "description": "A 'times' product can overflow although both features are finite: the derived column is +-inf, a zero weight times it is NaN in every other verb's logit, and the row decides with confidence 0 (the first legal verb, or safe_action under a threshold).",
+  "covers": ["times", "overflow", "NaN probability"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 13\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\n\naction hold\n  bias 0.5\naction attack\n  feature a 1.0 times b\naction flee\n  feature c 1.0\n"
+  },
+  "max_batch": 4,
+  "calls": [
+    {
+      "state_version": 32,
+      "row_stride": 3,
+      "rows": ["0x7149f2ca", "0x7149f2ca", "0x00000000", "0x7149f2ca", "0xf149f2ca", "0x3f800000", "0x5f0ac723", "0x5f0ac723", "0x00000000", "0x40400000", "0x3f000000", "0x00000000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x00000000"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x00000000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f20e775"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 32
+        },
+        "traces": [
+          {
+            "npc_id": 0,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x00000000",
+            "top_feature_id": 4294967295,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x00000000",
+            "top_feature_id": 0,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 2,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f800000",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 3,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f20e775",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          }
+        ]
+      }
+    }
+  ]
+}

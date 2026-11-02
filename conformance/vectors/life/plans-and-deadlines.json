@@ -1,0 +1,1804 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "id": "life/plans-and-deadlines",
+  "kind": "life",
+  "description": "plan steps (plan_len 6) with plan_bonus; a plan step the row may not take is skipped; a row with nothing legal leaves its resident alone; a deadline re-picks the goal.",
+  "covers": ["plan", "plan_len", "plan_bonus", "goal_weight", "deadline", "life path", "no legal verb"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 13\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\nplan_len = 6\nplan_bonus = 2.0\ngoal_weight = 0.5\naction hold\n  bias 0.25\naction attack\n  feature a 1.0\naction flee\n  feature c 1.0\naction dance\n  bias 0.0\ngoal routine\n  bias 1.0\n  advance dance 1.0\n  advance attack 0.5\n  plan dance attack hold flee dance attack\n  complete_at 4.0\ngoal panic\n  feature c 2.0\n  advance flee 1.0\n  complete_at 2.0\n  deadline 3\n"
+  },
+  "max_batch": 4,
+  "max_residents": 4,
+  "steps": [
+    {
+      "state_version": 300,
+      "row_stride": 3,
+      "rows": ["0x00000000", "0x3f000000", "0x00000000", "0x3e800000", "0x3f000000", "0x00000000", "0x3f000000", "0x3f000000", "0x00000000", "0x3f400000", "0x3f000000", "0x00000000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4601cc"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f5794f2"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f3c0fb2"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f357b30"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 300
+        },
+        "traces": [
+          {
+            "npc_id": 0,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4601cc",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f5794f2",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 2,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f3c0fb2",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 3,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f357b30",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          }
+        ]
+      },
+      "op": "think",
+      "residents": [0, 1, 2, 3],
+      "pulse": 0
+    },
+    {
+      "op": "info",
+      "resident": 0,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 1,
+        "interrupted": 0,
+        "progress": "0x3f800000",
+        "pulses_on_goal": 1,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 1,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 2,
+        "interrupted": 0,
+        "progress": "0x3f000000",
+        "pulses_on_goal": 1,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 2,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 1,
+        "interrupted": 0,
+        "progress": "0x3f800000",
+        "pulses_on_goal": 1,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 3,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 1,
+        "interrupted": 0,
+        "progress": "0x3f800000",
+        "pulses_on_goal": 1,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "state_version": 301,
+      "row_stride": 3,
+      "rows": ["0x00000000", "0x3f000000", "0x00000000", "0x3e800000", "0x3f000000", "0x00000000", "0x3f000000", "0x3f000000", "0x00000000", "0x3f400000", "0x3f000000", "0x00000000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f4601cc"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f5794f2"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f3c0fb2"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f357b30"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f34fb4a"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f482118"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4c91a4"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f561528"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 301
+        },
+        "traces": [
+          {
+            "npc_id": 0,
+            "goal_id": 0,
+            "plan_step": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f34fb4a",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 1,
+            "style_id": 0
+          },
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 2,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f482118",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 1,
+            "style_id": 0
+          },
+          {
+            "npc_id": 2,
+            "goal_id": 0,
+            "plan_step": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4c91a4",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 1,
+            "style_id": 0
+          },
+          {
+            "npc_id": 3,
+            "goal_id": 0,
+            "plan_step": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f561528",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 1,
+            "style_id": 0
+          }
+        ]
+      },
+      "op": "think",
+      "residents": [0, 1, 2, 3],
+      "pulse": 1
+    },
+    {
+      "op": "info",
+      "resident": 0,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 2,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 2,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 1,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 3,
+        "interrupted": 0,
+        "progress": "0x3f000000",
+        "pulses_on_goal": 2,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 2,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 2,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 2,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 3,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 2,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 2,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "state_version": 302,
+      "row_stride": 3,
+      "rows": ["0x00000000", "0x3f000000", "0x00000000", "0x3e800000", "0x3f000000", "0x00000000", "0x3f000000", "0x3f000000", "0x00000000", "0x3f400000", "0x3f000000", "0x00000000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "last_verb_id": 0,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "last_verb_id": 1
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f34fb4a"
+        },
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f482118"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f4c91a4"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f561528"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f34fb4a"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f37432d"
+          },
+          {
+            "verb_id": 4294967295,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4c91a4"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f2381e8"
+          }
+        ],
+        "report": {
+          "rows_processed": 3,
+          "rows_failed": 0,
+          "rows_no_legal": 1,
+          "trace_count": 3,
+          "used_gpu": 0,
+          "state_version": 302
+        },
+        "traces": [
+          {
+            "npc_id": 0,
+            "goal_id": 0,
+            "plan_step": 2,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f34fb4a",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 2,
+            "style_id": 0
+          },
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 3,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f37432d",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 2,
+            "style_id": 0
+          },
+          {
+            "npc_id": 3,
+            "goal_id": 0,
+            "plan_step": 2,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f2381e8",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 2,
+            "style_id": 0
+          }
+        ]
+      },
+      "op": "think",
+      "residents": [0, 1, 2, 3],
+      "pulse": 2
+    },
+    {
+      "op": "info",
+      "resident": 0,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 3,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 3,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 1,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 4,
+        "interrupted": 0,
+        "progress": "0x3f000000",
+        "pulses_on_goal": 3,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 2,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 2,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 2,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 3,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 3,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 3,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "state_version": 303,
+      "row_stride": 3,
+      "rows": ["0x00000000", "0x3f000000", "0x00000000", "0x3e800000", "0x3f000000", "0x00000000", "0x3f000000", "0x3f000000", "0x00000000", "0x3f400000", "0x3f000000", "0x00000000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "last_verb_id": 0,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "last_verb_id": 0,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f34fb4a"
+        },
+        {
+          "verb_id": 2,
+          "action_id": 2,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f37432d"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 1,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f4c91a4"
+        },
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f2381e8"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f22fca8"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f5794f2"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f2a67ae"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f110f6f"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 303
+        },
+        "traces": [
+          {
+            "npc_id": 0,
+            "goal_id": 0,
+            "plan_step": 3,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f22fca8",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 3,
+            "style_id": 0
+          },
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 5,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f5794f2",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 3,
+            "style_id": 0
+          },
+          {
+            "npc_id": 2,
+            "goal_id": 0,
+            "plan_step": 2,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f2a67ae",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 2,
+            "style_id": 0
+          },
+          {
+            "npc_id": 3,
+            "goal_id": 0,
+            "plan_step": 3,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f110f6f",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 3,
+            "style_id": 0
+          }
+        ]
+      },
+      "op": "think",
+      "residents": [0, 1, 2, 3],
+      "pulse": 3
+    },
+    {
+      "op": "info",
+      "resident": 0,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 4,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 4,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 1,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 0,
+        "interrupted": 0,
+        "progress": "0x3f800000",
+        "pulses_on_goal": 4,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 2,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 3,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 3,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 3,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 4,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 4,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "state_version": 304,
+      "row_stride": 3,
+      "rows": ["0x00000000", "0x3f000000", "0x00000000", "0x3e800000", "0x3f000000", "0x00000000", "0x3f000000", "0x3f000000", "0x00000000", "0x3f400000", "0x3f000000", "0x00000000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "last_verb_id": 0,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 2,
+          "action_id": 2,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f22fca8"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f5794f2"
+        },
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f2a67ae"
+        },
+        {
+          "verb_id": 2,
+          "action_id": 2,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f110f6f"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4601cc"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f5794f2"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f181288"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f357b30"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 304
+        },
+        "traces": [
+          {
+            "npc_id": 0,
+            "goal_id": 0,
+            "plan_step": 4,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4601cc",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 4,
+            "style_id": 0
+          },
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f5794f2",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 4,
+            "style_id": 0
+          },
+          {
+            "npc_id": 2,
+            "goal_id": 0,
+            "plan_step": 3,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f181288",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 3,
+            "style_id": 0
+          },
+          {
+            "npc_id": 3,
+            "goal_id": 0,
+            "plan_step": 4,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f357b30",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 4,
+            "style_id": 0
+          }
+        ]
+      },
+      "op": "think",
+      "residents": [0, 1, 2, 3],
+      "pulse": 4
+    },
+    {
+      "op": "info",
+      "resident": 0,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 5,
+        "interrupted": 0,
+        "progress": "0x40200000",
+        "pulses_on_goal": 5,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 1,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 2,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 5,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 2,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 4,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 4,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 3,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 5,
+        "interrupted": 0,
+        "progress": "0x40200000",
+        "pulses_on_goal": 5,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "state_version": 305,
+      "row_stride": 3,
+      "rows": ["0x00000000", "0x3f000000", "0x00000000", "0x3e800000", "0x3f000000", "0x00000000", "0x3f000000", "0x3f000000", "0x00000000", "0x3f400000", "0x3f000000", "0x40000000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f4601cc"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f5794f2"
+        },
+        {
+          "verb_id": 2,
+          "action_id": 2,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f181288"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f357b30"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f34fb4a"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f482118"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f3c0fb2"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f2919bd"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 305
+        },
+        "traces": [
+          {
+            "npc_id": 0,
+            "goal_id": 0,
+            "plan_step": 5,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f34fb4a",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 5,
+            "style_id": 0
+          },
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 2,
+            "action_id": 0,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f482118",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 5,
+            "style_id": 0
+          },
+          {
+            "npc_id": 2,
+            "goal_id": 0,
+            "plan_step": 4,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f3c0fb2",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 4,
+            "style_id": 0
+          },
+          {
+            "npc_id": 3,
+            "goal_id": 0,
+            "plan_step": 5,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f2919bd",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 5,
+            "style_id": 0
+          }
+        ]
+      },
+      "op": "think",
+      "residents": [0, 1, 2, 3],
+      "pulse": 5
+    },
+    {
+      "op": "info",
+      "resident": 0,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 0,
+        "interrupted": 0,
+        "progress": "0x40400000",
+        "pulses_on_goal": 6,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 1,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 3,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 6,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 2,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 5,
+        "interrupted": 0,
+        "progress": "0x40200000",
+        "pulses_on_goal": 5,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 3,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 0,
+        "interrupted": 0,
+        "progress": "0x40400000",
+        "pulses_on_goal": 6,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "state_version": 306,
+      "row_stride": 3,
+      "rows": ["0x00000000", "0x3f000000", "0x00000000", "0x3e800000", "0x3f000000", "0x00000000", "0x3f000000", "0x3f000000", "0x00000000", "0x3f400000", "0x3f000000", "0x40000000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "last_verb_id": 0,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f34fb4a"
+        },
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f482118"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f3c0fb2"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f2919bd"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4601cc"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f37432d"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4c91a4"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f044baf"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 306
+        },
+        "traces": [
+          {
+            "npc_id": 0,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4601cc",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 6,
+            "style_id": 0
+          },
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 3,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f37432d",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 6,
+            "style_id": 0
+          },
+          {
+            "npc_id": 2,
+            "goal_id": 0,
+            "plan_step": 5,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4c91a4",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 5,
+            "style_id": 0
+          },
+          {
+            "npc_id": 3,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f044baf",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 6,
+            "style_id": 0
+          }
+        ]
+      },
+      "op": "think",
+      "residents": [0, 1, 2, 3],
+      "pulse": 6
+    },
+    {
+      "op": "info",
+      "resident": 0,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 1,
+        "interrupted": 0,
+        "progress": "0x40800000",
+        "pulses_on_goal": 7,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 1,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 4,
+        "interrupted": 0,
+        "progress": "0x3fc00000",
+        "pulses_on_goal": 7,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 2,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 0,
+        "interrupted": 0,
+        "progress": "0x40400000",
+        "pulses_on_goal": 6,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 3,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 1,
+        "interrupted": 0,
+        "progress": "0x40800000",
+        "pulses_on_goal": 7,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "state_version": 307,
+      "row_stride": 3,
+      "rows": ["0x00000000", "0x3f000000", "0x00000000", "0x3e800000", "0x3f000000", "0x00000000", "0x3f000000", "0x3f000000", "0x00000000", "0x3f400000", "0x3f000000", "0x40000000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "legal_count": 4,
+          "legal_verbs": [0, 1, 2, 3]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f4601cc"
+        },
+        {
+          "verb_id": 2,
+          "action_id": 2,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f37432d"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f4c91a4"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x3f044baf"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4601cc"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f5794f2"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f3c0fb2"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f3c0fb2"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 307
+        },
+        "traces": [
+          {
+            "npc_id": 0,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4601cc",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 5,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f5794f2",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 7,
+            "style_id": 0
+          },
+          {
+            "npc_id": 2,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f3c0fb2",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 6,
+            "style_id": 0
+          },
+          {
+            "npc_id": 3,
+            "goal_id": 1,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f3c0fb2",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          }
+        ]
+      },
+      "op": "think",
+      "residents": [0, 1, 2, 3],
+      "pulse": 7
+    },
+    {
+      "op": "info",
+      "resident": 0,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 1,
+        "interrupted": 0,
+        "progress": "0x3f800000",
+        "pulses_on_goal": 1,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 1,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 0,
+        "interrupted": 0,
+        "progress": "0x40000000",
+        "pulses_on_goal": 8,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 2,
+      "expect": {
+        "goal_id": 0,
+        "goal_target_id": 4294967295,
+        "plan": [3, 1, 0, 2, 3, 1, 4294967295, 4294967295],
+        "plan_step": 1,
+        "interrupted": 0,
+        "progress": "0x40800000",
+        "pulses_on_goal": 7,
+        "deadline_pulse": 18446744073709551615,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    },
+    {
+      "op": "info",
+      "resident": 3,
+      "expect": {
+        "goal_id": 1,
+        "goal_target_id": 4294967295,
+        "plan": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "plan_step": 0,
+        "interrupted": 0,
+        "progress": "0x3f800000",
+        "pulses_on_goal": 1,
+        "deadline_pulse": 10,
+        "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
+        "memory_len": 0
+      }
+    }
+  ]
+}

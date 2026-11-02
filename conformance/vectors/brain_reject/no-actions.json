@@ -1,0 +1,18 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "id": "brain_reject/no-actions",
+  "kind": "brain_reject",
+  "description": "A text brain the loader must refuse with a plain, line-numbered error.",
+  "covers": ["action", "error"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 13\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\n\n"
+  },
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "line": 7,
+    "message": "brain line 7: the brain has no 'action <name>' blocks"
+  }
+}

@@ -1,0 +1,2046 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "id": "think/binary-twin-curved-role",
+  "kind": "think",
+  "description": "The same brain as its text form, loaded from the binary brain format (UAEBRN01, format 13): decisions must be identical.",
+  "covers": ["binary brain"],
+  "brain": {
+    "binary_hex": "55414542524e30310d00000001000000010000000800000005000000040000000100000002000000080000009a99993e00000000030000000000c03f0200000003000000020000000000803f0000803f0400000004000000080068705f726174696f0a00616d6d6f5f726174696f0a00636f7665725f646973740c007468726561745f6c6576656c0d00676f616c5f70726f67726573730a00686f6c645f636f7665720700616476616e63650500666c616e6b0400666c6565080064697374616e636506007468726561740000000003000000080000000000000000000000cdcccc3ecdcc4c3e3333333f0000803f0000803f0000803fffffffff0100000001000000010000009a99993effffffff000000000000000002000000000000009a99193fffffffff030000000200000002000000cdcccc3f00001041ffffffff040000000000000000000000000000bf0000000000000000000080bf0000000000000000090074616b655f68696c6c0000803f000000000000003f00000000000000000000000000000000000000000000000000000000000000000000803f0000003f00000000000000000000000002000000010000000100000000000000ffffffffffffffffffffffffffffffff000080401e00000008007265737570706c790000c03f00000000000000c0000000000000000000000000000000000000000000000000000000000000803f0000000000000000000000000000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff00004040000000000a00737461795f616c697665000000000000000000000000000000000000000000000000000000000000000000000000000000000000003f00000000000000000000803f0000000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff002474490000000000000000000000000000403f010000000000003f0000000000000000000000000000000000000000000000000000000001000000010000000100000003000000040000000000000000000000cdcccc3e0000803f00000000000000000000000000000000020000000000000000000000030000000100000002000000010000000000000002000000000000000000004000000000000000000100000006007374656164790a0061676772657373697665010000000000000000000000000000bf0000000000000000cdcc4cbe0000000000000000000000000000803f000000000000000000000000000000400000000000000000000080bf000000000000c03f000000000000003f000080bf000000000000003f0000000000000040000000000000000000000000000000000000003f0000000000000000000000000000803f00000000000000000000000000000000000000c00000000000000000000000000000c0400000003f000000000000000000000000000000000000803f000000000000000000000000000000400000000000000000000080bf000000000000c03f000000000000003f0000003f000000000000003f0000000000000040000000000000000000000000000000000000003f0000000000000000000000000000803f00000000000000000000000000000000000000c00000000000000000000000000000c040000000bf0000803f0000000000000000"
+  },
+  "adapter": "# Ekit Observation Adapter v1 - maps this game's fields onto the brain's features.\n#\n#   map <game field> -> <brain feature> scale=<s> bias=<b> default=<d>\n#\n# feature = raw * scale + bias. Send NaN for a field the game does not have\n# this frame and the default is used. A row of the wrong length, or with an\n# infinite value, fails that row only: the NPC keeps its last decision.\nschema_version = 1\nmap health    -> hp_ratio      scale=0.01 bias=0.0 default=1.0\nmap rounds    -> ammo_ratio    scale=0.1  bias=0.0 default=0.5\nmap cover_m   -> cover_dist    scale=0.2  bias=0.0 default=0.25\nmap danger    -> threat_level  scale=1.0  bias=0.0 default=0.0\nmap objective -> goal_progress scale=1.0  bias=0.0 default=0.0\n",
+  "max_batch": 16,
+  "calls": [
+    {
+      "state_version": 100,
+      "row_stride": 5,
+      "rows": ["0x42c80000", "0x41a00000", "0x3fab0a29", "0x3efa4ba7", "0x7fc00000", "0x42c5cccd", "0x41a00000", "0x408cde6d", "0x40453005", "0x3f38bc9f", "0x42c3999a", "0x41a00000", "0x40672463", "0x3fdbd2c7", "0x3f5fda0f", "0x42c16666", "0x41a00000", "0x40349dad", "0x3dca609a", "0x3f01ceaa", "0x42bf3333", "0x41a00000", "0x4022598e", "0x3e1833da", "0x3f2636e8", "0x42bd0000", "0x41a00000", "0x3eeccee0", "0x403c0d15", "0x7fc00000", "0x42bacccd", "0x41a00000", "0x405360b0", "0x3dccf4b3", "0x3e1b4ec8", "0x42b8999a", "0x41a00000", "0x3d301600", "0x404696bb", "0x3e6f02ec", "0x42b66666", "0x41a00000", "0x4029bfda", "0x4047b53a", "0x3f56858c", "0x42b43333", "0x41a00000", "0x4081a61d", "0x3f86e637", "0x3f5292ef", "0x42b20000", "0x41a00000", "0x407118a4", "0x40435005", "0x7fc00000", "0x42afcccd", "0x41a00000", "0x40b7b8ff", "0x3f10cc83", "0x3f65d116", "0x42ad999a", "0x41a00000", "0x409462ac", "0x4017571c", "0x3e79db94", "0x42ab6666", "0x41a00000", "0x3f21c190", "0x402bfe5f", "0x3ec19754", "0x42a93333", "0x41a00000", "0x3f9c4248", "0x401be227", "0x3f5de31e", "0x42a70000", "0x41a00000", "0x3e85bc18", "0x4006a39a", "0x7fc00000"],
+      "candidates": [
+        {
+          "npc_id": 500,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f61135a", "0x3f28ec4d", "0x3f0e1ad6"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x401ad60c", "0x40748bcd"],
+          "target_features": ["0x4006ed53", "0x4031f416", "0x00000000", "0x00000000", "0x40b78d9a", "0x3fcf1428", "0x00000000", "0x00000000", "0x40172e01", "0x403e6ed6"]
+        },
+        {
+          "npc_id": 501,
+          "trace_sample": 1,
+          "style_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3e1ea52c", "0x3f4154b0", "0x3edf439e"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x403d5eb5", "0x4036d456"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40e9d7b8", "0x3f2c63c2", "0x00000000", "0x00000000", "0x407a2bad", "0x3f26552e", "0x00000000", "0x00000000", "0x404aaca0", "0x40160668"]
+        },
+        {
+          "npc_id": 502,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f539bea", "0x3f52a1a7", "0x3e6588d0"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x4013a3ec", "0x40688378"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40e0e311", "0x3e3214b4", "0x00000000", "0x00000000", "0x40a89b31", "0x3ff2fd7a", "0x00000000", "0x00000000", "0x40fae4b6", "0x3ec97806"]
+        },
+        {
+          "npc_id": 503,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f1a7466", "0x3e5d0044", "0x3ed9f04c"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40018e12", "0x3fa4c850"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40b115a0", "0x3f441a51", "0x00000000", "0x00000000", "0x403bdda8", "0x4025e1f8", "0x00000000", "0x00000000", "0x40e79afa", "0x3f2f20f0"]
+        },
+        {
+          "npc_id": 504,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "style_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f5cbd18", "0x3f756e44", "0x3e62ef24"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x4016fcb7", "0x406b2e60"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x3ff2d622", "0x3e956eb6", "0x00000000", "0x00000000", "0x410c3206", "0x3fcb3e58", "0x00000000", "0x00000000", "0x410ac6ea", "0x3f9a0dd8"]
+        },
+        {
+          "npc_id": 505,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f121062", "0x3e375484", "0x3f062c67"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x402ff3f0", "0x403b9f4c"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x408fbbb9", "0x3fc4d748", "0x00000000", "0x00000000", "0x411a1a82", "0x3f88b6be", "0x00000000", "0x00000000", "0x3fa72d69", "0x3f8fe418"]
+        },
+        {
+          "npc_id": 506,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 3,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3da3be90", "0x3ed6b04a", "0x3d8ebd60"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40217394", "0x4043fcfc"],
+          "legal_verbs": [0, 1, 2],
+          "target_features": ["0x410fad02", "0x3db48568", "0x00000000", "0x00000000", "0x40bc1a87", "0x400f1cb6", "0x00000000", "0x00000000", "0x4066c2a6", "0x402f5b6d"]
+        },
+        {
+          "npc_id": 507,
+          "trace_sample": 1,
+          "style_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3e1e514c", "0x3f5dcffc", "0x3f1987d5"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40033fcf", "0x402297ab"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x4103ac24", "0x3feeb930", "0x00000000", "0x00000000", "0x40a045cf", "0x3fdd7b3c", "0x00000000", "0x00000000", "0x40f22d96", "0x3f1e816a"]
+        },
+        {
+          "npc_id": 508,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3ef3aec4", "0x3e15d788", "0x3f4630a3"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x401c17ce", "0x40585ca9"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x405ae006", "0x4013de63", "0x00000000", "0x00000000", "0x4029e3ca", "0x3e9becc8", "0x00000000", "0x00000000", "0x40405004", "0x40144bdb"]
+        },
+        {
+          "npc_id": 509,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3dfee3f0", "0x3f4493b3", "0x3f6ee7bc"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x4010dcc0", "0x40206e85"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x3fa5ec30", "0x3eaad258", "0x00000000", "0x00000000", "0x3fa0067e", "0x40246d5a", "0x00000000", "0x00000000", "0x40684a6e", "0x400f2cc0"]
+        },
+        {
+          "npc_id": 510,
+          "trace_sample": 1,
+          "style_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f262b79", "0x3e09186c", "0x3dddf158"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x4037a90d", "0x404cfa10"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x404ad80a", "0x402f7734", "0x00000000", "0x00000000", "0x41181293", "0x4038e5bc", "0x00000000", "0x00000000", "0x401634da", "0x3e5ea2f0"]
+        },
+        {
+          "npc_id": 511,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f790e60", "0x3f50cd92", "0x3e8f678a"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40138d80", "0x403f6208"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40eb5f28", "0x3f864ccf", "0x00000000", "0x00000000", "0x40e54fcb", "0x40149e68", "0x00000000", "0x00000000", "0x41132414", "0x40319938"]
+        },
+        {
+          "npc_id": 512,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 3,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f7fb7a3", "0x3f4f46ea", "0x3f361a6d"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x403e9140", "0x40411e93"],
+          "legal_verbs": [0, 1, 2],
+          "target_features": ["0x40011270", "0x402d94f7", "0x00000000", "0x00000000", "0x40fe816f", "0x402f1b46", "0x00000000", "0x00000000", "0x40f023d4", "0x400b50e0"]
+        },
+        {
+          "npc_id": 513,
+          "trace_sample": 1,
+          "style_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3e774b78", "0x3f7d6258", "0x3f1f4c20"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x402eeb7e", "0x407aa663"],
+          "target_features": ["0x3face084", "0x3db42f70", "0x00000000", "0x00000000", "0x4021dd5b", "0x3e6015dc", "0x00000000", "0x00000000", "0x4111081b", "0x403e7628"]
+        },
+        {
+          "npc_id": 514,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f41d52c", "0x3f4f2d70", "0x3f2b8275"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x400bab2f", "0x3fe248fe"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40b290c3", "0x40086e6e", "0x00000000", "0x00000000", "0x408270fb", "0x3f7da160", "0x00000000", "0x00000000", "0x3f8839ee", "0x3e0d14f4"]
+        },
+        {
+          "npc_id": 515,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f2adece", "0x3f00777e", "0x3f374589"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x400b1572", "0x404e1d5e"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x401fc4e8", "0x3f8656bc", "0x00000000", "0x00000000", "0x3fa7e1c8", "0x3fdf31d9", "0x00000000", "0x00000000", "0x411f3885", "0x401a4e04"]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 4294967295,
+            "action_id": 4294967295,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x00000000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 13,
+            "waypoint_id": 71,
+            "score": "0x3f2b2c41"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f384ad1"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f66ac12"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3a1c1e0d"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3ec6f6aa"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f3162cd"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f3564cf"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f794026"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f7188eb"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f1d2d23"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f08fc61"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f1d339d"
+          },
+          {
+            "verb_id": 4294967295,
+            "action_id": 4294967295,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x00000000"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f6872a3"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f76893c"
+          }
+        ],
+        "report": {
+          "rows_processed": 14,
+          "rows_failed": 0,
+          "rows_no_legal": 2,
+          "trace_count": 14,
+          "used_gpu": 0,
+          "state_version": 100
+        },
+        "traces": [
+          {
+            "npc_id": 501,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 13,
+            "waypoint_id": 71,
+            "score": "0x3f2b2c41",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 502,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f384ad1",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 503,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f66ac12",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 504,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3a1c1e0d",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 505,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3ec6f6aa",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 506,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f3162cd",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 507,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f3564cf",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 508,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f794026",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 509,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f7188eb",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 510,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f1d2d23",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 511,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f08fc61",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 512,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f1d339d",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 514,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f6872a3",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 515,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f76893c",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          }
+        ]
+      }
+    },
+    {
+      "state_version": 101,
+      "row_stride": 5,
+      "rows": ["0x42c09d75", "0x419c7f33", "0x3fb84bda", "0x4039034d", "0x7fc00000", "0x42be7007", "0x419a9743", "0x3fa218cc", "0x3ff50293", "0x3edd8998", "0x42b8855a", "0x419e9786", "0x40617e40", "0x3f433897", "0x3f459957", "0x42be8b6e", "0x419b95de", "0x400b7bfe", "0x3ea1255a", "0x3f5a3660", "0x42be1c57", "0x419eb70c", "0x408e24c1", "0x3f878c0b", "0x3bada080", "0x42bce264", "0x419e987f", "0x40a7873e", "0x3f643d7a", "0x7fc00000", "0x42b854ac", "0x419d7004", "0x40baf85c", "0x3fb49e9d", "0x3e989338", "0x42b445ee", "0x419ded32", "0x3fc3118e", "0x40241f33", "0x3e95c796", "0x42b631ec", "0x419f7648", "0x3fd9c824", "0x3fe243e5", "0x3f204af4", "0x42ab0415", "0x419927ec", "0x403c38dd", "0x3f9bbc72", "0x3e8ef1e6", "0x42a64035", "0x41998c21", "0x40be9eb8", "0x3fb95f8b", "0x7fc00000", "0x42a4949c", "0x419ca434", "0x40ac6f1f", "0x4037783f", "0x3eb00eb2", "0x42a89af6", "0x419b3881", "0x407f7434", "0x3ed51f2d", "0x3ef026b8", "0x42a25c38", "0x419e7ae4", "0x3f749566", "0x402323c4", "0x3f5e546f", "0x42a78772", "0x419d10ba", "0x407dfcae", "0x40350437", "0x3dd76520", "0x429dba73", "0x419e4280", "0x3f73f74a", "0x40138107", "0x7fc00000"],
+      "candidates": [
+        {
+          "npc_id": 500,
+          "trace_sample": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 3,
+          "verb_age_pulses": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f23b89a", "0x3f320a8c", "0x3f7861f9"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x4024ede4", "0x3f965f6a"],
+          "legal_verbs": [0, 1, 2],
+          "target_features": ["0x4104304e", "0x3ec18ae0", "0x00000000", "0x00000000", "0x3fe714b0", "0x3ee34c72", "0x00000000", "0x00000000", "0x4112575b", "0x3f8c155b"]
+        },
+        {
+          "npc_id": 501,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f068b9e", "0x3f74095c", "0x3ec62596"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x4020068a", "0x3fbf87bd"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x408a6dfa", "0x3f436fa5", "0x00000000", "0x00000000", "0x3fccfe28", "0x3f16223e", "0x00000000", "0x00000000", "0x40e8aca6", "0x3fabbacf"]
+        },
+        {
+          "npc_id": 502,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3eb3a392", "0x3e68c364", "0x3edc1c62"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x401006ed", "0x40548fb0"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x41017824", "0x401bf5ac", "0x00000000", "0x00000000", "0x409df16e", "0x3f8590a6", "0x00000000", "0x00000000", "0x411474ee", "0x40266164"]
+        },
+        {
+          "npc_id": 503,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f4217a6", "0x3b922900", "0x3eaa4e92"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x400f5711", "0x400cac8f"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40fae96a", "0x3ebf1468", "0x00000000", "0x00000000", "0x40e27578", "0x3f8db6ce", "0x00000000", "0x00000000", "0x40cc9de7", "0x3ffbbf0a"]
+        },
+        {
+          "npc_id": 504,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3e85f476", "0x3c27e4c0", "0x3f419980"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x401fcaa2", "0x403b934b"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40e58720", "0x3fc01298", "0x00000000", "0x00000000", "0x40ede019", "0x3f691cc9", "0x00000000", "0x00000000", "0x408ffe70", "0x403d67e3"]
+        },
+        {
+          "npc_id": 505,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f4e8492", "0x3f73f892", "0x3f476d55"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40394330", "0x40186f66"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40f5cfda", "0x4031c42f", "0x00000000", "0x00000000", "0x411f8ee8", "0x3e4d6224", "0x00000000", "0x00000000", "0x40a7655c", "0x401983de"]
+        },
+        {
+          "npc_id": 506,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 3,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f7c3010", "0x3f765838", "0x3f67efe1"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x402ffd26", "0x40137a80"],
+          "legal_verbs": [0, 1, 2],
+          "target_features": ["0x40a887ba", "0x40007f5f", "0x00000000", "0x00000000", "0x3fde805a", "0x3fedea66", "0x00000000", "0x00000000", "0x40b90ca4", "0x4002387d"]
+        },
+        {
+          "npc_id": 507,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f57eead", "0x3f656642", "0x3f3f50df"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x401c4bd5", "0x3ff8eb23"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40fd50a5", "0x3fcbd1b0", "0x00000000", "0x00000000", "0x4101478f", "0x4021edc7", "0x00000000", "0x00000000", "0x4063e6a0", "0x3f5c8f7b"]
+        },
+        {
+          "npc_id": 508,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f3c85b9", "0x3d5c97d0", "0x3e32b978"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x403a7af2", "0x3f969ac8"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40c3eb0c", "0x4016a8a4", "0x00000000", "0x00000000", "0x40281422", "0x3f9c7be2", "0x00000000", "0x00000000", "0x400abf8c", "0x3f82baae"]
+        },
+        {
+          "npc_id": 509,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f48b22f", "0x3f3fb733", "0x3eb18c60"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x401d09aa", "0x4027f9ec"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x4013cb9d", "0x4002ba83", "0x00000000", "0x00000000", "0x40181e58", "0x400104b0", "0x00000000", "0x00000000", "0x408e3e80", "0x401d81db"]
+        },
+        {
+          "npc_id": 510,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f226d02", "0x3bf09100", "0x3f234080"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x4021a3dd", "0x407218e8"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x406d2d4e", "0x401c23f1", "0x00000000", "0x00000000", "0x40f31035", "0x3fdbac5a", "0x00000000", "0x00000000", "0x410d4ddc", "0x3fd60d92"]
+        },
+        {
+          "npc_id": 511,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f1c0c02", "0x3e5c7c60", "0x3ec68d74"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x403ae41a", "0x407f411c"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x3f85e05f", "0x3fbb7240", "0x00000000", "0x00000000", "0x40b4fce3", "0x401584d2", "0x00000000", "0x00000000", "0x408121b8", "0x3e8c556c"]
+        },
+        {
+          "npc_id": 512,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 3,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3ea584d0", "0x3d20d380", "0x3e604fa8"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40325487", "0x3feff410"],
+          "legal_verbs": [0, 1, 2],
+          "target_features": ["0x40984903", "0x3f41b7a4", "0x00000000", "0x00000000", "0x40f504ac", "0x400da910", "0x00000000", "0x00000000", "0x40b611ee", "0x40344d17"]
+        },
+        {
+          "npc_id": 513,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "style_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "verb_age_pulses": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f001402", "0x3d792a30", "0x3f254c89"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40095b1d", "0x4056e47c"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x4038b74d", "0x3ee0bd16", "0x00000000", "0x00000000", "0x40d0bc0d", "0x4025f62f", "0x00000000", "0x00000000", "0x41183a00", "0x402e310e"]
+        },
+        {
+          "npc_id": 514,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f52a1cc", "0x3f72aadf", "0x3f46a657"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x4020c16d", "0x3f90c668"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x411cf830", "0x40045c6c", "0x00000000", "0x00000000", "0x3fb2c07c", "0x3fe9dd44", "0x00000000", "0x00000000", "0x400a762d", "0x3ece3334"]
+        },
+        {
+          "npc_id": 515,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f143966", "0x3f29acb6", "0x3e5e83b4"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40131ac5", "0x403f75b7"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x41163bdd", "0x4038137f", "0x00000000", "0x00000000", "0x40d6010e", "0x3f5945bc", "0x00000000", "0x00000000", "0x4026e935", "0x3f9168de"]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 13,
+          "waypoint_id": 71,
+          "score": "0x3f2b2c41"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 11,
+          "waypoint_id": 70,
+          "score": "0x3f384ad1"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 12,
+          "waypoint_id": 71,
+          "score": "0x3f66ac12"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 12,
+          "waypoint_id": 70,
+          "score": "0x3a1c1e0d"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 11,
+          "waypoint_id": 70,
+          "score": "0x3ec6f6aa"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 13,
+          "waypoint_id": 70,
+          "score": "0x3f3162cd"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 12,
+          "waypoint_id": 70,
+          "score": "0x3f3564cf"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 13,
+          "waypoint_id": 70,
+          "score": "0x3f794026"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 12,
+          "waypoint_id": 70,
+          "score": "0x3f7188eb"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 11,
+          "waypoint_id": 70,
+          "score": "0x3f1d2d23"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 11,
+          "waypoint_id": 70,
+          "score": "0x3f08fc61"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 11,
+          "waypoint_id": 70,
+          "score": "0x3f1d339d"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 12,
+          "waypoint_id": 71,
+          "score": "0x3f6872a3"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 13,
+          "waypoint_id": 70,
+          "score": "0x3f76893c"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 13,
+            "waypoint_id": 71,
+            "score": "0x3ef6bc7e"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f7278c3"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f634846"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x3aa86b80"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3c477f7c"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f16bcab"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x39283741"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f2fddd8"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x3f67db73"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f743a96"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f65ceec"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f68ed5b"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x3f68b677"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3e7a573e"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f7d67e4"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f7e2b32"
+          }
+        ],
+        "report": {
+          "rows_processed": 16,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 16,
+          "used_gpu": 0,
+          "state_version": 101
+        },
+        "traces": [
+          {
+            "npc_id": 500,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 13,
+            "waypoint_id": 71,
+            "score": "0x3ef6bc7e",
+            "top_feature_id": 3,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 501,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f7278c3",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 502,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f634846",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 503,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x3aa86b80",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 504,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3c477f7c",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 505,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f16bcab",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 506,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x39283741",
+            "top_feature_id": 4294967295,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 507,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f2fddd8",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 508,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x3f67db73",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 509,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f743a96",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 510,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f65ceec",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 511,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f68ed5b",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 512,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x3f68b677",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 513,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3e7a573e",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 514,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f7d67e4",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 515,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f7e2b32",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          }
+        ]
+      }
+    },
+    {
+      "state_version": 102,
+      "row_stride": 5,
+      "rows": ["0x42c55990", "0x4193c0c0", "0x404a2a68", "0x3fb2ca17", "0x7fc00000", "0x42be4426", "0x41955cf2", "0x4088d280", "0x3feab210", "0x3d66dd90", "0x42adecab", "0x419da043", "0x40a330ac", "0x40433f68", "0x3f425865", "0x42ab6043", "0x4193dc42", "0x3e88fadc", "0x3fae7bdf", "0x3f654706", "0x42b19a86", "0x4197915d", "0x3f3e497c", "0x401327f1", "0x3ed9ce64", "0x42b2ebb2", "0x419f8e99", "0x3fcb27ac", "0x401ddfc5", "0x7fc00000", "0x42a8f6ad", "0x419d7e3b", "0x40a5d62b", "0x3de34a9a", "0x3e15dd2c", "0x42a1f126", "0x419270e7", "0x4047e42a", "0x403debdb", "0x3e976bfa", "0x42af6456", "0x419fa211", "0x4098b084", "0x3ea34e20", "0x3f413506", "0x42acb59d", "0x41956936", "0x40b43d2e", "0x403c5abc", "0x3f1d86eb", "0x42a29d41", "0x4198fbff", "0x40866936", "0x3e573e33", "0x7fc00000", "0x429d0a57", "0x4192c1bd", "0x40169567", "0x3f8d1dc0", "0x3e5e7b6c", "0x429d8352", "0x41963e05", "0x40679324", "0x3ef519ba", "0x3f63a2e7", "0x42a19f15", "0x419c420c", "0x3e1166f8", "0x3f8b170b", "0x3f67192a", "0x429f2095", "0x41922de6", "0x40739bae", "0x3fde5fcb", "0x3f7b89bb", "0x42915fbd", "0x41980fe0", "0x3e579dc0", "0x3f9c0d9b", "0x7fc00000"],
+      "candidates": [
+        {
+          "npc_id": 500,
+          "trace_sample": 1,
+          "last_verb_id": 0,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 3,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f282626", "0x3f76efe5", "0x3ef2cd06"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x4023989f", "0x400e98be"],
+          "legal_verbs": [0, 1, 2],
+          "target_features": ["0x4081bafd", "0x4014f636", "0x00000000", "0x00000000", "0x40f63ee6", "0x3ff068fe", "0x00000000", "0x00000000", "0x40e1e25e", "0x4037c3c9"]
+        },
+        {
+          "npc_id": 501,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "verb_age_pulses": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f66529a", "0x3f151c78", "0x3ef94ec8"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40057b8a", "0x4056debe"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x4089b6b7", "0x3e23e9d8", "0x00000000", "0x00000000", "0x403248ae", "0x3e39763c", "0x00000000", "0x00000000", "0x400cd596", "0x403a9760"]
+        },
+        {
+          "npc_id": 502,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "prev_verb_id": 3,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3e14d4ac", "0x3f45ade5", "0x3f338d9e"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40036fe1", "0x4060fd4f"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x410d22b6", "0x3e60a4b0", "0x00000000", "0x00000000", "0x4022f035", "0x3f5210b6", "0x00000000", "0x00000000", "0x41020364", "0x3fdab0f8"]
+        },
+        {
+          "npc_id": 503,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f7858c6", "0x3edfd0b2", "0x3f406ebd"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40393d9e", "0x4002a681"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x401e3fd9", "0x3fa78d30", "0x00000000", "0x00000000", "0x3f8cf522", "0x3f41748d", "0x00000000", "0x00000000", "0x40e955c5", "0x40267f8a"]
+        },
+        {
+          "npc_id": 504,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "verb_age_pulses": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3eb1b042", "0x3e4b0e1c", "0x3c691080"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x401fdfdd", "0x3fee96a9"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40cca073", "0x402e6d7e", "0x00000000", "0x00000000", "0x4080fafa", "0x3f212a01", "0x00000000", "0x00000000", "0x40451abf", "0x3f66d28b"]
+        },
+        {
+          "npc_id": 505,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "prev_verb_id": 3,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3e4e5e60", "0x3f2e6667", "0x3eb9ed42"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x402c26fb", "0x404a71c7"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40e606a3", "0x3fc04880", "0x00000000", "0x00000000", "0x40ff995a", "0x40263d0e", "0x00000000", "0x00000000", "0x3fc09652", "0x3f902e28"]
+        },
+        {
+          "npc_id": 506,
+          "trace_sample": 1,
+          "last_verb_id": 0,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 3,
+          "prev_verb_id": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f6f92ad", "0x3f218cba", "0x3f16a872"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x401de8af", "0x404b3583"],
+          "legal_verbs": [0, 1, 2],
+          "target_features": ["0x3fdef3e0", "0x403eac42", "0x00000000", "0x00000000", "0x40409378", "0x3ff6cf66", "0x00000000", "0x00000000", "0x41180457", "0x3f6c7bfa"]
+        },
+        {
+          "npc_id": 507,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "verb_age_pulses": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3ea5df56", "0x3f419b6d", "0x3f333faa"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40151c58", "0x4023e810"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40a5c1f4", "0x3fc723d6", "0x00000000", "0x00000000", "0x40c5c340", "0x3dade950", "0x00000000", "0x00000000", "0x3fcf639a", "0x3f6c8c92"]
+        },
+        {
+          "npc_id": 508,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "verb_age_pulses": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3e52821c", "0x3f766312", "0x3ed4fa72"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x401ffb9a", "0x3fd057ee"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x4112c3a5", "0x3ff89ddb", "0x00000000", "0x00000000", "0x411965c4", "0x3ef47bb0", "0x00000000", "0x00000000", "0x4115fc7b", "0x3fe26d7e"]
+        },
+        {
+          "npc_id": 509,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "verb_age_pulses": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f22aac2", "0x3f0e8a39", "0x3f751e3d"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40199e31", "0x404cb3ca"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x3fbc8b2e", "0x401a1944", "0x00000000", "0x00000000", "0x40979674", "0x3ee48f7c", "0x00000000", "0x00000000", "0x408978b6", "0x3f2c9e3c"]
+        },
+        {
+          "npc_id": 510,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "prev_verb_id": 3,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3d8a0678", "0x3ede1f64", "0x3f78ff04"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x402ff4d0", "0x40105ffa"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x4033c999", "0x3fd60e48", "0x00000000", "0x00000000", "0x410ce92f", "0x3f427540", "0x00000000", "0x00000000", "0x4106ada1", "0x401b5b36"]
+        },
+        {
+          "npc_id": 511,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3ea7ebe6", "0x3f2bd195", "0x3eacf176"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40209ed2", "0x40770dd2"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x401fd14e", "0x3dab6dc8", "0x00000000", "0x00000000", "0x41106204", "0x3fe46fee", "0x00000000", "0x00000000", "0x40813e0a", "0x401ad4a4"]
+        },
+        {
+          "npc_id": 512,
+          "trace_sample": 1,
+          "last_verb_id": 1,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 3,
+          "verb_age_pulses": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3f37b675", "0x3f7b4dd0", "0x3f4b770d"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x4017d576", "0x40517f2a"],
+          "legal_verbs": [0, 1, 2],
+          "target_features": ["0x41113aad", "0x4035df20", "0x00000000", "0x00000000", "0x405899c6", "0x3fc1f0e3", "0x00000000", "0x00000000", "0x4037a8df", "0x3ff1a4de"]
+        },
+        {
+          "npc_id": 513,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3dc7da58", "0x3ce2d2e0", "0x3f17697c"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40319325", "0x3faf1168"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x4116e0d6", "0x3e238b58", "0x00000000", "0x00000000", "0x4119adf3", "0x3eeef8a2", "0x00000000", "0x00000000", "0x40e65190", "0x403a74fe"]
+        },
+        {
+          "npc_id": 514,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "verb_age_pulses": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3ee3bef8", "0x3e335a94", "0x3e874b4e"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x40260151", "0x3fa7e32b"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40a3b8b1", "0x403f954f", "0x00000000", "0x00000000", "0x410cffed", "0x3fc90b1f", "0x00000000", "0x00000000", "0x40863d1f", "0x3ffecdd8"]
+        },
+        {
+          "npc_id": 515,
+          "trace_sample": 1,
+          "last_verb_id": 3,
+          "target_mask": 7,
+          "waypoint_mask": 3,
+          "legal_count": 4,
+          "verb_age_pulses": 1,
+          "target_ids": [11, 12, 13],
+          "target_scores": ["0x3e61d9d0", "0x3d641200", "0x3f595b25"],
+          "waypoint_ids": [70, 71],
+          "waypoint_costs": ["0x401345ba", "0x407f43ec"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x41095e8a", "0x3edab65c", "0x00000000", "0x00000000", "0x3fe7a8a4", "0x3f748fea", "0x00000000", "0x00000000", "0x40867a4a", "0x3d214300"]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 13,
+          "waypoint_id": 71,
+          "score": "0x3ef6bc7e"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 12,
+          "waypoint_id": 71,
+          "score": "0x3f7278c3"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 12,
+          "waypoint_id": 70,
+          "score": "0x3f634846"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 11,
+          "waypoint_id": 71,
+          "score": "0x3aa86b80"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 13,
+          "waypoint_id": 70,
+          "score": "0x3c477f7c"
+        },
+        {
+          "verb_id": 2,
+          "action_id": 2,
+          "target_id": 12,
+          "waypoint_id": 71,
+          "score": "0x3f16bcab"
+        },
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 11,
+          "waypoint_id": 71,
+          "score": "0x39283741"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 12,
+          "waypoint_id": 71,
+          "score": "0x3f2fddd8"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 11,
+          "waypoint_id": 71,
+          "score": "0x3f67db73"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 11,
+          "waypoint_id": 70,
+          "score": "0x3f743a96"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 11,
+          "waypoint_id": 70,
+          "score": "0x3f65ceec"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 11,
+          "waypoint_id": 70,
+          "score": "0x3f68ed5b"
+        },
+        {
+          "verb_id": 1,
+          "action_id": 1,
+          "target_id": 11,
+          "waypoint_id": 71,
+          "score": "0x3f68b677"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 13,
+          "waypoint_id": 70,
+          "score": "0x3e7a573e"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 12,
+          "waypoint_id": 71,
+          "score": "0x3f7d67e4"
+        },
+        {
+          "verb_id": 3,
+          "action_id": 3,
+          "target_id": 12,
+          "waypoint_id": 70,
+          "score": "0x3f7e2b32"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f27cc98"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f52d255"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3d745338"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f6f19e9"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x3f26de53"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f6eaeeb"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f064615"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3efc8497"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f6cf028"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 71,
+            "score": "0x3b122cef"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f346f82"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f7cbee7"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 13,
+            "waypoint_id": 71,
+            "score": "0x3f7906b7"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x3f6877d1"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f108ac0"
+          }
+        ],
+        "report": {
+          "rows_processed": 16,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 16,
+          "used_gpu": 0,
+          "state_version": 102
+        },
+        "traces": [
+          {
+            "npc_id": 500,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f27cc98",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 501,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f52d255",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 502,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3d745338",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 503,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3f6f19e9",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 504,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x3f26de53",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 505,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 506,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f6eaeeb",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 507,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f064615",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 508,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 12,
+            "waypoint_id": 71,
+            "score": "0x3efc8497",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 509,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f6cf028",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 510,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 13,
+            "waypoint_id": 71,
+            "score": "0x3b122cef",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 511,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11,
+            "waypoint_id": 70,
+            "score": "0x3f346f82",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 512,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 13,
+            "waypoint_id": 70,
+            "score": "0x3f7cbee7",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 513,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 13,
+            "waypoint_id": 71,
+            "score": "0x3f7906b7",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1
+          },
+          {
+            "npc_id": 514,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 11,
+            "waypoint_id": 71,
+            "score": "0x3f6877d1",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          },
+          {
+            "npc_id": 515,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 12,
+            "waypoint_id": 70,
+            "score": "0x3f108ac0",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0
+          }
+        ]
+      }
+    }
+  ]
+}

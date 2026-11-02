@@ -1,0 +1,16 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "1.0.0",
+  "id": "replay/malformed-truncated",
+  "kind": "replay",
+  "description": "A replay file with a file cut short is refused with a plain error, never a crash.",
+  "covers": ["replay error"],
+  "file": "malformed-truncated.uaereplay",
+  "bytes": 31042,
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "message": "replay: replay file: record bytes do not match the header"
+  }
+}
