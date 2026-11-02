@@ -767,7 +767,15 @@ action advance
   754 fixes `+ - * /`, `sqrt` and conversions exactly but not `exp`, so the
   decision path never calls the platform's `exp`: softmax and the logistic
   curve use the engine's own (`ekit_core::dmath::exp`, within 2 ulp, built
-  from exact operations only). The promise is tested, not assumed:
+  from exact operations only). The host's CPU float modes don't change it
+  either: game engines often switch a thread to flush-to-zero /
+  denormals-are-zero (x86 MXCSR FTZ/DAZ, Arm FPCR FZ) or another rounding
+  mode for speed, which changes results wherever a value is subnormal, so
+  every decision call (and every worker thread) puts the IEEE defaults in
+  place for the call and restores the host's modes on return
+  (`ekit_core::fpenv`; a few cycles to read the register, a write only when
+  the host's modes differ; `tests/float_modes.rs` decides a battle built on a
+  subnormal with the host modes on). The promise is tested, not assumed:
   `crates/ekit-core/tests/golden.rs` holds a battle recorded once on Linux
   x86_64 (`tests/golden/battle.uaereplay`: every verb, every curve kind, two
   styles, interrupts, rows with nothing legal) and CI re-decides it on all

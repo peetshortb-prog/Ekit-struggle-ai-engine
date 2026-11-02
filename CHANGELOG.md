@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Decisions no longer depend on the host thread's CPU float modes: every
+  decision call and worker thread runs with IEEE defaults (no flush-to-zero,
+  no denormals-are-zero, round-to-nearest) and restores the host's modes on
+  return (x86_64 MXCSR, AArch64 FPCR). Game hosts that set FTZ/DAZ for speed
+  used to get different bits wherever a value was subnormal.
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely
