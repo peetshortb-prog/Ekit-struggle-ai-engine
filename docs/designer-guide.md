@@ -181,6 +181,89 @@ action advance
 
 A gate of exactly 1 changes nothing, bit for bit. At most 256 considers.
 
+### Bounded scoring (`scoring = considerations`)
+
+Brain format 14. By default a verb's score is `bias + sum(weight *
+feature)` fed to a softmax: weights are unbounded and relative, so raising
+one verb's weight lowers every other verb's chance, and tuning a role feels
+like tuning a neural net. `scoring = considerations` (in the header; `scoring = utility` is the
+default and scores bit for bit as before) switches a brain to the
+"infinite axis" style of utility AI: each action is a product of answers
+to questions, each between 0 and 1.
+
+```text
+scoring = considerations
+temperature = 0                  # 0: the best score wins (the default)
+
+action advance
+  consider hp_ratio curve points 0:0 0.3:0.4 0.8:1     # healthy enough?
+  consider ammo_ratio curve points 0:0 0.2:0.5 0.5:1   # armed? (0 ammo: never)
+  target distance curve points 1:1 10:0.3              # how near is the enemy?
+
+action flee
+  weight 1.5                                           # an emergency outranks a routine
+  consider hp_ratio curve points 0:1 0.25:0.8 0.5:0
+```
+
+Each `consider` line (and each `target <feature> curve ...` line, which
+in this mode has no weight) is a *consideration*: its curve's output,
+clamped to 0..1 (non-finite counts as 0). An action's score is
+
+```text
+score = weight * f(c1) * f(c2) * ... * f(cn)
+f(c)  = c + (1 - c) * (1 - 1/n) * c        # n = the action's considerations
+```
+
+`f` is Dave Mark's compensation factor: without it an action that asks
+more questions would always lose, since every answer below 1 shrinks the
+product (two answers of 0.5 give 0.39 instead of 0.25; with one
+consideration `f(c) = c`; 0 stays 0 and 1 stays 1). `weight <n>` (default
+1, 0 or more) is the action's priority. A worked example, the advance
+above at hp 0.8, ammo 0.35, nearest enemy at 2 m (n = 3, so `1 - 1/n` is
+0.667): the answers are 1, 0.75 and 0.92; compensated 1, 0.875 and 0.97;
+score `1 * 1 * 0.875 * 0.97 = 0.85`. flee at hp 0.8 answers 0: score 0.
+Changing flee's `weight` or curves changes flee's score only; advance
+still scores 0.85.
+
+The rest of the language keeps its meaning:
+- The best score wins (the lowest action id on ties). `temperature = T`
+  above 0 makes the engine's probabilities a softmax of `score / T`
+  (through the engine's own `exp`): they drive `variety` and the score
+  bars; the best verb is still the one with the highest score.
+- The decision's `score` is the chosen verb's score, and
+  `confidence_threshold` reads it: if the winner scores under the
+  threshold, the supervisor plays `safe_action` ("nothing makes sense
+  here"). Legal lists, interrupts and `survive_action`, `min_commit` and
+  `cooldown` work as before.
+- A verb that scores exactly 0 (a consideration of 0, or `weight 0`) is
+  vetoed for the row, as a `consider` gate is in utility mode: not even
+  the supervisor plays it.
+- Target lines multiply in: each legal target gets the product of the
+  verb's target considerations, and the verb aims at the target with the
+  highest score. A verb without target lines aims at the game's best
+  `target_score`, which does not change its score. With no legal target a
+  verb's target lines are skipped.
+- `switch_cost`, `keep_bonus`, goal `advance` / `plan_bonus` and
+  `remember` weights are *added* to the bounded score, so keep them small
+  (0.05 to 0.3).
+- A style changes weights only: `style aggressive` / `advance weight 1.3`.
+- `feature` and `bias` lines are refused inside actions (goals keep them),
+  `weight` and `temperature` are refused in a utility brain, and
+  `ekt_explain_row` lists each verb's considerations as its terms (the
+  response, the compensated factor and the product; see
+  `EktExplainTerm`). Brains in format 13 and older load as utility
+  brains. `examples/considerations_soldier.brain` is the sample rifleman
+  in this mode, with its own golden replay.
+
+*Which mode?* Pick `considerations` when designers tune the role by hand
+and want each number to mean something on its own ("flee is worth 1.5
+when it fully makes sense", "advancing with 20% ammo is half as good"),
+when many actions grow over time, or when hard rules ("never with no
+ammo") are most of the logic. Keep `utility` when verbs trade off against
+each other by degree (a linear "health vs threat" balance), when the
+weights come from training (`ekt_train`; a considerations brain has no
+weights to train), or for brains that already ship.
+
 ### Per-verb commitment
 
 Inside an action, `switch_cost <n>` replaces the global `switch_cost` for

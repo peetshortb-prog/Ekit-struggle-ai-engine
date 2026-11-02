@@ -5,6 +5,7 @@
 
 # Replay files are binary: never convert line endings (Windows checkouts).
 *.uaereplay binary
+*.ekreplay binary
 
 # Fuzz seeds are exact bytes (some are binary, most have no extension).
 fuzz/corpus/** -text

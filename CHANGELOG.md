@@ -16,6 +16,14 @@
   contribution guide. `tests/gallery.rs` lints every one, checks supervisor
   safety and thread determinism, and fails on any verb that never wins over a
   seeded sweep. MIT OR Apache-2.0, like the engine.
+- `scoring = considerations`: bounded, multiplicative ("infinite axis")
+  scoring. Each action scores `weight * product of its considerations`, each
+  a curve output clamped to 0..1 with Dave Mark's compensation for their
+  number; the best score wins, or with `temperature > 0` a softmax of
+  `score / temperature` drives `variety`. Opt-in; utility brains decide bit
+  for bit as before. Brain format 14 (older brains still load); decision
+  math unchanged (3). New golden replay
+  `tests/golden/battle-considerations.ekreplay`.
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely

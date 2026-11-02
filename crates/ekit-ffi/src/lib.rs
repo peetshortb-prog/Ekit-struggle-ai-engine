@@ -936,6 +936,13 @@ pub struct EktThinkReport {
 }
 
 /// One input column times its weight, for one verb (`ekt_explain_row`).
+///
+/// Under `scoring = considerations` a verb has no weighted columns: each
+/// term is one of its considerations, in the order the engine multiplies
+/// them. `input` is the feature id of a `consider` line, or `EKT_NO_ID` for
+/// a target line (then `feature` is the target feature id and `value` the
+/// chosen target's); `weight` is the curve's response clamped to 0..1 and
+/// `contribution` the compensated factor that multiplies the score.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EktExplainTerm {
@@ -966,7 +973,8 @@ pub struct EktExplainVerb {
     pub target_id: u32,
     /// 1 if `min_commit` or `cooldown` removed the verb this pulse.
     pub timing_veto: u32,
-    /// The verb's bias, in the row's style.
+    /// The verb's bias, in the row's style (under `scoring =
+    /// considerations`, its `weight`).
     pub bias: f32,
     /// The best target's term (game score plus target-feature weights).
     pub target_term: f32,
@@ -977,6 +985,9 @@ pub struct EktExplainVerb {
     /// `- switch_cost` or `+ keep_bonus`.
     pub switch_term: f32,
     /// Product of the verb's `consider` factors (1 without any; 0 vetoes).
+    /// Under `scoring = considerations`, the product of all its factors,
+    /// and `logit` is `bias * consider` plus the goal, memory and switch
+    /// terms: the verb's score.
     pub consider: f32,
     /// The score the terms add up to (before the mask and the softmax).
     pub logit: f32,
@@ -3375,7 +3386,41 @@ pub unsafe extern "C" fn ekt_explain_row(
         // SAFETY: as above.
         let p: Decision = unsafe { std::mem::transmute::<EktDecision, Decision>(prev) };
         let x = ekit_core::explain::explain_row(&b.inner, ad, raw, c, p, lf).map_err(map_err)?;
-        let n_terms: usize = x.verbs.iter().map(|v| v.terms.len()).sum();
+        // Under `scoring = considerations` a verb's terms are its
+        // considerations (see `EktExplainTerm`).
+        let cons = b.inner.scoring() == ekit_core::Scoring::Considerations;
+        let verb_terms: Vec<Vec<EktExplainTerm>> = x
+            .verbs
+            .iter()
+            .map(|v| {
+                if cons {
+                    v.factors
+                        .iter()
+                        .map(|f| EktExplainTerm {
+                            input: if f.target { EKT_NO_ID } else { f.feature },
+                            feature: f.feature,
+                            value: f.value,
+                            weight: f.response,
+                            contribution: f.factor,
+                            reserved: 0,
+                        })
+                        .collect()
+                } else {
+                    v.terms
+                        .iter()
+                        .map(|term| EktExplainTerm {
+                            input: term.input,
+                            feature: term.feature,
+                            value: term.value,
+                            weight: term.weight,
+                            contribution: term.contribution,
+                            reserved: 0,
+                        })
+                        .collect()
+                }
+            })
+            .collect();
+        let n_terms: usize = verb_terms.iter().map(Vec::len).sum();
         let report = EktExplainReport {
             // SAFETY: identical layouts (asserted below).
             decision: unsafe { std::mem::transmute::<Decision, EktDecision>(x.decision) },
@@ -3394,7 +3439,7 @@ pub unsafe extern "C" fn ekt_explain_row(
             ));
         }
         let mut t = 0usize;
-        for (i, v) in x.verbs.iter().enumerate() {
+        for (i, (v, vt)) in x.verbs.iter().zip(&verb_terms).enumerate() {
             let ev = EktExplainVerb {
                 action_id: v.action,
                 legal: u32::from(v.legal),
@@ -3409,20 +3454,12 @@ pub unsafe extern "C" fn ekt_explain_row(
                 logit: v.logit,
                 probability: v.probability,
                 first_term: t as u32,
-                term_count: v.terms.len() as u32,
+                term_count: vt.len() as u32,
                 reserved_tail: [0; 4],
             };
             // SAFETY: `i < max_verbs` checked above; valid by contract.
             unsafe { verbs.add(i).write(ev) };
-            for term in &v.terms {
-                let et = EktExplainTerm {
-                    input: term.input,
-                    feature: term.feature,
-                    value: term.value,
-                    weight: term.weight,
-                    contribution: term.contribution,
-                    reserved: 0,
-                };
+            for &et in vt {
                 // SAFETY: `t < n_terms <= max_terms` checked above.
                 unsafe { terms.add(t).write(et) };
                 t += 1;
