@@ -1,0 +1,213 @@
+//! ABI layout baseline: size, alignment and field offsets of every
+//! `#[repr(C)]` type in `src/` (the structs and enums `include/ekt.h`
+//! declares), checked against `tests/abi_layout.txt`.
+//!
+//! An accidental ABI change (a field added, moved, retyped or removed) fails
+//! here with a line diff. The table below must also list every `#[repr(C)]`
+//! item and field in `src/`, so a new struct or field cannot slip past it.
+//! The layouts are for 64-bit targets (the ones CI builds); the test is
+//! skipped elsewhere.
+//!
+//! After an intended ABI change, regenerate the baseline with
+//! `EKT_WRITE_ABI_LAYOUT=1 cargo test -p ekit-ffi --no-default-features --test abi_layout`
+//! and review the diff.
+#![cfg(target_pointer_width = "64")]
+
+use std::fmt::Write as _;
+use std::mem::{align_of, offset_of, size_of};
+use std::path::PathBuf;
+
+use ekt::*;
+
+/// One `#[repr(C)]` type: its name, size, alignment and field offsets.
+struct Item {
+    name: &'static str,
+    size: usize,
+    align: usize,
+    /// `None` for an enum.
+    fields: Option<Vec<(&'static str, usize)>>,
+}
+
+macro_rules! layouts {
+    (@acc $v:ident;) => {};
+    (@acc $v:ident; enum $n:ident; $($rest:tt)*) => {
+        $v.push(Item {
+            name: stringify!($n),
+            size: size_of::<$n>(),
+            align: align_of::<$n>(),
+            fields: None,
+        });
+        layouts!(@acc $v; $($rest)*);
+    };
+    (@acc $v:ident; struct $n:ident { $($f:ident),* $(,)? } $($rest:tt)*) => {
+        $v.push(Item {
+            name: stringify!($n),
+            size: size_of::<$n>(),
+            align: align_of::<$n>(),
+            fields: Some(vec![$((stringify!($f), offset_of!($n, $f))),*]),
+        });
+        layouts!(@acc $v; $($rest)*);
+    };
+    ($($body:tt)*) => {{
+        let mut v = Vec::new();
+        layouts!(@acc v; $($body)*);
+        v
+    }};
+}
+
+/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, then remote.rs).
+fn items() -> Vec<Item> {
+    layouts! {
+        enum EktStatus;
+        enum EktOp;
+        struct EktRingConfig { frames_in_flight, max_dispatches, arena_bytes, upload_bytes, readback_bytes, reserved_tail }
+        struct EktEngineOptions { gpu_timing, reserved, max_binding_bytes, reserved_tail }
+        struct EktSliceOptions { max_elementwise_elems, reserved, max_matmul_macs, reserved_tail }
+        struct EktTickReport { dispatches, waiting_for_gpu, finished_submitting, jobs_pending, previous_slice_dispatches, reserved, estimated_gpu_ns, previous_slice_gpu_ns, previous_slice_max_dispatch_ns, cap_overruns, worst_dispatch_ns, reserved_tail }
+        struct EktTensorView { data, len }
+        struct EktTensorViewMut { data, len }
+        struct EktTicket { engine_id, generation, slot, reserved }
+        struct EktResidentInfo { goal_id, goal_target_id, plan, plan_step, interrupted, progress, pulses_on_goal, deadline_pulse, memory, memory_len, reserved }
+        struct EktStageReport { replay_rows, changed_rows, brain_version, reserved, reserved_tail }
+        struct EktWarmupReport { graphs, dispatches, wall_ns, first_run_ns, second_run_ns, reserved_tail }
+        struct EktBudgetReport { rows_decided, rows_processed, rows_failed, rows_no_legal, trace_count, first_row, next_row, next_row_cap, chunks, overrun, budget_ns, spent_ns, state_version, reserved_tail }
+        struct EktCutoffReport { sizes_measured, cutoff_rows, gpu_max_batch, runs, wall_ns, rows, cpu_ns, gpu_ns, reserved_tail }
+        struct EktSharesReport { budget_ns, spent_ns, remaining_ns, brains_done, overrun, frames, overruns, reserved_tail }
+        struct EktFollowReport { followers, copied, kept, reserved, reserved_tail }
+        struct EktReplayReport { records, rows, mismatched_records, first_mismatch_record, first_mismatch_row, dropped_before, wall_ns, reserved_tail }
+        struct EktTrainReport { rows, rows_used, rows_skipped, passes, weights_changed, dropped_before, mean_reward, max_abs_change, reserved_tail }
+        enum EktTraceReason;
+        struct EktDecision { verb_id, action_id, target_id, waypoint_id, score }
+        struct EktTraceEntry { npc_id, goal_id, plan_step, action_id, target_id, waypoint_id, score, top_feature_id, reason, goal_age_pulses, style_id, reserved_tail }
+        struct EktNpcCandidates { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, target_ids, target_scores, target_mask, waypoint_ids, waypoint_costs, waypoint_mask, legal_count, legal_verbs, target_features, verb_age_pulses, prev_verb_id, variety_seed, reserved }
+        struct EktCompactRow { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, verb_age_pulses, prev_verb_id, variety_seed, first_target, target_count, first_waypoint, waypoint_count, first_legal, legal_count, reserved }
+        struct EktCompactTarget { id, score, features }
+        struct EktCompactWaypoint { id, cost }
+        struct EktThinkReport { rows_processed, rows_failed, rows_no_legal, trace_count, used_gpu, reserved, measured_cpu_ns, state_version, reserved_tail }
+        struct EktExplainTerm { input, feature, value, weight, contribution, reserved }
+        struct EktExplainVerb { action_id, legal, target_id, timing_veto, bias, target_term, goal_term, memory_term, switch_term, consider, logit, probability, first_term, term_count, reserved_tail }
+        struct EktExplainReport { decision, reason, style_id, verb_count, term_count, reserved_tail }
+        struct EktRemoteOptions { ring, engine, data_bytes, tick_budget_ns, startup_timeout_ns, request_timeout_ns, heartbeat_timeout_ns, host_path, gpu_mode, reserved_tail }
+    }
+}
+
+/// The `#[repr(C)]` types and their `pub` fields as `src/` declares them,
+/// read from the source text: `(name, None)` for an enum.
+fn declared() -> Vec<(String, Option<Vec<String>>)> {
+    let mut out = Vec::new();
+    for src in [
+        include_str!("../src/lib.rs"),
+        include_str!("../src/remote.rs"),
+    ] {
+        let lines: Vec<&str> = src.lines().collect();
+        let mut i = 0;
+        while i < lines.len() {
+            if lines[i].trim() != "#[repr(C)]" {
+                i += 1;
+                continue;
+            }
+            let mut j = i + 1;
+            while !(lines[j].starts_with("pub struct ") || lines[j].starts_with("pub enum ")) {
+                j += 1;
+            }
+            let is_struct = lines[j].starts_with("pub struct ");
+            let name = lines[j]
+                .trim_start_matches("pub struct ")
+                .trim_start_matches("pub enum ")
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next()
+                .unwrap()
+                .to_string();
+            let mut fields = Vec::new();
+            let mut k = j + 1;
+            while lines[k] != "}" {
+                if let Some(rest) = lines[k].strip_prefix("    pub ") {
+                    if let Some((field, _)) = rest.split_once(':') {
+                        fields.push(field.to_string());
+                    }
+                }
+                k += 1;
+            }
+            out.push((name, is_struct.then_some(fields)));
+            i = k;
+        }
+    }
+    out
+}
+
+fn render(items: &[Item]) -> String {
+    let mut s = String::from(
+        "# ABI layout of every #[repr(C)] type in crates/ekit-ffi/src (64-bit targets).\n\
+         # Checked by tests/abi_layout.rs; regenerate with EKT_WRITE_ABI_LAYOUT=1.\n",
+    );
+    for it in items {
+        let kind = if it.fields.is_some() {
+            "struct"
+        } else {
+            "enum"
+        };
+        writeln!(s, "{kind} {} size={} align={}", it.name, it.size, it.align).unwrap();
+        for (f, off) in it.fields.iter().flatten() {
+            writeln!(s, "  {}.{f} @{off}", it.name).unwrap();
+        }
+    }
+    s
+}
+
+fn baseline_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/abi_layout.txt")
+}
+
+#[test]
+fn table_lists_every_repr_c_type_and_field() {
+    let table: Vec<(String, Option<Vec<String>>)> = items()
+        .iter()
+        .map(|it| {
+            (
+                it.name.to_string(),
+                it.fields
+                    .as_ref()
+                    .map(|f| f.iter().map(|(n, _)| n.to_string()).collect()),
+            )
+        })
+        .collect();
+    let src = declared();
+    assert!(src.len() > 20, "source scan found only {} types", src.len());
+    assert_eq!(
+        table, src,
+        "tests/abi_layout.rs must list every #[repr(C)] type and pub field of src/, in source order"
+    );
+}
+
+#[test]
+fn abi_layout_matches_baseline() {
+    let got = render(&items());
+    if std::env::var_os("EKT_WRITE_ABI_LAYOUT").is_some() {
+        std::fs::write(baseline_path(), &got).unwrap();
+        println!("wrote {}", baseline_path().display());
+        return;
+    }
+    let want = std::fs::read_to_string(baseline_path())
+        .expect("tests/abi_layout.txt (generate it with EKT_WRITE_ABI_LAYOUT=1)")
+        .replace("\r\n", "\n");
+    if got != want {
+        let w: Vec<&str> = want.lines().collect();
+        let g: Vec<&str> = got.lines().collect();
+        let mut diff = String::new();
+        for line in &w {
+            if !g.contains(line) {
+                writeln!(diff, "- {line}").unwrap();
+            }
+        }
+        for line in &g {
+            if !w.contains(line) {
+                writeln!(diff, "+ {line}").unwrap();
+            }
+        }
+        panic!(
+            "ABI layout changed (- baseline, + this build):\n{diff}\n\
+             If the change is intended (and EKT_ABI_VERSION reflects it), regenerate with \
+             EKT_WRITE_ABI_LAYOUT=1 cargo test -p ekit-ffi --no-default-features --test abi_layout"
+        );
+    }
+}

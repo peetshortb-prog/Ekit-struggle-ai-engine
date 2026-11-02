@@ -2778,7 +2778,8 @@ impl Brain {
     /// through [`Brain::from_bytes`] (for example the output of an offline job
     /// that is installed later through hot-swap).
     pub fn load_path(path: &std::path::Path) -> Result<Self> {
-        let bytes = std::fs::read(path)
+        // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
+        let bytes = crate::compose::read_text_file(path)
             .map_err(|_| CoreError::InvalidBrain("failed to read brain file from path"))?;
         if bytes.len() >= 8 && u64::from_le_bytes(bytes[..8].try_into().unwrap()) == BRAIN_MAGIC {
             return Err(CoreError::InvalidBrain(

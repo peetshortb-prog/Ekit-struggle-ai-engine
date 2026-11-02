@@ -1,0 +1,560 @@
+# Designer guide: the brain language
+
+One text file per NPC role decides what every NPC of that role does each
+pulse: a **verb** (an action such as `advance` or `flee`), the **target** it
+is aimed at and the **waypoint** it moves to. You change a number, save, and
+the decision changes. No code, no shader, no rebuild of the game.
+
+This page is for the person who writes those files. The programmer who wires
+Ekit into the game reads [integration.md](integration.md); the exact
+promise about "same decision on every machine" is in
+[determinism.md](determinism.md).
+
+Every line in this guide appears in a real, tested file:
+
+- `examples/sample_role.brain`: a rifleman with linear weights, goals and two
+  styles. Start here.
+- `examples/showcase_soldier.brain`: the same rifleman with every designer
+  line (curves, vetoes, commitment, timing, memory).
+- `examples/roles/sniper.brain`: composition (`include`, `const`,
+  `override`).
+- `examples/roles/guard_params.brain`: one brain, many personalities
+  (`times`).
+- `examples/diplomat.brain`: a grand-strategy court with an eight-step plan.
+
+## 1. The mental model
+
+Each action's score is
+
+```text
+bias + sum(feature * weight)
+```
+
+and features not listed under an action weigh 0. It is a readable utility,
+not a weight matrix. The scores go through a softmax (so they become
+chances that add up to 1), then a **supervisor** applies the game's rules,
+then the best legal verb wins (or, with `variety`, one of the best few).
+
+The game supplies, per NPC and per pulse: the raw fields (health, rounds,
+danger...), which verbs are legal right now, up to 32 nominated targets and
+up to 8 waypoints. The brain only scores; the game performs the chosen verb
+with its own systems.
+
+```text
+confidence_threshold = 0.30
+switch_cost = 1.5
+safe_action = hold_cover
+survive_action = flee
+features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
+
+action advance
+  feature hp_ratio 1.0
+  feature ammo_ratio 2.0
+  feature threat_level -1.0
+  feature goal_progress 2.0
+```
+
+### The header
+
+| line | what it does |
+|---|---|
+| `brain_version = 1`, `schema_version = 1` | versions of your file and of the game's field layout. A hot-swap refuses a brain with another `schema_version`. |
+| `min_format = 11` | the oldest brain format this file needs (was `min_abi`). |
+| `features = a, b, c` | the inputs, in the order the adapter fills them. |
+| `target_features = distance, threat` | per-target inputs, up to 4 (section 5). |
+| `waypoint_slots = 8` | waypoints the game nominates per NPC (at most 8). |
+| `confidence_threshold`, `safe_action`, `survive_action`, `switch_cost` | the supervisor (section 4). |
+| `styles = ...`, `interrupt_style = ...` | playstyles (section 6). |
+| `events = ...` | memory (section 8). |
+| `goal_weight`, `plan_bonus`, `plan_len`, `interrupt_goal` | goals and plans (section 7). |
+| `variety = 3` | pick among the 3 most likely verbs (section 4). |
+
+### The adapter
+
+A second small file maps the game's raw fields onto the brain's features, so
+the game sends what it has and the brain reads what it means.
+`examples/sample_role.adapter`:
+
+```text
+schema_version = 1
+map health    -> hp_ratio      scale=0.01 bias=0.0 default=1.0
+map rounds    -> ammo_ratio    scale=0.1  bias=0.0 default=0.5
+map cover_m   -> cover_dist    scale=0.2  bias=0.0 default=0.25
+map danger    -> threat_level  scale=1.0  bias=0.0 default=0.0
+map objective -> goal_progress scale=1.0  bias=0.0 default=0.0
+```
+
+`feature = raw * scale + bias`. The game sends `NaN` for a field it does not
+have this frame and the default is used. A row of the wrong length, or one
+containing an infinite value, fails that row only: the NPC keeps its last
+decision.
+
+## 2. Actions and features
+
+```text
+action flee
+  bias -0.5
+  feature hp_ratio -2.0
+  feature threat_level 1.5
+```
+
+An `action <name>` block is one verb. `bias` is its score when every feature
+is 0; each `feature <name> <weight>` line adds `value * weight`. A feature
+the header does not declare is an error that names the line (section 10).
+
+### Response curves
+
+A feature line may end with `curve <kind> <params>` to reshape the value
+before it is weighed, so a role can say "fear kicks in above 0.7 and
+saturates" instead of growing linearly forever:
+
+```text
+action flee
+  feature threat_level 8.0 curve logistic mid=0.7 k=8
+  feature hp_ratio -2.0 curve clamp lo=0 hi=1
+  feature ammo_ratio 1.0 curve step at=0.2
+  feature cover_dist 1.0 curve points 0:0 2:0.2 6:1
+```
+
+| kind | value |
+|---|---|
+| `clamp lo= hi=` | the value held between `lo` and `hi` |
+| `step at=` | `1` at or above `at`, else `0` |
+| `logistic mid= k=` | `1 / (1 + exp(-k (x - mid)))` |
+| `points x:y x:y ...` | piecewise linear through up to 8 points with increasing `x`, flat outside them |
+
+The same feature may appear plain and curved under one action, and a curve
+works on style override lines and in goal blocks. At most 64 curves per
+brain. A brain without curves scores bit for bit as it did before curves
+existed. Traces name the game's feature, never an internal column. Brain
+format 8.
+
+*For programmers:* inside the brain every distinct `(feature, curve)` pair is
+one extra input column after the game's features (`Brain::input_count()`):
+the thinker fills those columns itself, so the game's rows and adapter are
+unchanged, and scoring stays one matrix multiply on the CPU, GPU and host
+paths. A hot-swap may add or drop curves (the thinker's rows are sized for
+the maximum); a GPU thinker is built for one input width and refuses a brain
+with another.
+
+### Per-NPC parameters (`times`)
+
+A feature line may end with `times <feature>`, after any curve: the (curved)
+value is multiplied by another feature before it is weighed. Make that
+feature a per-NPC parameter the game sends on every row (a column from its
+character sheet, or an adapter `map` with a `default=`), and one brain file
+plays every personality:
+
+```text
+features = threat_level, hp_ratio, bravery, caution
+action attack
+  feature threat_level 2.0 times bravery
+action flee
+  feature threat_level 3.0 curve logistic mid=0.5 k=10 times caution
+```
+
+A parameter of `0` turns its term off and `1` gives the file's plain weight.
+Each distinct `(feature, curve, times)` is one derived column and counts
+toward the 64 curves, so scoring stays one matrix multiply, training learns
+its weight like any other, and an explained row lists it under the feature it
+reads. A missing (NaN) parameter fails that row only. See
+`examples/roles/guard_params.brain`. Brain format 13.
+
+## 3. Vetoes and commitment
+
+### Consider gates (vetoes)
+
+A `consider <feature> curve <kind> ...` line inside an action multiplies that
+verb's chance by the curve's value (clamped to 0..1) after the softmax, then
+the row is renormalised. A value of 0 is a **veto**: the verb is treated as
+not legal for that row, so it can never win, not even through `safe_action`.
+Several considers on one action multiply. This is the classic "infinite
+axis" rule a designer reaches for when a weight cannot say "never charge
+with no ammo":
+
+```text
+action advance
+  feature goal_progress 2.0
+  consider ammo_ratio curve points 0:0 0.4:1    # no ammo: never; full chance from 40%
+  consider hp_ratio curve step at=0.25          # under a quarter health: never
+```
+
+A gate of exactly 1 changes nothing, bit for bit. At most 256 considers.
+
+### Bounded scoring (`scoring = considerations`)
+
+Brain format 14. By default a verb's score is `bias + sum(weight *
+feature)` fed to a softmax: weights are unbounded and relative, so raising
+one verb's weight lowers every other verb's chance, and tuning a role feels
+like tuning a neural net. `scoring = considerations` (in the header; `scoring = utility` is the
+default and scores bit for bit as before) switches a brain to the
+"infinite axis" style of utility AI: each action is a product of answers
+to questions, each between 0 and 1.
+
+```text
+scoring = considerations
+temperature = 0                  # 0: the best score wins (the default)
+
+action advance
+  consider hp_ratio curve points 0:0 0.3:0.4 0.8:1     # healthy enough?
+  consider ammo_ratio curve points 0:0 0.2:0.5 0.5:1   # armed? (0 ammo: never)
+  target distance curve points 1:1 10:0.3              # how near is the enemy?
+
+action flee
+  weight 1.5                                           # an emergency outranks a routine
+  consider hp_ratio curve points 0:1 0.25:0.8 0.5:0
+```
+
+Each `consider` line (and each `target <feature> curve ...` line, which
+in this mode has no weight) is a *consideration*: its curve's output,
+clamped to 0..1 (non-finite counts as 0). An action's score is
+
+```text
+score = weight * f(c1) * f(c2) * ... * f(cn)
+f(c)  = c + (1 - c) * (1 - 1/n) * c        # n = the action's considerations
+```
+
+`f` is Dave Mark's compensation factor: without it an action that asks
+more questions would always lose, since every answer below 1 shrinks the
+product (two answers of 0.5 give 0.39 instead of 0.25; with one
+consideration `f(c) = c`; 0 stays 0 and 1 stays 1). `weight <n>` (default
+1, 0 or more) is the action's priority. A worked example, the advance
+above at hp 0.8, ammo 0.35, nearest enemy at 2 m (n = 3, so `1 - 1/n` is
+0.667): the answers are 1, 0.75 and 0.92; compensated 1, 0.875 and 0.97;
+score `1 * 1 * 0.875 * 0.97 = 0.85`. flee at hp 0.8 answers 0: score 0.
+Changing flee's `weight` or curves changes flee's score only; advance
+still scores 0.85.
+
+The rest of the language keeps its meaning:
+- The best score wins (the lowest action id on ties). `temperature = T`
+  above 0 makes the engine's probabilities a softmax of `score / T`
+  (through the engine's own `exp`): they drive `variety` and the score
+  bars; the best verb is still the one with the highest score.
+- The decision's `score` is the chosen verb's score, and
+  `confidence_threshold` reads it: if the winner scores under the
+  threshold, the supervisor plays `safe_action` ("nothing makes sense
+  here"). Legal lists, interrupts and `survive_action`, `min_commit` and
+  `cooldown` work as before.
+- A verb that scores exactly 0 (a consideration of 0, or `weight 0`) is
+  vetoed for the row, as a `consider` gate is in utility mode: not even
+  the supervisor plays it.
+- Target lines multiply in: each legal target gets the product of the
+  verb's target considerations, and the verb aims at the target with the
+  highest score. A verb without target lines aims at the game's best
+  `target_score`, which does not change its score. With no legal target a
+  verb's target lines are skipped.
+- `switch_cost`, `keep_bonus`, goal `advance` / `plan_bonus` and
+  `remember` weights are *added* to the bounded score, so keep them small
+  (0.05 to 0.3).
+- A style changes weights only: `style aggressive` / `advance weight 1.3`.
+- `feature` and `bias` lines are refused inside actions (goals keep them),
+  `weight` and `temperature` are refused in a utility brain, and
+  `ekt_explain_row` lists each verb's considerations as its terms (the
+  response, the compensated factor and the product; see
+  `EktExplainTerm`). Brains in format 13 and older load as utility
+  brains. `examples/considerations_soldier.brain` is the sample rifleman
+  in this mode, with its own golden replay.
+
+*Which mode?* Pick `considerations` when designers tune the role by hand
+and want each number to mean something on its own ("flee is worth 1.5
+when it fully makes sense", "advancing with 20% ammo is half as good"),
+when many actions grow over time, or when hard rules ("never with no
+ammo") are most of the logic. Keep `utility` when verbs trade off against
+each other by degree (a linear "health vs threat" balance), when the
+weights come from training (`ekt_train`; a considerations brain has no
+weights to train), or for brains that already ship.
+
+### Per-verb commitment
+
+Inside an action, `switch_cost <n>` replaces the global `switch_cost` for
+switching *to* that verb (so `flee` can be cheap to start while `reload` is
+expensive), and `keep_bonus <n>` adds to the verb while it is what the NPC
+is already doing (so a started `heal` is finished). Both are 0 or more.
+
+### Commitment timing
+
+Inside an action, `min_commit <pulses>` keeps an NPC on that verb until it
+has run that long (every other verb is illegal for the row meanwhile), and
+`cooldown <pulses>` keeps the verb out for that long after the NPC left it,
+unless it is the only legal verb. Neither applies while the interrupt flag
+is up. Whole pulses, 0 to 1,000,000.
+
+```text
+action reload
+  min_commit 3        # a reload is never cut short
+action charge
+  cooldown 10         # no charge again within 10 pulses of the last one
+```
+
+These read the game's verb clock, two row fields: `verb_age_pulses` (pulses
+on the current verb, `0` the pulse it started) and `prev_verb_id` (the verb
+before it). A brain without these lines ignores both fields, so a game that
+does not track them loses nothing. Ask your programmer whether the game sends
+them before relying on these lines. (Added in pre-release C ABI 10.)
+
+## 4. The supervisor
+
+The supervisor is the set of rules that sit on top of the scores. They are
+always on and always the same (decision-math version 3):
+
+- **Legal list.** A verb the game did not list as legal this pulse (or that
+  a `consider` vetoed) never wins.
+- **Low confidence.** If the winner's chance among the legal verbs is under
+  `confidence_threshold`, the NPC does `safe_action` instead, if that verb
+  is legal.
+- **Interrupt.** When the game raises an NPC's interrupt flag (it was shot,
+  a grenade landed), the NPC does `survive_action`. If the game made that
+  illegal it falls back to `safe_action`, and only if both are illegal to
+  the best legal verb.
+- **Switch cost.** `switch_cost` is taken off every verb except the one the
+  NPC is already doing, so NPCs do not flicker between two close scores.
+- **Nothing legal.** A row with no legal verb keeps its last decision. A
+  target or waypoint slot with nothing legal returns "no id".
+
+The supervisor's own verbs need only be legal: forced with no target
+nominated, they come back with no target.
+
+### Variety
+
+`variety = 3` in the header picks among the 3 most likely legal verbs,
+weighted by probability, instead of always the best, so a squad does not
+move as one. It needs the game to send a non-zero seed per row (seed 0 keeps
+the best verb, so existing games are unchanged). The draw is exact on every
+machine, so a replay with the recorded seed picks the same verbs. The trace
+says "varied" when it picked another verb than the best. The supervisor
+still applies: low confidence, interrupts and vetoes come first.
+
+## 5. Targets and waypoints
+
+The game nominates up to 32 targets per NPC, each with a game score and up
+to 4 `target_features`. Every legal verb is scored against every legal
+target:
+
+```text
+action score + target game score + sum(target feature * target weight)
+```
+
+and each verb keeps its own best target, so `advance` can pick the nearest
+enemy while `flank` picks the least dangerous one:
+
+```text
+target_features = distance, threat
+
+action advance
+  target distance -0.5
+action flank
+  target threat -1.0
+```
+
+`target <name> <weight> curve <kind> ...` reshapes a target feature before
+it is weighed, so "threat above 1 does not matter more" is
+`target threat -1.0 curve clamp lo=0 hi=1` (action target lines only; a
+goal's target line stays plain). Brain format 10; format-9 binaries still
+load (and format 10 under format 11).
+
+The game also nominates up to 8 waypoints with a cost each; the decision
+carries the chosen one.
+
+## 6. Playstyles
+
+`styles = steady, aggressive` names the styles. The first is the default and
+is what the action blocks say. A `style <name>` block lists only what that
+style changes:
+
+```text
+styles = steady, aggressive
+interrupt_style = aggressive
+
+style aggressive
+  advance feature threat_level 0.5
+  advance bias 1.0
+  flank target threat -0.2
+  hold_cover bias -0.5
+```
+
+Each NPC row carries a style (the game looks it up by name). While the
+game raises an NPC's interrupt flag, `interrupt_style` scores the row, and
+the NPC's own style returns when the flag clears; the trace says which style
+scored the row. A style the brain lacks fails that row (it keeps its
+decision). A batch of one style costs what it did without styles.
+
+## 7. Goals and plans
+
+> **What this is, honestly.** A goal is a long-lived bias: while it is
+> active it adds to some verbs' scores. A plan is a **fixed sequence** of up
+> to 8 verbs written in the file. Ekit does not search for a plan, has no
+> preconditions or effects, and does not re-plan when the world changes. It
+> is not a GOAP planner. If you need a planner, run it in the game and feed
+> its next step to Ekit as a legal verb or a feature.
+
+```text
+goal_weight = 1.0
+plan_bonus = 1.0
+interrupt_goal = stay_alive
+
+goal take_hill
+  bias 1.0
+  feature ammo_ratio 0.5
+  advance advance 1.0
+  advance flank 0.5
+  plan flank advance advance hold_cover
+  complete_at 4.0
+  deadline 30
+
+goal stay_alive
+  advance flee 1.0
+  advance hold_cover 0.5
+  complete_at 1000000
+```
+
+How it runs (only when the game calls the "life" path with a resident
+table; a plain decision call ignores goals, and lint says so):
+
+- **Picking a goal.** Each resident holds one goal. A goal's
+  attractiveness is `bias + sum(feature * weight)` from its own `feature`
+  lines. A new goal is picked only when the resident has none, its goal is
+  done (`progress >= complete_at`), its `deadline` (in pulses) passed, or an
+  interrupt started or cleared.
+- **Pushing verbs.** While a goal is active every verb's score also gets
+  `goal_weight * advance <verb>`, and the plan's next step gets
+  `plan_bonus` on top. Choosing a verb adds its (non-negative) `advance`
+  amount to the goal's progress.
+- **The plan.** The `plan` line is copied when the goal is picked. The step
+  moves on only when the NPC actually chose that step's verb; a step whose
+  verb is not legal this pulse is skipped so it cannot stall the plan; after
+  the last step the plan starts again. The bonus is a nudge, not an order:
+  the supervisor, vetoes and other scores can still win.
+- **Plan length.** `plan_len = n` in the header (`1..=8`, default 4) sets
+  how many steps a plan may have; a longer `plan` line is a line-numbered
+  error. A soldier plans 4 moves, a diplomat 8.
+- **Goal targets.** A goal's own `target <feature> <weight>` lines decide
+  which nominated target it is aimed at when picked (the best
+  `game score + sum(target feature * weight)`; no lines = best game score).
+  Each verb still picks its own target when it acts.
+- **Interrupts.** An interrupt switches the resident to `interrupt_goal`.
+  When it clears, the old goal comes back with its progress, plan step and
+  age, and the trace says "resumed goal". That return to the goal is what
+  reads as a person.
+
+`examples/diplomat.brain` is a ruler's court in a grand-strategy game, run
+once per ruler on the daily pulse: eight court moves (`wait`, `send_envoy`,
+`send_gift`, `propose_marriage`, `sign_treaty`, `raise_levies`,
+`declare_war`, `sue_for_peace`) scored from treasury, prestige, war score,
+border threat, heir and truce against up to 32 nominated courts (diplomatic
+`distance`, relative `strength`); goals `forge_alliance` (an eight-step plan
+the `plan_bonus` leads: envoy, gift, envoy, gift, marriage, gift, treaty,
+wait; the treaty completes it), `prepare_for_war`, `conquer_neighbour` and
+the interrupt goal `survive_the_war`. The game lists the legal moves each day
+and performs the chosen one with its own systems; this file only scores
+them. In its test the plan runs past four steps, the war interrupt forces
+`sue_for_peace`, and the alliance plan resumes with its step and progress
+when the war ends. To write one: start from this file, keep the verbs your
+game can perform, map your daily fields in the adapter, and let the plan
+carry the long chain.
+
+## 8. Memory: events and `remember`
+
+The game pushes events into each resident's memory (the last 8 are kept). A
+brain names them and reacts:
+
+```text
+events = was_shot, heard_noise, ally_died
+action flee
+  remember was_shot 3.0 fade
+  remember ally_died 1.5
+action hold_cover
+  remember heard_noise 1.0 fade
+```
+
+`remember <event> <weight> [fade]` adds the weight while the event is among
+the resident's last 8. With `fade` the weight shrinks as newer events arrive
+(`1` for the newest, `1/8` for the oldest), so a soldier shot a moment ago is
+jumpier than one shot long ago. Event ids are in the order of the `events`
+line (`ekt_brain_event_id` looks one up for the game). Read by
+`ekt_thinker_think_life` only (the resident table holds the memory); a plain
+`ekt_thinker_think_cpu` call ignores these lines. Up to 64 events and 256
+`remember` lines. Brain format 11.
+
+## 9. Composition: 30 roles, not 30 copies
+
+```text
+include ../sample_role.brain
+const PATIENCE = 4
+
+override action hold_cover
+  bias 1.5                      # prefers to stay put
+  keep_bonus 1.0
+
+override action flank
+  feature cover_dist 3.0        # repositions to cover far more readily
+  min_commit $PATIENCE          # and finishes the move
+```
+
+`include base.brain` pastes another file's lines (path relative to the
+including file), `const AGGRO = 1.5` names a number used as `$AGGRO`, and
+`override action flank` changes an action declared earlier: a line with the
+same key (`bias`, `feature cover_dist`, `target threat`, `min_commit`, ...)
+replaces the old one, a new key is added. `examples/roles/sniper.brain` is
+the sample rifleman with three actions changed. Errors inside an included
+file name that file and line. Includes need a file on disk (loading by
+path); `const` and `override` also work on text.
+
+## 10. Errors, lint and "why did it do that?"
+
+**Errors name the line.** A file that does not load says why, in plain
+words: `brain line 29: unknown feature 'mana'`,
+`brain line 42: unknown curve 'logistc'`. The game's checker call returns
+this message without loading anything, so a build step or an editor can run
+it on save. An unlabeled `weights = [...]` block and a binary blob given as a
+text file are refused.
+
+**Lint** lists what loads fine but may not do what it looks like, one
+`code: message` line each. It never refuses a brain; the game calls it once
+at load and logs what it says:
+
+| code | meaning |
+|---|---|
+| `life-only` | `remember` lines and `goal` blocks, which a plain decision call ignores; only the life call reads them |
+| `unread-feature` | a feature is declared but no line weighs it |
+| `unread-target-feature` | the same for a target feature |
+| `unused-event` | an event no `remember` line uses |
+
+**Explain a row.** The game (or a debug tool) can ask, for one NPC: per verb
+the bias, every feature or curve term (value x weight), the best target's
+term, the goal and `remember` terms, the switch cost or keep bonus, the
+`consider` factor, any `min_commit` / `cooldown` veto, the score they add up
+to and the engine's probability, plus the decision and the supervisor's
+reason. It runs the real decision code on that row, so the probability and
+decision are exactly the engine's. **Score bars** give every verb's chance
+behind a row of the last call, so a viewer can draw why one verb won.
+
+**Traces.** For sampled NPCs the engine records the feature that moved the
+score most against the runner-up (or "its bias" when the bias decided) and
+the supervisor's reason.
+
+**Replays.** A recorded session (`.ekreplay`) re-decides bit for bit on any
+machine, so "the soldier ran away for no reason" from a player's PC is a
+file you can open and step through. A changed weight shows up as the first
+differing row. The separate, commercial Ekit Workbench is a decision viewer
+over these files, and runs designers' rules (`.checks`) as pass/fail tests
+in CI.
+
+## 11. Limits at a glance
+
+| what | limit |
+|---|---|
+| targets per NPC | 32, each with up to 4 target features |
+| waypoints per NPC | 8 |
+| legal verbs per NPC | 64 |
+| curves (incl. `times` columns) | 64 |
+| `consider` lines | 256 |
+| events / `remember` lines | 64 / 256 |
+| plan steps | `plan_len`, 1 to 8 (default 4) |
+| memory per resident | last 8 events |
+| `min_commit` / `cooldown` | 0 to 1,000,000 pulses |
+
+A text brain compiles to one linear layer. The experimental GPU path uses
+only features and the legal mask: it does not apply `target_features`,
+`target` weights, `switch_cost`, `keep_bonus`, `consider`, timing or
+`remember` lines, so a role that uses those runs on the CPU path (the
+default). See [integration.md](integration.md#experimental-gpu-and-helper-process).
