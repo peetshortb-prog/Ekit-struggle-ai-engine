@@ -1,0 +1,59 @@
+# Ekit Brain - showcase: the sample rifleman with every designer line.
+#
+# Same features as sample_role.brain, so examples/sample_role.adapter fits.
+# Each line below is explained in README "Brain file and CPU thinker".
+#
+#   consider <feature> curve ...   multiplies the verb's chance by the curve
+#                                  (0 = never); several multiply
+#   switch_cost <n> / keep_bonus <n>   per-verb commitment
+#   min_commit <pulses>            once started, keep doing it this long
+#   cooldown <pulses>              after leaving it, not again for this long
+#                                  (both read the game's verb clock:
+#                                  verb_age_pulses and prev_verb_id)
+#   target <f> <w> curve ...       reshape a target feature before weighing
+#   events = ... / remember <event> <weight> [fade]
+#                                  react to events the game pushed with
+#                                  ekt_life_push_event (life calls only)
+
+brain_version = 1
+schema_version = 1
+min_format = 11
+waypoint_slots = 8
+confidence_threshold = 0.30
+switch_cost = 1.0
+safe_action = hold_cover
+survive_action = flee
+features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
+target_features = distance, threat
+events = was_shot, ally_died, heard_noise
+
+action hold_cover
+  bias 0.5
+  feature cover_dist -1.0
+  feature threat_level 0.5
+  keep_bonus 0.5                                # once in cover, stay a little
+  remember heard_noise 1.0 fade                 # a fresh noise sends you to cover
+
+action advance
+  feature hp_ratio 1.0
+  feature ammo_ratio 2.0
+  feature threat_level -1.0
+  feature goal_progress 2.0
+  target distance -0.5 curve clamp lo=0.0 hi=5.0  # beyond 5 m, distance stops mattering
+  consider ammo_ratio curve points 0:0 0.3:1      # no ammo: never; full chance from 30%
+  consider hp_ratio curve step at=0.25            # under a quarter health: never
+
+action flank
+  feature hp_ratio 0.5
+  feature ammo_ratio 1.0
+  feature cover_dist 1.5
+  target threat -1.0
+  min_commit 3                                  # a flank is never cut short
+  cooldown 6                                    # and not repeated right away
+
+action flee
+  feature hp_ratio -2.0
+  feature threat_level 1.5
+  switch_cost 0.2                               # cheap to start running
+  remember was_shot 8.0 fade                    # strongest right after the hit
+  remember ally_died 1.5

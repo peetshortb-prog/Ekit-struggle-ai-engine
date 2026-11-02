@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/ekit-core", "crates/ekit-ffi", "crates/ekit-remote"]
+# The cargo-fuzz project (nightly) is its own workspace.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"

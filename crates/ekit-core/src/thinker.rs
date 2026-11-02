@@ -193,7 +193,10 @@ impl ObservationAdapter {
 
     /// Load and validate a plain-text observation adapter from `path`.
     pub fn load_path(path: &std::path::Path, brain: &Brain) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
+        // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
+        let bytes = crate::compose::read_text_file(path)
+            .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
+        let text = String::from_utf8(bytes)
             .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
         Self::from_text(&text, brain)
     }
