@@ -10,6 +10,12 @@
 - Docs split: a short README, a 10-minute quickstart, a designer guide, an
   integration guide, the determinism contract and a "when not to use" page
   under `docs/`. Release archives include `docs/`.
+- Brain gallery (`gallery/`): ten ready-to-use role brains with adapters and
+  READMEs (RTS worker, squad soldier, archer, cavalry, town guard, villager
+  routine, faction ruler, companion, wildlife, boss phases), an index, and a
+  contribution guide. `tests/gallery.rs` lints every one, checks supervisor
+  safety and thread determinism, and fails on any verb that never wins over a
+  seeded sweep. MIT OR Apache-2.0, like the engine.
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely

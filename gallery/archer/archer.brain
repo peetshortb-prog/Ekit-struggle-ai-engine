@@ -1,0 +1,74 @@
+# Ekit gallery - ranged archer (bowman, crossbow, ranged caster).
+#
+# A ranged unit wants enemies at a sweet-spot distance: close enough to hit,
+# far enough not to be hit back. Targets are the enemies in range with their
+# distance (0 = at the archer, 1 = edge of range), their armour and whether
+# the archer has line of sight. Waypoints are firing spots (high ground first,
+# the game sets the cost).
+#
+#   volley        quick shots at the best target in range
+#   aimed_shot    a slow, strong shot at a soft target (never with an enemy close)
+#   kite          step back from an approaching melee enemy
+#   reposition    move to a better firing spot (high ground)
+#   dagger        draw a dagger when cornered
+#   hold          wait for a shot (safe action)
+#   retreat       run behind the line (survive action)
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+waypoint_slots = 8
+confidence_threshold = 0.22
+switch_cost = 0.6
+safe_action = hold
+survive_action = retreat
+features = hp_ratio, arrows, enemy_close, high_ground, screened
+target_features = distance, armour, sight
+
+action hold
+  bias 0.4
+  feature screened 0.5
+
+action volley
+  bias 0.0
+  feature arrows 1.0
+  feature screened 0.5
+  target distance 1.5 curve points 0:0 0.3:1 0.8:1 1:0.4  # the sweet spot: mid range
+  target sight 1.0 curve step at=0.5                       # no line of sight: barely
+  target armour -0.4
+  consider arrows curve step at=0.05                       # empty quiver: never
+
+action aimed_shot
+  bias -0.6
+  feature high_ground 1.2
+  feature screened 1.5
+  target armour -1.5                                       # soft targets are worth the time
+  target distance 1.0 curve points 0:0 0.5:1 1:1           # long shots
+  target sight 2.0 curve step at=0.5
+  consider enemy_close curve points 0:1 0.4:1 0.6:0        # an enemy closing in: never
+  consider arrows curve step at=0.05
+  min_commit 2                                             # draw, aim, loose
+
+action kite
+  feature enemy_close 3.5 curve logistic mid=0.55 k=10
+  feature hp_ratio 0.5
+  feature screened -1.0
+  switch_cost 0.2
+  consider enemy_close curve points 0:1 0.85:1 0.9:0       # cornered: no room to step back
+
+action reposition
+  bias 0.8
+  feature high_ground -2.5                                 # not on high ground yet
+  feature enemy_close -1.0
+  feature screened 0.5                                     # the line holds: time to move
+  cooldown 4                                               # do not dance between spots
+
+action dagger
+  bias -1.0
+  feature enemy_close 4.0 curve step at=0.85               # cornered
+  feature arrows -1.5
+  feature hp_ratio 1.0
+
+action retreat
+  feature hp_ratio -3.0 curve clamp lo=0 hi=0.5
+  feature enemy_close 0.8

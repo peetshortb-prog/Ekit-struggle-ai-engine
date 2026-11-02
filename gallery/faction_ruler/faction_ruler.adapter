@@ -1,0 +1,8 @@
+# Ekit gallery - faction ruler adapter. feature = raw * scale + bias; NaN = default.
+schema_version = 1
+map gold_ratio      -> treasury  scale=1.0 bias=0.0 default=0.5
+map army_ratio      -> army      scale=1.0 bias=0.0 default=0.5
+map border_threat   -> threat    scale=1.0 bias=0.0 default=0.2
+map free_tiles      -> free_land scale=0.01 bias=0.0 default=0.0
+map trade_routes    -> partners  scale=0.2 bias=0.0 default=0.0
+map stability       -> stability scale=1.0 bias=0.0 default=0.7

@@ -1,0 +1,133 @@
+# Ekit gallery - faction ruler (4X / grand-strategy AI player).
+#
+# One row per AI faction on the strategy pulse (once per turn or per day).
+# Fixed rows (ekt_crowd_set_fixed_rows), never a time budget, so a lockstep
+# game decides the same turn on every client. The resident table keeps each
+# ruler's long-term strategy (a goal with a plan) across turns: grow, secure
+# the borders, prosper, or build a coalition. Targets are the other
+# factions with relation (0 hostile .. 1 friendly), power (theirs relative to
+# ours, 0..1) and proximity (0 far .. 1 neighbour).
+# Life path: decide with ekt_thinker_think_life.
+#
+#   expand          settle or claim free land
+#   fortify         build walls and forts on the border
+#   muster          raise armies
+#   open_trade      open a trade route with the best partner
+#   send_envoy      improve relations with a faction
+#   sign_alliance   ally with a friendly faction
+#   wait            bank the turn (safe action)
+#   sue_for_peace   end a losing war (survive action: the game raises the interrupt)
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+confidence_threshold = 0.2
+switch_cost = 0.3
+safe_action = wait
+survive_action = sue_for_peace
+goal_weight = 1.2
+plan_bonus = 1.5
+plan_len = 6
+interrupt_goal = survive
+features = treasury, army, threat, free_land, partners, stability
+target_features = relation, power, proximity
+
+action wait
+  bias 0.3
+  feature stability -0.3
+
+action expand
+  bias -0.3
+  feature free_land 2.5
+  feature treasury 0.8
+  feature threat -1.5
+  consider free_land curve step at=0.1                 # nothing left to claim: never
+
+action fortify
+  bias -0.4
+  feature threat 2.0 curve logistic mid=0.5 k=8
+  feature treasury 0.5
+  feature army 0.5
+  cooldown 2
+
+action muster
+  bias -0.5
+  feature threat 1.5
+  feature army -2.0                                     # small army: raise more
+  consider treasury curve points 0:0 0.2:1              # bankrupt: never
+
+action open_trade
+  bias -0.2
+  feature partners -1.5                                 # few routes yet
+  feature stability 1.0
+  target relation 1.5
+  target proximity 0.5
+  target power 0.5
+
+action send_envoy
+  bias -0.2
+  feature threat 0.6
+  target relation 1.0 curve points 0:0 0.3:1 0.7:1 1:0  # the undecided, not the friends
+  target power 0.8
+
+action sign_alliance
+  bias -1.5
+  feature threat 1.5
+  target relation 2.0 curve step at=0.7                 # only real friends
+  target power 1.0
+  target proximity 0.5
+  cooldown 10
+
+action sue_for_peace
+  bias -1.5
+  feature army -1.0
+  feature stability -1.0
+
+goal grow
+  bias 0.4
+  feature free_land 1.5
+  feature threat -1.0
+  advance expand 1.0
+  advance muster 0.3
+  plan expand muster expand expand
+  complete_at 3.0
+  deadline 30
+
+goal secure_borders
+  bias 0.0
+  feature threat 2.0
+  advance fortify 1.0
+  advance muster 1.0
+  advance sign_alliance 1.0
+  plan muster fortify muster fortify
+  complete_at 3.0
+  deadline 20
+
+goal prosper
+  bias 0.2
+  feature treasury -1.0
+  feature stability 0.5
+  advance open_trade 1.0
+  plan open_trade open_trade wait open_trade
+  complete_at 2.5
+  deadline 25
+  target relation 1.0
+
+goal coalition
+  bias -0.4
+  feature threat 1.0
+  feature partners 0.8
+  advance send_envoy 1.0
+  advance sign_alliance 2.0
+  plan send_envoy send_envoy send_envoy sign_alliance
+  complete_at 3.0
+  deadline 30
+  target relation 1.0
+  target power 0.5
+
+goal survive
+  advance sue_for_peace 2.0
+  advance fortify 0.5
+  plan fortify sue_for_peace
+  complete_at 2.0
+  deadline 15

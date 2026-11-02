@@ -58,6 +58,9 @@ Each action scores `bias + sum(feature * weight)`; a supervisor then applies
 the game's legal verbs, low-confidence fallback and interrupts. Errors name
 the line: `brain line 42: unknown curve 'logistc'`. Every designer line in
 one file: `examples/showcase_soldier.brain`.
+Ten ready-to-use role brains (worker, soldier, archer, cavalry, guard,
+villager, ruler, companion, wildlife, boss), each with its adapter:
+`gallery/` ([index](gallery/index.md)).
 
 ## What you get
 
@@ -131,6 +134,7 @@ crates/
                (full) and include/ekt_core.h (the core tier)
   ekit-remote/ optional helper process: ekt-host binary + client over shared memory
 examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/)
+gallery/       ten ready-to-use role brains with adapters and READMEs
 docs/          the guides above
 ```
 

@@ -1,0 +1,10 @@
+# Ekit gallery - RTS worker adapter: your game's fields onto the brain's 0..1 features.
+#   map <game field> -> <brain feature> scale=<s> bias=<b> default=<d>
+# feature = raw * scale + bias; send NaN for a field you lack this pulse.
+schema_version = 1
+map carried_units    -> cargo        scale=0.1  bias=0.0 default=0.0   # 10 units = full bag
+map node_closeness   -> node_near    scale=1.0  bias=0.0 default=0.0   # 1 = adjacent, 0 = none in leash
+map has_build_order  -> build_order  scale=1.0  bias=0.0 default=0.0   # 0 or 1
+map enemy_pressure   -> threat       scale=1.0  bias=0.0 default=0.0   # 0 calm .. 1 raided
+map health           -> hp_ratio     scale=0.02 bias=0.0 default=1.0   # 50 hp workers
+map dropoff_closeness -> dropoff_near scale=1.0 bias=0.0 default=0.5
