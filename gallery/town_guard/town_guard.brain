@@ -1,0 +1,70 @@
+# Ekit gallery - town guard (watchman, sentry, castle guard).
+#
+# The classic stealth-game loop: patrol, hear something, investigate, see the
+# intruder, chase, lose them, return to post. The game pushes what the guard
+# perceives as events into the resident table (ekt_life_push_event) and the
+# brain reacts with `remember` lines, which fade as newer events arrive, so a
+# guard that heard a noise a moment ago is jumpier than one that heard it
+# long ago. Life path: decide with ekt_thinker_think_life.
+#
+#   patrol          walk the patrol route (safe action); waypoints = route points
+#   investigate     go to where the noise was (at least 3 pulses)
+#   chase           run after the intruder (the best target: closest, most visible)
+#   return_to_post  walk back after a chase or a search
+#   raise_alarm     ring the bell (rarely: a long cooldown)
+#   call_for_help   shout for backup (survive action: the game raises the
+#                   interrupt when the guard is hurt or outnumbered)
+#
+# `vigilance` is a per-guard parameter (0 = sleepy, 1 = sharp) multiplied into
+# the suspicion terms with `times`, so one file plays the whole watch.
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+waypoint_slots = 8
+confidence_threshold = 0.22
+switch_cost = 0.6
+safe_action = patrol
+survive_action = call_for_help
+features = suspicion, intruder_seen, off_post, hp_ratio, alarm, vigilance
+target_features = distance, visibility
+events = heard_noise, saw_intruder, lost_sight, ally_called
+
+action patrol
+  bias 0.8
+  feature off_post -1.0                           # far from the route: go back first
+  keep_bonus 0.3
+
+action investigate
+  feature suspicion 3.0 curve logistic mid=0.5 k=8 times vigilance
+  feature intruder_seen -1.0                      # seen, not just heard: chase instead
+  remember heard_noise 2.0 fade
+  remember lost_sight 1.5 fade                    # search where they were last seen
+  min_commit 3
+
+action chase
+  bias -0.5
+  feature intruder_seen 4.0 curve step at=0.4
+  feature hp_ratio 0.5
+  target visibility 1.5
+  target distance -1.0 curve clamp lo=0 hi=0.8
+  remember saw_intruder 2.0 fade
+  consider hp_ratio curve step at=0.25            # badly hurt: never give chase
+
+action return_to_post
+  bias -0.6
+  feature off_post 2.5 curve points 0:0 0.3:0.2 1:1
+  feature suspicion -1.5 times vigilance
+  feature intruder_seen -2.0
+
+action raise_alarm
+  bias -2.5
+  feature intruder_seen 2.0
+  feature alarm -3.0                              # the bell is already ringing
+  remember ally_called 1.5
+  remember saw_intruder 1.0
+  cooldown 20
+
+action call_for_help
+  feature hp_ratio -2.0 curve clamp lo=0 hi=0.5
+  feature intruder_seen 0.5

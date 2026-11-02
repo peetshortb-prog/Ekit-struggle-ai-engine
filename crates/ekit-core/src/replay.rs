@@ -814,7 +814,16 @@ impl ReplayFile {
     /// (decisions, and the report's counts and `state_version`; the measured
     /// time is not compared). The first mismatch is named in the report.
     pub fn replay(&self) -> Result<ReplayReport> {
-        let t0 = std::time::Instant::now();
+        self.replay_with_digest().map(|(rep, _)| rep)
+    }
+
+    /// [`Self::replay`], and the [`decisions_digest`] of every decision it
+    /// re-decided, oldest record first. When the report has no mismatch this
+    /// is also the digest of the file's recorded decisions; the desync-check
+    /// kit compares it with the committed golden digest.
+    pub fn replay_with_digest(&self) -> Result<(ReplayReport, u64)> {
+        let t0 = crate::clock::Instant::now();
+        let mut digest = Digest::new();
         let mut rep = ReplayReport {
             records: self.records.len() as u32,
             first_mismatch_record: u32::MAX,
@@ -882,6 +891,7 @@ impl ReplayFile {
                 }
                 Err(_) => false,
             };
+            dec.iter().for_each(|d| digest.eat(d));
             let mut first_row = dec.iter().zip(&r.after).position(|(a, b)| !same_bits(a, b));
             first_row = [first_row, bad_perception].into_iter().flatten().min();
             // Recorded modes must come out the same too.
@@ -906,7 +916,40 @@ impl ReplayFile {
             }
         }
         rep.wall_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        Ok(rep)
+        Ok((rep, digest.0))
+    }
+}
+
+/// FNV-1a 64 over decisions: per decision `verb_id`, `action_id`,
+/// `target_id`, `waypoint_id` and the score's bits, each as 4 little-endian
+/// bytes. One number any platform can compare; the golden battles'
+/// digests (`tests/golden/digests.txt`) are this over every re-decided row.
+pub fn decisions_digest<'a>(decisions: impl IntoIterator<Item = &'a Decision>) -> u64 {
+    let mut h = Digest::new();
+    decisions.into_iter().for_each(|d| h.eat(d));
+    h.0
+}
+
+struct Digest(u64);
+
+impl Digest {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn eat(&mut self, d: &Decision) {
+        for w in [
+            d.verb_id,
+            d.action_id,
+            d.target_id,
+            d.waypoint_id,
+            d.score.to_bits(),
+        ] {
+            for b in w.to_le_bytes() {
+                self.0 ^= u64::from(b);
+                self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
     }
 }
 
@@ -920,7 +963,12 @@ fn same_bits(a: &Decision, b: &Decision) -> bool {
 
 /// Open a replay file and [`ReplayFile::replay`] it.
 pub fn replay_file(path: &Path) -> Result<ReplayReport> {
+    replay_file_with_digest(path).map(|(rep, _)| rep)
+}
+
+/// Open a replay file and [`ReplayFile::replay_with_digest`] it.
+pub fn replay_file_with_digest(path: &Path) -> Result<(ReplayReport, u64)> {
     let bytes = std::fs::read(path)
         .map_err(|e| CoreError::Replay(format!("replay read {}: {e}", path.display())))?;
-    ReplayFile::from_bytes(&bytes)?.replay()
+    ReplayFile::from_bytes(&bytes)?.replay_with_digest()
 }

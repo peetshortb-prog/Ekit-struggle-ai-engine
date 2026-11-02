@@ -2097,6 +2097,25 @@ enum EktStatus ekt_decisions_apply(const struct EktThinkReport *report,
                                    struct EktDecision *live,
                                    uint32_t rows);
 
+// Per-tick AI state hash for lockstep and rollback games (EKIT-AIHASH v1):
+// one `uint64_t` over `rows` decisions, from `seed`. Every field of every
+// row counts, in row order, the score by its exact bits; a single differing
+// row always changes the hash. Pure integer arithmetic on the field values
+// (the same on every OS, CPU, endianness and float mode), no allocation,
+// well under a nanosecond a row. Pass the tick number as `seed` to key the
+// hash by tick, or the previous hash to chain ticks; `ekt_life_hash` adds
+// the long-term life state. The algorithm is written out in
+// `docs/lockstep.md` and never changes. `rows == 0` is valid (`decisions`
+// may then be NULL). `*out_hash` is written 0 on failure.
+//
+// # Safety
+// `decisions` valid for `rows` reads (or NULL when `rows == 0`);
+// `out_hash` valid for a write.
+enum EktStatus ekt_decisions_hash(const struct EktDecision *decisions,
+                                  uint32_t rows,
+                                  uint64_t seed,
+                                  uint64_t *out_hash);
+
 // Steps a goal's plan may have in this brain: the file's `plan_len`
 // (`1..=EKT_PLAN_LEN`, 4 when the file does not say). `EktResidentInfo.plan`
 // is `EKT_NO_ID` past it.
@@ -2150,6 +2169,29 @@ enum EktStatus ekt_life_clear(struct EktLife *life, uint32_t resident);
 enum EktStatus ekt_life_info(const struct EktLife *life,
                              uint32_t resident,
                              struct EktResidentInfo *out);
+
+// EKIT-AIHASH v1 of every resident's long-term life (goal, target, plan,
+// step, progress, pulses, deadline, interrupt, the goal saved by an
+// interrupt, and the memory oldest first), from `seed`: the part of the AI's
+// state that the next decisions depend on, for a lockstep checksum next to
+// `ekt_decisions_hash` (pass that hash as `seed` to get one number per
+// tick). Allocates nothing. The word order is in `docs/lockstep.md`.
+// `*out_hash` is written 0 on failure.
+//
+// # Safety
+// `life` must be a live handle; `out_hash` valid for a write.
+enum EktStatus ekt_life_hash(const struct EktLife *life, uint64_t seed, uint64_t *out_hash);
+
+// Copy every resident of `src` into `dst`, which must have been created
+// with the same `max_residents` (else `EKT_STATUS_SHAPE_MISMATCH` and `dst`
+// is unchanged): the rollback snapshot and restore of the long-term life.
+// Keep one spare table per saved tick, copy into it after the tick, and copy
+// back from it to re-simulate. Allocates nothing.
+//
+// # Safety
+// `dst` and `src` must be live, distinct handles; `dst` not used by another
+// thread during the call.
+enum EktStatus ekt_life_copy(struct EktLife *dst, const struct EktLife *src);
 
 // Create hot-swap slots from the live `brain` + `adapter` (both are copied;
 // the caller keeps and frees its handles) and the held-out replay rows:
@@ -2723,6 +2765,21 @@ enum EktStatus ekt_replay_write(const struct EktReplay *replay, const char *path
 // # Safety
 // `path` a valid NUL-terminated string; `out_report` valid for a write.
 enum EktStatus ekt_replay_check_file(const char *path, struct EktReplayReport *out_report);
+
+// `ekt_replay_check_file`, and the digest of every decision it re-decided:
+// FNV-1a 64 over each decision's `verb_id`, `action_id`, `target_id`,
+// `waypoint_id` and the score's bits (4 little-endian bytes each), oldest
+// record first. Two machines that re-decide a replay to the same digest
+// decided every row to the same bits; the desync-check kit
+// (`examples/c/desync_check.c`) compares it with the committed golden
+// digests. `*out_digest` is written 0 on failure.
+//
+// # Safety
+// `path` a valid NUL-terminated string; `out_report` and `out_digest`
+// valid for a write.
+enum EktStatus ekt_replay_digest_file(const char *path,
+                                      struct EktReplayReport *out_report,
+                                      uint64_t *out_digest);
 
 // Create a training log for `brain` (build-order step 8, on request): a ring
 // of `capacity_bytes` (at most 1 GiB) of decided rows with their rewards.

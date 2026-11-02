@@ -1,0 +1,84 @@
+# Ekit gallery - squad soldier (rifleman in a fire team).
+#
+# One row per soldier. The game nominates the enemies it can see as targets
+# (each with its distance and how exposed it is) and the cover spots as
+# waypoints (cost = path length); this brain picks the verb and which enemy
+# each verb is about.
+#
+#   take_cover   get behind the cheapest cover (safe action)
+#   suppress     fire at the most exposed enemy to pin it
+#   advance      push toward the objective
+#   flank        work around the dug-in enemy (never cut short, not repeated at once)
+#   regroup      close up on the squad when it has spread out
+#   reload       reload (never interrupted once started)
+#   retreat      fall back (survive action: the game raises the interrupt)
+#
+# Two playstyles share one file: `disciplined` (the default, what the action
+# blocks say) and `reckless` (what changes). The game sends style_id per
+# soldier, e.g. veterans disciplined, conscripts reckless.
+# Plain think path: no goals, no memory.
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+waypoint_slots = 8
+confidence_threshold = 0.22
+switch_cost = 0.8
+safe_action = take_cover
+survive_action = retreat
+features = hp_ratio, ammo_ratio, cover_near, threat, cohesion, objective
+target_features = distance, exposure
+styles = disciplined, reckless
+
+const PUSH = 2.0
+
+action take_cover
+  bias 0.4
+  feature cover_near 1.0
+  feature threat 1.2
+  keep_bonus 0.4                                # settled in cover: stay a little
+
+action suppress
+  feature ammo_ratio 1.5
+  feature threat 1.0
+  target exposure 1.5                           # shoot the one standing in the open
+  target distance -0.8 curve clamp lo=0 hi=0.7  # past 70% of range they are all "far"
+  consider ammo_ratio curve step at=0.15        # no rounds: never
+
+action advance
+  feature objective $PUSH
+  feature hp_ratio 1.0
+  feature cohesion 0.8
+  feature threat -2.0
+  target distance -0.5
+  consider hp_ratio curve step at=0.3           # under 30% health: never push
+
+action flank
+  bias 0.2
+  feature cover_near 1.2 curve points 0:0 0.4:0.3 1:1
+  feature hp_ratio 0.6
+  feature threat 0.6
+  target exposure -1.0                          # flank the enemy that is dug in
+  min_commit 3
+  cooldown 5
+
+action regroup
+  feature cohesion 3.0 curve points 0:1 0.35:0 1:0   # only when the squad has spread out
+  feature threat -0.5
+
+action reload
+  feature ammo_ratio 4.0 curve points 0:1 0.2:1 0.5:0 # rises as the magazine empties
+  feature threat -0.8
+  min_commit 2
+
+action retreat
+  feature hp_ratio -3.0 curve clamp lo=0 hi=0.6
+  feature threat 1.0
+  switch_cost 0.1
+
+# Reckless soldiers push and shoot, and care less about cover.
+style reckless
+  advance bias 0.8
+  advance feature threat -1.0
+  suppress bias 0.3
+  take_cover bias -0.3
