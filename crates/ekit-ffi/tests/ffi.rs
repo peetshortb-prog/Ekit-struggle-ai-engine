@@ -3116,6 +3116,75 @@ fn explain_row_through_c_abi() {
 }
 
 #[test]
+fn explain_row_lists_considerations_through_c_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let brain_text =
+        std::fs::read_to_string(root.join("examples/considerations_soldier.brain")).unwrap();
+    // SAFETY: valid local buffers and handles throughout.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(brain_text.as_ptr(), brain_text.len(), &mut br),
+            EktStatus::Ok
+        );
+        let mut c: EktNpcCandidates = std::mem::zeroed();
+        c.last_verb_id = EKT_NO_ID;
+        c.prev_verb_id = EKT_NO_ID;
+        c.target_ids[..2].copy_from_slice(&[70, 71]);
+        c.target_mask = 0b11;
+        c.target_features[0] = 9.0; // distance of target 70
+        c.target_features[4] = 2.0; // distance of target 71
+        c.legal_count = 4;
+        c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+        // hp, ammo, cover, threat, goal: healthy, armed, a little threat.
+        let raw = [0.9f32, 0.8, 2.0, 0.5, 0.0];
+        let mut verbs = vec![EktExplainVerb::default(); 4];
+        let mut terms = vec![EktExplainTerm::default(); 16];
+        let mut rep = EktExplainReport::default();
+        assert_eq!(
+            ekt_explain_row(
+                br,
+                ptr::null(),
+                raw.as_ptr(),
+                5,
+                &c,
+                EktDecision::default(),
+                ptr::null(),
+                0,
+                0,
+                verbs.as_mut_ptr(),
+                verbs.len(),
+                terms.as_mut_ptr(),
+                terms.len(),
+                &mut rep
+            ),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        // advance (1): 3 consider lines then its target line, for target 71.
+        let adv = &verbs[1];
+        assert_eq!(adv.term_count, 4);
+        assert_eq!(adv.target_id, 71);
+        let mine = &terms[adv.first_term as usize..][..4];
+        assert_eq!(mine[0].input, 0, "hp_ratio");
+        assert_eq!(mine[3].input, EKT_NO_ID, "a target line");
+        assert_eq!(mine[3].feature, 0, "distance");
+        assert_eq!(mine[3].value, 2.0);
+        // Every factor is at least its response (compensation lifts it).
+        assert!(mine
+            .iter()
+            .all(|t| t.contribution >= t.weight && t.contribution <= 1.0));
+        let product = mine.iter().fold(1.0f32, |p, t| p * t.contribution);
+        assert_eq!(adv.consider, product);
+        assert_eq!(adv.logit, adv.bias * adv.consider);
+        assert_eq!(rep.decision.action_id, 1, "{verbs:?}");
+        assert_eq!(rep.decision.score, adv.logit);
+        ekt_brain_destroy(br);
+    }
+}
+
+#[test]
 fn brain_names_through_c_abi() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let text = std::fs::read_to_string(root.join("examples/sample_role.brain")).unwrap();

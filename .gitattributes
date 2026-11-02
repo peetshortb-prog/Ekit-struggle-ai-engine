@@ -5,3 +5,4 @@
 
 # Replay files are binary: never convert line endings (Windows checkouts).
 *.uaereplay binary
+*.ekreplay binary

@@ -43,8 +43,9 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// Version 8 added response curves. Version 9 added per-action
 /// `switch_cost` / `keep_bonus` and `consider` lines. Version 12 added
 /// `variety`. Version 13 added `times <feature>` on derived input columns
-/// (per-NPC parameters).
-pub const BRAIN_FORMAT_VERSION: u32 = 13;
+/// (per-NPC parameters). Version 14 added `scoring = considerations` and
+/// `temperature`.
+pub const BRAIN_FORMAT_VERSION: u32 = 14;
 
 /// Binary curve tag of a derived column without a curve (`times` only).
 const NO_CURVE_TAG: u32 = u32::MAX;
@@ -55,7 +56,7 @@ pub const MAX_STYLES: usize = 8;
 /// Highest brain `min_abi` level this build reads. It continues the
 /// pre-release C ABI numbering and is not `EKT_ABI_VERSION` (1 since 1.0):
 /// it only says which brain-file features a brain needs.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 13;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 14;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside
@@ -88,6 +89,64 @@ pub const MAX_LEGAL_VERBS: usize = 64;
 /// Largest `|weight|`, `|bias|` or `switch_cost` a text brain may use, so a
 /// sum of terms cannot overflow `f32` for sensible feature values.
 pub const MAX_UTILITY_WEIGHT: f32 = 1.0e6;
+
+/// How a brain turns its lines into each verb's score (`scoring = ...`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scoring {
+    /// `scoring = utility` (the default): `bias + sum(weight * feature)`
+    /// plus the target term, into a softmax; `consider` lines gate the
+    /// probabilities.
+    #[default]
+    Utility,
+    /// `scoring = considerations` (bounded, "infinite axis"): each verb's
+    /// score is its `weight` times the product of its considerations, each
+    /// a curve output clamped to `0..=1` and compensated for how many the
+    /// verb has (see [`consideration_factor`]). The best score wins; with
+    /// `temperature > 0` the probabilities are a softmax of
+    /// `score / temperature`.
+    Considerations,
+}
+
+impl Scoring {
+    /// The word after `scoring =`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scoring::Utility => "utility",
+            Scoring::Considerations => "considerations",
+        }
+    }
+}
+
+/// Largest `temperature` a brain may set.
+pub const MAX_TEMPERATURE: f32 = 1.0e6;
+
+/// One consideration's contribution under `scoring = considerations`: the
+/// response `s` (a curve output; non-finite counts as 0, then clamped to
+/// `0..=1`) with Dave Mark's compensation for a verb of `mod_factor = 1 -
+/// 1/n` (`n` considerations): `s + (1 - s) * mod_factor * s`. Without it a
+/// verb with many considerations would always lose to one with few, since
+/// every factor below 1 shrinks the product. With `n = 1` (`mod_factor = 0`)
+/// the factor is `s` itself; 0 stays 0 and 1 stays 1. Only `+ - *` and a
+/// comparison: the same bits on every platform.
+#[inline]
+pub fn consideration_factor(s: f32, mod_factor: f32) -> f32 {
+    let s = if s.is_finite() {
+        s.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    s + (1.0 - s) * mod_factor * s
+}
+
+/// `1 - 1/n` for a verb with `n` considerations (`0` for `n <= 1`).
+#[inline]
+pub fn consideration_mod_factor(n: usize) -> f32 {
+    if n <= 1 {
+        0.0
+    } else {
+        1.0 - 1.0 / n as f32
+    }
+}
 
 /// Feature and action names: letters, digits, `_`, `-`, `.`.
 fn plain_name(s: &str) -> bool {
@@ -300,6 +359,12 @@ pub struct Brain {
     style_weights: Vec<f32>,
     /// Target weights of styles `1..style_count`, each `target_weights.len()`.
     style_target_weights: Vec<f32>,
+    /// `scoring = ...`. Under [`Scoring::Considerations`] layer 0's weights
+    /// are all 0 and its bias holds each action's `weight` (priority).
+    scoring: Scoring,
+    /// `temperature = ...` (considerations only): `0` picks the best score;
+    /// above 0 the probabilities are a softmax of `score / temperature`.
+    temperature: f32,
 }
 
 impl Brain {
@@ -508,6 +573,8 @@ impl Brain {
             event_names: Vec::new(),
             remembers: Vec::new(),
             variety: 1,
+            scoring: Scoring::Utility,
+            temperature: 0.0,
         })
     }
 
@@ -574,6 +641,11 @@ impl Brain {
         let ok = |w: &f32| w.is_finite() && w.abs() <= MAX_UTILITY_WEIGHT;
         if !weights.iter().all(ok) || !style_weights.iter().all(ok) {
             return Err(CoreError::InvalidBrain("new weights out of range"));
+        }
+        if self.scoring == Scoring::Considerations {
+            return Err(CoreError::InvalidBrain(
+                "a 'scoring = considerations' brain has no feature weights to train",
+            ));
         }
         self.weights = weights;
         self.style_weights = style_weights;
@@ -835,6 +907,104 @@ impl Brain {
     /// `variety = N` (1 = always the best verb).
     pub fn variety(&self) -> u32 {
         self.variety
+    }
+
+    /// How the brain scores its verbs (`scoring = ...`).
+    pub fn scoring(&self) -> Scoring {
+        self.scoring
+    }
+
+    /// `temperature = ...` (`0` = pick the best; considerations only).
+    pub fn temperature(&self) -> f32 {
+        self.temperature
+    }
+
+    /// Under [`Scoring::Considerations`], `action`'s `weight` (priority) in
+    /// `style`; `None` for a utility brain or an unknown style.
+    pub fn action_weight(&self, style: u32, action: usize) -> Option<f32> {
+        if self.scoring != Scoring::Considerations {
+            return None;
+        }
+        self.layer_bias_styled(style, 0)?.get(action).copied()
+    }
+
+    /// The number of considerations of `action` under
+    /// [`Scoring::Considerations`]: its `consider` lines plus its target
+    /// lines (the `n` of the compensation factor).
+    pub fn consideration_count(&self, action: usize) -> usize {
+        let tf = self.target_feature_names.len();
+        self.considers
+            .iter()
+            .filter(|c| c.action as usize == action)
+            .count()
+            + (0..tf)
+                .filter(|&k| self.target_weight(action, k) != 0.0)
+                .count()
+    }
+
+    /// The brain with `scoring` and `temperature` (used by the text parser
+    /// and the binary reader; checked here). A considerations brain is one
+    /// layer with every feature weight 0 (its actions are scored by their
+    /// `consider` and target lines), each action `weight` (the layer bias)
+    /// in `0..=1000000`, every target line a curve with weight 1 and styles
+    /// that change only `weight`. `temperature` is `0..=1000000`, and `0`
+    /// for a utility brain.
+    pub fn with_scoring(mut self, scoring: Scoring, temperature: f32) -> Result<Self> {
+        if !temperature.is_finite() || !(0.0..=MAX_TEMPERATURE).contains(&temperature) {
+            return Err(CoreError::InvalidBrain(
+                "temperature must be between 0 and 1000000",
+            ));
+        }
+        if scoring == Scoring::Utility {
+            if temperature != 0.0 {
+                return Err(CoreError::InvalidBrain(
+                    "temperature needs 'scoring = considerations'",
+                ));
+            }
+        } else {
+            if self.num_layers() != 1 {
+                return Err(CoreError::InvalidBrain(
+                    "'scoring = considerations' needs a one-layer (text) brain",
+                ));
+            }
+            for st in 0..self.style_count {
+                let w = self.layer_weights_styled(st, 0).unwrap_or(&[]);
+                let b = self.layer_bias_styled(st, 0).unwrap_or(&[]);
+                if w.iter().any(|&x| x != 0.0) {
+                    return Err(CoreError::InvalidBrain(
+                        "a 'scoring = considerations' brain has no feature weights",
+                    ));
+                }
+                if b.iter()
+                    .any(|&x| !x.is_finite() || !(0.0..=MAX_UTILITY_WEIGHT).contains(&x))
+                {
+                    return Err(CoreError::InvalidBrain(
+                        "an action weight must be between 0 and 1000000",
+                    ));
+                }
+                let tw = self.target_weights_styled(st).unwrap_or(&[]);
+                if tw != self.target_weights.as_slice() {
+                    return Err(CoreError::InvalidBrain(
+                        "under 'scoring = considerations' a style changes only action weights",
+                    ));
+                }
+            }
+            let tf = self.target_feature_names.len();
+            for (i, &x) in self.target_weights.iter().enumerate() {
+                let has_curve = tf > 0
+                    && self
+                        .target_curve((i / tf) as u32, (i % tf) as u32)
+                        .is_some();
+                if (x != 0.0 && x != 1.0) || (x != 0.0) != has_curve {
+                    return Err(CoreError::InvalidBrain(
+                        "under 'scoring = considerations' a target line is 'target <name> curve <kind> ...'",
+                    ));
+                }
+            }
+        }
+        self.scoring = scoring;
+        self.temperature = temperature;
+        Ok(self)
     }
 
     /// The brain with `variety = n` (`1..=MAX_VARIETY`).
@@ -1184,6 +1354,11 @@ impl Brain {
         if self.variety > 1 {
             s.push_str(&format!("variety = {}\n", self.variety));
         }
+        let cons = self.scoring == Scoring::Considerations;
+        if cons {
+            s.push_str("scoring = considerations\n");
+            s.push_str(&format!("temperature = {:?}\n", self.temperature));
+        }
         if !self.goals.is_empty() {
             s.push_str(&format!("goal_weight = {:?}\n", self.goal_weight));
             s.push_str(&format!("plan_bonus = {:?}\n", self.plan_bonus));
@@ -1230,7 +1405,11 @@ impl Brain {
         let b = self.layer_bias(0).unwrap();
         for (o, name) in self.action_names.iter().enumerate() {
             s.push_str(&format!("\naction {name}\n"));
-            if b[o] != 0.0 {
+            if cons {
+                if b[o] != 1.0 {
+                    s.push_str(&format!("  weight {:?}\n", b[o]));
+                }
+            } else if b[o] != 0.0 {
                 s.push_str(&format!("  bias {:?}\n", b[o]));
             }
             for k in 0..e {
@@ -1243,6 +1422,9 @@ impl Brain {
                 let tw = self.target_weight(o, k);
                 if tw != 0.0 {
                     match self.target_curve(o as u32, k as u32) {
+                        Some(kind) if cons => {
+                            s.push_str(&format!("  target {tname} curve {}\n", kind.to_text()))
+                        }
                         Some(kind) => s.push_str(&format!(
                             "  target {tname} {tw:?} curve {}\n",
                             kind.to_text()
@@ -1286,7 +1468,8 @@ impl Brain {
             s.push_str(&format!("\nstyle {}\n", self.style_names[st as usize]));
             for (o, name) in self.action_names.iter().enumerate() {
                 if sb[o] != b[o] {
-                    s.push_str(&format!("  {name} bias {:?}\n", sb[o]));
+                    let word = if cons { "weight" } else { "bias" };
+                    s.push_str(&format!("  {name} {word} {:?}\n", sb[o]));
                 }
                 for k in 0..e {
                     if sw[k * a + o] != w[k * a + o] {
@@ -1497,6 +1680,10 @@ impl Brain {
         let mut waypoint_slots: (usize, u32) = (0, MAX_WAYPOINTS as u32);
         let mut confidence_threshold: Option<(usize, f32)> = None;
         let mut variety: u32 = 1;
+        // `scoring = considerations` changes what an action block may say.
+        let mut scoring = Scoring::Utility;
+        let mut temperature: Option<(usize, f32)> = None;
+        const CONS_FEATURE: &str = "under 'scoring = considerations' an action is scored by its 'consider <feature> curve ...' lines (and 'weight <n>'), not by feature weights";
         let mut switch_cost: f32 = 0.0;
         let mut safe_action_name: Option<(usize, String)> = None;
         let mut survive_action_name: Option<(usize, String)> = None;
@@ -1552,7 +1739,24 @@ impl Brain {
                         )
                     })?;
                     let what = words.next().unwrap_or("");
+                    let cons = scoring == Scoring::Considerations;
+                    if cons && what != "weight" {
+                        return Err(err(
+                            ln,
+                            "under 'scoring = considerations' a style line is '<action> weight <number>'",
+                        ));
+                    }
                     let (kind, idx, val) = match what {
+                        "weight" if cons => {
+                            let (Some(t), None) = (words.next(), words.next()) else {
+                                return Err(err(ln, "expected '<action> weight <number>'"));
+                            };
+                            let v = utility(ln, "weight", num(ln, "weight", t)?)?;
+                            if v < 0.0 {
+                                return Err(err(ln, "an action weight must be 0 or more"));
+                            }
+                            (1u8, 0, v)
+                        }
                         "feature" => {
                             let feats = feature_names.as_ref().ok_or_else(|| {
                                 err(ln, "put 'features = ...' before the first action")
@@ -1668,7 +1872,14 @@ impl Brain {
                     if in_goal {
                         return Err(err(ln, "declare every 'action' before the first 'goal'"));
                     }
-                    actions.push((name.to_owned(), 0.0, Vec::new()));
+                    // Under considerations the bias slot holds the action's
+                    // weight (priority), 1 unless a 'weight' line says otherwise.
+                    let start = if scoring == Scoring::Considerations {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    actions.push((name.to_owned(), start, Vec::new()));
                     bias_seen = false;
                     continue;
                 }
@@ -1795,6 +2006,79 @@ impl Brain {
                         ln,
                         format!("'{head}' line must be inside a 'goal' block"),
                     ));
+                }
+                "feature" if !in_goal && scoring == Scoring::Considerations => {
+                    return Err(err(ln, CONS_FEATURE));
+                }
+                "bias" if !in_goal && scoring == Scoring::Considerations => {
+                    return Err(err(
+                        ln,
+                        "under 'scoring = considerations' an action has a 'weight <n>' (its priority, default 1), not a bias",
+                    ));
+                }
+                "weight" => {
+                    let Some(ai) = actions
+                        .len()
+                        .checked_sub(1)
+                        .filter(|_| !in_goal && in_style.is_none())
+                    else {
+                        return Err(err(ln, "'weight <n>' belongs in an 'action' block"));
+                    };
+                    if scoring != Scoring::Considerations {
+                        return Err(err(
+                            ln,
+                            "'weight <n>' is an action's priority under 'scoring = considerations'; a utility action uses 'bias <n>'",
+                        ));
+                    }
+                    let (Some(t), None) = (words.next(), words.next()) else {
+                        return Err(err(ln, "expected 'weight <number>'"));
+                    };
+                    let v = utility(ln, "weight", num(ln, "weight", t)?)?;
+                    if v < 0.0 {
+                        return Err(err(ln, "an action weight must be 0 or more"));
+                    }
+                    if bias_seen {
+                        return Err(err(
+                            ln,
+                            format!("action '{}' has two weight lines", actions[ai].0),
+                        ));
+                    }
+                    actions[ai].1 = v;
+                    bias_seen = true;
+                    continue;
+                }
+                "target" if !in_goal && scoring == Scoring::Considerations => {
+                    if actions.is_empty() {
+                        return Err(err(ln, "'target' line must be inside an 'action' block"));
+                    }
+                    const CFORM: &str = "under 'scoring = considerations' a target line is 'target <target feature> curve <kind> ...'";
+                    let (Some(tname), Some("curve")) = (words.next(), words.next()) else {
+                        return Err(err(ln, CFORM));
+                    };
+                    let kind = CurveKind::parse_words(words.by_ref()).map_err(|m| err(ln, m))?;
+                    let k = target_names.iter().position(|t| t == tname).ok_or_else(|| {
+                        err(
+                            ln,
+                            format!("unknown target feature '{tname}' (declare it in 'target_features = ...')"),
+                        )
+                    })?;
+                    let ai = actions.len() - 1;
+                    if target_terms.iter().any(|&(a, kk, _)| a == ai && kk == k) {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "target feature '{tname}' is listed twice in action '{}'",
+                                actions[ai].0
+                            ),
+                        ));
+                    }
+                    target_terms.push((ai, k, 1.0));
+                    target_curve_lines.push(TargetCurve {
+                        action: ai as u32,
+                        target_feature: k as u32,
+                        kind,
+                    });
+                    continue;
                 }
                 "feature" => {
                     let feats = feature_names
@@ -2105,6 +2389,28 @@ impl Brain {
                         ));
                     }
                     variety = n;
+                }
+                "scoring" => {
+                    scoring = match val {
+                        "utility" => Scoring::Utility,
+                        "considerations" => Scoring::Considerations,
+                        _ => {
+                            return Err(err(
+                                ln,
+                                format!("scoring is 'utility' or 'considerations', got '{val}'"),
+                            ))
+                        }
+                    };
+                }
+                "temperature" => {
+                    let t: f32 = num(ln, key, val)?;
+                    if !t.is_finite() || !(0.0..=MAX_TEMPERATURE).contains(&t) {
+                        return Err(err(
+                            ln,
+                            "temperature must be a number between 0 and 1000000",
+                        ));
+                    }
+                    temperature = Some((ln, t));
                 }
                 "confidence_threshold" => {
                     let c: f32 = num(ln, key, val)?;
@@ -2451,6 +2757,12 @@ impl Brain {
         } else if let Some((ln, _)) = interrupt_style_name {
             return Err(err(ln, "interrupt_style needs 'styles = ...'"));
         }
+        if let (Scoring::Utility, Some((ln, _))) = (scoring, temperature) {
+            return Err(err(ln, "temperature needs 'scoring = considerations'"));
+        }
+        let brain = brain
+            .with_scoring(scoring, temperature.map_or(0.0, |t| t.1))
+            .map_err(|e| err(last, format!("{e}")))?;
         Ok(brain)
     }
 
@@ -2597,6 +2909,12 @@ impl Brain {
             out.extend_from_slice(&u32::from(m.fade).to_le_bytes());
         }
         out.extend_from_slice(&self.variety.to_le_bytes());
+        let scoring_tag: u32 = match self.scoring {
+            Scoring::Utility => 0,
+            Scoring::Considerations => 1,
+        };
+        out.extend_from_slice(&scoring_tag.to_le_bytes());
+        out.extend_from_slice(&self.temperature.to_bits().to_le_bytes());
         for name in &self.style_names {
             let b = name.as_bytes();
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
@@ -2896,6 +3214,17 @@ impl Brain {
             }
         }
         let variety = if fmt_ver >= 12 { r.read_u32()? } else { 1 };
+        // Format 14: the scoring mode and temperature (older: utility).
+        let (scoring, temperature) = if fmt_ver >= 14 {
+            let s = match r.read_u32()? {
+                0 => Scoring::Utility,
+                1 => Scoring::Considerations,
+                _ => return Err(CoreError::InvalidBrain("unknown scoring mode")),
+            };
+            (s, f32::from_bits(r.read_u32()?))
+        } else {
+            (Scoring::Utility, 0.0)
+        };
         if style_count == 0 || style_count as usize > MAX_STYLES {
             return Err(CoreError::InvalidBrain("style_count out of range"));
         }
@@ -2960,12 +3289,14 @@ impl Brain {
             .with_verb_timing(min_commit, cooldown, target_curves)?
             .with_memory(event_names, remembers)?
             .with_variety(variety)?;
-        let brain = brain.with_styles(
-            style_names,
-            interrupt_style,
-            style_weights,
-            style_target_weights,
-        )?;
+        let brain = brain
+            .with_styles(
+                style_names,
+                interrupt_style,
+                style_weights,
+                style_target_weights,
+            )?
+            .with_scoring(scoring, temperature)?;
         Ok(brain)
     }
 
