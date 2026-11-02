@@ -1,0 +1,328 @@
+# GPU tensor engine (experimental)
+
+> **Experimental.** The GPU tensor engine (`ekt_engine_*`, `ekt_graph_*`,
+> `ekt_plan_*`, tickets) and the GPU thinker work and are tested, but their
+> behaviour may still change between releases, and **GPU results are not
+> bit-identical** (see [determinism.md](determinism.md)). The CPU thinker is
+> the default and needs none of this; the CPU-only library does not even
+> contain it. For when the GPU pays off, see `MEASUREMENTS.md` (about 4,000
+> rows per frame on an Apple GPU for a 32-feature, 16-action brain; never on
+> software adapters). How a game uses it is in
+> [integration.md](integration.md#experimental-gpu-and-helper-process); this
+> page is the reference for the engine underneath.
+
+Pinned: `wgpu = 30.0.1`. Build with the `gpu` feature (`ekit-core`), which
+`ekit-ffi` enables by default.
+
+## Architecture
+
+**Tensors (`ekit_core::tensor`).** `TensorStore` keeps every tensor's elements in one
+contiguous `f32` arena; offsets, lengths, shapes and strides live in separate parallel
+arrays (structure of arrays). Capacity is fixed at construction: inserting past it returns
+`CapacityExceeded`, it never reallocates.
+
+**Graph (`ekit_core::graph`).** A static dataflow graph (add, mul, matmul, and the row ops
+relu, softmax, sum/max along the last axis or over all elements) built once and
+shape-checked at build time. Values and nodes are SOA arrays in topological order.
+`CpuExecutor` runs it with the reference kernels in `ekit_core::cpu`; these are the ground
+truth for GPU tests.
+
+**GPU context (`ekit_core::gpu::GpuContext`).** Headless instance/adapter/device. Returns
+`CoreError::NoAdapter` instead of panicking when there is no adapter. wgpu's uncaptured
+device errors are captured and surfaced as `CoreError::Device`.
+
+**Ring buffer (`ekit_core::gpu`, `ring.rs`).** All GPU memory is allocated once in
+`GpuEngine::new`:
+
+| buffer          | usage                       | size                         |
+|-----------------|-----------------------------|------------------------------|
+| arena[frame]    | STORAGE, COPY_SRC, COPY_DST | arena segment                |
+| uniforms        | UNIFORM, COPY_DST           | frames x dispatches x stride |
+| upload[frame]   | MAP_WRITE, COPY_SRC         | uniform records + input data |
+| readback[frame] | MAP_READ, COPY_DST          | output data                  |
+
+Each frame acquires the next ring slot, waits for that slot's previous submission (its
+fence), re-maps its upload buffer and resets bump cursors. Inputs and per-dispatch
+parameters are written into the mapped upload buffer and copied to the GPU with
+`copy_buffer_to_buffer`. `Queue::write_buffer` is deliberately not used because wgpu
+creates a staging buffer on every call. One bind group per slot, created at init, binds
+three **windows** of that slot's arena (a, b and out, each `binding_window_bytes()`
+long) and one parameter record, all with **dynamic offsets**, so selecting a slot, a
+tensor window or a dispatch never creates a bind group.
+
+> **Ring-buffer rule:** no GPU buffer, bind group, pipeline or shader module is created or
+> destroyed after `GpuEngine::new`. Frame work only sub-allocates ranges inside the fixed
+> segments and recycles them when the slot's fence has signalled. Size the ring at init;
+> if a graph doesn't fit, `prepare` returns `CapacityExceeded`. The ring never grows.
+
+`GpuEngine::buffer_creations()` counts every buffer the engine creates. The
+`ring_has_zero_allocations_after_init` test runs 300+ frames (some with two frames in
+flight) and asserts that count, plus wgpu-hal's live buffer count, buffer memory, bind
+group count and pipeline count (wgpu `counters` feature, enabled in dev-dependencies),
+are unchanged after init.
+
+Command encoders and command buffers are still created per frame, as wgpu requires. They
+are command recording objects, not memory buffers.
+
+**Kernels (`gpu/kernels.wgsl`).** The shader module, layouts and the seven pipelines are
+created once per device: by the first `GpuEngine` built on a `GpuContext`, and shared
+with every engine on clones of that context. The binding windows' `min_binding_size`
+is one `f32`, not the engine's window size, so engines with different windows share
+one layout. Some drivers compile a pipeline lazily at its first dispatch, per pipeline
+object. On WARP (DX12's software adapter in Windows CI), the tiled matmul's first
+dispatch took ~33 s, which every engine used to pay again.
+`GpuEngine::resource_creations()` counts the shared objects only for the engine that
+created them.
+
+`add_main`, `mul_main`, `relu_main` (64-wide workgroups), `reduce_main` (64-wide
+row/full sum, max and softmax exp-sum), `softmax_norm_main`,
+`matmul_main` (8x8, naive) and `matmul_tiled_main` (default). All tensors are addressed
+as element offsets into the bound arena segment.
+
+Element-wise ops use a 2D grid: one 64-wide workgroup per 64 elements, `x` up to
+`max_compute_workgroups_per_dimension` and as many rows `y` as needed. The shader
+rebuilds the linear index from `groups_x`, which is passed in the params record. Any
+element count a `Shape` allows (up to `u32::MAX`) gets a grid with `y <= 1025` at the
+default 65535 limit. In practice, size is limited by the ring's arena segment (see below).
+
+**Ops larger than one binding (`gpu/chunk.rs`).** Each tensor is reached through its own
+storage-binding window: `min(max_storage_buffer_binding_size, arena segment,
+EngineOptions::max_binding_bytes)` rounded down to `min_storage_buffer_offset_alignment`
+(256 B by default, 32 B on lavapipe). The dynamic offset of each window is aligned down
+from the tensor's start, and the shader adds the remaining element offset. At `prepare`,
+an element-wise op whose a, b or out doesn't fit one window is split into sub-dispatches
+of `(window - align) / 4` elements (a multiple of `align / 4`). Because chunk starts stay
+congruent modulo the alignment, every chunk fits its window. Matmul keeps B in one window
+and splits A and C by rows (a multiple of the 64-row tile, or the 8-row workgroup for the
+naive kernel). Matmuls whose B, or a single row of A or C, exceed one window are rejected
+at `prepare` with `CapacityExceeded`. All sub-dispatch params and window offsets are
+computed in `prepare` and written per frame through the ring's upload path, like any other
+dispatch, so chunking adds no buffers, bind groups or `write_buffer` calls. Each
+sub-dispatch uses one params record, so `RingConfig::max_dispatches` bounds the total.
+
+All three windows are bound `read_write`, even for inputs. wgpu-core rejects a buffer
+used as both read-only and read-write storage in one dispatch, and a, b and out live in
+the same arena buffer.
+
+Each slot's arena is its own buffer, so the arena segment is bounded by `max_buffer_size`
+(256 MiB in wgpu's defaults), not by the binding size. Graphs larger than that are
+rejected with `CapacityExceeded`. A tensor spanning several buffers isn't supported. The
+engine requests the adapter's own limits (`adapter.limits()`), so it gets the largest
+values the device supports and never more.
+
+Measured practical maxima, inputs and outputs all in the arena (`c = a + b` uses 12 B per
+element):
+
+| limits                                  | `c = a + b` elements | square matmul n | note |
+|-----------------------------------------|----------------------|-----------------|------|
+| wgpu defaults (128 MiB binding, 256 MiB buffer) | 22,369,621 (before: ~11.18M) | 4729 (before: 3344) | arena-bound, each tensor fits one window |
+| lavapipe (128 MiB binding, 2 GiB - 1 buffer, 32 B align) | 178,956,968 (6 sub-dispatches each) | 5792 | B must fit one binding |
+
+Tall matmuls go further: for example 200000x256x256 on lavapipe runs as 2 row chunks. Upload
+and readback segments and `max_dispatches` must also be sized for the graph.
+
+`matmul_tiled_main` runs a 16x16 workgroup (256 invocations) per 64x64 output tile. Each
+invocation accumulates a 4x4 register block. K is consumed 16 at a time through two
+`var<workgroup>` tiles (64x16 and 16x64 f32, 8 KiB total). Out-of-range loads read as
+0, so any M/N/K works. It fits the WebGPU default limits in wgpu 30.0.1
+(`max_compute_workgroup_storage_size` 16384, 16352 downlevel;
+`max_compute_invocations_per_workgroup` 256), and `GpuEngine::new` checks the device's
+limits. `prepare` rejects any grid over `max_compute_workgroups_per_dimension` (65535 by
+default) with `CapacityExceeded`. With the tiled kernel that means N or M above
+65535 x 64. Choose the kernel per plan with
+`prepare_with(&graph, PlanOptions { matmul: MatmulKernel::Naive })`.
+
+Benchmark: `cargo run --release -p ekit-core --example matmul_bench [--min-ms N] [sizes...]`
+(naive and tiled matmul plus elementwise add/mul). Each row shows the end-to-end time of one
+`run` (upload, dispatch, readback) and, if the adapter supports it, the GPU-only time of the
+frame's compute pass.
+
+**GPU timing (opt-in).** Set `ContextOptions { timestamp_queries: true, .. }` to request
+`Features::TIMESTAMP_QUERY` (only if the adapter has it), then create the engine with
+`GpuEngine::new_with(ctx, cfg, EngineOptions { gpu_timing: true })`. Each frame's compute
+pass gets `ComputePassTimestampWrites` (begin/end) into a query set with two queries per
+ring slot. `resolve_query_set` writes them into a resolve buffer, and they are copied into a
+16-byte tail of the slot's readback buffer, so they come back through the same `map_async`
+as the outputs. The query set and resolve buffer are created once in `new_with`; per frame
+there is no allocation and no `write_buffer`. `last_gpu_time_ns()` returns ticks times
+`Queue::get_timestamp_period()`. A pair that is zero or has end before begin is dropped and
+counted in `invalid_timestamp_frames()`, because wgpu does not expose the counter's valid
+bits and so a wrapped value can't be unwrapped. Both options default to off, and the
+defaults and the C ABI are unchanged. When `TIMESTAMP_QUERY` is unavailable, `gpu_timing()`
+is false and the bench prints `gpu timing: UNAVAILABLE` and reports end-to-end only.
+
+**Map callbacks on a shared device.** wgpu-core's `Device::poll` collects ready callbacks and
+fires them after it returns from the device lock, on the polling thread. So when several
+engines share one device, our own `poll(Wait)` can return while another thread still holds
+our buffer's map callback. Blocking readbacks, upload re-maps and `wait_async(None)` therefore
+wait for the map flag itself (`GpuContext::wait_for_map`): after the GPU is idle they keep
+polling and yielding, for at most 10 s, without allocating.
+
+**FFI (`ekit-ffi`).** `extern "C"` functions with opaque handles (`EktEngine`, `EktGraph`,
+`EktPlan`), create/destroy pairs, `EktStatus` error codes, and a per-thread last-error
+message. Every entry point runs inside `catch_unwind`, so a panic comes back as
+`EKT_STATUS_PANIC` and never unwinds into C. Op codes and status values coming from C are
+taken as integers, so out-of-range values are rejected rather than causing UB.
+`ekt_plan_run` rejects output views that overlap inputs or each other, and it doesn't
+heap-allocate.
+
+**Async frames (C ABI v2).** `ekt_plan_submit` copies inputs into the ring, submits, starts
+the readback map and returns a `EktTicket` (plain 24-byte struct, no allocation).
+`ekt_ticket_poll` checks without blocking (`PollType::Poll`), `ekt_ticket_wait` blocks with
+an optional timeout, `ekt_ticket_read` copies the outputs and frees the slot, and
+`ekt_ticket_release` drops a frame unread. At most `frames_in_flight` (default 2) tickets can
+be outstanding; a submit that needs a slot still held by one returns `EKT_STATUS_BUSY`
+without waiting. Each ticket is checked against the engine's own record of its slot (engine
+id, slot, generation), so stale, foreign, released or already-read tickets return
+`EKT_STATUS_INVALID_TICKET`. Handles are not thread-safe. Note: on lavapipe the driver's
+`vkQueueSubmit` blocks until the previous submission finishes, so the second in-flight
+submit can take as long as one frame there.
+
+**Per-frame GPU budget (C ABI v3).** To run beside a game without stealing its frame time,
+submit a plan as a budgeted job and call `tick` once per game frame:
+
+```rust
+let plan = engine.prepare_sliced(&graph, PlanOptions::default(), SliceOptions::default())?;
+let ticket = engine.submit_budgeted(&plan, &inputs)?;  // copies inputs, no compute yet
+// every frame:
+let report = engine.tick(DEFAULT_TICK_BUDGET)?;          // never blocks on the GPU
+if engine.poll_async(ticket)? { engine.read_async(&plan, ticket, &mut outputs)?; }
+```
+
+C: `ekt_plan_create(engine, graph, &slice, 0, &plan)`, `ekt_plan_submit_budgeted`, `ekt_engine_tick(engine, budget_ns,
+&report)`, then the usual `ekt_ticket_poll`/`ekt_ticket_read`; see `crates/ekit-ffi/examples/c/tick_loop.c`.
+
+*Warm up at load.* A driver may compile a pipeline at its first dispatch (on Windows WARP the
+tiled matmul's first dispatch has taken tens of seconds), so that hitch must not land in a tick.
+Call `engine.warmup()` / `ekt_engine_warmup(engine, &report)` once at load, before play: it runs
+every kernel pipeline twice on tiny graphs, creates no GPU buffers, and reports each first and
+second run time so a log shows where the hitch went.
+
+- *Slicing at prepare time.* `prepare_sliced` cuts element-wise ops into dispatches of at most
+  `max_elementwise_elems` and matmuls into blocks of whole output tiles with at most
+  `max_matmul_macs` multiply-adds (row blocks, or row x column blocks when one row of tiles is
+  already too big; the kernels take the full row stride of B and C in `Params::len`). The
+  plan stores the flat dispatch list; ticks only walk it with a cursor. Results are
+  bit-identical to the unsliced plan (same kernels, same per-element summation order) unless
+  the matmul is split along K (see the dispatch cap below), and a sliced plan also works with
+  `run`/`submit_async`. `prepare_sliced` applies the default 2 ms dispatch cap.
+- *Tick.* If the previous slice is still running, `tick` only polls (`waiting_for_gpu`), so at
+  most one slice is queued and the engine never runs more than about one budget ahead. Otherwise
+  it records the oldest job's next dispatches into one compute pass, as many as the cost model
+  predicts fit in the budget, but always at least one, because a dispatch can't be split.
+  The last slice also records the output copies; the ticket becomes readable when it finishes.
+- *Cost model.* Per kernel (add, mul, naive matmul, tiled matmul, relu, reduce-sum,
+  reduce-max, softmax exp-sum, softmax normalize; `TICK_KERNELS` = 9): ns per element, per
+  multiply-add or per row-op unit. It starts from a conservative prior (25, 25, 15, 10 ns, and
+  25, 50, 50, 60, 60 ns for the row ops). That is the WARP
+  CPU rasterizer's order of magnitude, so on faster adapters a slice under-fills the budget until
+  calibrated. With `EngineOptions::gpu_timing` and `TIMESTAMP_QUERY`, every slice's pass is timed
+  (same per-slot query pair and readback tail as frame timing), and each kernel's rate is
+  corrected in log space by the measured/predicted ratio, weighted by the kernel's share of the
+  slice's prediction (step 0.5, ratio clamped to 1e-4..1e4). Without timestamps (e.g. Apple
+  paravirtual Metal) the prior is kept, and the one-slice-in-flight rule is the only throttle.
+  `tick_cost_model()` shows the current rates.
+- *Slots.* A job owns its ring slot (its arena holds the intermediates) until its ticket is
+  read or released, also after its last slice was submitted. `run`, `submit` and
+  `submit_async` skip reserved slots and return `Busy` only when no other slot is usable.
+  With `frames_in_flight = 1`, a job blocks every other frame until it is read.
+- *No allocation in the engine's tick path.* No buffers, bind groups or query sets are created
+  and no `write_buffer` is used. wgpu itself heap-allocates when it encodes and submits
+  a command buffer and registers the map callback; `tests/tick_alloc.rs` measures this, and
+  checks that the live heap doesn't grow across jobs.
+- *Limits.* A single dispatch is never interrupted, so one slice can exceed the budget by up to
+  one dispatch (choose `SliceOptions` for the slowest target). wgpu has no queue priorities,
+  so a slice competes with the game's GPU work rather than yielding to it. Jobs are served
+  oldest first, one job per tick.
+
+**Per-dispatch time cap (C ABI v4).** A dispatch can't be interrupted, so a long one stalls the
+game's GPU work (and, at about 2 s, trips the Windows TDR). `prepare_capped(graph, opts, slice,
+cap)` builds a plan in which no single dispatch is *estimated* to run longer than `cap` (default
+`DEFAULT_DISPATCH_CAP` = 2 ms for `prepare_sliced`; hard ceiling `MAX_DISPATCH_CAP` = 100 ms). The
+plan works with every path: `run`, `submit`, `submit_async`, `submit_budgeted`.
+
+```rust
+let plan = engine.prepare_capped(&graph, PlanOptions::default(), None, Duration::from_micros(500))?;
+engine.run(&plan, &inputs, &mut outputs)?;           // or submit_budgeted + tick
+if !engine.plan_within_cap(&plan) { /* re-prepare outside the frame loop */ }
+```
+
+C: `ekt_plan_create(engine, graph, slice_or_NULL, cap_ns, &plan)`,
+`ekt_plan_within_cap`, `ekt_engine_cap_stats`; `EktTickReport` gained
+`previous_slice_max_dispatch_ns`, `cap_overruns` and `worst_dispatch_ns` (hence ABI 4).
+
+- *Estimate.* A dispatch's cost is a fixed per-dispatch overhead plus its padded work (elements
+  rounded up to 64-wide workgroups; matmul MACs with rows and columns rounded up to whole tiles,
+  64 tiled or 8 naive, and K to whole K-steps, 16 tiled or 1 naive) times the kernel's
+  *conservative* rate: the larger of a decaying peak of observed rates (starting at the prior,
+  decay 0.9 per slice, one slice lifting it to at most 4x the average) and 1.5x their moving
+  average, both computed from measured time minus dispatches x overhead (floored at 1/16 of it),
+  so the overhead is not counted twice. Tick budgets keep using gross average rates. The overhead
+  (`TickCostModel::dispatch_overhead_ns`) is measured once at engine creation when GPU timing is
+  on: the fastest of 7 timed one-dispatch frames of a 64-element add, after a warm-up (0 without
+  timing; contention only adds time, and an inflated overhead would make small caps
+  unsatisfiable). It matters for small caps; a cap at or below it rejects every op.
+- *Splitting.* Element-wise ops are chunked. Matmuls are split by rows, then one-tile-high column
+  blocks, then **K**: slices of one output tile whose partial sums accumulate into C (`Params`
+  gained `ka`, the row stride of A, and `accumulate`; the first slice stores, so stale output is
+  never added to). K-split results are equal to rounding, not bit-identical: max error relative to
+  sum|a*b| (vs an f64 reference) is asserted <= 1e-5 and measured 4e-9 to 7e-8, the same order as
+  the unsplit kernel and usually lower, though not always (3x7x5 on macOS: 6.9e-8 vs 5.9e-8); see
+  `k_split_matmul_matches_cpu_and_unsplit`. A tiled matmul whose smallest block (64x64x16 = 65,536
+  padded MACs) can't fit uses the naive kernel (`GpuPlan::tiled_fallbacks`). An op that can't fit
+  even one minimal dispatch (64 elements, or an 8x8x1 block) is rejected with `CapacityExceeded`.
+  B must still fit one binding window.
+- *Watchdog.* With GPU timing, every timed tick slice and every timed frame of a capped plan is
+  checked. Timestamps are per compute pass, so the pass time is attributed to its dispatches in
+  proportion to their estimates: exact for a one-dispatch slice (`tick(Duration::ZERO)`), an
+  approximation otherwise. A dispatch over the cap is counted (`cap_overruns`,
+  `worst_dispatch_ns`, also in `TickReport`) and raises that kernel's conservative rate to the
+  attributed rate (time beyond the measured overhead, at least a quarter of it) x 1.5, so later
+  `prepare_capped` calls cut finer and `plan_within_cap` reports existing plans that no longer
+  fit. It never re-slices a plan by itself (that would allocate); re-prepare outside the frame
+  loop. The watchdog's tick path allocates nothing (`tests/tick_alloc.rs`).
+- *Honest limits.* This is an estimate-based bound, not preemption: a dispatch that runs slower
+  than estimated (contention, clock changes, a cold cache, a bad calibration) runs to completion,
+  and the watchdog only reacts afterwards. Without `TIMESTAMP_QUERY` (e.g. Apple paravirtual
+  Metal) there is no measurement and no watchdog; the uncalibrated prior x 1.5 is the only bound.
+  The overhead is the fastest of a few samples, not a worst case. `set_tick_cost_model` can seed a
+  saved calibration, including the overhead.
+
+## Row ops: ReLU, softmax, reductions (C ABI 6)
+
+`Graph::relu`, `softmax` (last axis), `sum_last` / `max_last` (`[.., n] -> [.., 1]`) and
+`sum_all` / `max_all` (`-> [1]`), or `Graph::unary(op, x)`. In C: `ekt_graph_unary(g,
+EKT_OP_RELU | EKT_OP_SOFTMAX | EKT_OP_SUM_LAST | EKT_OP_MAX_LAST | EKT_OP_SUM_ALL |
+EKT_OP_MAX_ALL, x, &out)`; `ekt_graph_op` keeps the two-operand ops and rejects these with
+`EKT_STATUS_INVALID_ARGUMENT`. The helper process accepts them unchanged (unary nodes travel
+with `b == a`).
+
+- *Kernels.* `relu_main` is element-wise. `reduce_main` runs one 64-lane workgroup per row
+  (strided loads, then a shared-memory tree in `var<workgroup>`); loop bounds and barriers depend
+  only on uniforms. Softmax is three passes over the same rows: row max, then
+  `sum(exp(x - max))`, then `exp(x - max) / sum` element-wise (`softmax_norm_main`), so large
+  inputs don't overflow. Max/sum per row live in plan scratch (2 floats per row, one region after
+  all values, reused by every node), so nothing new is allocated.
+- *Splitting.* Row ops are cut by rows and, for long rows, by columns: the first column slice
+  stores its partial, later slices combine (add or max) into it. Full reductions over more than
+  4096 elements run in two stages: g-wide partial rows (g = max(1024, sqrt(n) rounded up to 64);
+  the last row may be short), then one reduction of the partials. All cutting happens in
+  `prepare*`. Every dispatch respects the binding window, `max_elementwise_elems` (in units of
+  rows x columns rounded up to 64) and the per-dispatch cap; a dispatch is never smaller than 64
+  units, so a cap below that is `CapacityExceeded`.
+- *NaN and -inf.* ReLU is `x < 0 ? 0 : x`: NaN and -0.0 pass through. Sums propagate NaN and
+  infinities as IEEE does. GPU `max` with a NaN operand is backend-defined in WGSL (lavapipe
+  ignores the NaN: `max([1, NaN, 3, 2]) = 3`); the CPU reference uses `f32::max` (same result
+  there), folded from the row's first element, so an all-NaN row gives NaN. Softmax: `-inf`
+  entries give exactly 0; a row containing NaN, or all `-inf`, gives all NaN. Measured on
+  lavapipe in `softmax_neg_inf_and_nan_behaviour` (GPU and CPU agree there); other backends may
+  differ for NaN inputs to `max`.
+- *Accuracy.* GPU sums are tree-ordered in f32; the CPU reference sums in f64. Results are not
+  bit-identical to the CPU, nor between differently sliced plans; tests use a relative tolerance.
+- *Tests.* `crates/ekit-core/tests/row_ops.rs`: 42 shapes (from `[1]` to `[1, 1000000]`,
+  `[4096, 3]`, rank 3) against the CPU, sliced/capped/budgeted plans, NaN/-inf, no GPU objects
+  created after init, and cost-model calibration. On lavapipe the row-op rates calibrate to about
+  3 ns/unit; a 256x1024 softmax + sum_all frame measured 1.3-2.0 ms.
+- *Limits.* Rows shorter than 64 waste lanes (one workgroup per row). Softmax always takes three
+  passes. The new cost seeds have not been validated on WARP; they are cautious guesses until
+  calibrated.

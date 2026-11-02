@@ -1,0 +1,74 @@
+# When not to use Ekit
+
+Ekit is good at one thing: **scoring the next verb, target and waypoint for
+many NPCs of a role, every pulse, the same way on every machine**, from a
+file a designer can read and a build can test. It is not a complete AI
+framework, and for some characters it is the wrong tool. This page says
+where.
+
+## Use something else when
+
+**A hero, companion or boss with authored behaviour.** A companion who
+banters, follows story beats, reacts to the player's choices and plays
+specific animations at specific moments is mostly authored sequencing, not
+scoring. A behaviour tree, Unreal's StateTree, or your engine's scripting
+gives the author direct control over "do this, then this, unless that".
+Ekit's scores can choose *which* combat move the companion makes, but the
+character as a whole belongs in a tree.
+
+**Stealth and immersive-sim AI.** Perception (vision cones, hearing,
+light), suspicion meters, search patterns, investigation of a noise, and
+memory of where the player was last seen are the heart of these games. Ekit
+reads features the game computes and keeps the last 8 events a game pushes;
+it does no perception, no spatial reasoning and no search. Build the senses
+and the awareness model in the game; if you want, feed their output to Ekit
+as features and let it pick the response.
+
+**Heavy sequencing, animation or timing logic.** Multi-step choreography
+(vault, land, turn, aim), cover-to-cover traversal, synchronised takedowns,
+cinematic set pieces and anything driven by animation events want a state
+machine, a behaviour tree or a StateTree. Ekit decides on whole pulses: it
+has `min_commit` and `cooldown`, but no sub-pulse timing, no waiting on an
+animation, no parallel branches.
+
+**Real planning.** Ekit's goals carry a **fixed plan**: a list of up to 8
+verbs written in the brain file, nudged one step at a time. There is no
+search, no preconditions or effects, no re-planning. If your NPCs must work
+out "to open the door I need the key, which is in the other room", use a
+GOAP or HTN planner.
+
+**Pathfinding and movement.** Ekit picks one of up to 8 waypoints the game
+nominates; it does not build paths, steer or avoid obstacles.
+
+**A handful of NPCs and no need for replays.** If you have five enemies and
+no lockstep, replay or regression-test needs, a small script per NPC is
+simpler. On one core, a minimal per-NPC script doing only Ekit's arithmetic
+is faster than Ekit's batch (see `MEASUREMENTS.md` section 3). Ekit's case is
+the frame budget, determinism, replays and testable tuning, not raw speed on
+one NPC.
+
+## Use it under them
+
+These tools combine well. A common shape:
+
+- **The tree or StateTree owns the character**: which mode it is in (combat,
+  patrol, scripted scene), the sequencing inside an action, the animation.
+- **Ekit owns the choice** inside a mode: in a "Combat" state, one task asks
+  Ekit for the next verb, target and waypoint; the tree runs the chosen verb
+  as a subtree. The tree decides which verbs are legal this pulse (Ekit never
+  picks a verb the game did not list) and raises the interrupt flag when the
+  character must react now.
+
+That gives designers a tunable, testable decision layer, recorded in a
+replay and identical on every client, without asking Ekit to do what a tree
+does better. A strategy game's daily pulse (rulers, cities, armies) is the
+same idea at a different scale: the game lists the legal moves, Ekit scores
+them, the game performs the chosen one (see `examples/diplomat.brain`).
+
+## Use it when
+
+- Many NPCs of a role decide every pulse (squads, armies, crowds, factions).
+- Designers should tune behaviour as numbers in a file, without code.
+- You need replays of player bugs, lockstep multiplayer, or decisions as
+  regression tests in CI.
+- The decision must fit a frame budget you set, with no allocation per call.

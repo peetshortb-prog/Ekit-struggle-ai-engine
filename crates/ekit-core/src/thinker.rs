@@ -193,7 +193,10 @@ impl ObservationAdapter {
 
     /// Load and validate a plain-text observation adapter from `path`.
     pub fn load_path(path: &std::path::Path, brain: &Brain) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
+        // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
+        let bytes = crate::compose::read_text_file(path)
+            .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
+        let text = String::from_utf8(bytes)
             .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
         Self::from_text(&text, brain)
     }
@@ -797,6 +800,8 @@ impl CpuThinker {
         out_decisions: &mut [Decision],
         batch_rows: u32,
     ) -> Result<ThinkReport> {
+        // IEEE-default float modes for the whole call (see fpenv).
+        let _fp = crate::fpenv::FpGuard::new();
         let parallel = self.pool.is_some()
             && batch_rows as usize >= 2 * MIN_ROWS_PER_THREAD as usize
             && self.inputs_ok(
@@ -855,6 +860,8 @@ impl CpuThinker {
         batch_rows: u32,
         logits: &[f32],
     ) -> Result<ThinkReport> {
+        // IEEE-default float modes for the whole call (see fpenv).
+        let _fp = crate::fpenv::FpGuard::new();
         self.think_impl(
             brain,
             state_version,
@@ -911,6 +918,8 @@ impl CpuThinker {
         candidates: &[NpcCandidates],
         decisions: &mut [Decision],
     ) -> Result<BudgetReport> {
+        // IEEE-default float modes for the whole call (see fpenv).
+        let _fp = crate::fpenv::FpGuard::new();
         let t0 = Instant::now();
         let pop = cursor.population() as usize;
         if candidates.len() != pop {
@@ -1294,6 +1303,8 @@ impl CpuThinker {
         out_decisions: &mut [Decision],
         batch_rows: u32,
     ) -> Result<ThinkReport> {
+        // IEEE-default float modes for the whole call (see fpenv).
+        let _fp = crate::fpenv::FpGuard::new();
         if residents.len() != batch_rows as usize {
             return Err(CoreError::LengthMismatch {
                 expected: batch_rows as usize,
