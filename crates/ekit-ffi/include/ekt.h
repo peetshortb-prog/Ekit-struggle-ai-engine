@@ -596,6 +596,66 @@ typedef struct EktThinkReport {
   uint32_t reserved_tail[8];
 } EktThinkReport;
 
+// One NPC of a compact batch (`ekt_thinker_think_compact`): the scalar
+// fields of `EktNpcCandidates`, and where the row's targets, waypoints and
+// legal verbs start in the batch's flat arrays. 96 bytes.
+typedef struct EktCompactRow {
+  // Game-side NPC identifier.
+  uint32_t npc_id;
+  // Non-zero while an interrupt forces `survive_action`.
+  uint32_t interrupt;
+  // Non-zero to trace this row.
+  uint32_t trace_sample;
+  // Game-tracked goal id (copied into the trace).
+  uint32_t goal_id;
+  // Game-tracked plan step (copied into the trace).
+  uint32_t plan_step;
+  // Pulses on the goal (copied into the trace).
+  uint32_t goal_age_pulses;
+  // Playstyle id (`ekt_brain_style_id`).
+  uint32_t style_id;
+  // Brain action id of what the NPC is doing now, or `EKT_NO_ID`.
+  uint32_t last_verb_id;
+  // Pulses on `last_verb_id`.
+  uint32_t verb_age_pulses;
+  // The verb before `last_verb_id`, or `EKT_NO_ID`.
+  uint32_t prev_verb_id;
+  // Seed for the brain's `variety`.
+  uint32_t variety_seed;
+  // Index of the row's first target in the targets array.
+  uint32_t first_target;
+  // Number of targets (`0..=EKT_MAX_TARGETS`); every one listed is legal.
+  uint32_t target_count;
+  // Index of the row's first waypoint in the waypoints array.
+  uint32_t first_waypoint;
+  // Number of waypoints (`0..=EKT_MAX_WAYPOINTS`); every one listed is legal.
+  uint32_t waypoint_count;
+  // Index of the row's first legal verb in the legal-verbs array.
+  uint32_t first_legal;
+  // Number of legal verbs (`0..=EKT_MAX_LEGAL_VERBS`; 0 keeps the last decision).
+  uint32_t legal_count;
+  // Reserved for fields added after the ABI freeze. Must be 0.
+  uint32_t reserved[7];
+} EktCompactRow;
+
+// One nominated target of a compact row. 24 bytes.
+typedef struct EktCompactTarget {
+  // Game target id.
+  uint32_t id;
+  // Game score for it (as `EktNpcCandidates::target_scores`).
+  float score;
+  // Its target features, in the brain's `target_features` order.
+  float features[EKT_MAX_TARGET_FEATURES];
+} EktCompactTarget;
+
+// One candidate waypoint of a compact row. 8 bytes.
+typedef struct EktCompactWaypoint {
+  // Game waypoint id.
+  uint32_t id;
+  // Movement cost (lower wins).
+  float cost;
+} EktCompactWaypoint;
+
 // Snapshot of one resident's long-term life.
 typedef struct EktResidentInfo {
   // Active goal id (`ekt_brain_goal_id`), or `EKT_NO_ID`.
@@ -1594,6 +1654,47 @@ enum EktStatus ekt_thinker_think_life(struct EktThinker *thinker,
                                       struct EktTraceEntry *out_traces,
                                       size_t max_traces_out,
                                       struct EktThinkReport *out_report);
+
+// `ekt_thinker_think_cpu` (or, with `life`, `ekt_thinker_think_life`) on
+// a compact batch: each NPC is one `EktCompactRow` (96 bytes) whose
+// targets, waypoints and legal verbs are runs of the flat `targets`,
+// `waypoints` and `legal_verbs` arrays, instead of a 1,156-byte
+// `EktNpcCandidates` with 32 target slots. Every listed target and
+// waypoint is legal. The batch decides bit for bit as the same rows written
+// in full. A row whose run is longer than its limit or past the end of its
+// array, or with a non-zero reserved word, fails the whole call
+// (`EKT_STATUS_CAPACITY_EXCEEDED` or `EKT_STATUS_INVALID_ARGUMENT`) before
+// anything is decided.
+//
+// The first compact call on a thinker allocates its expansion buffer once
+// (`max_batch` full rows); later calls allocate nothing. `life` NULL is
+// the plain call (`residents` and `pulse` ignored).
+//
+// # Safety
+// As `ekt_thinker_think_cpu` / `ekt_thinker_think_life`; `rows` valid for
+// `batch_rows` reads; `targets`, `waypoints` and `legal_verbs` valid for
+// their counts (NULL allowed for a count of 0).
+enum EktStatus ekt_thinker_think_compact(struct EktThinker *thinker,
+                                         const struct EktBrain *brain,
+                                         struct EktLife *life,
+                                         const uint32_t *residents,
+                                         uint64_t pulse,
+                                         uint64_t state_version,
+                                         const struct EktAdapter *adapter,
+                                         struct EktTensorView raw_or_features,
+                                         size_t row_stride,
+                                         const struct EktCompactRow *rows,
+                                         uint32_t batch_rows,
+                                         const struct EktCompactTarget *targets,
+                                         size_t target_count,
+                                         const struct EktCompactWaypoint *waypoints,
+                                         size_t waypoint_count,
+                                         const uint32_t *legal_verbs,
+                                         size_t legal_count,
+                                         struct EktDecision *out_decisions,
+                                         struct EktTraceEntry *out_traces,
+                                         size_t max_traces_out,
+                                         struct EktThinkReport *out_report);
 
 // Copy `fresh` decisions into `live` only if the game is still at the
 // `state_version` the batch in `report` was computed for.
