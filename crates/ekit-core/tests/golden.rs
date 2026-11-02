@@ -14,6 +14,8 @@
 
 use std::path::PathBuf;
 
+mod common;
+
 use ekit_core::dmath::DECISION_MATH_VERSION;
 use ekit_core::{
     Brain, CpuThinker, Decision, NpcCandidates, ObservationAdapter, ReplayFile, ReplayLog, NO_ID,
@@ -837,4 +839,90 @@ fn the_committed_perception_replay_re_decides_bit_for_bit_here() {
         .records
         .iter()
         .all(|r| r.perception[0].first_row == 0 && r.perception[0].inputs.len() == PROWS));
+}
+
+// ---- Life (replay format 8) ----------------------------------------------
+//
+// Six companions on the life path (tests/common/life_battle.rs): goals with
+// plans and deadlines, events the game pushed, an ambush interrupt, masked
+// verbs and a companion replaced in its resident slot. The digest covers
+// every decision and every resident's whole state after every call.
+
+const LIFE_DIGEST: u64 = 0x1597_7c48_6f96_34ec;
+
+fn life_path() -> PathBuf {
+    golden_path().with_file_name("battle-life.ekreplay")
+}
+
+/// The life battle's digest, from a decoded file: decisions and resident
+/// states after every call, in the recorder's order.
+fn life_digest(file: &ReplayFile) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let mut eat = |w: u32| {
+        for b in w.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for r in &file.records {
+        let l = r.life.as_ref().expect("a life record");
+        for (k, d) in r.after.iter().enumerate() {
+            for w in [
+                d.verb_id,
+                d.action_id,
+                d.target_id,
+                d.waypoint_id,
+                d.score.to_bits(),
+            ] {
+                eat(w);
+            }
+            for &w in l.row_after(k) {
+                eat(w);
+            }
+        }
+    }
+    h
+}
+
+#[test]
+fn the_life_battle_decides_the_same_bits_on_every_platform() {
+    let (bytes, got, _) = common::life_battle::record(8 << 20, Default::default());
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        std::fs::write(life_path(), &bytes).unwrap();
+        println!(
+            "wrote {} ({} bytes); set LIFE_DIGEST = {got:#018x}",
+            life_path().display(),
+            bytes.len()
+        );
+        return;
+    }
+    assert_eq!(
+        got, LIFE_DIGEST,
+        "this machine decides the life battle differently ({got:#018x})"
+    );
+    assert_eq!(life_digest(&ReplayFile::from_bytes(&bytes).unwrap()), got);
+}
+
+#[test]
+fn the_committed_life_replay_re_decides_bit_for_bit_here() {
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        return;
+    }
+    let bytes = std::fs::read(life_path()).expect("tests/golden/battle-life.ekreplay");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 8);
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    assert_eq!(file.math_version, DECISION_MATH_VERSION);
+    assert_eq!(file.records.len() as u64, common::life_battle::PULSES);
+    let rep = file.replay().unwrap();
+    assert_eq!(
+        rep.mismatched_records, 0,
+        "record {} row {} (kind {}) re-decided differently on this machine",
+        rep.first_mismatch_record, rep.first_mismatch_row, rep.first_mismatch_kind
+    );
+    assert_eq!(rep.life_records as u64, common::life_battle::PULSES);
+    assert_eq!(life_digest(&file), LIFE_DIGEST);
+    // Its last 10 calls, trimmed, re-decide on their own.
+    let cut = ekit_core::trim_replay(&bytes, 10).unwrap();
+    let rep = ReplayFile::from_bytes(&cut).unwrap().replay().unwrap();
+    assert_eq!((rep.records, rep.mismatched_records), (10, 0));
 }

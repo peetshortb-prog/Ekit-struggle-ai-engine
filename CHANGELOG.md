@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Replays of life (replay format 8): `ekt_replay_record_life` records an
+  `ekt_thinker_think_life` call with its pulse, each row's resident and
+  every resident's whole state before and after the call
+  (`ekt_life_save_rows`, `EKT_LIFE_ROW_WORDS` = 34 opaque words; core
+  `LifeTable::row_words` / `set_row_words`), plus the rows' modes when
+  given; `ekt_life_push_event_recorded` and `ekt_life_clear_recorded` record
+  the events between calls. `ekt_replay_check_file` / `ReplayFile::replay`
+  re-decide each life call from its recorded state and compare decisions,
+  modes and every resident's state after the call bit for bit, run life
+  forward through the recorded events and report a state changed between
+  calls without a record. `EktReplayReport` gains `first_mismatch_kind`
+  (`EKT_REPLAY_MISMATCH_*`) and `life_records` from its reserved tail (size
+  unchanged). Every record re-decides without the ones before it, so
+  `ekt_replay_write_last` (the last N calls of a log) and
+  `ekt_replay_trim_file` (core `trim_replay`, `ReplayLog::to_bytes_last`)
+  trim any file at any call: the plugins' crash dumps no longer parse the
+  record layout. Core: `ReplayRecord::life` (`LifeCall`) and `::life_ops`
+  (`LifeOp`), `resident_info`. Logs without life are still written as
+  format 7 or 6; formats 1 to 7 load and re-decide unchanged (every golden
+  digest unchanged). New golden `tests/golden/battle-life.ekreplay`. C ABI
+  stays 1 (functions and constants added, reserved words given meaning);
+  brain format and decision math unchanged.
 - Perception and memory (optional helpers, outside the think call): a
   per-NPC memory table (`ekt_memory_create`/`_destroy`/`_reset_row`, fixed
   capacity, no per-pulse allocation) holding a suspicion meter, the

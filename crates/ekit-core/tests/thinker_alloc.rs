@@ -41,7 +41,7 @@ static A: Counting = Counting;
 fn main() {
     think_batch_allocates_nothing();
     perception_allocates_nothing();
-    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, replay record, training record and the perception helpers allocate nothing");
+    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, replay record (life too), training record and the perception helpers allocate nothing");
 }
 
 /// Perceive (plain and recorded, rings wrapping), writing features and
@@ -246,6 +246,60 @@ fn think_batch_allocates_nothing() {
         after - before,
         0,
         "think_batch_life allocated {} times",
+        after - before
+    );
+
+    // Recording life (format 8): the residents' state before the call, the
+    // recorded events and the life record, wrapping the ring, allocate nothing.
+    let mut llog = ekit_core::ReplayLog::new(&brain, &adapter, 160 << 10, ROWS as u32).unwrap();
+    let mut words = vec![0u32; ROWS * ekit_core::LIFE_ROW_WORDS];
+    let prev = fresh.clone();
+    let rep = ekit_core::ThinkReport::default();
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for pulse in 0..60u64 {
+        life.push_event_recorded(&mut llog, (pulse % ROWS as u64) as u32, pulse as u32)
+            .unwrap();
+        for (k, &r) in residents.iter().enumerate() {
+            words[k * ekit_core::LIFE_ROW_WORDS..(k + 1) * ekit_core::LIFE_ROW_WORDS]
+                .copy_from_slice(&life.row_words(r).unwrap());
+        }
+        thinker
+            .think_batch_life(
+                &brain,
+                &mut life,
+                &residents,
+                pulse,
+                pulse,
+                Some(&adapter),
+                &raw,
+                fields,
+                &cands,
+                &mut fresh,
+                ROWS as u32,
+            )
+            .unwrap();
+        llog.record_life(
+            pulse,
+            &raw,
+            fields,
+            &cands,
+            &prev,
+            &fresh,
+            &rep,
+            Some(thinker.row_modes()),
+            pulse,
+            &residents,
+            &words,
+            &life,
+        )
+        .unwrap();
+    }
+    let after = ALLOCS.load(Ordering::Relaxed);
+    assert!(llog.dropped() > 0, "the life ring wrapped");
+    assert_eq!(
+        after - before,
+        0,
+        "replay record_life allocated {} times",
         after - before
     );
 

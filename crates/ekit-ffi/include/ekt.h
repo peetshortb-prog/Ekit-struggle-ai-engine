@@ -78,6 +78,38 @@
 // Fixed number of remembered events per resident.
 #define EKT_MEMORY_LEN 8
 
+// `u32` words of one resident's whole state as `ekt_life_save_rows` copies
+// it (goal, plan, clocks, the goal an interrupt saved, the event ring). The
+// words are opaque: a replay record carries them (replay format 8) and only
+// the engine reads them.
+#define EKT_LIFE_ROW_WORDS 34
+
+// `EktReplayReport::first_mismatch_kind`: nothing differed.
+#define EKT_REPLAY_MISMATCH_NONE 0
+
+// `EktReplayReport::first_mismatch_kind`: a decision differed.
+#define EKT_REPLAY_MISMATCH_DECISION 1
+
+// `EktReplayReport::first_mismatch_kind`: the call's report differed.
+#define EKT_REPLAY_MISMATCH_REPORT 2
+
+// `EktReplayReport::first_mismatch_kind`: a row's mode after the call.
+#define EKT_REPLAY_MISMATCH_MODE 3
+
+// `EktReplayReport::first_mismatch_kind`: a recorded perceive call wrote
+// other features.
+#define EKT_REPLAY_MISMATCH_PERCEPTION 4
+
+// `EktReplayReport::first_mismatch_kind`: a resident's state after the call
+// (goal, plan step, progress, memory ...): life re-ran differently.
+#define EKT_REPLAY_MISMATCH_RESIDENT 5
+
+// `EktReplayReport::first_mismatch_kind`: a resident's state before the
+// call is not what the previous calls and the recorded life events left:
+// the resident table changed between calls without being recorded (for
+// example `ekt_life_push_event` instead of `ekt_life_push_event_recorded`).
+#define EKT_REPLAY_MISMATCH_RESIDENT_BETWEEN_CALLS 6
+
 // `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
 #define EKT_NAME_FEATURE 0
 
@@ -970,8 +1002,13 @@ typedef struct EktReplayReport {
   uint32_t dropped_before;
   // Wall-clock nanoseconds of the replay.
   uint64_t wall_ns;
+  // What differed first: `EKT_REPLAY_MISMATCH_*` (`_NONE` when nothing
+  // did).
+  uint32_t first_mismatch_kind;
+  // Records of calls on the life path (replay format 8).
+  uint32_t life_records;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[8];
+  uint32_t reserved_tail[6];
 } EktReplayReport;
 
 // What `ekt_train_file` did.
@@ -2143,6 +2180,46 @@ enum EktStatus ekt_life_push_event(struct EktLife *life, uint32_t resident, uint
 // `life` must be a live handle.
 enum EktStatus ekt_life_clear(struct EktLife *life, uint32_t resident);
 
+// `ekt_life_push_event`, recorded: the event goes into `replay` first (a
+// life event; the file becomes replay format 8), then into the table, so
+// the replay runs life forward through it. A game that records life calls
+// (`ekt_replay_record_life`) should push every event this way: the next
+// life record of the resident carries its state with the event anyway, but
+// an event pushed unrecorded shows up in the replay as
+// `EKT_REPLAY_MISMATCH_RESIDENT_BETWEEN_CALLS`. On error nothing is
+// recorded or changed. Allocates nothing.
+//
+// # Safety
+// `life` and `replay` must be live handles.
+enum EktStatus ekt_life_push_event_recorded(struct EktLife *life,
+                                            struct EktReplay *replay,
+                                            uint32_t resident,
+                                            uint32_t event_id);
+
+// `ekt_life_clear`, recorded (see `ekt_life_push_event_recorded`).
+//
+// # Safety
+// `life` and `replay` must be live handles.
+enum EktStatus ekt_life_clear_recorded(struct EktLife *life,
+                                       struct EktReplay *replay,
+                                       uint32_t resident);
+
+// Copy the whole state of the `count` residents in `residents` into
+// `out_words`, `EKT_LIFE_ROW_WORDS` opaque words each, in order
+// (`out_len` words in all, at least `count * EKT_LIFE_ROW_WORDS`). Call it
+// right before `ekt_thinker_think_life` with the call's residents: that is
+// the `life_before` of `ekt_replay_record_life` (and of a live-stream life
+// record). Allocates nothing.
+//
+// # Safety
+// `life` must be a live handle; `residents` valid for `count` reads;
+// `out_words` valid for `out_len` writes.
+enum EktStatus ekt_life_save_rows(const struct EktLife *life,
+                                  const uint32_t *residents,
+                                  uint32_t count,
+                                  uint32_t *out_words,
+                                  size_t out_len);
+
 // Read one resident's goal, plan, progress and memory.
 //
 // # Safety
@@ -2696,6 +2773,39 @@ enum EktStatus ekt_replay_record_modes(struct EktReplay *replay,
                                        const struct EktThinkReport *report,
                                        const struct EktModeState *modes);
 
+// Record one `ekt_thinker_think_life` call (replay format 8): what
+// `ekt_replay_record` stores, each row's mode after the call (`modes`,
+// `batch_rows` long from `ekt_thinker_modes`, or NULL for a brain without
+// modes), the call's `pulse` and `residents`, each row's resident state
+// before the call (`life_before`, `batch_rows * EKT_LIFE_ROW_WORDS` words
+// that `ekt_life_save_rows` copied right before the think call) and after
+// it (read from `life` now). `ekt_replay_check_file` re-decides the call
+// from `life_before` and checks the decisions, the modes and every
+// resident's state after the call bit for bit; it needs nothing recorded
+// before the call, so a trimmed window or a stream that dropped calls
+// re-decides too. Push events with `ekt_life_push_event_recorded` and
+// forget residents with `ekt_life_clear_recorded` so the replay also sees
+// them between calls. Allocates nothing.
+//
+// # Safety
+// As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
+// `residents` valid for `batch_rows` reads; `life_before` valid for
+// `batch_rows * EKT_LIFE_ROW_WORDS` reads; `life` a live handle.
+enum EktStatus ekt_replay_record_life(struct EktReplay *replay,
+                                      uint64_t state_version,
+                                      struct EktTensorView raw_or_features,
+                                      size_t row_stride,
+                                      const struct EktNpcCandidates *candidates,
+                                      uint32_t batch_rows,
+                                      const struct EktDecision *before,
+                                      const struct EktDecision *after,
+                                      const struct EktThinkReport *report,
+                                      const struct EktModeState *modes,
+                                      uint64_t pulse,
+                                      const uint32_t *residents,
+                                      const uint32_t *life_before,
+                                      const struct EktLife *life);
+
 // Records held, and records dropped because the ring was full. Either
 // output may be NULL.
 //
@@ -2714,10 +2824,38 @@ enum EktStatus ekt_replay_state(const struct EktReplay *replay,
 // `replay` must be a live handle; `path` a valid NUL-terminated string.
 enum EktStatus ekt_replay_write(const struct EktReplay *replay, const char *path);
 
+// `ekt_replay_write` of the last `keep_calls` recorded calls only, with
+// the perception and life events recorded before each of them: what a
+// crash dump that keeps the last seconds writes (count the calls in the
+// window, pass that). The calls left out count as dropped before the file
+// was written. Every record re-decides without the ones before it (a life
+// record carries its residents' state), so the window re-decides exactly
+// as the whole recording would. Off the pulse: it allocates the file image.
+//
+// # Safety
+// `replay` must be a live handle; `path` a valid NUL-terminated string.
+enum EktStatus ekt_replay_write_last(const struct EktReplay *replay,
+                                     uint64_t keep_calls,
+                                     const char *path);
+
+// Trim a replay file: write `path`'s last `keep_calls` calls to
+// `out_path` (they may be the same file), as `ekt_replay_write_last`
+// does for a live log. Any replay format reads; the window keeps the
+// file's format. A file that does not decode is refused
+// (`EKT_STATUS_INVALID_ARGUMENT`) and nothing is written.
+//
+// # Safety
+// `path` and `out_path` valid NUL-terminated strings.
+enum EktStatus ekt_replay_trim_file(const char *path, uint64_t keep_calls, const char *out_path);
+
 // Open a replay file, re-decide every record with the brain and adapter it
 // carries on the deterministic CPU thinker, and compare bit for bit
-// (decisions; the report's counts and `state_version`). The first mismatch
-// is named in `*out_report`. A file that cannot be read or decoded returns
+// (decisions; the report's counts and `state_version`; recorded modes and
+// perceived features; for a life record, every resident's state after the
+// call, and its state before the call against what the previous records
+// and the recorded life events left). The first mismatch is named in
+// `*out_report`, with its kind (`EKT_REPLAY_MISMATCH_*`). Every replay
+// format from 1 to 8 reads. A file that cannot be read or decoded returns
 // `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 //
 // # Safety

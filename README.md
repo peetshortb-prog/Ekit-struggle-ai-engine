@@ -20,7 +20,8 @@ action flee
   on macOS ARM and Windows in CI. Replays reproduce players' bugs; lockstep
   games can run the AI on every client.
 - **Replays.** The game records its calls into a replay file; any machine
-  re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`). The
+  re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`), life
+  (goals, plans, remembered events) included. The
   separate, commercial Ekit Workbench builds on this: a decision viewer and
   designers' rules (`.checks`) run as pass/fail decision tests in CI.
 - **Frame-safe.** Budgeted crowds with priority and starvation protection,
@@ -1151,6 +1152,46 @@ action advance
   after a hot-swap, write it and create a new one. There is no training here;
   a training log is a separate, out-of-band job, built only if asked
   (`crates/ekit-core/tests/replay.rs`).
+
+- **Replays of life (format 8).** A call on the life path records too, so a
+  companion, a schedule or a Nemesis-style NPC re-decides from a bug report
+  like any other. Right before `ekt_thinker_think_life`, copy the call's
+  residents with `ekt_life_save_rows(life, residents, rows, words, len)`
+  (`EKT_LIFE_ROW_WORDS` opaque words each: goal, plan, plan step, progress,
+  pulses on goal, deadline, the goal an interrupt saved, the event ring);
+  after it, `ekt_replay_record_life(log, ..., modes_or_NULL, pulse,
+  residents, words, life)` stores the call, its pulse, each row's resident
+  and every resident's state before and after the call. Between calls, push
+  events with `ekt_life_push_event_recorded(life, log, resident, event)` and
+  forget residents with `ekt_life_clear_recorded(life, log, resident)`.
+  `ekt_replay_check_file` re-decides each life call from the state it
+  carries and checks the decisions, the modes and every resident's state
+  after the call bit for bit; it also runs life forward from call to call
+  and names a state that changed between calls without a recorded event
+  (`EKT_REPLAY_MISMATCH_RESIDENT_BETWEEN_CALLS`). `EktReplayReport` now says
+  what differed first (`first_mismatch_kind`: decision, report, mode,
+  perception, resident, resident between calls) and how many life records
+  the file holds.
+  *Why each record carries its residents' state* (and not one snapshot of
+  the whole table at the start): a crash dump keeps only the last seconds,
+  a ring drops its oldest calls, and a live stream drops frames when the
+  viewer is slow; with the state in each record, any window of records
+  re-decides on its own, with no keyframe to find and no table-sized
+  snapshot (a table can hold far more residents than a call touches). It is
+  how format 7 already stores each perceived row's memory. A row costs
+  `1 + 2 * 34` words more (276 bytes, next to its 1,156-byte candidates). The
+  recorded events give the replay the forward run that catches an event the
+  game forgot to record. Logs without life are still written as format 7 or
+  6; formats 1 to 7 load and re-decide exactly as before.
+  *Trimming.* `ekt_replay_write_last(log, keep_calls, path)` writes only the
+  last `keep_calls` calls (a crash dump's last seconds: count the calls in
+  the window), and `ekt_replay_trim_file(in, keep_calls, out)` trims a saved
+  file of any format; the calls left out count as dropped before the file
+  was written. Plugins no longer walk the record layout themselves.
+  The golden life battle (`tests/golden/battle-life.ekreplay`: six
+  companions, three goals with plans and deadlines, events, an ambush
+  interrupt, masked plan steps and a resident slot reused) re-decides to
+  one digest on every CI platform (`crates/ekit-core/tests/replay_life.rs`).
 
 - **Training log (step 8, built on request).** Learning stays off the pulse.
   `ekt_train_create(brain, capacity_bytes, &log)` makes a fixed ring; after a

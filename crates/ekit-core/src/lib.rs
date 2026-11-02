@@ -54,7 +54,7 @@ pub use crowd::{
 pub use curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
-pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
+pub use life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS, MEMORY_LEN};
 pub use modes::{
     CmpOp, Condition, ModeDef, ModeState, Modes, Transition, MAX_CONDITIONS, MAX_MODES,
     MAX_TRANSITIONS,
@@ -65,7 +65,8 @@ pub use perception::{
     MAX_PERCEIVE_TARGETS, MAX_SEARCHED, MAX_STIMULI, PERCEPTION_OUTPUTS,
 };
 pub use replay::{
-    replay_file, PerceptionRecord, ReplayFile, ReplayLog, ReplayRecord, ReplayReport,
+    replay_file, resident_info, trim_replay, LifeCall, LifeOp, LifeRun, PerceptionRecord,
+    ReplayFile, ReplayLog, ReplayRecord, ReplayReport,
 };
 pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};
