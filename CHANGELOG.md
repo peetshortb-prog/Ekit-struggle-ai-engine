@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- More targets for the determinism promise, with a tier table in README
+  ("Platforms"). Tier 1 (golden battles re-decided in CI to the x86_64
+  digests): Linux ARM64 (`ubuntu-24.04-arm`) and WebAssembly
+  (`wasm32-wasip1` under wasmtime, plus a wasi-sdk C program through the C
+  ABI), next to Linux x86_64, macOS ARM and Windows. Tier 2 (CPU-only
+  library built in CI): `wasm32-unknown-unknown`, `aarch64-linux-android`
+  and `aarch64-apple-ios` (non-blocking job). Releases add Linux ARM64 and
+  CPU-only Android, iOS and WebAssembly archives.
+- NaN bits: a row whose weighted sum overflows now hands out one canonical
+  NaN (`0x7fc00000`) in `row_scores` on every platform (x86 made
+  `0xffc00000`, ARM `0x7fc00000`); decisions never depended on NaN bits and
+  no golden digest changed. `ekit_core::dmath::canonical_nan`.
+- `wasm32-unknown-unknown` has no clock: `measured_cpu_ns` is 0 there and a
+  time budget is not enforced (before, `Instant::now` panicked).
+- C example `replay_check.c`: re-decide replay files through the C ABI.
+
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely

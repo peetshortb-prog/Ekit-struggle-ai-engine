@@ -512,7 +512,7 @@ impl ReplayFile {
     /// (decisions, and the report's counts and `state_version`; the measured
     /// time is not compared). The first mismatch is named in the report.
     pub fn replay(&self) -> Result<ReplayReport> {
-        let t0 = std::time::Instant::now();
+        let t0 = crate::clock::Instant::now();
         let mut rep = ReplayReport {
             records: self.records.len() as u32,
             first_mismatch_record: u32::MAX,

@@ -69,6 +69,32 @@ pub fn exp(x: f32) -> f32 {
     }
 }
 
+/// The one NaN the decision path writes: `0x7fc0_0000` (positive, quiet,
+/// zero payload).
+pub const CANONICAL_NAN_BITS: u32 = 0x7fc0_0000;
+
+/// `x`, or the canonical NaN ([`CANONICAL_NAN_BITS`]) if `x` is any NaN.
+///
+/// IEEE 754 fixes every finite and infinite result bit for bit but leaves a
+/// generated NaN's sign and payload to the hardware: x86 makes `0xffc0_0000`,
+/// ARM `0x7fc0_0000`, and WebAssembly may give either sign. No decision
+/// depends on those bits (every branch on a score asks `is_finite` or
+/// compares, and a comparison with NaN is false whatever its bits), but a
+/// score the engine hands out (`row_scores`, a decision's `score`) is read
+/// bit for bit by replays and digests, so a NaN it hands out is this one on
+/// every platform. Done with integer operations, so no compiler may treat it
+/// as float arithmetic and drop it. Finite and infinite values pass through
+/// unchanged, so no non-NaN bit changes.
+#[inline]
+pub fn canonical_nan(x: f32) -> f32 {
+    let b = x.to_bits();
+    if b & 0x7fff_ffff > 0x7f80_0000 {
+        f32::from_bits(CANONICAL_NAN_BITS)
+    } else {
+        x
+    }
+}
+
 /// `2^k` for `k` in `-126..=127`, exactly.
 #[inline]
 fn pow2(k: i32) -> f32 {
@@ -100,6 +126,37 @@ mod tests {
         assert!(exp(f32::NAN).is_nan());
         assert_eq!(exp(f32::INFINITY), f32::INFINITY);
         assert_eq!(exp(f32::NEG_INFINITY), 0.0);
+    }
+
+    #[test]
+    fn every_nan_becomes_the_canonical_one_and_nothing_else_changes() {
+        for bits in [
+            0x7fc0_0000u32,
+            0xffc0_0000,
+            0x7f80_0001,
+            0xff80_0001,
+            0x7fff_ffff,
+            0xffff_ffff,
+            0x7fa5_5a5a,
+        ] {
+            assert_eq!(
+                canonical_nan(f32::from_bits(bits)).to_bits(),
+                CANONICAL_NAN_BITS,
+                "{bits:#010x}"
+            );
+        }
+        for bits in [
+            0u32,
+            0x8000_0000,
+            0x0000_0001,
+            0x3f80_0000,
+            0xbf80_0000,
+            0x7f7f_ffff,
+            0x7f80_0000,
+            0xff80_0000,
+        ] {
+            assert_eq!(canonical_nan(f32::from_bits(bits)).to_bits(), bits);
+        }
     }
 
     #[test]

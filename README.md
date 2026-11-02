@@ -17,7 +17,8 @@ action flee
   `brain line 42: unknown curve 'logistc'`.
 - **Deterministic everywhere.** The decision path uses only exactly specified
   math (its own `exp`); a battle recorded on Linux re-decides to the same bits
-  on macOS ARM and Windows in CI. Replays reproduce players' bugs; lockstep
+  on macOS ARM, Windows, Linux ARM64 and WebAssembly in CI (Android and iOS
+  build in CI; see "Platforms"). Replays reproduce players' bugs; lockstep
   games can run the AI on every client.
 - **Replays.** The game records its calls into a replay file; any machine
   re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`). The
@@ -32,7 +33,8 @@ action flee
 
 Use it from any language that can call C: `#include "ekt.h"`, link `libekt`
 (`ekt.dll`). Each tagged release attaches prebuilt libraries for Windows,
-macOS and Linux (full and CPU-only). Licence: MIT OR Apache-2.0.
+macOS and Linux x86_64/ARM64 (full and CPU-only), and CPU-only ones for
+Android, iOS and WebAssembly. Licence: MIT OR Apache-2.0.
 
 Every designer line in one file: `examples/showcase_soldier.brain`.
 
@@ -770,8 +772,9 @@ action advance
   from exact operations only). The promise is tested, not assumed:
   `crates/ekit-core/tests/golden.rs` holds a battle recorded once on Linux
   x86_64 (`tests/golden/battle.uaereplay`: every verb, every curve kind, two
-  styles, interrupts, rows with nothing legal) and CI re-decides it on all
-  three operating systems against one digest. Every replay file carries the
+  styles, interrupts, rows with nothing legal) and CI re-decides it on
+  Linux x86_64 and ARM64, macOS ARM, Windows and WebAssembly (wasmtime)
+  against one digest (the tiers are under "Platforms"). Every replay file carries the
   decision-math version it was decided with (`DECISION_MATH_VERSION`, replay
   format 2 and later); a file from other math says so instead of silently
   failing to match. Replay format 3 (ABI 10) also records the verb clock;
@@ -1057,13 +1060,71 @@ and the trainer need no GPU and no `wgpu`. The features:
 CI builds and tests the CPU-only configuration on every push (`cpu_only`
 job) and checks that `ekit-core` alone pulls no GPU crate.
 
+### Platforms
+
+The determinism promise is tested per target, in tiers:
+
+- **Tier 1**: CI re-decides the golden battles (`crates/ekit-core/tests/golden.rs`)
+  on that target against the digests recorded on Linux x86_64, on every push.
+- **Tier 2**: CI builds the CPU-only library (and the golden test binary) for
+  that target on every push, but does not run it.
+- **Tier 3**: expected to work (plain `std`, no platform code), not built in CI.
+
+| Tier | Target | In CI |
+| --- | --- | --- |
+| 1 | `x86_64-unknown-linux-gnu` | all tests (GPU on lavapipe), golden battles, C examples |
+| 1 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm`: CPU-only tests, golden battles in Rust and through the C ABI (`replay_check.c`), C examples |
+| 1 | `wasm32-wasip1` | golden battles and the decision tests under wasmtime; a C program built with wasi-sdk against `libekt.a` re-decides them through the C ABI |
+| 1 | `aarch64-apple-darwin` | all tests (Metal), golden battles, C examples |
+| 1 | `x86_64-pc-windows-msvc` | all tests (DX12), golden battles, C examples (MSVC) |
+| 2 | `wasm32-unknown-unknown` | `ekit-core` and the CPU-only `ekt.wasm` / `libekt.a` build |
+| 2 | `aarch64-linux-android` | CPU-only `libekt.so` / `libekt.a` with the runner's NDK (API 24), the golden test binary, `replay_check.c` linked against `libekt.a`; not run (no emulator) |
+| 2 | `aarch64-apple-ios` | CPU-only `libekt.a`, the golden test binary, `replay_check.c` linked with Xcode; not run. The job is non-blocking: macOS minutes on this account may run out |
+| 3 | other 64-bit Linux, BSD, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, `aarch64-apple-ios-sim`, `x86_64-linux-android`, `armv7-linux-androideabi`, `wasm32-unknown-emscripten` | expected to work |
+
+Notes:
+
+- **Only the CPU thinker is portable this way.** The GPU path (`gpu`
+  feature) and the helper process are desktop-only (Windows, macOS, Linux),
+  and GPU float sums are not part of the promise anyway.
+- **WebAssembly and NaN bits.** WebAssembly fixes every float result bit
+  for bit except the sign and payload of a NaN it generates, which it
+  leaves open (x86 and ARM also disagree: `0xffc00000` against
+  `0x7fc00000`). No decision branches on those bits: a NaN observation
+  field takes the adapter's default before any arithmetic; every test on a
+  score asks `is_finite` or compares, and a comparison with NaN is false
+  whatever its bits; a row whose weighted sum overflows decides the
+  supervisor's fallback with score `0.0`. The engine also writes one
+  canonical NaN (`0x7fc00000`, `ekit_core::dmath::canonical_nan`) wherever
+  it hands a NaN out (an overflowed row's `row_scores`; a decision score,
+  defensively), so those bits match on every target too. Finite values are
+  unchanged, so the golden digests did not move. A kept decision (failed
+  row) is the game's own bits, copied, never computed.
+- **wasm32-wasip1** has no threads: `ekt_thinker_create` with `threads` above
+  1 fails there (`0`, one per core, gives 1). File loading works in the
+  directories the host preopens. The C library is `libekt.a` (link it into
+  a C or C++ game built with wasi-sdk) or `ekt.wasm` (a module exporting
+  every `ekt_*` function, for a host that loads it).
+- **wasm32-unknown-unknown** (browser, engine embedding without WASI) has no
+  clock and no files: `measured_cpu_ns` reads 0, a time budget is not
+  enforced (use fixed rows, as lockstep should anyway), and `*_load_file`
+  fails; load brains and adapters from text or bytes. Decisions are the same.
+- **Emscripten** (`wasm32-unknown-emscripten`) is tier 3: the same `std`
+  code builds there, but CI does not install emsdk. The wasi-sdk route above
+  is the tested one for C code compiled to WebAssembly.
+- **Android and iOS** run the same aarch64 code generation as Linux ARM64
+  and macOS ARM (tier 1), with the same exactly specified operations; the
+  build is CPU-only (`--no-default-features`).
+
 ### Releases
 
 Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`, which builds on
-Linux, macOS and Windows and attaches to the GitHub release, per platform,
-`ekit-<tag>-<os>.zip` (full `ekt` library, the `ekt-host` helper,
-`include/ekt.h`, the C examples and the sample brains) and
-`ekit-<tag>-<os>-cpu.zip` (the CPU-only library and the same header).
+Linux (x86_64 and ARM64), macOS and Windows and attaches to the GitHub
+release, per platform, `ekit-<tag>-<os>.zip` (full `ekt` library, the
+`ekt-host` helper, `include/ekt.h`, the C examples and the sample brains)
+and `ekit-<tag>-<os>-cpu.zip` (the CPU-only library and the same header).
+Android (`android-arm64`), iOS (`ios-arm64`), `wasm32-wasip1` and
+`wasm32-unknown-unknown` get the CPU-only archive only.
 
 Regenerate the C header after changing the FFI:
 
@@ -1076,7 +1137,8 @@ C smoke tests: `crates/ekit-ffi/examples/c/smoke.c` (sync, plus the ABI 6 row op
 `crates/ekit-ffi/examples/c/async_smoke.c` (async tickets),
 `crates/ekit-ffi/examples/c/tick_loop.c` (budgeted job driven by `ekt_engine_tick`),
 `crates/ekit-ffi/examples/c/remote_loop.c` (out-of-process helper with kill + respawn) and
-`crates/ekit-ffi/examples/c/think_cpu.c` (text brain + adapter on the CPU thinker, no GPU).
+`crates/ekit-ffi/examples/c/think_cpu.c` (text brain + adapter on the CPU thinker, no GPU) and
+`crates/ekit-ffi/examples/c/replay_check.c` (re-decides replay files, the golden battles in CI, bit for bit).
 
 ## Licence
 

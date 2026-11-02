@@ -180,6 +180,159 @@ jobs:
           ./target/ekt_smoke_cpu_only 2>&1 | tee smoke_cpu_only.log || true
           grep -q 'built without GPU support' smoke_cpu_only.log
 
+  wasm:
+    name: WebAssembly (golden battles under wasmtime)
+    # Tier 1: ekit-core (CPU-only) is compiled to wasm32-wasip1 and its
+    # golden battles re-decided under wasmtime against the same digests as
+    # every native target; the C library is linked into a C program with
+    # wasi-sdk and re-decides the same files through the C ABI. Tier 2:
+    # wasm32-unknown-unknown (no WASI: browsers, engine embeddings) builds.
+    runs-on: ubuntu-latest
+    env:
+      WASI_SDK_VERSION: "25"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1, wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install wasmtime
+        run: |
+          curl -sSfL https://wasmtime.dev/install.sh | bash
+          echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
+      - name: Golden battles and CPU-only tests under wasmtime (wasm32-wasip1)
+        run: |
+          wasmtime --version
+          # The tests read tests/golden/*.uaereplay and examples/ by absolute
+          # path: give the guest the checkout at the same path.
+          export CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=$GITHUB_WORKSPACE::$GITHUB_WORKSPACE"
+          # The tests that start threads or write temp files are left out:
+          # wasip1 has neither. Every decision test is in.
+          cargo test -p ekit-core --target wasm32-wasip1 \
+            --test golden --test compact --test curves --test diplomat --test explain \
+            --test life --test lint --test params --test showcase --test train \
+            -- --nocapture 2>&1 | tee wasm-test.log
+          cargo test -p ekit-core --target wasm32-wasip1 --lib -- dmath:: cpu:: 2>&1 | tee -a wasm-test.log
+          grep -q 'the_golden_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
+          grep -q 'the_committed_golden_replay_re_decides_bit_for_bit_here ... ok' wasm-test.log
+      - name: Build the CPU-only C library for wasm32-wasip1 and wasm32-unknown-unknown
+        run: |
+          cargo build -p ekit-ffi --release --no-default-features --target wasm32-wasip1
+          cargo build -p ekit-ffi --release --no-default-features --target wasm32-unknown-unknown
+          cargo build -p ekit-core --release --target wasm32-unknown-unknown
+          ls -l target/wasm32-wasip1/release/libekt.a target/wasm32-wasip1/release/ekt.wasm \
+            target/wasm32-unknown-unknown/release/libekt.a target/wasm32-unknown-unknown/release/ekt.wasm
+      - name: A C program linked against libekt.a (wasi-sdk) re-decides the golden battles
+        run: |
+          v="$WASI_SDK_VERSION"
+          curl -sSfL -o wasi-sdk.tar.gz \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$v/wasi-sdk-$v.0-x86_64-linux.tar.gz"
+          mkdir -p "$RUNNER_TEMP/wasi-sdk"
+          tar -xzf wasi-sdk.tar.gz -C "$RUNNER_TEMP/wasi-sdk" --strip-components=1
+          "$RUNNER_TEMP/wasi-sdk/bin/clang" --target=wasm32-wasip1 -std=c99 -Wall -Wextra -Werror \
+            -I crates/ekit-ffi/include crates/ekit-ffi/examples/c/replay_check.c \
+            target/wasm32-wasip1/release/libekt.a -o target/ekt_replay_check.wasm
+          wasmtime run --dir=. target/ekt_replay_check.wasm \
+            crates/ekit-core/tests/golden/battle.uaereplay \
+            crates/ekit-core/tests/golden/battle-format3.uaereplay \
+            crates/ekit-core/tests/golden/battle-format2.uaereplay 2>&1 | tee replay_check.log
+          grep -q '^ok: ' replay_check.log
+
+  linux_arm64:
+    name: Linux ARM64 (golden battles, CPU-only C library)
+    # Tier 1: GitHub's arm64 Linux runner re-decides the golden battles
+    # (Rust and through the C ABI) against the digests recorded on x86_64.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test ekit-core (CPU-only, golden battles included)
+        run: |
+          uname -m
+          cargo test -p ekit-core -- --nocapture 2>&1 | tee test.log
+          grep -q 'the_golden_battle_decides_the_same_bits_on_every_platform ... ok' test.log
+      - name: cargo test ekit-ffi (CPU-only)
+        run: cargo test -p ekit-ffi --no-default-features
+      - name: Build the CPU-only C library and run the C examples against it
+        run: |
+          cargo build -p ekit-ffi --release --no-default-features
+          for ex in think_cpu replay_check; do
+            cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+              "crates/ekit-ffi/examples/c/$ex.c" target/release/libekt.a \
+              -lpthread -ldl -lm -o "target/ekt_$ex"
+          done
+          ./target/ekt_think_cpu 2>&1 | tee think_cpu.log
+          grep -q '^ok: ' think_cpu.log
+          ./target/ekt_replay_check crates/ekit-core/tests/golden/*.uaereplay 2>&1 | tee replay_check.log
+          grep -q '^ok: ' replay_check.log
+
+  android:
+    name: Android aarch64 (CPU-only C library, build only)
+    # Tier 2: cross-built with the runner's NDK (shared and static library,
+    # the golden test binary, and the C replay checker linked against
+    # libekt.a). Not run: an arm64 emulator on an x86_64 runner is slow
+    # and flaky, and Linux ARM64 runs the same aarch64 code generation.
+    runs-on: ubuntu-latest
+    env:
+      API: "24"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+      - name: Point cargo at the NDK
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          ls "$bin/aarch64-linux-android$API-clang"
+          {
+            echo "NDK_BIN=$bin"
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android$API-clang"
+            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android$API-clang"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+          } >> "$GITHUB_ENV"
+      - name: Build the CPU-only library (libekt.so, libekt.a)
+        run: |
+          cargo build -p ekit-ffi --release --no-default-features --target aarch64-linux-android
+          ls -l target/aarch64-linux-android/release/libekt.so target/aarch64-linux-android/release/libekt.a
+          n=$("$NDK_BIN/llvm-nm" -D --defined-only target/aarch64-linux-android/release/libekt.so | grep -c ' T ekt_')
+          echo "exported ekt_* symbols: $n"
+          [ "$n" -ge 140 ]
+      - name: Build the golden tests and the C replay checker
+        run: |
+          cargo test -p ekit-core --target aarch64-linux-android --test golden --no-run
+          "$NDK_BIN/aarch64-linux-android$API-clang" -std=c99 -Wall -Wextra -Werror \
+            -I crates/ekit-ffi/include crates/ekit-ffi/examples/c/replay_check.c \
+            target/aarch64-linux-android/release/libekt.a -lm -ldl -o target/ekt_replay_check
+          file target/ekt_replay_check
+
+  ios:
+    name: iOS aarch64 (CPU-only C library, build only; non-blocking)
+    # Tier 2. Non-blocking: macOS minutes on this account may run out, and a
+    # cancelled or unscheduled iOS build must not fail the PR.
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the CPU-only library (libekt.a)
+        run: |
+          cargo build -p ekit-ffi --release --no-default-features --target aarch64-apple-ios
+          ls -l target/aarch64-apple-ios/release/libekt.a
+          lipo -info target/aarch64-apple-ios/release/libekt.a
+      - name: Build the golden tests and the C replay checker
+        run: |
+          cargo test -p ekit-core --target aarch64-apple-ios --test golden --no-run
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=12.0 -std=c99 -Wall -Wextra -Werror \
+            -I crates/ekit-ffi/include crates/ekit-ffi/examples/c/replay_check.c \
+            target/aarch64-apple-ios/release/libekt.a -o target/ekt_replay_check
+          file target/ekt_replay_check
+
   header:
     name: C header in sync (cbindgen 0.29.4)
     runs-on: ubuntu-latest
