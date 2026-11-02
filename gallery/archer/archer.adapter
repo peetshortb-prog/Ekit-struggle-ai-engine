@@ -1,0 +1,7 @@
+# Ekit gallery - archer adapter. feature = raw * scale + bias; NaN = default.
+schema_version = 1
+map health          -> hp_ratio    scale=0.025 bias=0.0 default=1.0
+map arrows_left     -> arrows      scale=0.05  bias=0.0 default=1.0
+map melee_closeness -> enemy_close scale=1.0   bias=0.0 default=0.0
+map elevation       -> high_ground scale=1.0   bias=0.0 default=0.0
+map front_line_holds -> screened   scale=1.0   bias=0.0 default=0.5

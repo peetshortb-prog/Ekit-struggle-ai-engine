@@ -482,7 +482,8 @@ typedef struct EktExplainVerb {
   uint32_t target_id;
   // 1 if `min_commit` or `cooldown` removed the verb this pulse.
   uint32_t timing_veto;
-  // The verb's bias, in the row's style.
+  // The verb's bias, in the row's style (under `scoring =
+  // considerations`, its `weight`).
   float bias;
   // The best target's term (game score plus target-feature weights).
   float target_term;
@@ -493,6 +494,9 @@ typedef struct EktExplainVerb {
   // `- switch_cost` or `+ keep_bonus`.
   float switch_term;
   // Product of the verb's `consider` factors (1 without any; 0 vetoes).
+  // Under `scoring = considerations`, the product of all its factors,
+  // and `logit` is `bias * consider` plus the goal, memory and switch
+  // terms: the verb's score.
   float consider;
   // The score the terms add up to (before the mask and the softmax).
   float logit;
@@ -507,6 +511,13 @@ typedef struct EktExplainVerb {
 } EktExplainVerb;
 
 // One input column times its weight, for one verb (`ekt_explain_row`).
+//
+// Under `scoring = considerations` a verb has no weighted columns: each
+// term is one of its considerations, in the order the engine multiplies
+// them. `input` is the feature id of a `consider` line, or `EKT_NO_ID` for
+// a target line (then `feature` is the target feature id and `value` the
+// chosen target's); `weight` is the curve's response clamped to 0..1 and
+// `contribution` the compensated factor that multiplies the score.
 typedef struct EktExplainTerm {
   // Input column: a feature id, or `feature_count + i` for the brain's
   // `i`-th curve column.

@@ -1,0 +1,127 @@
+# A sniper: the sample rifleman with a few numbers changed, not a copy.
+#
+#   include <file>            the other file's lines, here
+#   const NAME = <number>     a named number, used as $NAME below
+#   override action <name>    change an action declared earlier: a line with
+#                             the same key (bias, feature <f>, target <t>, ...)
+#                             replaces the old one, a new key is added
+
+include b.brain
+
+const PATIENCE = 4
+
+override action hold_cover
+  bias 1.5                      # prefers to stay put
+  keep_bonus 1.0
+
+override action advance
+  feature ammo_ratio 0.5        # ammo matters less: one shot at a time
+  feature hp_ratio 0.5
+
+override action flank
+  feature cover_dist 3.0        # repositions to cover far more readily
+  min_commit $PATIENCE          # and finishes the move
+
+%%%%
+# Ekit Brain v1 - sample role: one rifleman in a squad.
+#
+# Each action's score is   bias + sum(feature * weight).
+# Features not listed under an action weigh 0.
+# The supervisor then applies the game's legal list (an unlisted action never wins),
+# falls back to safe_action when the winner is under confidence_threshold,
+# and forces survive_action while the game raises an interrupt.
+# switch_cost is taken off every action except the one the NPC is already doing.
+#
+# Verb x target: the game nominates up to 32 targets, each with the
+# target_features below. Every legal verb is scored against every legal
+# target:  action score + target_score + sum(target feature * target weight).
+# Each verb keeps its best target, so 'advance' can pick the nearest enemy
+# while 'flank' picks the least dangerous one.
+# Goals (optional, CPU thinker with a resident table): each resident keeps one
+# goal. While it is active every action's score also gets
+#   goal_weight * advance <action>   (+ plan_bonus for the plan's next step).
+# A goal is picked by   bias + sum(feature * weight),   is done at
+# complete_at progress, and is dropped after deadline pulses. A goal's own
+# 'target <feature> <weight>' lines pick the target it is aimed at. While the game
+# raises an interrupt the resident switches to interrupt_goal; when it clears,
+# the old goal comes back with its progress.
+# Styles (optional): 'styles = steady, aggressive' names the playstyles; the
+# first is the default and is what the action blocks say. A 'style <name>'
+# block lists only what that style changes: '<action> feature <f> <w>',
+# '<action> bias <b>' or '<action> target <t> <w>'. Each NPC row carries a
+# style_id; while the game raises an interrupt the row is scored with
+# interrupt_style instead, and its own style returns when the flag clears.
+#
+# Curves (optional): a feature line may end with 'curve <kind> <params>' to
+# reshape the value before it is weighed, e.g.
+#   feature threat_level 8.0 curve logistic mid=0.7 k=8
+# (kinds: clamp lo= hi=, step at=, logistic mid= k=, points x:y x:y ...).
+# A feature line may also end with 'times <feature>' to multiply the value by
+# a per-NPC parameter the game sends (see examples/roles/guard_params.brain).
+# This file keeps its weights linear so the numbers below read plainly.
+#
+# Change one number, save, and the decision changes. No Rust, no shader.
+
+brain_version = 1
+schema_version = 1
+min_format = 8
+waypoint_slots = 8
+confidence_threshold = 0.30
+switch_cost = 1.5
+safe_action = hold_cover
+survive_action = flee
+goal_weight = 1.0
+plan_bonus = 1.0
+interrupt_goal = stay_alive
+features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
+target_features = distance, threat
+styles = steady, aggressive
+interrupt_style = aggressive
+
+action hold_cover
+  bias 0.5
+  feature cover_dist -1.0
+  feature threat_level 0.5
+
+action advance
+  feature hp_ratio 1.0
+  feature ammo_ratio 2.0
+  feature threat_level -1.0
+  feature goal_progress 2.0
+  target distance -0.5
+
+action flank
+  feature hp_ratio 0.5
+  feature ammo_ratio 1.0
+  feature cover_dist 1.5
+  target threat -1.0
+
+action flee
+  feature hp_ratio -2.0
+  feature threat_level 1.5
+
+goal take_hill
+  bias 1.0
+  feature ammo_ratio 0.5
+  advance advance 1.0
+  advance flank 0.5
+  plan flank advance advance hold_cover
+  complete_at 4.0
+  deadline 30
+
+goal resupply
+  bias 1.5
+  feature ammo_ratio -2.0
+  advance hold_cover 1.0
+  complete_at 3.0
+
+goal stay_alive
+  advance flee 1.0
+  advance hold_cover 0.5
+  complete_at 1000000
+
+style aggressive
+  advance feature threat_level 0.5
+  advance bias 1.0
+  flank target threat -0.2
+  hold_cover bias -0.5

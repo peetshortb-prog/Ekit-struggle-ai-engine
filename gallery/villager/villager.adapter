@@ -1,0 +1,9 @@
+# Ekit gallery - villager adapter. feature = raw * scale + bias; NaN = default.
+# daylight: 0 at midnight, 1 at noon (your clock's sine, or a lookup).
+schema_version = 1
+map sun           -> daylight  scale=1.0  bias=0.0 default=0.5
+map hunger        -> hunger    scale=0.01 bias=0.0 default=0.0
+map tiredness     -> fatigue   scale=0.01 bias=0.0 default=0.0
+map queue_length  -> customers scale=0.2  bias=0.0 default=0.0
+map shelf_fill    -> stock     scale=1.0  bias=0.0 default=1.0
+map is_open       -> shop_open scale=1.0  bias=0.0 default=0.0

@@ -1,0 +1,68 @@
+# Ekit Brain - the sample rifleman, scored with bounded considerations.
+#
+# Same features as sample_role.brain, so examples/sample_role.adapter fits.
+#
+#   scoring = considerations
+#
+# turns every action into a product of answers to questions, each between 0
+# and 1: "how hurt am I?", "how much ammo?", "how close is the target?".
+#
+#   score = weight * c1 * c2 * ... * cn
+#
+# where each c is a 'consider <feature> curve ...' line (or a target line),
+# the curve's output clamped to 0..1, and compensated for the number n of
+# considerations on the action so an action that asks more questions is not
+# punished for it (c' = c + (1 - c) * (1 - 1/n) * c). 'weight' (default 1)
+# is the action's priority: an emergency at 2 beats a routine at 1 when both
+# are fully true. Scores are bounded, so changing one action never moves
+# another one, and a score reads as "how much this makes sense right now".
+#
+# The best score wins. temperature = 0 always picks it; above 0 the engine's
+# probabilities are a softmax of score / temperature (they matter for
+# 'variety' and the trace bars). confidence_threshold reads the winner's
+# score: below 0.15, nothing makes sense and the NPC holds cover.
+
+brain_version = 1
+schema_version = 1
+min_format = 14
+waypoint_slots = 8
+confidence_threshold = 0.15
+switch_cost = 0.05
+scoring = considerations
+temperature = 0.1
+variety = 2
+safe_action = hold_cover
+survive_action = flee
+features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
+target_features = distance, threat
+styles = steady, aggressive
+interrupt_style = aggressive
+
+action hold_cover
+  weight 0.8
+  consider cover_dist curve points 0:1 3:0.2 6:0      # cover close by: worth it
+  consider threat_level curve logistic mid=1.0 k=4    # and only under fire
+  keep_bonus 0.05
+
+action advance
+  consider hp_ratio curve points 0:0 0.3:0.4 0.8:1     # healthy enough
+  consider ammo_ratio curve points 0:0 0.2:0.5 0.5:1   # no ammo: never
+  consider threat_level curve logistic mid=2.0 k=-3    # not into heavy fire
+  consider goal_progress curve points 0:0.7 1:1       # keener near the objective
+  target distance curve points 1:1 10:0.3              # the nearest enemy
+
+action flank
+  consider hp_ratio curve step at=0.4
+  consider cover_dist curve points 0:0.2 4:1           # far from cover: move
+  target threat curve points 0:1 3:0.1                 # the least dangerous enemy
+  min_commit 2
+
+action flee
+  weight 1.5                                           # an emergency outranks the rest
+  consider hp_ratio curve points 0:1 0.25:0.8 0.5:0    # badly hurt
+  consider threat_level curve logistic mid=1.5 k=3
+  cooldown 3
+
+style aggressive
+  advance weight 1.3
+  flee weight 1.0

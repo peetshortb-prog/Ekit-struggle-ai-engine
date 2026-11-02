@@ -119,7 +119,13 @@ fn curved_brain() -> Brain {
 /// A seeded battle: the same rows on every machine (integer LCG, values
 /// built with exact f32 operations).
 fn record_battle() -> (Vec<u8>, Vec<Decision>) {
-    let brain = curved_brain();
+    record_battle_with(&curved_brain(), false)
+}
+
+/// The battle with any brain of the sample role's features and styles;
+/// `seeded` gives every other NPC a `variety_seed`.
+fn record_battle_with(brain: &Brain, seeded: bool) -> (Vec<u8>, Vec<Decision>) {
+    let brain = brain.clone();
     let ad = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
     let mut th = CpuThinker::new(&brain, ROWS as u32, 0).unwrap();
     let mut log = ReplayLog::new(&brain, &ad, 4 << 20, ROWS as u32).unwrap();
@@ -166,6 +172,11 @@ fn record_battle() -> (Vec<u8>, Vec<Decision>) {
                 last_verb_id: live[i].action_id,
                 verb_age_pulses: age[i],
                 prev_verb_id: prev[i],
+                variety_seed: if seeded && i % 2 == 1 {
+                    pulse as u32 + 1
+                } else {
+                    0
+                },
                 target_mask: 0b111,
                 waypoint_mask: 0b11,
                 ..NpcCandidates::default()
@@ -337,4 +348,89 @@ fn every_golden_replay_has_a_digest_and_re_decides_to_it() {
         assert_eq!(rep.mismatched_records, 0, "{name}");
         assert_eq!(got, want, "{name}: {got:#018x}");
     }
+}
+
+/// `scoring = considerations` (brain format 14): the bounded mode has its own
+/// golden battle, recorded once on Linux x86_64 and re-decided on every CI
+/// platform. Half the NPCs carry a `variety_seed`, so the softmax of
+/// `score / temperature` (through the engine's own `exp`) picks their verbs.
+const CONSIDERATIONS: &str = include_str!("../../../examples/considerations_soldier.brain");
+
+/// The committed digest of `battle-considerations.ekreplay`.
+fn considerations_digest() -> u64 {
+    golden_digest("battle-considerations.ekreplay")
+}
+
+fn considerations_path() -> PathBuf {
+    golden_path().with_file_name("battle-considerations.ekreplay")
+}
+
+#[test]
+fn the_considerations_battle_decides_the_same_bits_on_every_platform() {
+    let brain = Brain::from_text(CONSIDERATIONS).unwrap();
+    assert_eq!(brain.scoring(), ekit_core::Scoring::Considerations);
+    let (bytes, decisions) = record_battle_with(&brain, true);
+    let got = digest(&decisions);
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        std::fs::write(considerations_path(), &bytes).unwrap();
+        println!(
+            "wrote {} ({} bytes); set its line in tests/golden/digests.txt to {got:#018x}",
+            considerations_path().display(),
+            bytes.len()
+        );
+        return;
+    }
+    // Every verb is chosen somewhere and the variety rows differ from the
+    // plain ones, so the battle exercises the whole mode.
+    for v in 0..brain.action_count() {
+        assert!(
+            decisions.iter().any(|d| d.action_id == v),
+            "verb {v} never chosen"
+        );
+    }
+    assert_eq!(
+        got,
+        considerations_digest(),
+        "this machine decides the considerations battle differently ({got:#018x})"
+    );
+}
+
+#[test]
+fn the_committed_considerations_replay_re_decides_bit_for_bit_here() {
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        return;
+    }
+    let bytes =
+        std::fs::read(considerations_path()).expect("tests/golden/battle-considerations.ekreplay");
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    assert_eq!(file.math_version, DECISION_MATH_VERSION);
+    assert_eq!(file.brain.scoring(), ekit_core::Scoring::Considerations);
+    assert_eq!(file.records.len() as u64, PULSES);
+    let rep = file.replay().unwrap();
+    assert_eq!(
+        rep.mismatched_records, 0,
+        "record {} row {} re-decided differently on this machine",
+        rep.first_mismatch_record, rep.first_mismatch_row
+    );
+    assert_eq!(
+        digest(file.records.iter().flat_map(|r| &r.after)),
+        considerations_digest()
+    );
+}
+
+#[test]
+fn the_golden_battle_decides_the_same_bits_when_the_host_flushes_subnormals() {
+    // Game hosts often switch the CPU to flush-to-zero / denormals-are-zero
+    // for speed; those modes belong to the thread. The engine must decide
+    // as if they were off (see `fpenv`).
+    let Some(saved) = ekit_core::fpenv::set_fast_modes_for_test() else {
+        return; // no known float control register on this target
+    };
+    let (_, decisions) = record_battle();
+    ekit_core::fpenv::restore_modes(saved);
+    assert_eq!(
+        digest(&decisions),
+        golden(),
+        "with the host's flush-to-zero modes on, this machine decides the golden battle differently"
+    );
 }

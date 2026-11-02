@@ -520,7 +520,7 @@ impl ReplayFile {
     /// is also the digest of the file's recorded decisions; the desync-check
     /// kit compares it with the committed golden digest.
     pub fn replay_with_digest(&self) -> Result<(ReplayReport, u64)> {
-        let t0 = std::time::Instant::now();
+        let t0 = crate::clock::Instant::now();
         let mut digest = Digest::new();
         let mut rep = ReplayReport {
             records: self.records.len() as u32,

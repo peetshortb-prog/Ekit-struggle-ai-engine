@@ -1,0 +1,80 @@
+# Ekit gallery - companion follower (party member, pet, sidekick).
+#
+# Stays close, helps in a fight, heals the player when it matters, and never
+# runs off to loot in the middle of combat. The player picks a stance in a
+# menu; each stance is a playstyle (style_id per row), so one file plays all
+# three. `loyalty` is a per-companion parameter (times) that scales how much
+# the player's danger pulls on it.
+# Targets: enemies near the player, with threat_to_player (0..1) and distance.
+#
+#   follow          stay at the player's side (safe action)
+#   assist_attack   attack whoever threatens the player most
+#   guard_player    step between the player and the danger
+#   heal_player     heal (only when the player is hurt; then a cooldown)
+#   loot            pick up nearby items (never in combat)
+#   wait_here       hold position (the player ordered it)
+#   retreat         back off to recover (survive action)
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+confidence_threshold = 0.22
+switch_cost = 0.6
+safe_action = follow
+survive_action = retreat
+features = player_far, player_hp, own_hp, in_combat, loot_near, told_to_wait, loyalty
+target_features = threat_to_player, distance
+styles = balanced, defensive, aggressive
+
+action follow
+  bias 0.3
+  feature player_far 2.5 curve points 0:0 0.3:0.2 1:1   # far behind: catch up
+  keep_bonus 0.3
+
+action assist_attack
+  bias -0.3
+  feature in_combat 2.0 curve step at=0.5
+  feature own_hp 1.0
+  feature player_far -1.0
+  target threat_to_player 2.0
+  target distance -0.8
+
+action guard_player
+  bias -0.8
+  feature in_combat 1.0
+  feature player_hp -2.0 times loyalty                # a loyal companion shields a hurt player
+  target threat_to_player 1.0
+  target distance -0.5
+
+action heal_player
+  bias -0.5
+  feature player_hp 4.0 curve points 0:1 0.4:1 0.7:0  # the lower, the more urgent
+  feature player_far -1.0
+  consider player_hp curve points 0:1 0.6:1 0.75:0     # a healthy player is never healed
+  cooldown 6
+
+action loot
+  bias -0.5
+  feature loot_near 2.5
+  feature player_far -1.5
+  consider in_combat curve points 0:1 0.3:1 0.5:0      # never in combat
+
+action wait_here
+  bias -1.5
+  feature told_to_wait 3.0 curve step at=0.5           # the player gave the order (0/1)
+
+action retreat
+  feature own_hp -3.0 curve clamp lo=0 hi=0.5
+  feature in_combat 0.5
+
+# Stances (the player's menu).
+style defensive
+  guard_player bias 0.6
+  assist_attack bias -0.6
+  follow bias 0.3
+
+style aggressive
+  assist_attack bias 0.8
+  assist_attack feature own_hp 0.5
+  guard_player bias -0.5
+  heal_player bias -0.5
