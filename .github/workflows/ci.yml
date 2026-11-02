@@ -582,13 +582,14 @@ jobs:
   desync:
     # The desync-check kit (docs/desync-check.md) on every OS CI has: the C
     # kit against the CPU-only release library, and the Rust kit. The summary
-    # line goes into the run's annotations.
+    # line goes into the run's annotations. macOS only where the macOS job
+    # runs (merges to main, workflow_dispatch with "macos", a "macos" label).
     name: desync check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
