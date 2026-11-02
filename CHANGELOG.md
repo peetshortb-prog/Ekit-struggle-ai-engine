@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Docs split: a short README, a 10-minute quickstart, a designer guide, an
+  integration guide, the determinism contract and a "when not to use" page
+  under `docs/`. Release archives include `docs/`.
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely
@@ -20,10 +23,15 @@
   only the targets, waypoints and legal verbs each NPC has (208 bytes for an
   NPC with 3 targets instead of 1,156), deciding bit for bit as full rows.
 
-## 0.1.0 (first public release)
+## 0.1.0 (unreleased)
+
+What the first public release will contain, together with the list above.
+No version has been tagged yet.
+
 
 - C ABI 1, frozen: every struct ends in reserved words; one function per job;
-  every call that can fail returns a status. See README "C ABI 1".
+  every call that can fail returns a status. See docs/integration.md
+  "Stability: C ABI 1".
 - Brain language: response curves, `consider` vetoes, per-verb `switch_cost` /
   `keep_bonus`, `min_commit` / `cooldown`, curves on target lines, `events` and
   `remember` (memory), styles, goals with plans. `min_format` (was `min_abi`).
