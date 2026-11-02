@@ -1,0 +1,9 @@
+# Ekit gallery - companion adapter. feature = raw * scale + bias; NaN = default.
+schema_version = 1
+map metres_to_player -> player_far   scale=0.05 bias=0.0 default=0.0
+map player_health    -> player_hp    scale=0.01 bias=0.0 default=1.0
+map health           -> own_hp       scale=0.01 bias=0.0 default=1.0
+map combat           -> in_combat    scale=1.0  bias=0.0 default=0.0
+map loot_closeness   -> loot_near    scale=1.0  bias=0.0 default=0.0
+map wait_order       -> told_to_wait scale=1.0  bias=0.0 default=0.0
+map loyalty          -> loyalty      scale=1.0  bias=0.0 default=1.0

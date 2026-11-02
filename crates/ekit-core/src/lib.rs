@@ -28,6 +28,7 @@ pub mod curve;
 pub mod dmath;
 pub mod error;
 pub mod explain;
+pub mod fpenv;
 pub mod gpu;
 pub mod graph;
 pub mod life;
@@ -42,9 +43,9 @@ pub mod thinker;
 pub mod train;
 
 pub use brain::{
-    Brain, Consider, GoalDef, Remember, TargetCurve, DEFAULT_PLAN_LEN, MAX_CONSIDERS, MAX_EVENTS,
-    MAX_LEGAL_VERBS, MAX_REMEMBERS, MAX_TARGETS, MAX_TARGET_FEATURES, MAX_TIMING_PULSES,
-    MAX_WAYPOINTS, NO_ID, PLAN_LEN,
+    Brain, Consider, GoalDef, Remember, Scoring, TargetCurve, DEFAULT_PLAN_LEN, MAX_CONSIDERS,
+    MAX_EVENTS, MAX_LEGAL_VERBS, MAX_REMEMBERS, MAX_TARGETS, MAX_TARGET_FEATURES,
+    MAX_TIMING_PULSES, MAX_WAYPOINTS, NO_ID, PLAN_LEN,
 };
 pub use crowd::{
     apply_budget, apply_budget_rows, BudgetReport, CrowdCursor, DEFAULT_STARVATION_BOOST,

@@ -1,0 +1,63 @@
+# Ekit gallery - wildlife (deer, sheep, antelope: herd prey).
+#
+# Herd animals graze, drink, drift with the herd, rest, and bolt when a
+# predator is near. `variety = 2` picks between the two most likely verbs by
+# probability, so a herd does not turn its heads in one frame; send a
+# variety_seed that changes per pulse (a hash of the match seed and the pulse)
+# and replays stay exact. `skittish` is a per-animal parameter (times): a
+# fawn bolts sooner than a stag.
+# Targets: patches of grass or water with quality and distance; waypoints:
+# the herd's centre and escape routes (lowest cost wins).
+#
+#   graze     eat the best nominated patch
+#   drink     drink at water
+#   wander    drift about
+#   herd_up   close in on the herd
+#   rest      lie down (safe action)
+#   flee      bolt (survive action: the game raises it on a predator's charge)
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+waypoint_slots = 8
+confidence_threshold = 0.2
+switch_cost = 0.5
+variety = 2
+safe_action = rest
+survive_action = flee
+features = hunger, thirst, scent, herd_far, fatigue, skittish
+target_features = quality, distance
+
+action graze
+  bias 0.2
+  feature hunger 2.5
+  feature scent -2.0
+  target quality 1.0
+  target distance -0.8
+
+action drink
+  bias -0.4
+  feature thirst 3.5 curve logistic mid=0.6 k=8
+  feature scent -2.0                                  # waterholes are where predators wait
+  target distance -0.5
+
+action wander
+  bias 0.3
+  feature hunger -0.5
+  feature fatigue -1.0
+  cooldown 2
+
+action herd_up
+  bias -0.5
+  feature herd_far 3.0 curve points 0:0 0.4:0.2 1:1   # strayed from the herd
+  feature scent 1.0 times skittish                    # danger: close ranks
+
+action rest
+  bias 0.0
+  feature fatigue 2.5
+  feature scent -1.5
+  keep_bonus 0.5
+
+action flee
+  feature scent 6.0 curve logistic mid=0.75 k=12 times skittish
+  switch_cost 0.0

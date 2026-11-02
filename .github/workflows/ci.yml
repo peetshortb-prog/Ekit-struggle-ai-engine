@@ -1,8 +1,26 @@
 name: CI
 
+# Once per change: on pull requests, and on merges to main. Pushes to other
+# branches run nothing until they have a pull request (each push used to run
+# everything twice: once for the push, once for the pull request).
+# Run by hand from the Actions tab (or `gh workflow run CI`), with "macos"
+# ticked to include the macOS job on a branch.
 on:
   push:
+    branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "Also run the macOS job"
+        type: boolean
+        default: false
+
+# A newer push to the same pull request cancels the older run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -125,6 +143,13 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_think_cpu
           ./target/ekt_think_cpu 2>&1 | tee think_cpu.log
           grep -q '^ok: ' think_cpu.log
+      - name: Build and run C core-tier smoke (ekt_core.h only)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/core_smoke.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_core_smoke
+          ./target/ekt_core_smoke 2>&1 | tee core_smoke.log
+          grep -q '^ok: ' core_smoke.log
       - name: Build and run C remote-loop example (helper process, host kill)
         env:
           EKT_HOST_PATH: target/debug/ekt-host
@@ -172,6 +197,13 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_think_cpu_only
           ./target/ekt_think_cpu_only 2>&1 | tee think_cpu_only.log
           grep -q '^ok: ' think_cpu_only.log
+      - name: Build and run the C core-tier smoke against it (ekt_core.h only)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/core_smoke.c target/release/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_core_smoke_cpu_only
+          ./target/ekt_core_smoke_cpu_only 2>&1 | tee core_smoke_cpu_only.log
+          grep -q '^ok: ' core_smoke_cpu_only.log
       - name: A GPU call answers plainly
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -209,12 +241,13 @@ jobs:
           # The tests that start threads or write temp files are left out:
           # wasip1 has neither. Every decision test is in.
           cargo test -p ekit-core --target wasm32-wasip1 \
-            --test golden --test compact --test curves --test diplomat --test explain \
-            --test life --test lint --test params --test showcase --test train \
+            --test golden --test compact --test considerations --test curves --test diplomat \
+            --test explain --test life --test lint --test params --test showcase --test train \
             -- --nocapture 2>&1 | tee wasm-test.log
           cargo test -p ekit-core --target wasm32-wasip1 --lib -- dmath:: cpu:: 2>&1 | tee -a wasm-test.log
           grep -q 'the_golden_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
           grep -q 'the_committed_golden_replay_re_decides_bit_for_bit_here ... ok' wasm-test.log
+          grep -q 'the_considerations_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
       - name: Build the CPU-only C library for wasm32-wasip1 and wasm32-unknown-unknown
         run: |
           cargo build -p ekit-ffi --release --no-default-features --target wasm32-wasip1
@@ -235,7 +268,8 @@ jobs:
           wasmtime run --dir=. target/ekt_replay_check.wasm \
             crates/ekit-core/tests/golden/battle.uaereplay \
             crates/ekit-core/tests/golden/battle-format3.uaereplay \
-            crates/ekit-core/tests/golden/battle-format2.uaereplay 2>&1 | tee replay_check.log
+            crates/ekit-core/tests/golden/battle-format2.uaereplay \
+            crates/ekit-core/tests/golden/battle-considerations.ekreplay 2>&1 | tee replay_check.log
           grep -q '^ok: ' replay_check.log
 
   linux_arm64:
@@ -264,7 +298,7 @@ jobs:
           done
           ./target/ekt_think_cpu 2>&1 | tee think_cpu.log
           grep -q '^ok: ' think_cpu.log
-          ./target/ekt_replay_check crates/ekit-core/tests/golden/*.uaereplay 2>&1 | tee replay_check.log
+          ./target/ekt_replay_check crates/ekit-core/tests/golden/*.uaereplay crates/ekit-core/tests/golden/*.ekreplay 2>&1 | tee replay_check.log
           grep -q '^ok: ' replay_check.log
 
   android:
@@ -351,9 +385,19 @@ jobs:
         run: cbindgen --config cbindgen.toml --crate ekit-ffi --output include/ekt.h
       - name: Fail if header changed
         run: git diff --exit-code -- crates/ekit-ffi/include/ekt.h
+      - name: ekt_core.h is byte-identical to its declarations in ekt.h
+        # The core tier is generated from the (just regenerated) full header;
+        # this fails on any drift and names the declarations that differ.
+        run: cargo test -p ekit-ffi --no-default-features --test core_header
 
   macos:
     name: macOS (Metal) build/test + C smoke
+    # macOS minutes cost about 10x Linux: run on merges to main, or when asked
+    # (workflow_dispatch with "macos" ticked, or a "macos" label on the PR).
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.macos) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
     runs-on: macos-latest
     env:
       EKT_REQUIRE_GPU: "1"
@@ -429,7 +473,7 @@ jobs:
           EKT_HOST_PATH: target/debug/ekt-host
         run: |
           read -r -a libs <<< "$EKT_NATIVE_LIBS"
-          for ex in smoke async_smoke tick_loop remote_loop think_cpu; do
+          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke; do
             clang -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
               "crates/ekit-ffi/examples/c/$ex.c" target/debug/libekt.a "${libs[@]}" \
               -o "target/ekt_$ex"
@@ -509,7 +553,7 @@ jobs:
           EKT_HOST_PATH: target\debug\ekt-host.exe
         run: |
           $libs = $env:EKT_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
-          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu') {
+          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu', 'core_smoke') {
             # /MD matches the dynamic CRT the Rust staticlib is built against.
             $cl = cl /nologo /std:c11 /W4 /WX /MD /I crates\ekit-ffi\include `
               "crates\ekit-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\ekt_$ex.exe" `

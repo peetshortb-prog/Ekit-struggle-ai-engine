@@ -75,6 +75,7 @@ jobs:
           for f in ${{ matrix.lib }}; do cp "target/release/$f" "$d/lib/"; done
           cp "target/release/${{ matrix.host }}" "$d/bin/"
           cp README.md "$d/"
+          cp -r docs "$d/docs"
           cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
           cp -r crates/ekit-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
@@ -91,6 +92,7 @@ jobs:
           cp crates/ekit-ffi/include/ekt.h "$d/include/"
           for f in ${{ matrix.lib }}; do cp "target-cpu/release/$f" "$d/lib/"; done
           cp README.md "$d/"
+          cp -r docs "$d/docs"
           cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
           cp -r crates/ekit-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
@@ -152,6 +154,7 @@ jobs:
           cp crates/ekit-ffi/include/ekt.h "$d/include/"
           for f in ${{ matrix.lib }}; do cp "target/${{ matrix.target }}/release/$f" "$d/lib/"; done
           cp README.md "$d/"
+          cp -r docs "$d/docs"
           cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
           cp -r crates/ekit-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
