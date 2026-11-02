@@ -1,0 +1,30 @@
+# Ekit Brain v1 - one guard brain, many personalities.
+#
+# 'bravery' and 'caution' are per-NPC parameters: ordinary features the game
+# sends on every row (or maps in the adapter from a per-NPC table). A
+# 'times <feature>' tail multiplies a feature's (curved) value by one of
+# them, so the same file plays a brave guard and a timid one:
+#
+#   flee:   threat_level 3.0 times caution     -> a cautious guard runs early
+#   attack: threat_level 2.0 times bravery     -> a brave guard leans in
+#
+# A parameter of 0 switches its term off; 1 is the file's plain weight.
+
+brain_version = 1
+schema_version = 1
+min_format = 8
+confidence_threshold = 0.0
+safe_action = hold
+survive_action = flee
+features = threat_level, hp_ratio, bravery, caution
+
+action hold
+  bias 1.0
+
+action attack
+  feature threat_level 2.0 times bravery
+  feature hp_ratio 1.0
+
+action flee
+  feature threat_level 3.0 curve logistic mid=0.5 k=10.0 times caution
+  feature hp_ratio -1.0

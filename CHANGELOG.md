@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+- Decisions no longer depend on the host thread's CPU float modes: every
+  decision call and worker thread runs with IEEE defaults (no flush-to-zero,
+  no denormals-are-zero, round-to-nearest) and restores the host's modes on
+  return (x86_64 MXCSR, AArch64 FPCR). Game hosts that set FTZ/DAZ for speed
+  used to get different bits wherever a value was subnormal.
+- Docs split: a short README, a 10-minute quickstart, a designer guide, an
+  integration guide, the determinism contract and a "when not to use" page
+  under `docs/`. Release archives include `docs/`.
+- Brain gallery (`gallery/`): ten ready-to-use role brains with adapters and
+  READMEs (RTS worker, squad soldier, archer, cavalry, town guard, villager
+  routine, faction ruler, companion, wildlife, boss phases), an index, and a
+  contribution guide. `tests/gallery.rs` lints every one, checks supervisor
+  safety and thread determinism, and fails on any verb that never wins over a
+  seeded sweep. MIT OR Apache-2.0, like the engine.
+- `scoring = considerations`: bounded, multiplicative ("infinite axis")
+  scoring. Each action scores `weight * product of its considerations`, each
+  a curve output clamped to 0..1 with Dave Mark's compensation for their
+  number; the best score wins, or with `temperature > 0` a softmax of
+  `score / temperature` drives `variety`. Opt-in; utility brains decide bit
+  for bit as before. Brain format 14 (older brains still load); decision
+  math unchanged (3). New golden replay
+  `tests/golden/battle-considerations.ekreplay`.
+- More targets for the determinism promise, with a tier table in
+  `docs/determinism.md` ("Platform tiers"). Tier 1 (golden battles
+  re-decided in CI to the x86_64 digests): Linux ARM64 (`ubuntu-24.04-arm`) and WebAssembly
+  (`wasm32-wasip1` under wasmtime, plus a wasi-sdk C program through the C
+  ABI), next to Linux x86_64, macOS ARM and Windows. Tier 2 (CPU-only
+  library built in CI): `wasm32-unknown-unknown`, `aarch64-linux-android`
+  and `aarch64-apple-ios` (non-blocking job). Releases add Linux ARM64 and
+  CPU-only Android, iOS and WebAssembly archives.
+- NaN bits: a row whose weighted sum overflows now hands out one canonical
+  NaN (`0x7fc00000`) in `row_scores` on every platform (x86 made
+  `0xffc00000`, ARM `0x7fc00000`); decisions never depended on NaN bits and
+  no golden digest changed. `ekit_core::dmath::canonical_nan`.
+- `wasm32-unknown-unknown` has no clock: `measured_cpu_ns` is 0 there and a
+  time budget is not enforced (before, `Instant::now` panicked).
+- C example `replay_check.c`: re-decide replay files through the C ABI.
+- Desync-check kit: `crates/ekit-ffi/examples/c/desync_check.c` (C99, only
+  libekt) and the `desync_check` example (Rust) re-decide the golden battles
+  on any target, again with flush-to-zero where the CPU allows, run an FTZ
+  probe, and print a PASS/FAIL report with the platform and an
+  `EKIT-DESYNC v1` summary line (`docs/desync-check.md`). CI runs both on
+  Linux, Windows and macOS. The golden digests moved to
+  `tests/golden/digests.txt`, read by the test and the kit.
+- `ekt_replay_digest_file` (new function, ABI unchanged): `ekt_replay_check_file`
+  plus the FNV-1a digest of every re-decided decision
+  (`ekit_core::decisions_digest`, `replay_file_with_digest`).
+- Semantic lint: `range <feature> <lo> <hi>` / `target_range` header lines
+  declare what the game sends (no decision changes; text form only), and
+  `ekt_brain_lint` gains `never-legal`, `never-wins`, `curve-range`,
+  `saturating-weights`, `idle-style`, `twin-actions` and `idle-variety`.
+  Every message about a line names it (`line 12: ...`). No ABI change.
 - Modes (brain format 15): `modes = unaware, suspicious, alert` names an
   NPC's states (the first is the initial one); `transition <from|*> -> <to>
   when <feature> <op> <n> [and ...] [after <n> pulses]` (or `when
@@ -25,19 +77,6 @@
   replay `tests/golden/battle-modes.ekreplay`. C ABI stays 1 (struct sizes
   unchanged, functions only added); decision math unchanged (3); every
   existing golden digest unchanged.
-- Semantic lint: `range <feature> <lo> <hi>` / `target_range` header lines
-  declare what the game sends (no decision changes; text form only), and
-  `ekt_brain_lint` gains `never-legal`, `never-wins`, `curve-range`,
-  `saturating-weights`, `idle-style`, `twin-actions` and `idle-variety`.
-  Every message about a line names it (`line 12: ...`). No ABI change.
-- `scoring = considerations`: bounded, multiplicative ("infinite axis")
-  scoring. Each action scores `weight * product of its considerations`, each
-  a curve output clamped to 0..1 with Dave Mark's compensation for their
-  number; the best score wins, or with `temperature > 0` a softmax of
-  `score / temperature` drives `variety`. Opt-in; utility brains decide bit
-  for bit as before. Brain format 14 (older brains still load); decision
-  math unchanged (3). New golden replay
-  `tests/golden/battle-considerations.ekreplay`.
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely
@@ -55,11 +94,22 @@
 - `ekt_thinker_think_compact`: a batch as flat arrays of 96-byte rows plus
   only the targets, waypoints and legal verbs each NPC has (208 bytes for an
   NPC with 3 targets instead of 1,156), deciding bit for bit as full rows.
+- Coverage-guided fuzzing (`fuzz/`, cargo-fuzz) of every parser of untrusted
+  input, run in CI. Fixes from it: a brain text is at most 1 MiB
+  (`MAX_BRAIN_TEXT_BYTES`) after `include` and `const`, a `const` value at
+  most 64 bytes; `include` and the file loaders read only regular files
+  (`include /dev/zero` ran out of memory, a FIFO hung); `override action` is
+  linear (a long override block was quadratic).
 
-## 0.1.0 (first public release)
+## 0.1.0 (unreleased)
+
+What the first public release will contain, together with the list above.
+No version has been tagged yet.
+
 
 - C ABI 1, frozen: every struct ends in reserved words; one function per job;
-  every call that can fail returns a status. See README "C ABI 1".
+  every call that can fail returns a status. See docs/integration.md
+  "Stability: C ABI 1".
 - Brain language: response curves, `consider` vetoes, per-verb `switch_cost` /
   `keep_bonus`, `min_commit` / `cooldown`, curves on target lines, `events` and
   `remember` (memory), styles, goals with plans. `min_format` (was `min_abi`).

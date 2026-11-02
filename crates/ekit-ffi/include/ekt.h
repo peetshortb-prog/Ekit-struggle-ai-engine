@@ -2470,6 +2470,21 @@ enum EktStatus ekt_replay_write(const struct EktReplay *replay, const char *path
 // `path` a valid NUL-terminated string; `out_report` valid for a write.
 enum EktStatus ekt_replay_check_file(const char *path, struct EktReplayReport *out_report);
 
+// `ekt_replay_check_file`, and the digest of every decision it re-decided:
+// FNV-1a 64 over each decision's `verb_id`, `action_id`, `target_id`,
+// `waypoint_id` and the score's bits (4 little-endian bytes each), oldest
+// record first. Two machines that re-decide a replay to the same digest
+// decided every row to the same bits; the desync-check kit
+// (`examples/c/desync_check.c`) compares it with the committed golden
+// digests. `*out_digest` is written 0 on failure.
+//
+// # Safety
+// `path` a valid NUL-terminated string; `out_report` and `out_digest`
+// valid for a write.
+enum EktStatus ekt_replay_digest_file(const char *path,
+                                      struct EktReplayReport *out_report,
+                                      uint64_t *out_digest);
+
 // Create a training log for `brain` (build-order step 8, on request): a ring
 // of `capacity_bytes` (at most 1 GiB) of decided rows with their rewards.
 // Recording allocates nothing; when the ring is full the oldest rows go.
