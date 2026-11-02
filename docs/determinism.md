@@ -9,7 +9,8 @@ keep it.
 
 For the **CPU decision path**, the same inputs give the same verb, target and
 waypoint ids, the same scores and the same traces, bit for bit, on Windows,
-macOS and Linux, x86_64 and ARM. "The CPU decision path" means every CPU
+macOS and Linux, x86_64 and ARM, and on WebAssembly (the tested targets are
+under [Platform tiers](#platform-tiers)). "The CPU decision path" means every CPU
 think call: `ekt_thinker_think_cpu`, `ekt_thinker_think_compact`,
 `ekt_thinker_think_life`, `ekt_thinker_think_budget` in fixed-rows mode, the
 same calls through the helper process (`ekt_remote_think_cpu`,
@@ -77,8 +78,8 @@ The promise is tested, not assumed.
 - **Golden replays.** `crates/ekit-core/tests/golden.rs` holds a battle
   recorded once on Linux x86_64 (`tests/golden/battle.ekreplay`: every verb,
   every curve kind, two styles, interrupts, rows with nothing legal). CI
-  re-decides it on Linux x86_64, macOS ARM and Windows x86_64 against one
-  digest (an FNV-1a hash over every decision's bits). If any of them decides
+  re-decides it on Linux x86_64 and ARM64, macOS ARM, Windows x86_64 and
+  WebAssembly (wasmtime) against one digest (the tiers are below) (an FNV-1a hash over every decision's bits). If any of them decides
   a single bit differently, the test fails and says where. CI also
   re-decides the older golden battles (`battle-format2.ekreplay`,
   `battle-format3.ekreplay`), so older replay formats keep working.
@@ -97,7 +98,9 @@ The promise is tested, not assumed.
   functions: every id, score bit, trace and replay file is identical).
 - **C examples in CI.** `crates/ekit-ffi/examples/c/think_cpu.c` records a
   replay, writes it, and re-decides it bit for bit, on Linux, macOS and
-  Windows (MSVC).
+  Windows (MSVC). `replay_check.c` re-decides the golden battles through
+  the C ABI on Linux ARM64 and WebAssembly (wasi-sdk), and is linked for
+  Android and iOS.
 
 A change that alters decisions must bump `DECISION_MATH_VERSION` and
 re-record the golden battle (`EKT_WRITE_GOLDEN=1 cargo test -p ekit-core
@@ -105,11 +108,61 @@ re-record the golden battle (`EKT_WRITE_GOLDEN=1 cargo test -p ekit-core
 
 ## Platform tiers
 
-| tier | platforms | what is checked |
-|---|---|---|
-| CI-tested | Linux x86_64 (GCC), macOS ARM64 (Clang), Windows x86_64 (MSVC) | full test suite, golden replays against one digest, C examples |
-| expected to hold, not in CI | other x86_64 and AArch64 targets | same code and math; run `cargo test -p ekit-core --test golden` to check |
-| no promise yet | 32-bit targets, other architectures, WebAssembly | untested |
+The determinism promise is tested per target, in tiers:
+
+- **Tier 1**: CI re-decides the golden battles (`crates/ekit-core/tests/golden.rs`)
+  on that target against the digests recorded on Linux x86_64, on every push.
+- **Tier 2**: CI builds the CPU-only library (and the golden test binary) for
+  that target on every push, but does not run it.
+- **Tier 3**: expected to work (plain `std`, no platform code), not built in CI.
+
+| Tier | Target | In CI |
+| --- | --- | --- |
+| 1 | `x86_64-unknown-linux-gnu` | all tests (GPU on lavapipe), golden battles, C examples |
+| 1 | `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm`: CPU-only tests, golden battles in Rust and through the C ABI (`replay_check.c`), C examples |
+| 1 | `wasm32-wasip1` | golden battles and the decision tests under wasmtime; a C program built with wasi-sdk against `libekt.a` re-decides them through the C ABI |
+| 1 | `aarch64-apple-darwin` | all tests (Metal), golden battles, C examples |
+| 1 | `x86_64-pc-windows-msvc` | all tests (DX12), golden battles, C examples (MSVC) |
+| 2 | `wasm32-unknown-unknown` | `ekit-core` and the CPU-only `ekt.wasm` / `libekt.a` build |
+| 2 | `aarch64-linux-android` | CPU-only `libekt.so` / `libekt.a` with the runner's NDK (API 24), the golden test binary, `replay_check.c` linked against `libekt.a`; not run (no emulator) |
+| 2 | `aarch64-apple-ios` | CPU-only `libekt.a`, the golden test binary, `replay_check.c` linked with Xcode; not run. Like the macOS job it runs on merges to main or when asked (a `macos` label), and is non-blocking: macOS minutes on this account may run out |
+| 3 | other 64-bit Linux, BSD, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, `aarch64-apple-ios-sim`, `x86_64-linux-android`, `armv7-linux-androideabi`, `wasm32-unknown-emscripten` | expected to work |
+
+Notes:
+
+- **Only the CPU thinker is portable this way.** The GPU path (`gpu`
+  feature) and the helper process are desktop-only (Windows, macOS, Linux),
+  and GPU float sums are not part of the promise anyway.
+- **WebAssembly and NaN bits.** WebAssembly fixes every float result bit
+  for bit except the sign and payload of a NaN it generates, which it
+  leaves open (x86 and ARM also disagree: `0xffc00000` against
+  `0x7fc00000`). No decision branches on those bits: a NaN observation
+  field takes the adapter's default before any arithmetic; every test on a
+  score asks `is_finite` or compares, and a comparison with NaN is false
+  whatever its bits; a row whose weighted sum overflows decides the
+  supervisor's fallback with score `0.0`. The engine also writes one
+  canonical NaN (`0x7fc00000`, `ekit_core::dmath::canonical_nan`) wherever
+  it hands a NaN out (an overflowed row's `row_scores`; a decision score,
+  defensively), so those bits match on every target too. Finite values are
+  unchanged, so the golden digests did not move. A kept decision (failed
+  row) is the game's own bits, copied, never computed.
+- **wasm32-wasip1** has no threads: `ekt_thinker_create` with `threads` above
+  1 fails there (`0`, one per core, gives 1). File loading works in the
+  directories the host preopens. The C library is `libekt.a` (link it into
+  a C or C++ game built with wasi-sdk) or `ekt.wasm` (a module exporting
+  every `ekt_*` function, for a host that loads it).
+- **wasm32-unknown-unknown** (browser, engine embedding without WASI) has no
+  clock and no files: `measured_cpu_ns` reads 0, a time budget is not
+  enforced (use fixed rows, as lockstep should anyway), and `*_load_file`
+  fails; load brains and adapters from text or bytes. Decisions are the same.
+- **Emscripten** (`wasm32-unknown-emscripten`) is tier 3: the same `std`
+  code builds there, but CI does not install emsdk. The wasi-sdk route above
+  is the tested one for C code compiled to WebAssembly.
+- **Android and iOS** run the same aarch64 code generation as Linux ARM64
+  and macOS ARM (tier 1), with the same exactly specified operations; the
+  build is CPU-only (`--no-default-features`).
+- **Host float modes** are handled for x86_64 and AArch64 (above); on
+  WebAssembly there are none to set.
 
 ## What the host must not do
 

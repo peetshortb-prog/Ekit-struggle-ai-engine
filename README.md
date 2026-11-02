@@ -9,7 +9,9 @@ Think of it as **decision QA** for game AI:
 
 - **Same decisions everywhere.** The CPU decision path uses only exactly
   specified math (its own `exp`); a battle recorded on Linux re-decides to
-  the same bits on macOS ARM and Windows in CI.
+  the same bits on macOS ARM, Windows, Linux ARM64 and WebAssembly in CI
+  (Android and iOS build in CI; see the
+  [platform tiers](docs/determinism.md#platform-tiers)).
 - **Replays.** The game records its calls into a `.ekreplay` file; any
   machine re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`).
   A player's bug report reproduces on the developer's PC, and lockstep games
@@ -84,8 +86,9 @@ villager, ruler, companion, wildlife, boss), each with its adapter:
 
 Use it from any language that can call C: `#include "ekt.h"`, link `libekt`
 (`ekt.dll`). Each tagged release attaches prebuilt libraries for Windows,
-macOS and Linux (full and CPU-only, with the header, the C examples and the
-sample brains). From source (Rust 1.88 or later):
+macOS and Linux x86_64/ARM64 (full and CPU-only, with the header, the C
+examples and the sample brains), and CPU-only ones for Android, iOS and
+WebAssembly. From source (Rust 1.88 or later):
 
 ```sh
 cargo build -p ekit-ffi --release --no-default-features   # CPU-only libekt
@@ -156,10 +159,12 @@ works: `apt install mesa-vulkan-drivers`. CPU-only:
 `cargo test -p ekit-core` and `cargo test -p ekit-ffi --no-default-features`.
 
 **Releases.** Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`,
-which builds on Linux, macOS and Windows and attaches to the GitHub release,
-per platform, `ekit-<tag>-<os>.zip` (full `ekt` library, the `ekt-host`
-helper, `include/ekt.h`, the C examples, the sample brains and these docs)
-and `ekit-<tag>-<os>-cpu.zip` (the CPU-only library and the same header).
+which builds on Linux (x86_64 and ARM64), macOS and Windows and attaches to
+the GitHub release, per platform, `ekit-<tag>-<os>.zip` (full `ekt` library,
+the `ekt-host` helper, `include/ekt.h`, the C examples, the sample brains
+and these docs) and `ekit-<tag>-<os>-cpu.zip` (the CPU-only library and the
+same header). Android (`android-arm64`), iOS (`ios-arm64`), `wasm32-wasip1`
+and `wasm32-unknown-unknown` get the CPU-only archive only.
 
 **Measurements.** `cargo run --release -p ekit-core --example measure`
 prints a Markdown report of this machine's CPU thinker (ns per decision, 1

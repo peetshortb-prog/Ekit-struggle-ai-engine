@@ -11,9 +11,12 @@ Everything here is the **stable CPU decision core** unless it sits under
 ## 1. Build and link
 
 Each tagged release attaches prebuilt archives per platform (Windows, macOS,
-Linux): `ekit-<tag>-<os>.zip` (full `ekt` library, the `ekt-host` helper,
-`include/ekt.h`, the C examples and the sample brains) and
-`ekit-<tag>-<os>-cpu.zip` (the CPU-only library and the same header).
+Linux x86_64 and ARM64): `ekit-<tag>-<os>.zip` (full `ekt` library, the
+`ekt-host` helper, `include/ekt.h`, the C examples and the sample brains)
+and `ekit-<tag>-<os>-cpu.zip` (the CPU-only library and the same header).
+Android (`android-arm64`), iOS (`ios-arm64`), `wasm32-wasip1` and
+`wasm32-unknown-unknown` get the CPU-only archive only (see the
+[platform tiers](determinism.md#platform-tiers)).
 Use it from any language that can call C: `#include "ekt.h"`, link `libekt`
 (`ekt.dll` on Windows).
 
@@ -445,9 +448,10 @@ macOS (Clang) and Windows (MSVC `/W4 /WX`):
 | `async_smoke.c` | async GPU tickets |
 | `tick_loop.c` | budgeted GPU job driven by `ekt_engine_tick`, warmup, measured cutoff |
 | `remote_loop.c` | the out-of-process helper with kill + respawn |
+| `replay_check.c` | re-decides replay files through the C ABI, bit for bit (the golden battles in CI, on Linux ARM64, WebAssembly, Android and iOS too) |
 
-Each file's header comment has its build line. The last three are
-experimental paths.
+Each file's header comment has its build line. `smoke.c`,
+`async_smoke.c`, `tick_loop.c` and `remote_loop.c` use experimental paths.
 
 ## Experimental: GPU and helper process
 

@@ -7,6 +7,8 @@ name: Release
 # The header is the same file in both; a CPU-only library answers every GPU
 # entry point with EKT_STATUS_NO_ADAPTER. Every archive carries LICENSE-MIT,
 # LICENSE-APACHE and NOTICE.
+# Cross targets (Android, iOS, WebAssembly) get the CPU-only archive only:
+#   ekit-<tag>-<target>-cpu.zip
 
 on:
   push:
@@ -48,6 +50,10 @@ jobs:
             name: linux-x86_64
             lib: libekt.so libekt.a
             host: ekt-host
+          - os: ubuntu-24.04-arm
+            name: linux-arm64
+            lib: libekt.so libekt.a
+            host: ekt-host
           - os: macos-latest
             name: macos-arm64
             lib: libekt.dylib libekt.a
@@ -73,7 +79,8 @@ jobs:
           cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
           cp -r crates/ekit-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
-          7z a -tzip "$d.zip" "$d" >/dev/null
+          # 7z where the image has it (Windows has no zip); zip otherwise.
+          if command -v 7z >/dev/null; then 7z a -tzip "$d.zip" "$d" >/dev/null; else zip -qr "$d.zip" "$d"; fi
       - name: Build the CPU-only library
         run: |
           # A separate target dir: the same artifact names, other features.
@@ -89,8 +96,71 @@ jobs:
           cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
           cp -r crates/ekit-ffi/examples/c "$d/examples"
           cp examples/*.brain examples/*.adapter "$d/examples/"
-          7z a -tzip "$d.zip" "$d" >/dev/null
+          # 7z where the image has it (Windows has no zip); zip otherwise.
+          if command -v 7z >/dev/null; then 7z a -tzip "$d.zip" "$d" >/dev/null; else zip -qr "$d.zip" "$d"; fi
       - name: Upload both archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "$GITHUB_REF_NAME" ekit-*.zip --clobber
+
+  cross:
+    name: ${{ matrix.name }} (CPU-only)
+    needs: create
+    runs-on: ${{ matrix.os }}
+    # An iOS build waits on macOS minutes; the other archives must not.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: android-arm64
+            target: aarch64-linux-android
+            lib: libekt.so libekt.a
+          - os: macos-latest
+            name: ios-arm64
+            target: aarch64-apple-ios
+            lib: libekt.a
+          - os: ubuntu-latest
+            name: wasm32-wasip1
+            target: wasm32-wasip1
+            lib: libekt.a ekt.wasm
+          - os: ubuntu-latest
+            name: wasm32-unknown-unknown
+            target: wasm32-unknown-unknown
+            lib: libekt.a ekt.wasm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Point cargo at the NDK
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          {
+            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android24-clang"
+            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android24-clang"
+            echo "AR_aarch64_linux_android=$bin/llvm-ar"
+          } >> "$GITHUB_ENV"
+      - name: Build the CPU-only library
+        run: cargo build -p ekit-ffi --release --no-default-features --target ${{ matrix.target }}
+      - name: Package the CPU-only archive
+        run: |
+          d="ekit-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"
+          mkdir -p "$d/include" "$d/lib"
+          cp crates/ekit-ffi/include/ekt.h "$d/include/"
+          for f in ${{ matrix.lib }}; do cp "target/${{ matrix.target }}/release/$f" "$d/lib/"; done
+          cp README.md "$d/"
+          cp -r docs "$d/docs"
+          cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
+          cp -r crates/ekit-ffi/examples/c "$d/examples"
+          cp examples/*.brain examples/*.adapter "$d/examples/"
+          # 7z where the image has it (Windows has no zip); zip otherwise.
+          if command -v 7z >/dev/null; then 7z a -tzip "$d.zip" "$d" >/dev/null; else zip -qr "$d.zip" "$d"; fi
+      - name: Upload the archive
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
