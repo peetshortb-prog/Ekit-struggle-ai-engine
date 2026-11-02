@@ -127,7 +127,8 @@ Also: [MEASUREMENTS.md](MEASUREMENTS.md) (only numbers from real runs),
 crates/
   ekit-core/   brains, CPU thinker, crowd, goals, replay, hot-swap; with the
                `gpu` feature also the wgpu context, ring buffer and executor
-  ekit-ffi/    C ABI over ekit-core (libekt: cdylib + staticlib), header include/ekt.h
+  ekit-ffi/    C ABI over ekit-core (libekt: cdylib + staticlib), headers include/ekt.h
+               (full) and include/ekt_core.h (the core tier)
   ekit-remote/ optional helper process: ekt-host binary + client over shared memory
 examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/)
 docs/          the guides above
