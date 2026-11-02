@@ -1,0 +1,23 @@
+# A sniper: the sample rifleman with a few numbers changed, not a copy.
+#
+#   include <file>            the other file's lines, here
+#   const NAME = <number>     a named number, used as $NAME below
+#   override action <name>    change an action declared earlier: a line with
+#                             the same key (bias, feature <f>, target <t>, ...)
+#                             replaces the old one, a new key is added
+
+include ../sample_role.brain
+
+const PATIENCE = 4
+
+override action hold_cover
+  bias 1.5                      # prefers to stay put
+  keep_bonus 1.0
+
+override action advance
+  feature ammo_ratio 0.5        # ammo matters less: one shot at a time
+  feature hp_ratio 0.5
+
+override action flank
+  feature cover_dist 3.0        # repositions to cover far more readily
+  min_commit $PATIENCE          # and finishes the move

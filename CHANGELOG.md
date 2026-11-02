@@ -27,6 +27,12 @@
 - `ekt_thinker_think_compact`: a batch as flat arrays of 96-byte rows plus
   only the targets, waypoints and legal verbs each NPC has (208 bytes for an
   NPC with 3 targets instead of 1,156), deciding bit for bit as full rows.
+- Coverage-guided fuzzing (`fuzz/`, cargo-fuzz) of every parser of untrusted
+  input, run in CI. Fixes from it: a brain text is at most 1 MiB
+  (`MAX_BRAIN_TEXT_BYTES`) after `include` and `const`, a `const` value at
+  most 64 bytes; `include` and the file loaders read only regular files
+  (`include /dev/zero` ran out of memory, a FIFO hung); `override action` is
+  linear (a long override block was quadratic).
 
 ## 0.1.0 (unreleased)
 
