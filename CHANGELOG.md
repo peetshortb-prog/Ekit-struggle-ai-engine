@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Decisions no longer depend on the host thread's CPU float modes: every
+  decision call and worker thread runs with IEEE defaults (no flush-to-zero,
+  no denormals-are-zero, round-to-nearest) and restores the host's modes on
+  return (x86_64 MXCSR, AArch64 FPCR). Game hosts that set FTZ/DAZ for speed
+  used to get different bits wherever a value was subnormal.
 - Docs split: a short README, a 10-minute quickstart, a designer guide, an
   integration guide, the determinism contract and a "when not to use" page
   under `docs/`. Release archives include `docs/`.

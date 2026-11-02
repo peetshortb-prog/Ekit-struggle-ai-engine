@@ -22,6 +22,15 @@ Why it holds:
   conversions exactly but not `exp`, so the decision path never calls the
   platform's `exp`. Softmax and the logistic curve use the engine's own
   (`ekit_core::dmath::exp`, within 2 ulp, built from exact operations only).
+- **The host's CPU float modes don't change it.** Game engines often switch
+  a thread to flush-to-zero / denormals-are-zero (x86 MXCSR FTZ/DAZ, Arm
+  FPCR FZ) or another rounding mode for speed, which changes results
+  wherever a value is subnormal, so every decision call (and every worker
+  thread) puts the IEEE defaults in place for the call and restores the
+  host's modes on return (`ekit_core::fpenv`; a few cycles to read the
+  register, a write only when the host's modes differ;
+  `crates/ekit-core/tests/float_modes.rs` decides a battle built on a
+  subnormal with the host modes on).
 - **Threads never split a row.** `ekt_thinker_create(brain, max_batch,
   max_trace, threads, &thinker)` splits a batch over worker threads by whole
   rows, so each row is computed by the same code in the same order whatever
@@ -124,16 +133,12 @@ or how the host's process is set up.
   record it.
 - **Keep the brain and adapter the same.** A replay log is bound to one
   brain and adapter pair; after a hot-swap, write it and start a new one.
-- **Do not change the thread's floating-point modes for the call (current
-  release).** Game hosts often switch a thread to flush-to-zero /
-  denormals-are-zero (x86 MXCSR FTZ/DAZ, Arm FPCR FZ) or another rounding
-  mode for speed. Those modes belong to the thread, so wherever a value is
-  subnormal a host with them may decide differently from one without.
-  **From the next release**, a guard (pending as PR #66) sets the IEEE
-  defaults for every decision call, on every worker thread, and restores the
-  host's modes afterwards, on x86_64 and AArch64; with it, these host modes
-  no longer change decisions. Until that ships, leave the defaults on the
-  thread that calls Ekit, or restore them around the call.
+- **Float modes are handled for you on x86_64 and AArch64.** Every decision
+  call, on every worker thread, sets the IEEE defaults (no flush-to-zero, no
+  denormals-are-zero, round-to-nearest) and restores the host's modes
+  afterwards, so a host that sets FTZ/DAZ (x86 MXCSR) or FZ (Arm FPCR) for
+  speed still gets the same decisions. On other architectures, leave the
+  defaults on the thread that calls Ekit.
 
 ## What this buys a game
 
