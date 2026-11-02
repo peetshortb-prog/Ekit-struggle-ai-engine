@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Desync-check kit: `crates/ekit-ffi/examples/c/desync_check.c` (C99, only
+  libekt) and the `desync_check` example (Rust) re-decide the golden battles
+  on any target, again with flush-to-zero where the CPU allows, run an FTZ
+  probe, and print a PASS/FAIL report with the platform and an
+  `EKIT-DESYNC v1` summary line (`docs/desync-check.md`). CI runs both on
+  Linux, Windows and macOS. The golden digests moved to
+  `tests/golden/digests.txt`, read by the test and the kit.
+- `ekt_replay_digest_file` (new function, ABI unchanged): `ekt_replay_check_file`
+  plus the FNV-1a digest of every re-decided decision
+  (`ekit_core::decisions_digest`, `replay_file_with_digest`).
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely

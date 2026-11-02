@@ -5898,6 +5898,55 @@ pub unsafe extern "C" fn ekt_replay_check_file(
     })
 }
 
+/// `ekt_replay_check_file`, and the digest of every decision it re-decided:
+/// FNV-1a 64 over each decision's `verb_id`, `action_id`, `target_id`,
+/// `waypoint_id` and the score's bits (4 little-endian bytes each), oldest
+/// record first. Two machines that re-decide a replay to the same digest
+/// decided every row to the same bits; the desync-check kit
+/// (`examples/c/desync_check.c`) compares it with the committed golden
+/// digests. `*out_digest` is written 0 on failure.
+///
+/// # Safety
+/// `path` a valid NUL-terminated string; `out_report` and `out_digest`
+/// valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_replay_digest_file(
+    path: *const c_char,
+    out_report: *mut EktReplayReport,
+    out_digest: *mut u64,
+) -> EktStatus {
+    guard(|| {
+        if out_report.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_report is NULL"));
+        }
+        if out_digest.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_digest is NULL"));
+        }
+        if !out_report.is_aligned() || !out_digest.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "an output is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe {
+            out_report.write(EktReplayReport::default());
+            out_digest.write(0);
+        }
+        if path.is_null() {
+            return Err(fail(EktStatus::NullPointer, "path is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .map_err(|_| fail(EktStatus::InvalidArgument, "path is not valid UTF-8"))?;
+        let (rep, digest) = ekit_core::replay_file_with_digest(Path::new(s)).map_err(map_err)?;
+        // SAFETY: as above; same `#[repr(C)]` layout.
+        unsafe {
+            out_report.cast::<ekit_core::ReplayReport>().write(rep);
+            out_digest.write(digest);
+        }
+        Ok(())
+    })
+}
+
 /// Create a training log for `brain` (build-order step 8, on request): a ring
 /// of `capacity_bytes` (at most 1 GiB) of decided rows with their rewards.
 /// Recording allocates nothing; when the ring is full the oldest rows go.

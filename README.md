@@ -782,6 +782,13 @@ action advance
   a replay from a player's PC reproduces on the developer's, lockstep
   multiplayer can run the AI on every client, and a recorded battle is a
   regression test.
+  **Check it on your own hardware:** the desync-check kit
+  (`crates/ekit-ffi/examples/c/desync_check.c`, or `cargo run --release -p
+  ekit-core --example desync_check`) re-decides the golden battles on any
+  target through the C API, with and without flush-to-zero, and prints a
+  PASS/FAIL report; `docs/desync-check.md`. The expected digests live in
+  `crates/ekit-core/tests/golden/digests.txt`, read by both the golden test
+  and the kit. `ekt_replay_digest_file` returns a replay's re-decided digest.
 - **Threads.** `ekt_thinker_create(brain, max_batch, max_trace,
   threads, &thinker)` splits each `ekt_thinker_think_cpu` batch over
   `threads` threads (`0` = one per core, at most 64). The extra threads are

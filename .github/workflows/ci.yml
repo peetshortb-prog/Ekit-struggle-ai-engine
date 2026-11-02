@@ -374,3 +374,63 @@ jobs:
               throw "ekt_$ex.exe did not print its ok: line"
             }
           }
+
+  desync:
+    # The desync-check kit (docs/desync-check.md) on every OS CI has: the C
+    # kit against the CPU-only release library, and the Rust kit. The summary
+    # line goes into the run's annotations.
+    name: desync check (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the CPU-only library and query its native libs
+        run: |
+          cargo build -p ekit-ffi --release --no-default-features
+          touch crates/ekit-ffi/src/lib.rs
+          cargo rustc --color never -p ekit-ffi --release --no-default-features --lib -- --print native-static-libs 2>&1 | tee native.log
+          libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1 | tr -d '\r')
+          echo "native-static-libs: $libs"
+          echo "EKT_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
+      - name: Build the C kit (cc / clang)
+        if: runner.os != 'Windows'
+        run: |
+          read -r -a libs <<< "$EKT_NATIVE_LIBS"
+          cc -std=c99 -O2 -Wall -Wextra -Werror -pedantic -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/desync_check.c target/release/libekt.a "${libs[@]}" \
+            -o target/desync_check
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Build the C kit (MSVC cl /W4 /WX)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $libs = $env:EKT_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
+          cl /nologo /std:c11 /O2 /W4 /WX /MD /I crates\ekit-ffi\include `
+            crates\ekit-ffi\examples\c\desync_check.c "/Fo:target\desync_check.obj" `
+            "/Fe:target\desync_check.exe" /link target\release\ekt.lib @libs
+          if ($LASTEXITCODE -ne 0) { throw "cl failed for desync_check.c" }
+      - name: Run the C kit
+        run: |
+          set +e
+          ./target/desync_check 2>&1 | tee desync_c.log
+          status=${PIPESTATUS[0]}
+          set -e
+          line=$(grep '^EKIT-DESYNC v1 ' desync_c.log | tr -d '\r')
+          echo "::notice title=desync check, C kit ($RUNNER_OS)::$line"
+          exit "$status"
+      - name: Run the Rust kit
+        run: |
+          export EKT_RUSTC_VERSION=$(rustc -V | cut -d' ' -f2)
+          set +e
+          cargo run -q --release -p ekit-core --no-default-features --example desync_check 2>&1 | tee desync_rust.log
+          status=${PIPESTATUS[0]}
+          set -e
+          line=$(grep '^EKIT-DESYNC v1 ' desync_rust.log | tr -d '\r')
+          echo "::notice title=desync check, Rust kit ($RUNNER_OS)::$line"
+          exit "$status"

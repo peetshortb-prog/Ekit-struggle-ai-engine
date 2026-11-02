@@ -1,0 +1,17 @@
+# Ekit golden battles and the digest every machine must re-decide them to.
+#
+# One line per committed replay in this folder: file name, then the FNV-1a
+# 64-bit digest of every decision the replay re-decides, oldest record
+# first (per decision: verb_id, action_id, target_id, waypoint_id and the
+# score's bits, each as 4 little-endian bytes; ekit_core::replay::decisions_digest).
+#
+# Read by crates/ekit-core/tests/golden.rs and by the desync-check kit
+# (crates/ekit-ffi/examples/c/desync_check.c, ekit-core's desync_check
+# example), so the test and the kit can not drift apart. After a deliberate
+# change to the decision math, rewrite the replays
+# (EKT_WRITE_GOLDEN=1 cargo test -p ekit-core --test golden) and this file.
+#
+# file                       digest
+battle.uaereplay             0x3a9cc16f7c64bc96
+battle-format3.uaereplay     0x3a9cc16f7c64bc96
+battle-format2.uaereplay     0x20857905d62f95c1

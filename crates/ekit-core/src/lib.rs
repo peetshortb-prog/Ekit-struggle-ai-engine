@@ -53,7 +53,10 @@ pub use curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
-pub use replay::{replay_file, ReplayFile, ReplayLog, ReplayRecord, ReplayReport};
+pub use replay::{
+    decisions_digest, replay_file, replay_file_with_digest, ReplayFile, ReplayLog, ReplayRecord,
+    ReplayReport,
+};
 pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};
 pub use swap::{BrainSlots, StageReport};
