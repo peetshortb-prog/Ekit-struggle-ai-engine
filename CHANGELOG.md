@@ -2,11 +2,15 @@
 
 ## Unreleased
 
-- One name: Verdikt. Replay files are now `.vdkreplay` and training logs
-  `.vdktrain` (the engine reads files by content, so older `.vdkreplay` /
-  `.vdktrain` files open unchanged). The 8-byte file magics (`UAEREPL1`,
-  `UAEBRN01`, `UAETRN01`, `UAEHOST1`) stay as they are: they identify the
-  formats inside existing files and are not shown to users.
+- Renamed to **Verdikt** ("Ekit" clashed with an existing brand and
+  trademark): crates `verdikt-core` / `verdikt-ffi` / `verdikt-remote`, the
+  C API prefix `vdk_` / `Vdk` / `VDK_` (header `vdk.h`, library `libvdk` /
+  `vdk.dll`, helper `vdk-host`), replay files `.vdkreplay` and training logs
+  `.vdktrain`. The C ABI number is unchanged (same functions and structs,
+  new names). Files are read by content, so older `.uaereplay` /
+  `.uaetrain` files open unchanged; the 8-byte file magics (`UAEREPL1`,
+  `UAEBRN01`, `UAETRN01`, `UAEHOST1`) stay so they keep identifying
+  existing files.
 - `vdk_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely
