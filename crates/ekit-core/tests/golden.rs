@@ -290,3 +290,20 @@ fn the_committed_golden_replay_re_decides_bit_for_bit_here() {
         GOLDEN_DIGEST
     );
 }
+
+#[test]
+fn the_golden_battle_decides_the_same_bits_when_the_host_flushes_subnormals() {
+    // Game hosts often switch the CPU to flush-to-zero / denormals-are-zero
+    // for speed; those modes belong to the thread. The engine must decide
+    // as if they were off (see `fpenv`).
+    let Some(saved) = ekit_core::fpenv::set_fast_modes_for_test() else {
+        return; // no known float control register on this target
+    };
+    let (_, decisions) = record_battle();
+    ekit_core::fpenv::restore_modes(saved);
+    assert_eq!(
+        digest(&decisions),
+        GOLDEN_DIGEST,
+        "with the host's flush-to-zero modes on, this machine decides the golden battle differently"
+    );
+}

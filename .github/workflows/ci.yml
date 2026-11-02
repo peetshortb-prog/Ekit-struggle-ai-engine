@@ -1,8 +1,26 @@
 name: CI
 
+# Once per change: on pull requests, and on merges to main. Pushes to other
+# branches run nothing until they have a pull request (each push used to run
+# everything twice: once for the push, once for the pull request).
+# Run by hand from the Actions tab (or `gh workflow run CI`), with "macos"
+# ticked to include the macOS job on a branch.
 on:
   push:
+    branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "Also run the macOS job"
+        type: boolean
+        default: false
+
+# A newer push to the same pull request cancels the older run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -219,6 +237,12 @@ jobs:
 
   macos:
     name: macOS (Metal) build/test + C smoke
+    # macOS minutes cost about 10x Linux: run on merges to main, or when asked
+    # (workflow_dispatch with "macos" ticked, or a "macos" label on the PR).
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.macos) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
     runs-on: macos-latest
     env:
       EKT_REQUIRE_GPU: "1"

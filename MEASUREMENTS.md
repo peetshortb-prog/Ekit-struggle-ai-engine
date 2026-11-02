@@ -69,6 +69,27 @@ bias 2%, copies 3%.
 
 ## 4. Beside a real-time game
 
-Not run yet. The Bannerlord mod (separate folder, step 10) prints engine
-ms/frame, decisions/frame and game fps every 5 s; run the same Custom Battle
-with the mod on and off and paste both here with CPU, GPU and game version.
+**Preliminary.** Mount & Blade II: Bannerlord v1.4.8 with the Ekit mod
+(separate folder, step 10), measured 2026-11-02 on the owner's Windows PC.
+The CPU model was not recorded for this run yet; it will be added with the
+next one. The mod is still being tuned, so these numbers will move.
+The mod prints engine ms/frame, decisions/frame and game fps every 5 s;
+the battle was run with the engine off and on.
+
+Battle: about 300-500 soldiers in 7-8 formations, 128-512 decision rows per
+frame.
+
+| | engine off | engine on (latest build) |
+|---|---:|---:|
+| engine decision time | - | 0.3-0.6 ms/frame |
+| game fps, median | 66 | 48 |
+| game fps, minimum | 42 | 27 |
+| time at 40 fps or more | | 70% |
+| at 250-350 soldiers | ~66 fps | ~41 fps |
+
+Read honestly: the engine's own decision time (0.3-0.6 ms per frame for
+128-512 rows) does not explain the fps gap. The remaining cost was in the
+mod's game-side work: gathering agent positions (about 3 ms per frame) and
+soldiers on scripted movement. Earlier builds ran at 11-19 fps until the
+mod capped how many movement orders it issues. Next: record the CPU model and
+re-run as the mod is tuned.
