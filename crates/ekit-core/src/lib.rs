@@ -19,6 +19,7 @@
 #![warn(missing_docs)]
 
 pub mod brain;
+mod clock;
 pub mod compact;
 pub mod compose;
 pub mod cpu;
@@ -27,6 +28,7 @@ pub mod curve;
 pub mod dmath;
 pub mod error;
 pub mod explain;
+pub mod fpenv;
 pub mod gpu;
 pub mod graph;
 pub mod life;
@@ -53,7 +55,10 @@ pub use curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
-pub use replay::{replay_file, ReplayFile, ReplayLog, ReplayRecord, ReplayReport};
+pub use replay::{
+    decisions_digest, replay_file, replay_file_with_digest, ReplayFile, ReplayLog, ReplayRecord,
+    ReplayReport,
+};
 pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};
 pub use swap::{BrainSlots, StageReport};

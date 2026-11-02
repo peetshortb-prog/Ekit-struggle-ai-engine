@@ -1,0 +1,8 @@
+# Ekit gallery - squad soldier adapter. feature = raw * scale + bias; NaN = default.
+schema_version = 1
+map health        -> hp_ratio   scale=0.01 bias=0.0 default=1.0
+map rounds_in_mag -> ammo_ratio scale=0.0333333 bias=0.0 default=1.0
+map cover_score   -> cover_near scale=1.0  bias=0.0 default=0.3
+map danger        -> threat     scale=1.0  bias=0.0 default=0.0
+map squad_close   -> cohesion   scale=1.0  bias=0.0 default=1.0
+map objective     -> objective  scale=1.0  bias=0.0 default=0.0

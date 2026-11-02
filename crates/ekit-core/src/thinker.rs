@@ -2,7 +2,7 @@
 //! 3-ID decision (`verb_id`, `target_id`, `waypoint_id`), and feature-attribution
 //! decision trace (Build Order Step 2).
 
-use std::time::Instant;
+use crate::clock::Instant;
 
 use crate::brain::{
     Brain, Scoring, MAX_LEGAL_VERBS, MAX_NAME_BYTES, MAX_STYLES, MAX_TARGETS, MAX_TARGET_FEATURES,
@@ -14,6 +14,7 @@ use crate::curve::MAX_CURVES;
 pub const TARGET_FEATURE_SLOTS: usize = MAX_TARGETS * MAX_TARGET_FEATURES;
 use crate::cpu;
 use crate::crowd::{BudgetReport, CrowdCursor};
+use crate::dmath;
 use crate::error::{CoreError, Result};
 use crate::life::LifeTable;
 
@@ -193,7 +194,10 @@ impl ObservationAdapter {
 
     /// Load and validate a plain-text observation adapter from `path`.
     pub fn load_path(path: &std::path::Path, brain: &Brain) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
+        // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
+        let bytes = crate::compose::read_text_file(path)
+            .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
+        let text = String::from_utf8(bytes)
             .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
         Self::from_text(&text, brain)
     }
@@ -788,7 +792,8 @@ impl CpuThinker {
     ///   row that fails (bad observation or no legal verb) keeps it unchanged.
     /// * `state_version` is the game's world version for this batch; it is echoed in
     ///   [`ThinkReport::state_version`] for [`apply_decisions`].
-    /// * Returns a [`ThinkReport`] with `measured_cpu_ns` measured via [`Instant::now`].
+    /// * Returns a [`ThinkReport`] with `measured_cpu_ns` measured via
+    ///   [`std::time::Instant::now`] (0 on `wasm32-unknown-unknown`, which has no clock).
     #[allow(clippy::too_many_arguments)]
     pub fn think_batch(
         &mut self,
@@ -801,6 +806,8 @@ impl CpuThinker {
         out_decisions: &mut [Decision],
         batch_rows: u32,
     ) -> Result<ThinkReport> {
+        // IEEE-default float modes for the whole call (see fpenv).
+        let _fp = crate::fpenv::FpGuard::new();
         let parallel = self.pool.is_some()
             && batch_rows as usize >= 2 * MIN_ROWS_PER_THREAD as usize
             && self.inputs_ok(
@@ -859,6 +866,8 @@ impl CpuThinker {
         batch_rows: u32,
         logits: &[f32],
     ) -> Result<ThinkReport> {
+        // IEEE-default float modes for the whole call (see fpenv).
+        let _fp = crate::fpenv::FpGuard::new();
         self.think_impl(
             brain,
             state_version,
@@ -915,6 +924,8 @@ impl CpuThinker {
         candidates: &[NpcCandidates],
         decisions: &mut [Decision],
     ) -> Result<BudgetReport> {
+        // IEEE-default float modes for the whole call (see fpenv).
+        let _fp = crate::fpenv::FpGuard::new();
         let t0 = Instant::now();
         let pop = cursor.population() as usize;
         if candidates.len() != pop {
@@ -1430,6 +1441,8 @@ impl CpuThinker {
         out_decisions: &mut [Decision],
         batch_rows: u32,
     ) -> Result<ThinkReport> {
+        // IEEE-default float modes for the whole call (see fpenv).
+        let _fp = crate::fpenv::FpGuard::new();
         if residents.len() != batch_rows as usize {
             return Err(CoreError::LengthMismatch {
                 expected: batch_rows as usize,
@@ -1925,6 +1938,14 @@ impl CpuThinker {
                 }
             }
         }
+        // A row whose scores overflowed (a weighted sum reached infinity) is
+        // NaN throughout. Which NaN bits the hardware made is not fixed (x86,
+        // ARM and WebAssembly differ), and `row_scores` hands these out, so
+        // write the one canonical NaN: the same bits on every platform. No
+        // finite value changes.
+        for p in &mut self.probs[..out_len] {
+            *p = dmath::canonical_nan(*p);
+        }
         self.scored_rows = batch_rows;
 
         // 3. Supervisor veto, target/waypoint selection, and sampled trace recording.
@@ -2057,6 +2078,9 @@ impl CpuThinker {
                 continue;
             };
             rows_processed += 1;
+            // Never NaN by construction (a NaN row's confidence is 0); kept
+            // canonical anyway, since replays compare the score's bits.
+            let chosen_score = dmath::canonical_nan(chosen_score);
             // The chosen verb's own best target, and its index in the legal list.
             let target_id = match self.best_t[r * a + chosen_verb as usize] {
                 u8::MAX => NO_ID,
@@ -2735,6 +2759,50 @@ mod tests {
         assert_eq!(r.traces[0].reason, TraceReason::SupervisorVeto as u32);
         assert_eq!(r.decisions[0].target_id, NO_ID);
         assert_eq!(r.decisions[0].waypoint_id, 501);
+    }
+
+    #[test]
+    fn an_overflowing_row_hands_out_the_canonical_nan_and_a_plain_score() {
+        // Finite features whose weighted sum overflows: advance's logit is
+        // +inf and flee's -inf, so the softmax is NaN throughout. The NaN
+        // the hardware makes differs (x86 0xffc00000, ARM 0x7fc00000,
+        // WebAssembly either sign); what the thinker hands out must not.
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let big = 3.0e38f32;
+        let feats = [big, big, 0.0, 0.0, 0.0, big, big, 0.0, 0.0, 0.0];
+        let mut interrupted = cand(2);
+        interrupted.interrupt = 1;
+        let mut th = CpuThinker::new(&brain, 2, 2).unwrap();
+        let mut d = [Decision::default(); 2];
+        let rep = th
+            .think_batch(
+                &brain,
+                1,
+                None,
+                &feats,
+                5,
+                &[cand(1), interrupted],
+                &mut d,
+                2,
+            )
+            .unwrap();
+        assert_eq!(rep.rows_processed, 2);
+        assert_eq!(th.nonfinite_rows(), 2);
+        for row in 0..2 {
+            let p = th.row_scores(row).unwrap();
+            assert!(
+                p.iter().all(|x| x.to_bits() == dmath::CANONICAL_NAN_BITS),
+                "{:x?}",
+                p.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+            );
+        }
+        // The supervisor's fallback (safe action, then survive under the
+        // interrupt), each with confidence 0.0: not a NaN at all.
+        assert_eq!((d[0].action_id, d[0].score.to_bits()), (HOLD, 0));
+        assert_eq!((d[1].action_id, d[1].score.to_bits()), (FLEE, 0));
+        for t in th.traces() {
+            assert_eq!(t.score.to_bits(), 0);
+        }
     }
 
     #[test]

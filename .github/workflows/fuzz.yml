@@ -1,0 +1,86 @@
+name: Fuzz
+
+# Coverage-guided fuzzing (cargo-fuzz / libFuzzer, nightly) of every parser
+# that reads untrusted input. All targets are built, then each runs for a
+# bounded time from its seed corpus in fuzz/corpus/<target>/. A crash, panic,
+# timeout or out-of-memory fails the job and the reproducer is uploaded as
+# an artifact. See SECURITY.md ("Fuzzing") for running and reproducing
+# locally. fuzz/ is not part of the main workspace: the stable CI never
+# builds it.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "Seconds per target"
+        default: "300"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TARGETS: brain_text brain_binary adapter_text replay train_log compose remote_proto
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fuzz:
+    name: cargo-fuzz (nightly, ASan)
+    runs-on: ubuntu-latest
+    # 7 targets x 60 s plus the build; a manual run gets longer.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 180 || 25 }}
+    env:
+      SECONDS_PER_TARGET: ${{ github.event.inputs.seconds || '60' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - name: Install cargo-fuzz
+        run: |
+          cargo install cargo-fuzz --locked
+          cargo fuzz --version
+      - name: Build all fuzz targets
+        run: cargo fuzz build -O --debug-assertions
+      - name: Run each target for ${{ env.SECONDS_PER_TARGET }} s
+        # -malloc_limit_mb / -rss_limit_mb turn an oversized allocation into
+        # a failure, -timeout a hang. The seed corpus is copied so the run's
+        # new inputs do not dirty the checkout. Every target runs even after
+        # one fails; the step fails if any did.
+        run: |
+          failed=""
+          for t in $TARGETS; do
+            echo "::group::fuzz $t"
+            mkdir -p "work-corpus/$t"
+            cp -r "fuzz/corpus/$t/." "work-corpus/$t/"
+            if ! cargo fuzz run -O --debug-assertions "$t" "work-corpus/$t" -- \
+                -max_total_time="$SECONDS_PER_TARGET" \
+                -timeout=10 -rss_limit_mb=2048 -malloc_limit_mb=512 \
+                -max_len=262144 -print_final_stats=1 > "fuzz-$t.log" 2>&1; then
+              failed="$failed $t"
+            fi
+            tail -n 30 "fuzz-$t.log"
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            for t in $failed; do
+              { grep -E "panicked at|ERROR: libFuzzer|SUMMARY|Test unit written|out-of-memory|timeout" "fuzz-$t.log" || true; } | head -12 > crash.txt
+              echo "::error title=fuzz $t::$(sed 's/%/%25/g' crash.txt | awk '{printf "%s%%0A", $0}')"
+            done
+            exit 1
+          fi
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: |
+            fuzz/artifacts/
+            fuzz-*.log
+          if-no-files-found: ignore

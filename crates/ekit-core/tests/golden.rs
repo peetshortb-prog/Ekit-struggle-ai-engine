@@ -25,9 +25,43 @@ const FIELDS: usize = 5;
 const ROWS: usize = 48;
 const PULSES: u64 = 12;
 
+/// The committed digests, one per golden replay: the same file the
+/// desync-check kit reads, so the test and the kit can not drift.
+const DIGESTS: &str = include_str!("golden/digests.txt");
+
+/// `(file name, digest)` for every line of `golden/digests.txt`.
+fn golden_digests() -> Vec<(&'static str, u64)> {
+    DIGESTS
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let mut it = l.split_whitespace();
+            let name = it.next().unwrap();
+            let hex = it
+                .next()
+                .expect("digests.txt: a file name without a digest");
+            let d = u64::from_str_radix(hex.trim_start_matches("0x"), 16)
+                .expect("digests.txt: digest is not hex");
+            (name, d)
+        })
+        .collect()
+}
+
+/// The committed digest of one golden replay.
+fn golden_digest(name: &str) -> u64 {
+    golden_digests()
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("tests/golden/digests.txt has no line for {name}"))
+        .1
+}
+
 /// FNV-1a over every recorded decision's bits, oldest first: one number that
-/// any platform can compare.
-const GOLDEN_DIGEST: u64 = 0x3a9c_c16f_7c64_bc96;
+/// any platform can compare (the digest of `battle.uaereplay`).
+fn golden() -> u64 {
+    golden_digest("battle.uaereplay")
+}
 
 fn golden_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/battle.uaereplay")
@@ -197,21 +231,7 @@ fn record_battle_with(brain: &Brain, seeded: bool) -> (Vec<u8>, Vec<Decision>) {
 }
 
 fn digest<'a>(decisions: impl IntoIterator<Item = &'a Decision>) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325_u64;
-    let mut eat = |w: u32| {
-        for b in w.to_le_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
-    for d in decisions {
-        eat(d.verb_id);
-        eat(d.action_id);
-        eat(d.target_id);
-        eat(d.waypoint_id);
-        eat(d.score.to_bits());
-    }
-    h
+    ekit_core::decisions_digest(decisions)
 }
 
 #[test]
@@ -224,14 +244,15 @@ fn the_golden_battle_decides_the_same_bits_on_every_platform() {
         std::fs::create_dir_all(golden_path().parent().unwrap()).unwrap();
         std::fs::write(golden_path(), &bytes).unwrap();
         println!(
-            "wrote {} ({} bytes); set GOLDEN_DIGEST = {got:#018x}",
+            "wrote {} ({} bytes); set its line in tests/golden/digests.txt to {got:#018x}",
             golden_path().display(),
             bytes.len()
         );
         return;
     }
     assert_eq!(
-        got, GOLDEN_DIGEST,
+        got,
+        golden(),
         "this machine decides the golden battle differently ({got:#018x}): the cross-platform promise is broken"
     );
 }
@@ -253,7 +274,7 @@ fn a_replay_from_the_previous_format_still_re_decides_bit_for_bit() {
     assert_eq!(rep.mismatched_records, 0);
     assert_eq!(
         digest(file.records.iter().flat_map(|r| &r.after)),
-        0x2085_7905_d62f_95c1
+        golden_digest("battle-format2.uaereplay")
     );
 }
 
@@ -276,7 +297,7 @@ fn a_replay_from_abi_10_is_widened_and_re_decides_bit_for_bit() {
     assert_eq!(rep.mismatched_records, 0);
     assert_eq!(
         digest(file.records.iter().flat_map(|r| &r.after)),
-        GOLDEN_DIGEST
+        golden_digest("battle-format3.uaereplay")
     );
 }
 
@@ -296,10 +317,37 @@ fn the_committed_golden_replay_re_decides_bit_for_bit_here() {
         rep.first_mismatch_record, rep.first_mismatch_row
     );
     assert_eq!(rep.rows as usize, ROWS * PULSES as usize);
+    assert_eq!(digest(file.records.iter().flat_map(|r| &r.after)), golden());
+}
+
+/// `tests/golden/digests.txt` lists exactly the committed replays, and each
+/// re-decides to its digest (the check the desync-check kit runs).
+#[test]
+fn every_golden_replay_has_a_digest_and_re_decides_to_it() {
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        return;
+    }
+    let dir = golden_path().parent().unwrap().to_path_buf();
+    let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".uaereplay") || n.ends_with(".ekreplay"))
+        .collect();
+    on_disk.sort();
+    let mut listed: Vec<String> = golden_digests()
+        .iter()
+        .map(|(n, _)| n.to_string())
+        .collect();
+    listed.sort();
     assert_eq!(
-        digest(file.records.iter().flat_map(|r| &r.after)),
-        GOLDEN_DIGEST
+        on_disk, listed,
+        "tests/golden/digests.txt and the replays differ"
     );
+    for (name, want) in golden_digests() {
+        let (rep, got) = ekit_core::replay_file_with_digest(&dir.join(name)).unwrap();
+        assert_eq!(rep.mismatched_records, 0, "{name}");
+        assert_eq!(got, want, "{name}: {got:#018x}");
+    }
 }
 
 /// `scoring = considerations` (brain format 14): the bounded mode has its own
@@ -307,7 +355,11 @@ fn the_committed_golden_replay_re_decides_bit_for_bit_here() {
 /// platform. Half the NPCs carry a `variety_seed`, so the softmax of
 /// `score / temperature` (through the engine's own `exp`) picks their verbs.
 const CONSIDERATIONS: &str = include_str!("../../../examples/considerations_soldier.brain");
-const CONSIDERATIONS_DIGEST: u64 = 0xf89a_a2f5_2136_984f;
+
+/// The committed digest of `battle-considerations.ekreplay`.
+fn considerations_digest() -> u64 {
+    golden_digest("battle-considerations.ekreplay")
+}
 
 fn considerations_path() -> PathBuf {
     golden_path().with_file_name("battle-considerations.ekreplay")
@@ -322,7 +374,7 @@ fn the_considerations_battle_decides_the_same_bits_on_every_platform() {
     if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
         std::fs::write(considerations_path(), &bytes).unwrap();
         println!(
-            "wrote {} ({} bytes); set CONSIDERATIONS_DIGEST = {got:#018x}",
+            "wrote {} ({} bytes); set its line in tests/golden/digests.txt to {got:#018x}",
             considerations_path().display(),
             bytes.len()
         );
@@ -337,7 +389,8 @@ fn the_considerations_battle_decides_the_same_bits_on_every_platform() {
         );
     }
     assert_eq!(
-        got, CONSIDERATIONS_DIGEST,
+        got,
+        considerations_digest(),
         "this machine decides the considerations battle differently ({got:#018x})"
     );
 }
@@ -361,6 +414,23 @@ fn the_committed_considerations_replay_re_decides_bit_for_bit_here() {
     );
     assert_eq!(
         digest(file.records.iter().flat_map(|r| &r.after)),
-        CONSIDERATIONS_DIGEST
+        considerations_digest()
+    );
+}
+
+#[test]
+fn the_golden_battle_decides_the_same_bits_when_the_host_flushes_subnormals() {
+    // Game hosts often switch the CPU to flush-to-zero / denormals-are-zero
+    // for speed; those modes belong to the thread. The engine must decide
+    // as if they were off (see `fpenv`).
+    let Some(saved) = ekit_core::fpenv::set_fast_modes_for_test() else {
+        return; // no known float control register on this target
+    };
+    let (_, decisions) = record_battle();
+    ekit_core::fpenv::restore_modes(saved);
+    assert_eq!(
+        digest(&decisions),
+        golden(),
+        "with the host's flush-to-zero modes on, this machine decides the golden battle differently"
     );
 }
