@@ -3162,15 +3162,15 @@ fn explain_row_lists_considerations_through_c_abi() {
             "{}",
             last_error()
         );
-        // advance (1): 3 consider lines then its target line, for target 71.
+        // advance (1): 4 consider lines then its target line, for target 71.
         let adv = &verbs[1];
-        assert_eq!(adv.term_count, 4);
+        assert_eq!(adv.term_count, 5);
         assert_eq!(adv.target_id, 71);
-        let mine = &terms[adv.first_term as usize..][..4];
+        let mine = &terms[adv.first_term as usize..][..5];
         assert_eq!(mine[0].input, 0, "hp_ratio");
-        assert_eq!(mine[3].input, EKT_NO_ID, "a target line");
-        assert_eq!(mine[3].feature, 0, "distance");
-        assert_eq!(mine[3].value, 2.0);
+        assert_eq!(mine[4].input, EKT_NO_ID, "a target line");
+        assert_eq!(mine[4].feature, 0, "distance");
+        assert_eq!(mine[4].value, 2.0);
         // Every factor is at least its response (compensation lifts it).
         assert!(mine
             .iter()

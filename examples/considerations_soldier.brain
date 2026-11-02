@@ -48,6 +48,7 @@ action advance
   consider hp_ratio curve points 0:0 0.3:0.4 0.8:1     # healthy enough
   consider ammo_ratio curve points 0:0 0.2:0.5 0.5:1   # no ammo: never
   consider threat_level curve logistic mid=2.0 k=-3    # not into heavy fire
+  consider goal_progress curve points 0:0.7 1:1       # keener near the objective
   target distance curve points 1:1 10:0.3              # the nearest enemy
 
 action flank

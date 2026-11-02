@@ -118,7 +118,7 @@ fn the_example_loads_and_round_trips_through_text_and_bytes() {
     let aggressive = b.style_id("aggressive").unwrap();
     assert_eq!(b.action_weight(aggressive, advance), Some(1.3));
     assert_eq!(b.action_weight(aggressive, flee), Some(1.0));
-    assert_eq!(b.consideration_count(advance), 4, "3 consider + 1 target");
+    assert_eq!(b.consideration_count(advance), 5, "4 consider + 1 target");
     let text = b.to_text().unwrap();
     assert!(text.contains("scoring = considerations"), "{text}");
     assert!(text.contains("  target distance curve points"), "{text}");

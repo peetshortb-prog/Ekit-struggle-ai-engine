@@ -307,7 +307,7 @@ fn the_committed_golden_replay_re_decides_bit_for_bit_here() {
 /// platform. Half the NPCs carry a `variety_seed`, so the softmax of
 /// `score / temperature` (through the engine's own `exp`) picks their verbs.
 const CONSIDERATIONS: &str = include_str!("../../../examples/considerations_soldier.brain");
-const CONSIDERATIONS_DIGEST: u64 = 0xd141_9e54_1134_67e6;
+const CONSIDERATIONS_DIGEST: u64 = 0xf89a_a2f5_2136_984f;
 
 fn considerations_path() -> PathBuf {
     golden_path().with_file_name("battle-considerations.ekreplay")
