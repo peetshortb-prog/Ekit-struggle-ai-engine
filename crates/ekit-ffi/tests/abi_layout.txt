@@ -253,6 +253,82 @@ struct EktModeState size=32 align=4
   EktModeState.from_mode_id @8
   EktModeState.transition @12
   EktModeState.reserved_tail @16
+struct EktMemoryConfig size=128 align=4
+  EktMemoryConfig.vision_range @0
+  EktMemoryConfig.vision_near @4
+  EktMemoryConfig.vision_cos_fov @8
+  EktMemoryConfig.vision_cos_peripheral @12
+  EktMemoryConfig.peripheral_weight @16
+  EktMemoryConfig.light_floor @20
+  EktMemoryConfig.seen_threshold @24
+  EktMemoryConfig.hearing_weight @28
+  EktMemoryConfig.hearing_threshold @32
+  EktMemoryConfig.suspicion_rise @36
+  EktMemoryConfig.suspicion_decay @40
+  EktMemoryConfig.familiarity_rise @44
+  EktMemoryConfig.familiarity_decay @48
+  EktMemoryConfig.threat_sight @52
+  EktMemoryConfig.threat_damage @56
+  EktMemoryConfig.threat_decay @60
+  EktMemoryConfig.search_cell @64
+  EktMemoryConfig.search_decay @68
+  EktMemoryConfig.search_radius @72
+  EktMemoryConfig.search_full @76
+  EktMemoryConfig.search_skip @80
+  EktMemoryConfig.max_age @84
+  EktMemoryConfig.reserved @88
+struct EktPerceiveTarget size=40 align=4
+  EktPerceiveTarget.target_id @0
+  EktPerceiveTarget.hostile @4
+  EktPerceiveTarget.occluded @8
+  EktPerceiveTarget.pos @12
+  EktPerceiveTarget.light @24
+  EktPerceiveTarget.cover @28
+  EktPerceiveTarget.reserved @32
+struct EktNoiseEvent size=32 align=4
+  EktNoiseEvent.pos @0
+  EktNoiseEvent.loudness @12
+  EktNoiseEvent.radius @16
+  EktNoiseEvent.source_id @20
+  EktNoiseEvent.reserved @24
+struct EktPerceiveInput size=224 align=4
+  EktPerceiveInput.row @0
+  EktPerceiveInput.flags @4
+  EktPerceiveInput.pos @8
+  EktPerceiveInput.facing @20
+  EktPerceiveInput.hearing @32
+  EktPerceiveInput.damage @36
+  EktPerceiveInput.damage_from @40
+  EktPerceiveInput.target_count @44
+  EktPerceiveInput.targets @48
+  EktPerceiveInput.reserved @208
+struct EktPerceptionBinding size=64 align=4
+  EktPerceptionBinding.columns @0
+  EktPerceptionBinding.familiarity_slot @40
+  EktPerceptionBinding.threat_slot @44
+  EktPerceptionBinding.reserved @48
+struct EktSearchWaypoint size=32 align=4
+  EktSearchWaypoint.id @0
+  EktSearchWaypoint.pos @4
+  EktSearchWaypoint.reserved @16
+struct EktMemoryView size=96 align=4
+  EktMemoryView.outputs @0
+  EktMemoryView.last_known @40
+  EktMemoryView.has_last_known @52
+  EktMemoryView.last_target_id @56
+  EktMemoryView.last_kind @60
+  EktMemoryView.pulses @64
+  EktMemoryView.stimulus_count @68
+  EktMemoryView.searched_count @72
+  EktMemoryView.known_count @76
+  EktMemoryView.reserved @80
+struct EktStimulus size=32 align=4
+  EktStimulus.kind @0
+  EktStimulus.source_id @4
+  EktStimulus.pos @8
+  EktStimulus.strength @20
+  EktStimulus.age_pulses @24
+  EktStimulus.reserved @28
 struct EktRoutineRow size=80 align=4
   EktRoutineRow.needs @0
   EktRoutineRow.group_id @32

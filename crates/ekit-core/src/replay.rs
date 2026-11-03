@@ -17,8 +17,13 @@
 use std::path::Path;
 
 use crate::brain::Brain;
+use crate::brain::NO_ID;
 use crate::error::{CoreError, Result};
 use crate::modes::ModeState;
+use crate::perception::{
+    from_words, words_of, MemoryConfig, MemoryTable, NoiseEvent, PerceiveInput, PerceptionBinding,
+    BINDING_WORDS, CONFIG_WORDS, INPUT_WORDS, NOISE_WORDS, ROW_WORDS,
+};
 use crate::routine::{OrderBoard, OrderSlot, RoutineRow};
 use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
 
@@ -36,14 +41,16 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// decisions (a record written by [`ReplayLog::record_modes`]); the mode a
 /// row was in is already in its candidates (`mode_id`, `mode_age_pulses`,
 /// once reserved words), so a format-5 file reads as format 6 without
-/// recorded modes.
+/// recorded modes. Version 7 (perception and memory) may hold perception
+/// records ([`crate::MemoryTable::perceive_recorded`]) before a decision
+/// call; a log without any is still written as format 6.
 ///
 /// Version 9 (routines, brain format 16) adds records written by
 /// [`ReplayLog::record_routine`]: the call's pulse, every row's
 /// [`RoutineRow`] before and after, the order board before the call and
-/// each row's mode. A log without such records is still written as format
-/// 6. (Formats 7 and 8 are taken by perception and life records.)
-pub const REPLAY_FORMAT_VERSION: u32 = 6;
+/// each row's mode. Only a log holding such a record is written as format
+/// 9. (Format 8 is taken by life records.)
+pub const REPLAY_FORMAT_VERSION: u32 = 7;
 /// Format written when the log holds a routine record.
 pub const REPLAY_FORMAT_ROUTINE: u32 = 9;
 /// Largest ring a log may be given (1 GiB).
@@ -69,6 +76,21 @@ const RECORD_MARKER: u32 = 0x5245_4344; // "RECD"
 const RECORD_MARKER_MODES: u32 = 0x5245_434d; // "RECM"
 /// Words of one recorded [`ModeState`]: its fields before `reserved_tail`.
 const MODE_WORDS: usize = 4;
+/// A perception record (format 7): one perceive call's inputs and the
+/// memory of its rows before it, for the decision call that follows.
+const RECORD_MARKER_PERCEPTION: u32 = 0x5245_4350; // "RECP"
+/// Perception record header words: marker, inputs, noises, first_row.
+const PHEAD_WORDS: usize = 4;
+
+/// Words of a perception record of `inputs` inputs and `noises` noises.
+fn perception_words(inputs: usize, noises: usize) -> usize {
+    PHEAD_WORDS
+        + CONFIG_WORDS
+        + BINDING_WORDS
+        + inputs * (ROW_WORDS + INPUT_WORDS)
+        + noises * NOISE_WORDS
+}
+
 /// A routine record (format 9): pulse, board, routine rows and modes.
 const RECORD_MARKER_ROUTINE: u32 = 0x5245_4352; // "RECR"
 /// Extra header words of a routine record: pulse (2), board groups.
@@ -79,12 +101,14 @@ const RROW_WORDS: usize = std::mem::size_of::<RoutineRow>() / 4;
 const SLOT_WORDS: usize = std::mem::size_of::<OrderSlot>() / 4;
 const _: () = assert!(RROW_WORDS == 20 && SLOT_WORDS == 8);
 
-/// Words of a record whose header starts at `head` (marker, rows, stride,
-/// raw_len, ...; for a routine record also the board's group count at
-/// word 8).
+/// Words of a record from its header words: marker, rows (word 1),
+/// raw_len (word 3) and, for a routine record, the board's group count
+/// (word 8). A perception record passes its inputs and noises (words 1
+/// and 2) as `rows` and `raw_len`.
 fn record_len(marker: u32, rows: usize, raw_len: usize, groups: usize, cw: usize) -> usize {
     let per_row = cw + 2 * DEC_WORDS;
     match marker {
+        RECORD_MARKER_PERCEPTION => perception_words(rows, raw_len),
         RECORD_MARKER_MODES => HEAD_WORDS + raw_len + rows * (per_row + MODE_WORDS) + REPORT_WORDS,
         RECORD_MARKER_ROUTINE => {
             HEAD_WORDS
@@ -170,6 +194,8 @@ pub struct ReplayLog {
     len: usize,
     records: u64,
     dropped: u64,
+    /// Perception records held (they are not counted in `records`).
+    perceptions: u64,
 }
 
 /// What [`replay_file`] found.
@@ -226,6 +252,7 @@ impl ReplayLog {
             len: 0,
             records: 0,
             dropped: 0,
+            perceptions: 0,
         })
     }
 
@@ -448,9 +475,66 @@ impl ReplayLog {
         Ok(())
     }
 
+    /// Store one perceive call (see [`MemoryTable::perceive_recorded`],
+    /// which has checked the inputs). Allocates nothing.
+    pub(crate) fn record_perception(
+        &mut self,
+        memory: &MemoryTable,
+        binding: &PerceptionBinding,
+        first_row: u32,
+        inputs: &[PerceiveInput],
+        noises: &[NoiseEvent],
+    ) -> Result<()> {
+        if inputs.len() > u32::MAX as usize || noises.len() > u32::MAX as usize {
+            return Err(CoreError::InvalidShape("perception record too large"));
+        }
+        let need = perception_words(inputs.len(), noises.len());
+        let cap = self.ring.len();
+        if need > cap {
+            return Err(CoreError::CapacityExceeded(
+                "one perceive call is larger than the replay ring",
+            ));
+        }
+        while cap - self.len < need {
+            self.drop_oldest();
+        }
+        let mut pos = (self.head + self.len) % cap;
+        let mut put = |v: u32| {
+            self.ring[pos] = v;
+            pos = (pos + 1) % cap;
+        };
+        put(RECORD_MARKER_PERCEPTION);
+        put(inputs.len() as u32);
+        put(noises.len() as u32);
+        put(first_row);
+        words_of(memory.config()).iter().for_each(|&w| put(w));
+        words_of(binding).iter().for_each(|&w| put(w));
+        for inp in inputs {
+            memory.row_words(inp.row)?.iter().for_each(|&w| put(w));
+            words_of(inp).iter().for_each(|&w| put(w));
+        }
+        for ev in noises {
+            words_of(ev).iter().for_each(|&w| put(w));
+        }
+        self.len += need;
+        self.perceptions += 1;
+        Ok(())
+    }
+
     fn drop_oldest(&mut self) {
+        let cap = self.ring.len();
+        if self.ring[self.head] == RECORD_MARKER_PERCEPTION {
+            let n = perception_words(
+                self.ring[(self.head + 1) % cap] as usize,
+                self.ring[(self.head + 2) % cap] as usize,
+            );
+            self.head = (self.head + n) % cap;
+            self.len -= n;
+            self.perceptions -= 1;
+            return;
+        }
         let n = self.len_at(self.head);
-        self.head = (self.head + n) % self.ring.len();
+        self.head = (self.head + n) % cap;
         self.len -= n;
         self.records -= 1;
         self.dropped += 1;
@@ -460,7 +544,11 @@ impl ReplayLog {
     fn len_at(&self, at: usize) -> usize {
         let cap = self.ring.len();
         let w = |i: usize| self.ring[(at + i) % cap] as usize;
-        record_len(w(0) as u32, w(1), w(3), w(8), CAND_WORDS)
+        let m = w(0) as u32;
+        if m == RECORD_MARKER_PERCEPTION {
+            return record_len(m, w(1), w(2), 0, CAND_WORDS);
+        }
+        record_len(m, w(1), w(3), w(8), CAND_WORDS)
     }
 
     /// Does the ring hold a routine record?
@@ -481,10 +569,14 @@ impl ReplayLog {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + self.brain.len() + self.adapter.len() + self.len * 4);
         out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
+        // Format 7 only when it holds perception records: older readers
+        // still read every other log.
         let version = if self.has_routine() {
             REPLAY_FORMAT_ROUTINE
-        } else {
+        } else if self.perceptions > 0 {
             REPLAY_FORMAT_VERSION
+        } else {
+            6
         };
         out.extend_from_slice(&version.to_le_bytes());
         out.extend_from_slice(&crate::dmath::DECISION_MATH_VERSION.to_le_bytes());
@@ -637,9 +729,73 @@ pub struct ReplayRecord {
     /// Each row's mode after the call, when the record stored them
     /// ([`ReplayLog::record_modes`]).
     pub modes: Option<Vec<ModeState>>,
+    /// The perceive calls recorded before this call, in order (format 7).
+    pub perception: Vec<PerceptionRecord>,
     /// The routine part, when the record stored it
     /// ([`ReplayLog::record_routine`], format 9).
     pub routine: Option<RoutineRecord>,
+}
+
+/// One recorded perceive call ([`MemoryTable::perceive_recorded`]).
+#[derive(Clone, Debug)]
+pub struct PerceptionRecord {
+    /// The memory table's tuning.
+    pub config: MemoryConfig,
+    /// Where the outputs were written.
+    pub binding: PerceptionBinding,
+    /// The decision call's row `inputs[0]` fed, or [`NO_ID`].
+    pub first_row: u32,
+    /// Each input's memory row before the call, as stored words (opaque).
+    pub memory_words: Vec<u32>,
+    /// The call's inputs.
+    pub inputs: Vec<PerceiveInput>,
+    /// The call's noises.
+    pub noises: Vec<NoiseEvent>,
+}
+
+impl PerceptionRecord {
+    /// Re-run the call: a table with the stored rows, perceived with the
+    /// stored inputs.
+    pub fn rerun(&self) -> Result<MemoryTable> {
+        let rows = self.inputs.iter().map(|i| i.row).max().map_or(1, |m| m + 1);
+        let mut mem = MemoryTable::new(&self.config, rows)?;
+        for (i, inp) in self.inputs.iter().enumerate() {
+            mem.set_row_words(inp.row, &self.memory_words[i * ROW_WORDS..])?;
+        }
+        mem.perceive(&self.inputs, &self.noises)?;
+        Ok(mem)
+    }
+
+    /// Re-run the call and write its outputs over `raw` (`row_stride`
+    /// floats per row) and `cands` the way the game did: decision row
+    /// `first_row + i` from `inputs[i]`. Nothing is written for
+    /// `first_row == NO_ID`.
+    pub fn apply(
+        &self,
+        raw: &mut [f32],
+        row_stride: usize,
+        cands: &mut [NpcCandidates],
+    ) -> Result<()> {
+        let mem = self.rerun()?;
+        if self.first_row == NO_ID || self.inputs.is_empty() {
+            return Ok(());
+        }
+        let a = self.first_row as usize;
+        let b = a + self.inputs.len();
+        if b > cands.len() || b * row_stride > raw.len() {
+            return Err(CoreError::Replay(
+                "perception record feeds rows past the decision call".into(),
+            ));
+        }
+        let rows: Vec<u32> = self.inputs.iter().map(|i| i.row).collect();
+        mem.write_features(
+            &self.binding,
+            &rows,
+            &mut raw[a * row_stride..b * row_stride],
+            row_stride,
+        )?;
+        mem.write_target_features(&self.binding, &rows, &mut cands[a..b])
+    }
 }
 
 /// A replay file, decoded: the pair and the records, oldest first.
@@ -678,7 +834,7 @@ impl ReplayFile {
             2 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V2),
             3 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V3),
             4 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V4),
-            5 | 6 | REPLAY_FORMAT_ROUTINE if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
+            5..=7 | REPLAY_FORMAT_ROUTINE if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
             _ => return Err(bad("unsupported format version")),
         };
         let brain_len = u32_at(h) as usize;
@@ -714,12 +870,54 @@ impl ReplayFile {
             .collect();
         let mut records = Vec::with_capacity(n_records.min(1 << 20));
         let mut p = 0usize;
+        let mut pending: Vec<PerceptionRecord> = Vec::new();
         while p < w.len() {
+            if w[p] == RECORD_MARKER_PERCEPTION && u32_at(8) >= 7 {
+                let head = w
+                    .get(p..p + PHEAD_WORDS)
+                    .ok_or_else(|| bad("perception record cut short"))?;
+                let (n, m) = (head[1] as usize, head[2] as usize);
+                let total = n
+                    .checked_mul(ROW_WORDS + INPUT_WORDS)
+                    .and_then(|x| m.checked_mul(NOISE_WORDS).and_then(|y| x.checked_add(y)))
+                    .and_then(|x| x.checked_add(PHEAD_WORDS + CONFIG_WORDS + BINDING_WORDS))
+                    .ok_or_else(|| bad("perception record cut short"))?;
+                let rec = p
+                    .checked_add(total)
+                    .and_then(|e| w.get(p..e))
+                    .ok_or_else(|| bad("perception record cut short"))?;
+                let mut q = PHEAD_WORDS;
+                let config: MemoryConfig = from_words(&rec[q..]);
+                q += CONFIG_WORDS;
+                let binding: PerceptionBinding = from_words(&rec[q..]);
+                q += BINDING_WORDS;
+                let mut memory_words = Vec::with_capacity(n * ROW_WORDS);
+                let mut inputs = Vec::with_capacity(n);
+                for _ in 0..n {
+                    memory_words.extend_from_slice(&rec[q..q + ROW_WORDS]);
+                    q += ROW_WORDS;
+                    inputs.push(from_words::<PerceiveInput>(&rec[q..]));
+                    q += INPUT_WORDS;
+                }
+                let noises = (0..m)
+                    .map(|i| from_words::<NoiseEvent>(&rec[q + i * NOISE_WORDS..]))
+                    .collect();
+                pending.push(PerceptionRecord {
+                    config,
+                    binding,
+                    first_row: head[3],
+                    memory_words,
+                    inputs,
+                    noises,
+                });
+                p += total;
+                continue;
+            }
             let head = w
                 .get(p..p + HEAD_WORDS)
                 .ok_or_else(|| bad("record header cut short"))?;
             let with_routine =
-                head[0] == RECORD_MARKER_ROUTINE && u32_at(8) == REPLAY_FORMAT_ROUTINE;
+                head[0] == RECORD_MARKER_ROUTINE && u32_at(8) >= REPLAY_FORMAT_ROUTINE;
             let with_modes = (head[0] == RECORD_MARKER_MODES && u32_at(8) >= 6) || with_routine;
             if head[0] != RECORD_MARKER && !with_modes {
                 return Err(bad("record marker missing"));
@@ -818,6 +1016,7 @@ impl ReplayFile {
                 after,
                 report,
                 modes,
+                perception: std::mem::take(&mut pending),
                 routine,
             });
             p += total;
@@ -866,15 +1065,45 @@ impl ReplayFile {
             let rows = r.candidates.len() as u32;
             rep.rows += rows;
             let mut dec = r.before.clone();
+            // Perception first: re-run each recorded perceive call and
+            // write its outputs the way the game did; they must come out
+            // the same bits as the recorded rows.
+            let mut raw = std::borrow::Cow::Borrowed(&r.raw[..]);
+            let mut cands = std::borrow::Cow::Borrowed(&r.candidates[..]);
+            let mut bad_perception = None;
+            if !r.perception.is_empty() {
+                let (rw, cw) = (raw.to_mut(), cands.to_mut());
+                for p in &r.perception {
+                    if p.apply(rw, r.row_stride, cw).is_err() {
+                        bad_perception = Some(0);
+                    }
+                }
+                let stride = r.row_stride.max(1);
+                let raw_row = rw
+                    .iter()
+                    .zip(&r.raw)
+                    .position(|(a, b)| a.to_bits() != b.to_bits())
+                    .map(|i| i / stride);
+                let cand_row = cw.iter().zip(&r.candidates).position(|(a, b)| {
+                    a.target_features
+                        .iter()
+                        .zip(&b.target_features)
+                        .any(|(x, y)| x.to_bits() != y.to_bits())
+                });
+                bad_perception = [bad_perception, raw_row, cand_row]
+                    .into_iter()
+                    .flatten()
+                    .min();
+            }
             let mut rt_rows = Vec::new();
             let got = match &r.routine {
                 None => th.think_batch(
                     &self.brain,
                     r.state_version,
                     Some(&self.adapter),
-                    &r.raw,
+                    &raw,
                     r.row_stride,
-                    &r.candidates,
+                    &cands,
                     &mut dec,
                     rows,
                 ),
@@ -896,9 +1125,9 @@ impl ReplayFile {
                         rt.pulse,
                         r.state_version,
                         Some(&self.adapter),
-                        &r.raw,
+                        &raw,
                         r.row_stride,
-                        &r.candidates,
+                        &cands,
                         &mut dec,
                         rows,
                     )
@@ -915,6 +1144,7 @@ impl ReplayFile {
             };
             dec.iter().for_each(|d| digest.eat(d));
             let mut first_row = dec.iter().zip(&r.after).position(|(a, b)| !same_bits(a, b));
+            first_row = [first_row, bad_perception].into_iter().flatten().min();
             // Recorded modes must come out the same too.
             if let Some(m) = &r.modes {
                 let got = th.row_modes();

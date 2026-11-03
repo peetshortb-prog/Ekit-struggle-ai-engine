@@ -634,6 +634,281 @@ fn the_committed_modes_replay_re_decides_bit_for_bit_here() {
     assert_eq!(modes_digest(&decisions, &modes), MODES_DIGEST);
 }
 
+/// Perception and memory (replay format 7): a squad of stealth guards whose
+/// features all come from the memory table (suspicion, sightings, the
+/// last-known position, searched spots, per-target threat, search
+/// waypoints), recorded once on Linux x86_64 with every perceive call and
+/// every row's mode, and re-decided on every CI platform: the perception
+/// is re-run from the recorded world facts, its outputs must equal the
+/// recorded rows, and the decisions and modes must match, bit for bit.
+const PGUARD: &str = include_str!("../../../examples/stealth_guard_perception.brain");
+const PGUARD_ADAPTER: &str = include_str!("../../../examples/stealth_guard_perception.adapter");
+const PROWS: usize = 16;
+const PPULSES: u64 = 56;
+const PERCEPTION_DIGEST: u64 = 0x6424_71df_cfeb_30a7;
+
+fn perception_path() -> PathBuf {
+    golden_path().with_file_name("battle-perception.ekreplay")
+}
+
+fn record_perception() -> (Vec<u8>, u64, Vec<ekit_core::ModeState>) {
+    use ekit_core::perception::PERCEIVE_SEARCHING;
+    use ekit_core::{
+        MemoryConfig, MemoryTable, ModeState, NoiseEvent, PerceiveInput, PerceiveTarget,
+        PerceptionBinding, SearchWaypoint,
+    };
+    let brain = Brain::from_text(PGUARD).unwrap();
+    let ad = ObservationAdapter::from_text(PGUARD_ADAPTER, &brain).unwrap();
+    let bind = PerceptionBinding::from_adapter(&brain, &ad);
+    let stride = ad.num_fields() as usize;
+    let (health, alarm) = (
+        ad.field_id("health").unwrap() as usize,
+        ad.field_id("alarm").unwrap() as usize,
+    );
+    let searching = brain.mode_id("searching").unwrap();
+    let mut mem = MemoryTable::new(&MemoryConfig::default(), PROWS as u32).unwrap();
+    let mut th = CpuThinker::new(&brain, PROWS as u32, 0).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 8 << 20, PROWS as u32).unwrap();
+    let mut live = vec![Decision::default(); PROWS];
+    let mut modes = vec![ModeState::default(); PROWS];
+    let mut age = [0u32; PROWS];
+    let mut prev = [NO_ID; PROWS];
+    let mut seed = 0x5ee_u64;
+    let mut rnd = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 40) as u32) as f32 / (1u32 << 24) as f32
+    };
+    // Search spots on a 4 m grid around the yard.
+    let spots: Vec<SearchWaypoint> = (0..48)
+        .map(|i| SearchWaypoint {
+            id: 500 + i,
+            pos: [
+                (i % 12) as f32 * 4.0 - 22.0,
+                0.0,
+                (i / 12) as f32 * 4.0 - 6.0,
+            ],
+            ..SearchWaypoint::default()
+        })
+        .collect();
+    let a = brain.action_count();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut all_modes = Vec::new();
+    for pulse in 0..PPULSES {
+        // The player sneaks along the yard, stops in the dark, then runs.
+        let t = pulse as f32;
+        let pl = [t * 1.1 - 22.0, 0.0, if pulse < 20 { 2.0 } else { -2.0 }];
+        let running = (28..34).contains(&pulse);
+        // After pulse 38 the player is gone: no sightings, no footsteps.
+        let gone = pulse > 38;
+        let inputs: Vec<PerceiveInput> = (0..PROWS)
+            .map(|i| {
+                let post = [
+                    (i % 8) as f32 * 6.0 - 21.0,
+                    0.0,
+                    if i < 8 { 6.0 } else { -6.0 },
+                ];
+                let toward = [pl[0] - post[0], 0.0, pl[2] - post[2]];
+                let mut inp = PerceiveInput {
+                    row: i as u32,
+                    pos: post,
+                    // Half the guards look at the yard, the others along it.
+                    facing: if i % 2 == 0 {
+                        [rnd() - 0.5, 0.0, if i < 8 { -1.0 } else { 1.0 }]
+                    } else {
+                        [1.0, 0.0, toward[2] * 0.1]
+                    },
+                    hearing: 0.6 + 0.4 * rnd(),
+                    target_count: 1,
+                    ..PerceiveInput::default()
+                };
+                if modes[i].mode_id == searching {
+                    // A searching guard walks around the last-known spot.
+                    let v = mem.view(i as u32).unwrap();
+                    inp.flags = PERCEIVE_SEARCHING;
+                    inp.pos = [
+                        v.last_known[0] + rnd() * 6.0 - 3.0,
+                        0.0,
+                        v.last_known[2] + rnd() * 6.0 - 3.0,
+                    ];
+                }
+                inp.targets[0] = PerceiveTarget {
+                    target_id: 7,
+                    hostile: 1,
+                    occluded: u32::from(gone || rnd() < 0.25),
+                    pos: pl,
+                    light: if (12..20).contains(&pulse) { 0.05 } else { 0.8 },
+                    cover: if rnd() < 0.3 { 0.7 } else { 0.0 },
+                    ..PerceiveTarget::default()
+                };
+                if pulse == 31 && i % 5 == 0 {
+                    inp.damage = 0.4;
+                    inp.damage_from = 7;
+                }
+                inp
+            })
+            .collect();
+        let noises = [
+            NoiseEvent {
+                pos: pl,
+                loudness: if gone {
+                    0.0
+                } else if running {
+                    0.9
+                } else {
+                    0.25
+                },
+                radius: if running { 18.0 } else { 6.0 },
+                source_id: 7,
+                ..NoiseEvent::default()
+            },
+            NoiseEvent {
+                pos: [rnd() * 40.0 - 20.0, 0.0, rnd() * 8.0 - 4.0],
+                loudness: 0.3 * rnd(),
+                radius: 8.0,
+                source_id: NO_ID,
+                ..NoiseEvent::default()
+            },
+        ];
+        mem.perceive_recorded(&mut log, &bind, 0, &inputs, &noises)
+            .unwrap();
+        let rows: Vec<u32> = (0..PROWS as u32).collect();
+        let mut raw = vec![0.0f32; PROWS * stride];
+        for i in 0..PROWS {
+            raw[i * stride + health] = 100.0 - if pulse > 31 && i % 5 == 0 { 40.0 } else { 0.0 };
+            raw[i * stride + alarm] = if pulse >= 33 && i % 3 == 0 { 1.0 } else { 0.0 };
+        }
+        mem.write_features(&bind, &rows, &mut raw, stride).unwrap();
+        let mut cands: Vec<NpcCandidates> = (0..PROWS)
+            .map(|i| {
+                let mut c = NpcCandidates {
+                    npc_id: 700 + i as u32,
+                    interrupt: u32::from(pulse == 31 && i % 5 == 0),
+                    last_verb_id: live[i].action_id,
+                    verb_age_pulses: age[i],
+                    prev_verb_id: prev[i],
+                    mode_id: modes[i].mode_id,
+                    mode_age_pulses: modes[i].mode_age_pulses,
+                    target_mask: 1,
+                    legal_count: a,
+                    ..NpcCandidates::default()
+                };
+                c.target_ids[0] = 7;
+                let d = [pl[0] - inputs[i].pos[0], pl[2] - inputs[i].pos[2]];
+                c.target_features[0] = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                for v in 0..a {
+                    c.legal_verbs[v as usize] = v;
+                }
+                c
+            })
+            .collect();
+        mem.write_target_features(&bind, &rows, &mut cands).unwrap();
+        for (i, c) in cands.iter_mut().enumerate() {
+            mem.fill_search(i as u32, &spots, c).unwrap();
+        }
+        let mut fresh = live.clone();
+        let rep = th
+            .think_batch(
+                &brain,
+                5000 + pulse,
+                Some(&ad),
+                &raw,
+                stride,
+                &cands,
+                &mut fresh,
+                PROWS as u32,
+            )
+            .unwrap();
+        assert_eq!(rep.rows_failed, 0);
+        log.record_modes(
+            5000 + pulse,
+            &raw,
+            stride,
+            &cands,
+            &live,
+            &fresh,
+            &rep,
+            th.row_modes(),
+        )
+        .unwrap();
+        modes.copy_from_slice(th.row_modes());
+        for i in 0..PROWS {
+            if fresh[i].action_id != live[i].action_id {
+                prev[i] = live[i].action_id;
+                age[i] = 0;
+            } else {
+                age[i] += 1;
+            }
+        }
+        // Digest: decisions, modes, the raw rows the memory wrote.
+        h ^= modes_digest(&fresh, &modes);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        for &f in &raw {
+            h ^= u64::from(f.to_bits());
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h ^= mem.digest();
+        all_modes.extend_from_slice(&modes);
+        live = fresh;
+    }
+    (log.to_bytes(), h, all_modes)
+}
+
+#[test]
+fn the_perception_battle_decides_the_same_bits_on_every_platform() {
+    let (bytes, got, modes) = record_perception();
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        std::fs::write(perception_path(), &bytes).unwrap();
+        println!(
+            "wrote {} ({} bytes); set PERCEPTION_DIGEST = {got:#018x}",
+            perception_path().display(),
+            bytes.len()
+        );
+        return;
+    }
+    let brain = Brain::from_text(PGUARD).unwrap();
+    let hist: Vec<usize> = (0..brain.modes().count())
+        .map(|m| modes.iter().filter(|s| s.mode_id == m).count())
+        .collect();
+    println!("mode histogram {hist:?}");
+    for m in 0..brain.modes().count() {
+        assert!(
+            modes.iter().any(|s| s.mode_id == m),
+            "mode {} never entered",
+            brain.mode_names()[m as usize]
+        );
+    }
+    assert_eq!(
+        got, PERCEPTION_DIGEST,
+        "this machine perceives or decides the perception battle differently ({got:#018x})"
+    );
+}
+
+#[test]
+fn the_committed_perception_replay_re_decides_bit_for_bit_here() {
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        return;
+    }
+    let bytes = std::fs::read(perception_path()).expect("tests/golden/battle-perception.ekreplay");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 7);
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    assert_eq!(file.math_version, DECISION_MATH_VERSION);
+    assert_eq!(file.records.len() as u64, PPULSES);
+    assert!(file.records.iter().all(|r| r.perception.len() == 1));
+    let rep = file.replay().unwrap();
+    assert_eq!(
+        rep.mismatched_records, 0,
+        "record {} row {} re-perceived or re-decided differently on this machine",
+        rep.first_mismatch_record, rep.first_mismatch_row
+    );
+    // Every recorded call fed its perception into the decided rows.
+    assert!(file
+        .records
+        .iter()
+        .all(|r| r.perception[0].first_row == 0 && r.perception[0].inputs.len() == PROWS));
+}
+
 /// Routines (brain format 16, replay format 9): a village of 24 lives two
 /// days on a schedule with needs (night watchmen on a 12-hour offset, night
 /// owls with a siesta), and a company of one commander, three squad

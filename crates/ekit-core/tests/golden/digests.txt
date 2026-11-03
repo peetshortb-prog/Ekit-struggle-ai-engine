@@ -19,3 +19,4 @@ battle-considerations.ekreplay 0xf89aa2f52136984f
 battle-modes.ekreplay        0x6afcccb3b43af60e
 village-routine.ekreplay     0x8d1a87be6225ce9e
 company-orders.ekreplay      0x09a8a68446e964d1
+battle-perception.ekreplay   0x519a37f01373500f

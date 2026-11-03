@@ -88,6 +88,14 @@ fn items() -> Vec<Item> {
         struct EktExplainVerb { action_id, legal, target_id, timing_veto, bias, target_term, goal_term, memory_term, switch_term, consider, logit, probability, first_term, term_count, mode_term, reserved_tail }
         struct EktExplainReport { decision, reason, style_id, verb_count, term_count, mode_id, mode_from_id, mode_transition, mode_age_pulses, reserved_tail }
         struct EktModeState { mode_id, mode_age_pulses, from_mode_id, transition, reserved_tail }
+        struct EktMemoryConfig { vision_range, vision_near, vision_cos_fov, vision_cos_peripheral, peripheral_weight, light_floor, seen_threshold, hearing_weight, hearing_threshold, suspicion_rise, suspicion_decay, familiarity_rise, familiarity_decay, threat_sight, threat_damage, threat_decay, search_cell, search_decay, search_radius, search_full, search_skip, max_age, reserved }
+        struct EktPerceiveTarget { target_id, hostile, occluded, pos, light, cover, reserved }
+        struct EktNoiseEvent { pos, loudness, radius, source_id, reserved }
+        struct EktPerceiveInput { row, flags, pos, facing, hearing, damage, damage_from, target_count, targets, reserved }
+        struct EktPerceptionBinding { columns, familiarity_slot, threat_slot, reserved }
+        struct EktSearchWaypoint { id, pos, reserved }
+        struct EktMemoryView { outputs, last_known, has_last_known, last_target_id, last_kind, pulses, stimulus_count, searched_count, known_count, reserved }
+        struct EktStimulus { kind, source_id, pos, strength, age_pulses, reserved }
         struct EktRoutineRow { needs, group_id, lead_group_id, block_id, order_code, order_issuer, order_ignored, issued_code, reserved }
         struct EktOrderSlot { order_code, priority, issuer, reserved, issued_pulse, expires_pulse }
         struct EktRemoteOptions { ring, engine, data_bytes, tick_budget_ns, startup_timeout_ns, request_timeout_ns, heartbeat_timeout_ns, host_path, gpu_mode, reserved_tail }

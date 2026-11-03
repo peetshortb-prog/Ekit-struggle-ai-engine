@@ -48,7 +48,7 @@ and the trainer need no GPU and no `wgpu`. The features:
 - `ekit-ffi`: features `gpu` and `remote`, both on by default so the
   workspace build and the C examples are unchanged. `cargo build -p ekit-ffi
   --no-default-features` is the CPU-only library: the **same header and the
-  same 164 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
+  same 186 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
   with `ekt_last_error_message` saying "built without GPU support", and a
   `ekt_remote_*` entry point returns `EKT_STATUS_HOST_SPAWN_FAILED`. A C
   program links against either library without changing a line. The release
@@ -473,7 +473,7 @@ these docs keep those numbers (for example "C ABI 10").
   were `int32_t`).
 
 Format versions in brief: brain format 15 (older binary brains still load),
-replay format 6 (older files are widened on read), training format 2,
+replay format 7 (6 when a log holds no perception records; older files are widened on read), training format 2,
 helper protocol 7, decision-math version 3.
 
 ## 10. C examples

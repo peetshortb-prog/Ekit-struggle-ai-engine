@@ -40,7 +40,108 @@ static A: Counting = Counting;
 
 fn main() {
     think_batch_allocates_nothing();
-    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record and training record allocate nothing");
+    perception_allocates_nothing();
+    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record, training record and the perception helpers allocate nothing");
+}
+
+/// Perceive (plain and recorded, rings wrapping), writing features and
+/// target features, and proposing search waypoints allocate nothing.
+fn perception_allocates_nothing() {
+    use ekit_core::perception::PERCEIVE_SEARCHING;
+    use ekit_core::{
+        MemoryConfig, MemoryTable, NoiseEvent, PerceiveInput, PerceiveTarget, PerceptionBinding,
+        ReplayLog, SearchWaypoint,
+    };
+    let brain = Brain::from_text(include_str!(
+        "../../../examples/stealth_guard_perception.brain"
+    ))
+    .unwrap();
+    let ad = ObservationAdapter::from_text(
+        include_str!("../../../examples/stealth_guard_perception.adapter"),
+        &brain,
+    )
+    .unwrap();
+    const ROWS: usize = 32;
+    let bind = PerceptionBinding::from_adapter(&brain, &ad);
+    let stride = ad.num_fields() as usize;
+    let mut mem = MemoryTable::new(&MemoryConfig::default(), ROWS as u32).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 256 << 10, ROWS as u32).unwrap();
+    let mut inputs: Vec<PerceiveInput> = (0..ROWS)
+        .map(|r| {
+            let mut i = PerceiveInput {
+                row: r as u32,
+                pos: [r as f32, 0.0, 0.0],
+                facing: [0.0, 0.0, 1.0],
+                target_count: 2,
+                flags: PERCEIVE_SEARCHING,
+                damage: if r % 4 == 0 { 0.3 } else { 0.0 },
+                damage_from: 7,
+                ..PerceiveInput::default()
+            };
+            i.targets[0] = PerceiveTarget {
+                target_id: 7,
+                hostile: 1,
+                pos: [r as f32, 0.0, 5.0],
+                ..PerceiveTarget::default()
+            };
+            i.targets[1] = PerceiveTarget {
+                target_id: 8,
+                pos: [r as f32 + 1.0, 0.0, 3.0],
+                ..PerceiveTarget::default()
+            };
+            i
+        })
+        .collect();
+    let noises = [NoiseEvent {
+        pos: [3.0, 0.0, 3.0],
+        loudness: 0.8,
+        radius: 20.0,
+        source_id: 7,
+        ..NoiseEvent::default()
+    }];
+    let rows: Vec<u32> = (0..ROWS as u32).collect();
+    let mut raw = vec![0.0f32; ROWS * stride];
+    let mut cands = vec![NpcCandidates::default(); ROWS];
+    for c in &mut cands {
+        c.target_ids[0] = 7;
+        c.target_mask = 1;
+    }
+    let spots: Vec<SearchWaypoint> = (0..40)
+        .map(|i| SearchWaypoint {
+            id: i,
+            pos: [i as f32 * 1.5, 0.0, 4.0],
+            ..SearchWaypoint::default()
+        })
+        .collect();
+    let mut ids = [0u32; 8];
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for pulse in 0..200u32 {
+        for (r, i) in inputs.iter_mut().enumerate() {
+            // Walk, so stimuli, spots and known targets wrap their rings.
+            i.pos[0] = (r as u32 * 3 + pulse) as f32 * 2.0;
+            i.targets[1].target_id = 100 + pulse % 20;
+        }
+        if pulse % 2 == 0 {
+            mem.perceive(&inputs, &noises).unwrap();
+        } else {
+            mem.perceive_recorded(&mut log, &bind, 0, &inputs, &noises)
+                .unwrap();
+        }
+        mem.write_features(&bind, &rows, &mut raw, stride).unwrap();
+        mem.write_target_features(&bind, &rows, &mut cands).unwrap();
+        for r in 0..ROWS as u32 {
+            mem.propose_search(r, &spots, &mut ids).unwrap();
+            mem.fill_search(r, &spots, &mut cands[r as usize]).unwrap();
+        }
+    }
+    let after = ALLOCS.load(Ordering::Relaxed);
+    assert!(log.dropped() == 0 && log.bytes_used() > 0);
+    assert_eq!(
+        after - before,
+        0,
+        "the perception helpers allocated {} times",
+        after - before
+    );
 }
 
 fn think_batch_allocates_nothing() {
