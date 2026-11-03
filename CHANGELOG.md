@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Release packaging: `release.yml` drafts the release (the owner publishes)
+  with `ekit-<version>-<target>` archives for Linux x86_64/aarch64 (built on
+  Ubuntu 22.04), Windows x86_64, macOS universal (x86_64 + arm64), Android,
+  iOS and WebAssembly, `SHA256SUMS`, a CycloneDX SBOM, build-provenance
+  attestations, and optional Authenticode (Azure Artifact Signing) and Apple
+  codesign/notarization when their secrets are set. Versioning rules (release
+  semver vs C ABI vs brain/replay/decision-math formats) and the checklist:
+  `docs/releasing.md`. Pull requests now run `scripts/check-version.sh`, a C
+  ABI compatibility check against the base branch (`scripts/check-abi.py`)
+  and `cargo deny` (`deny.toml`); a dry run packages Linux x86_64 when the
+  release inputs change.
+
 - Decisions no longer depend on the host thread's CPU float modes: every
   decision call and worker thread runs with IEEE defaults (no flush-to-zero,
   no denormals-are-zero, round-to-nearest) and restores the host's modes on

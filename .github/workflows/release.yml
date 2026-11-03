@@ -1,142 +1,323 @@
 name: Release
 
-# Tag `vX.Y.Z` and every platform uploads two archives to the GitHub release:
-#   ekit-<tag>-<os>.zip      the full ekt library (GPU + helper process),
-#                           the ekt-host helper and include/ekt.h
-#   ekit-<tag>-<os>-cpu.zip  the CPU-only ekt library (no wgpu) and ekt.h
-# The header is the same file in both; a CPU-only library answers every GPU
-# entry point with EKT_STATUS_NO_ADAPTER. Every archive carries LICENSE-MIT,
-# LICENSE-APACHE and NOTICE.
-# Cross targets (Android, iOS, WebAssembly) get the CPU-only archive only:
-#   ekit-<tag>-<target>-cpu.zip
+# Builds, packages and (for a tag) drafts the GitHub release of the ekt C
+# library. See docs/releasing.md for the checklist and the secrets.
+#
+# Runs only when asked: on a pushed tag `vX.Y.Z`, or by hand (Actions tab,
+# "Run workflow"). A tag run ends in a DRAFT release with every file attached;
+# nothing is public until the owner presses "Publish release". A manual run
+# with no tag builds and packages everything and keeps the files as workflow
+# artifacts only (a full release rehearsal); with a tag, it drafts that tag's
+# release like a push would.
+#
+# Files (VERSION = the tag without its v):
+#   ekit-VERSION-linux-x86_64.tar.gz         full library (GPU engine) + ekt-host
+#   ekit-VERSION-linux-x86_64-cpu.tar.gz     CPU-only library (no wgpu)
+#   ekit-VERSION-linux-aarch64[-cpu].tar.gz
+#   ekit-VERSION-windows-x86_64[-cpu].zip    ekt.dll, ekt.dll.lib, ekt.lib
+#   ekit-VERSION-macos-universal[-cpu].tar.gz  x86_64 + arm64 (lipo)
+#   ekit-VERSION-android-arm64-cpu.tar.gz    libekt.so, libekt.a (NDK, API 24)
+#   ekit-VERSION-ios-arm64-cpu.tar.gz        libekt.a
+#   ekit-VERSION-wasm32-wasip1-cpu.tar.gz    libekt.a, ekt.wasm
+#   ekit-VERSION-wasm32-unknown-unknown-cpu.tar.gz
+#   ekit-VERSION.cdx.json                    CycloneDX SBOM of ekit-ffi
+#   SHA256SUMS                               of every file above
+# Each archive: include/ekt.h, include/ekt_core.h, lib/, bin/ (full builds),
+# README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE, CHANGELOG.md (this
+# version's section), BUILD-INFO.txt, docs/ and the C examples with the
+# sample brains. Every file also gets a build-provenance attestation (where
+# the repository's plan supports attestations; see docs/releasing.md).
+#
+# Optional signing, each skipped with a notice while its secrets are absent:
+#   Windows Authenticode via Azure Artifact Signing: AZURE_TENANT_ID,
+#     AZURE_CLIENT_ID, AZURE_CLIENT_SECRET, AZURE_SIGNING_ENDPOINT,
+#     AZURE_SIGNING_ACCOUNT, AZURE_SIGNING_PROFILE
+#   macOS codesign: MACOS_CERTIFICATE_P12_BASE64, MACOS_CERTIFICATE_PASSWORD,
+#     MACOS_SIGNING_IDENTITY; notarization also: APPLE_ID, APPLE_TEAM_ID,
+#     APPLE_APP_PASSWORD
 
 on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to draft a release for (e.g. v0.1.0). Empty: build and package only, no release."
+        type: string
+        default: ""
+      macos:
+        description: "Build the macOS and iOS archives (macOS minutes cost about 10x Linux)"
+        type: boolean
+        default: true
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
+  # The tag being released ('' for a rehearsal) and the commit to build.
+  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+  REF: ${{ github.event_name == 'push' && github.ref || inputs.tag || github.sha }}
 
 defaults:
   run:
     shell: bash
 
 jobs:
-  create:
-    name: Create the release
+  meta:
+    name: Version, changelog and dependency checks
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      prerelease: ${{ steps.v.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v4
-      - name: Create the release if the tag has none yet
-        env:
-          GH_TOKEN: ${{ github.token }}
+        with:
+          ref: ${{ env.REF }}
+      - name: The tag matches the crates, the changelog has its section
+        id: v
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
-            || gh release create "$GITHUB_REF_NAME" --generate-notes --title "$GITHUB_REF_NAME"
+          if [ -n "$TAG" ]; then
+            scripts/check-version.sh "$TAG"
+            version="${TAG#v}"
+          else
+            scripts/check-version.sh
+            # A rehearsal: name the files after the crate version and commit.
+            base=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+            version="$base-dev.${GITHUB_SHA::7}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          case "$version" in *-*) pre=true ;; *) pre=false ;; esac
+          echo "prerelease=$pre" >> "$GITHUB_OUTPUT"
+          echo "### Ekit $version" >> "$GITHUB_STEP_SUMMARY"
+      - name: Release notes (the changelog section)
+        run: |
+          v="${TAG#v}"
+          { scripts/changelog-excerpt.sh "${v:-Unreleased}" || scripts/changelog-excerpt.sh Unreleased; } > release-notes.md
+          {
+            echo
+            echo "---"
+            echo "Verify a download: \`sha256sum -c SHA256SUMS --ignore-missing\`, and"
+            echo "\`gh attestation verify <file> -R $GITHUB_REPOSITORY\` where attestations are enabled."
+            echo "C ABI, brain, replay and decision-math versions: BUILD-INFO.txt in every archive."
+          } >> release-notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+      - name: cargo deny (licences, advisories, bans, sources)
+        # Blocking here: a release does not ship with a known advisory.
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
 
-  build:
+  native:
     name: ${{ matrix.name }}
-    needs: create
+    needs: meta
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            name: linux-x86_64
-            lib: libekt.so libekt.a
-            host: ekt-host
-          - os: ubuntu-24.04-arm
-            name: linux-arm64
-            lib: libekt.so libekt.a
-            host: ekt-host
-          - os: macos-latest
-            name: macos-arm64
-            lib: libekt.dylib libekt.a
-            host: ekt-host
-          - os: windows-latest
-            name: windows-x86_64
-            lib: ekt.dll ekt.dll.lib ekt.lib
-            host: ekt-host.exe
+          # Ubuntu 22.04 (glibc 2.35): the .so loads on older distributions
+          # than one built on 24.04 would.
+          - { name: linux-x86_64, os: ubuntu-22.04, triple: x86_64-unknown-linux-gnu }
+          - { name: linux-aarch64, os: ubuntu-22.04-arm, triple: aarch64-unknown-linux-gnu }
+          - { name: windows-x86_64, os: windows-latest, triple: x86_64-pc-windows-msvc }
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      SIGN_WINDOWS: ${{ secrets.AZURE_CLIENT_ID != '' && secrets.AZURE_SIGNING_ACCOUNT != '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.triple }}
       - name: Build the full library and the helper
-        run: cargo build -p ekit-ffi -p ekit-remote --release
-      - name: Package the full archive
-        run: |
-          d="ekit-$GITHUB_REF_NAME-${{ matrix.name }}"
-          mkdir -p "$d/include" "$d/lib" "$d/bin"
-          cp crates/ekit-ffi/include/ekt.h "$d/include/"
-          for f in ${{ matrix.lib }}; do cp "target/release/$f" "$d/lib/"; done
-          cp "target/release/${{ matrix.host }}" "$d/bin/"
-          cp README.md "$d/"
-          cp -r docs "$d/docs"
-          cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
-          cp -r crates/ekit-ffi/examples/c "$d/examples"
-          cp examples/*.brain examples/*.adapter "$d/examples/"
-          # 7z where the image has it (Windows has no zip); zip otherwise.
-          if command -v 7z >/dev/null; then 7z a -tzip "$d.zip" "$d" >/dev/null; else zip -qr "$d.zip" "$d"; fi
+        run: cargo build --locked --release -p ekit-ffi -p ekit-remote --target ${{ matrix.triple }}
       - name: Build the CPU-only library
+        # A separate target dir: the same file names, other features.
+        run: cargo build --locked --release -p ekit-ffi --no-default-features --target ${{ matrix.triple }} --target-dir target-cpu
+      - name: Windows signing secrets absent
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS != 'true'
         run: |
-          # A separate target dir: the same artifact names, other features.
-          cargo build -p ekit-ffi --release --no-default-features --target-dir target-cpu
-      - name: Package the CPU-only archive
+          echo "::notice title=Windows signing skipped::Set the AZURE_* secrets (docs/releasing.md) to Authenticode-sign ekt.dll and ekt-host.exe."
+      - name: Authenticode-sign the full build (Azure Artifact Signing)
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\target\${{ matrix.triple }}\release
+          files-folder-filter: dll,exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Authenticode-sign the CPU-only build
+        if: runner.os == 'Windows' && env.SIGN_WINDOWS == 'true'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\target-cpu\${{ matrix.triple }}\release
+          files-folder-filter: dll
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+      - name: Package
         run: |
-          d="ekit-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"
-          mkdir -p "$d/include" "$d/lib"
-          cp crates/ekit-ffi/include/ekt.h "$d/include/"
-          for f in ${{ matrix.lib }}; do cp "target-cpu/release/$f" "$d/lib/"; done
-          cp README.md "$d/"
-          cp -r docs "$d/docs"
-          cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
-          cp -r crates/ekit-ffi/examples/c "$d/examples"
-          cp examples/*.brain examples/*.adapter "$d/examples/"
-          # 7z where the image has it (Windows has no zip); zip otherwise.
-          if command -v 7z >/dev/null; then 7z a -tzip "$d.zip" "$d" >/dev/null; else zip -qr "$d.zip" "$d"; fi
-      - name: Upload both archives
+          r=target/${{ matrix.triple }}/release
+          scripts/package-release.sh "$VERSION" ${{ matrix.name }} "$r" "$r" dist
+          scripts/package-release.sh "$VERSION" ${{ matrix.name }}-cpu "target-cpu/${{ matrix.triple }}/release" dist
+          ls -l dist
+      - name: The packaged CPU-only library links and decides (C examples)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$RUNNER_TEMP/smoke" && tar -xzf "dist/ekit-$VERSION-${{ matrix.name }}-cpu.tar.gz" -C "$RUNNER_TEMP/smoke"
+          cd "$RUNNER_TEMP/smoke/ekit-$VERSION-${{ matrix.name }}-cpu" && mkdir -p target
+          for ex in think_cpu core_smoke; do
+            cc -std=c99 -Wall -Wextra -Werror -I include "examples/c/$ex.c" lib/libekt.a -lpthread -ldl -lm -o "target/$ex"
+            "./target/$ex" | tee "target/$ex.log"
+            grep -q '^ok: ' "target/$ex.log"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macos-universal
+    needs: meta
+    if: github.event_name == 'push' || inputs.macos
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      SIGN_MACOS: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 != '' && secrets.MACOS_SIGNING_IDENTITY != '' }}
+      NOTARIZE: ${{ secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+      - name: Build both architectures (full and CPU-only)
+        run: |
+          for t in x86_64-apple-darwin aarch64-apple-darwin; do
+            cargo build --locked --release -p ekit-ffi -p ekit-remote --target "$t"
+            cargo build --locked --release -p ekit-ffi --no-default-features --target "$t" --target-dir target-cpu
+          done
+      - name: One universal binary per file (lipo)
+        run: |
+          for kind in full cpu; do
+            if [ "$kind" = full ]; then src=target; files="libekt.dylib libekt.a ekt-host"; else src=target-cpu; files="libekt.dylib libekt.a"; fi
+            out="universal-$kind"; mkdir -p "$out"
+            for f in $files; do
+              lipo -create "$src/x86_64-apple-darwin/release/$f" "$src/aarch64-apple-darwin/release/$f" -output "$out/$f"
+              lipo -info "$out/$f"
+            done
+            # The install name a game's loader looks for, next to the game.
+            install_name_tool -id @rpath/libekt.dylib "$out/libekt.dylib"
+          done
+      - name: macOS signing secrets absent
+        if: env.SIGN_MACOS != 'true'
+        run: |
+          echo "::notice title=macOS signing skipped::Set MACOS_CERTIFICATE_P12_BASE64, MACOS_CERTIFICATE_PASSWORD and MACOS_SIGNING_IDENTITY (docs/releasing.md) to codesign libekt.dylib and ekt-host."
+      - name: codesign (Developer ID, hardened runtime, timestamp)
+        if: env.SIGN_MACOS == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          P12: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
         run: |
-          gh release upload "$GITHUB_REF_NAME" ekit-*.zip --clobber
+          kc="$RUNNER_TEMP/ekit-signing.keychain-db"
+          kcpw="$(uuidgen)"
+          echo "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          for f in universal-full/libekt.dylib universal-full/ekt-host universal-cpu/libekt.dylib; do
+            codesign --force --timestamp --options runtime --sign "$IDENTITY" "$f"
+            codesign --verify --strict --verbose=2 "$f"
+          done
+      - name: Notarization secrets absent
+        if: env.SIGN_MACOS == 'true' && env.NOTARIZE != 'true'
+        run: |
+          echo "::notice title=macOS notarization skipped::Set APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD (docs/releasing.md) to notarize the signed binaries."
+      - name: Notarize (notarytool)
+        if: env.SIGN_MACOS == 'true' && env.NOTARIZE == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          # A bare dylib or tool cannot be stapled; notarizing registers the
+          # signed binaries with Apple, so Gatekeeper's online check passes.
+          mkdir -p notarize && cp universal-full/libekt.dylib universal-full/ekt-host notarize/
+          cp universal-cpu/libekt.dylib notarize/libekt-cpu.dylib
+          ditto -c -k --keepParent notarize notarize.zip
+          xcrun notarytool submit notarize.zip --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" --wait --timeout 30m | tee notary.log
+          grep -q "status: Accepted" notary.log
+      - name: Package
+        run: |
+          scripts/package-release.sh "$VERSION" macos-universal universal-full universal-full dist
+          scripts/package-release.sh "$VERSION" macos-universal-cpu universal-cpu dist
+          ls -l dist
+      - name: Remove the signing keychain
+        if: always() && env.SIGN_MACOS == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/ekit-signing.keychain-db" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-universal
+          path: dist/*
+          if-no-files-found: error
 
   cross:
     name: ${{ matrix.name }} (CPU-only)
-    needs: create
+    needs: meta
     runs-on: ${{ matrix.os }}
-    # An iOS build waits on macOS minutes; the other archives must not.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    # Tier 2 targets (docs/determinism.md): a failed cross build leaves its
+    # archive out of the release instead of stopping it.
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            name: android-arm64
-            target: aarch64-linux-android
-            lib: libekt.so libekt.a
-          - os: macos-latest
-            name: ios-arm64
-            target: aarch64-apple-ios
-            lib: libekt.a
-          - os: ubuntu-latest
-            name: wasm32-wasip1
-            target: wasm32-wasip1
-            lib: libekt.a ekt.wasm
-          - os: ubuntu-latest
-            name: wasm32-unknown-unknown
-            target: wasm32-unknown-unknown
-            lib: libekt.a ekt.wasm
+          - { name: android-arm64, os: ubuntu-latest, triple: aarch64-linux-android }
+          - { name: wasm32-wasip1, os: ubuntu-latest, triple: wasm32-wasip1 }
+          - { name: wasm32-unknown-unknown, os: ubuntu-latest, triple: wasm32-unknown-unknown }
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.triple }}
       - name: Point cargo at the NDK
-        if: matrix.target == 'aarch64-linux-android'
+        if: matrix.triple == 'aarch64-linux-android'
         run: |
           ndk="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
           bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -146,22 +327,147 @@ jobs:
             echo "AR_aarch64_linux_android=$bin/llvm-ar"
           } >> "$GITHUB_ENV"
       - name: Build the CPU-only library
-        run: cargo build -p ekit-ffi --release --no-default-features --target ${{ matrix.target }}
-      - name: Package the CPU-only archive
+        run: cargo build --locked --release -p ekit-ffi --no-default-features --target ${{ matrix.triple }}
+      - name: Package
+        run: scripts/package-release.sh "$VERSION" ${{ matrix.name }}-cpu "target/${{ matrix.triple }}/release" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  ios:
+    name: ios-arm64 (CPU-only)
+    needs: meta
+    if: github.event_name == 'push' || inputs.macos
+    runs-on: macos-latest
+    # Tier 2, like the cross builds: a failure leaves the archive out.
+    continue-on-error: true
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      IPHONEOS_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Build the CPU-only static library
         run: |
-          d="ekit-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"
-          mkdir -p "$d/include" "$d/lib"
-          cp crates/ekit-ffi/include/ekt.h "$d/include/"
-          for f in ${{ matrix.lib }}; do cp "target/${{ matrix.target }}/release/$f" "$d/lib/"; done
-          cp README.md "$d/"
-          cp -r docs "$d/docs"
-          cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
-          cp -r crates/ekit-ffi/examples/c "$d/examples"
-          cp examples/*.brain examples/*.adapter "$d/examples/"
-          # 7z where the image has it (Windows has no zip); zip otherwise.
-          if command -v 7z >/dev/null; then 7z a -tzip "$d.zip" "$d" >/dev/null; else zip -qr "$d.zip" "$d"; fi
-      - name: Upload the archive
-        env:
-          GH_TOKEN: ${{ github.token }}
+          cargo build --locked --release -p ekit-ffi --no-default-features --target aarch64-apple-ios
+          lipo -info target/aarch64-apple-ios/release/libekt.a
+      - name: Package
         run: |
-          gh release upload "$GITHUB_REF_NAME" ekit-*.zip --clobber
+          # iOS links the static library only; a dylib cannot ship in an app.
+          mkdir -p ios-lib && cp target/aarch64-apple-ios/release/libekt.a ios-lib/
+          scripts/package-release.sh "$VERSION" ios-arm64-cpu ios-lib dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-ios-arm64
+          path: dist/*
+          if-no-files-found: error
+
+  sbom:
+    name: SBOM (CycloneDX)
+    needs: meta
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+      - name: cargo cyclonedx (ekit-ffi, every feature, every target)
+        run: |
+          cargo cyclonedx --format json --spec-version 1.5 --all-features --target all --override-filename sbom
+          mkdir -p dist && cp crates/ekit-ffi/sbom.json "dist/ekit-$VERSION.cdx.json"
+          jq -r '"SBOM: \(.metadata.component.name) \(.metadata.component.version), \(.components | length) components"' "dist/ekit-$VERSION.cdx.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-sbom
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Checksums, attestations, draft release
+    needs: [meta, native, macos, cross, ios, sbom]
+    # The macOS archive is required when it was asked for; the tier 2 cross
+    # and iOS builds are not (their jobs never fail, they leave their archive out).
+    if: >-
+      always() && needs.meta.result == 'success' && needs.native.result == 'success' &&
+      needs.sbom.result == 'success' && (needs.macos.result == 'success' || needs.macos.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+      - name: SHA256SUMS
+        working-directory: dist
+        run: |
+          sha256sum -- * | LC_ALL=C sort -k 2 > "$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+          cat SHA256SUMS
+          {
+            echo "### Files"
+            echo '```'
+            cat SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build-provenance attestation
+        id: attest
+        # Attestations need a public repository or GitHub Enterprise Cloud;
+        # on a private repository without it this step fails and the release
+        # goes on without them.
+        continue-on-error: true
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+      - name: Attestation unavailable
+        if: steps.attest.outcome != 'success'
+        run: |
+          echo "::warning title=No attestations::actions/attest-build-provenance failed (a private repository needs GitHub Enterprise Cloud for attestations). The release goes on; SHA256SUMS still covers every file."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ekit-${{ env.VERSION }}
+          path: dist/*
+      - name: Draft the GitHub release
+        if: env.TAG != ''
+        run: |
+          # Drafts are not found by tag (releases/tags/{tag} ignores them),
+          # so look through the list.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | \"\(.id) \(.draft)\"" | head -n 1)
+          if [ -z "$existing" ]; then
+            pre=()
+            if [ "${{ needs.meta.outputs.prerelease }}" = true ]; then pre=(--prerelease); fi
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag "${pre[@]}" \
+              --title "Ekit $VERSION" --notes-file release-notes.md dist/*
+          elif [ "${existing#* }" = true ]; then
+            echo "A draft for $TAG exists: replacing its files."
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber dist/*
+          else
+            echo "::error::$TAG is already published; a published release is not changed. Tag a new version."
+            exit 1
+          fi
+          echo "Draft release for $TAG ready: publish it from the Releases page." >> "$GITHUB_STEP_SUMMARY"
+      - name: Rehearsal only
+        if: env.TAG == ''
+        run: |
+          echo "::notice title=No release::Run without a tag: the files are this run's ekit-$VERSION artifact."
