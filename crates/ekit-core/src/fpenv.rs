@@ -27,7 +27,7 @@ use std::sync::atomic::{compiler_fence, Ordering};
 #[must_use = "the defaults last only while the guard lives"]
 pub struct FpGuard {
     #[cfg_attr(
-        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))),
         allow(dead_code)
     )]
     saved: Option<u64>,
@@ -81,7 +81,7 @@ pub fn restore_modes(saved: u64) {
     imp::restore(saved)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(miri)))]
 mod imp {
     use core::arch::asm;
     // MXCSR: FTZ = bit 15, DAZ = bit 6, rounding control = bits 13-14.
@@ -122,7 +122,7 @@ mod imp {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", not(miri)))]
 mod imp {
     use core::arch::asm;
     // FPCR: FZ = bit 24, RMode = bits 22-23, FZ16 = bit 19; with FEAT_AFP,
@@ -168,10 +168,11 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod imp {
     // No known control register: assume the platform default (and the
-    // golden replays in CI say whether that holds there).
+    // golden replays in CI say whether that holds there). Miri runs no
+    // inline assembly and always computes with IEEE defaults.
     #[inline]
     pub fn enter() -> Option<u64> {
         None
