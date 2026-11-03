@@ -22,7 +22,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  TARGETS: brain_text brain_binary adapter_text replay train_log compose remote_proto
+  TARGETS: brain_text brain_binary adapter_text replay train_log compose remote_proto sync_file
 
 defaults:
   run:
@@ -32,7 +32,7 @@ jobs:
   fuzz:
     name: cargo-fuzz (nightly, ASan)
     runs-on: ubuntu-latest
-    # 7 targets x 60 s plus the build; a manual run gets longer.
+    # 8 targets x 60 s plus the build; a manual run gets longer.
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && 180 || 25 }}
     env:
       SECONDS_PER_TARGET: ${{ github.event.inputs.seconds || '60' }}

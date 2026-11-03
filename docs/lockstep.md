@@ -13,6 +13,12 @@ This page says what the game has to do so it stays that way, what to
 snapshot for rollback, and how to check it every tick with the AI state hash.
 The demo in `examples/lockstep/` does all of it with 200 units and 4 peers.
 
+The AI state hash covers what passes through the decision engine. Most
+desyncs start in the game's own simulation (positions, RNG, entity counts,
+physics): record those with the sync tracer ([sync-tracer.md](sync-tracer.md)),
+put the AI's decisions on a channel of the same log, and compare two peers'
+`.ekitsync` files down to the tick, channel, entity and byte.
+
 ## The demo
 
 ```text

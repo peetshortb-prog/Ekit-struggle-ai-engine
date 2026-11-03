@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Sync tracer: find any lockstep desync, not just AI ones. New crate
+  `crates/ekit-sync` (`no_std` + `alloc`, no dependencies, nothing about
+  brains) and `ekt_sync_*` in the C ABI (new functions and structs
+  `EktSyncStats`, `EktSyncDivergence`; ABI unchanged at 1): the game records
+  any per-tick state (positions, RNG, entity counts, physics) on named
+  channels; every tick gets an EKIT-SYNCHASH v1 hash (FNV-1a 64, specified in
+  `docs/sync-tracer.md`) and every channel one; full-bytes or hash-only mode,
+  optional canonical NaN, a ring of the last N ticks for always-on capture,
+  and no allocation per tick after `ekt_sync_open`. Logs are written as a new
+  `.ekitsync` container (own magic `EKITSYNC`, version 1; replay formats
+  untouched), and `ekt_sync_first_divergence` names the first tick, channel,
+  record, entity and byte that differ, with both values.
+  `ekt_sync_record_decisions` puts Ekit decisions (per row, or their
+  `ekt_decisions_hash`) on a channel of the same timeline. Demos: Rust
+  `cargo run -p ekit-sync --example two_machines` (hash map order) and C
+  `examples/c/sync_two_machines.c` (entity table order, AI included); new
+  fuzz target `sync_file`.
 - Decisions no longer depend on the host thread's CPU float modes: every
   decision call and worker thread runs with IEEE defaults (no flush-to-zero,
   no denormals-are-zero, round-to-nearest) and restores the host's modes on

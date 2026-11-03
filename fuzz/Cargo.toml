@@ -20,6 +20,7 @@ path = "src/lib.rs"
 libfuzzer-sys = "0.4"
 ekit-core = { path = "../crates/ekit-core" }
 ekit-remote = { path = "../crates/ekit-remote" }
+ekit-sync = { path = "../crates/ekit-sync" }
 
 # Its own workspace: never part of the engine's.
 [workspace]
@@ -73,6 +74,13 @@ bench = false
 [[bin]]
 name = "remote_proto"
 path = "fuzz_targets/remote_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_file"
+path = "fuzz_targets/sync_file.rs"
 test = false
 doc = false
 bench = false

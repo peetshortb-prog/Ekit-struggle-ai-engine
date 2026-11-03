@@ -24,4 +24,11 @@ remote = ["dep:ekit-remote"]
 
 [dependencies]
 ekit-core = { path = "../ekit-core" }
+ekit-sync = { path = "../ekit-sync" }
 ekit-remote = { path = "../ekit-remote", optional = true }
+
+# Plain `main`, no test harness: a process-wide counting allocator would
+# charge libtest's own threads to the sync tracer.
+[[test]]
+name = "sync_alloc"
+harness = false

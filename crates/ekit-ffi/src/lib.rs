@@ -60,6 +60,8 @@
 
 mod remote;
 pub use remote::*;
+mod sync;
+pub use sync::*;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr};
