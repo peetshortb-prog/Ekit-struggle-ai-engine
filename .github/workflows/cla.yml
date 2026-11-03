@@ -1,0 +1,71 @@
+name: CLA
+
+# Asks each pull-request author to sign CLA.md once, by commenting the sign
+# phrase. Signatures are stored as JSON on the `cla-signatures` branch of this
+# repository (file signatures/version1/cla.json), written with the built-in
+# GITHUB_TOKEN, so no personal access token is needed.
+#
+# The `cla-signatures` branch must exist and must NOT be protected (the bot
+# commits to it). Create it once, e.g.:
+#   git switch --orphan cla-signatures && git commit --allow-empty -m "CLA signatures" && git push origin cla-signatures
+# The action creates the JSON file itself on the first signature; do not
+# create it by hand.
+#
+# Security: `pull_request_target` runs this workflow from the base branch with
+# a write token, even for pull requests from forks. That is only safe because
+# this workflow never checks out or runs code from the pull request: there is
+# no actions/checkout step, and the CLA action only reads pull-request
+# metadata (commit authors, comments) through the GitHub API. Do not add a
+# checkout or build step here.
+on:
+  pull_request_target:
+    types: [opened, synchronize, closed]
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+jobs:
+  cla:
+    # On comments: only on pull requests, and only for the sign phrase or
+    # `recheck`. Every pull-request event runs the check.
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.issue.pull_request &&
+       (github.event.comment.body == 'recheck' ||
+        github.event.comment.body == 'I have read the CLA Document and I hereby sign the CLA'))
+    runs-on: ubuntu-latest
+    # Permissions as documented in the action's README:
+    #   contents: write       commit signatures to the cla-signatures branch
+    #   pull-requests: write  post the "please sign" comment, lock merged PRs
+    #   statuses: write       set the pass/fail status on the PR
+    #   actions: write        re-run the PR's CLA check after someone signs
+    permissions:
+      actions: write
+      contents: write
+      pull-requests: write
+      statuses: write
+    steps:
+      - name: CLA Assistant Lite
+        # contributor-assistant/github-action v2.6.1 (latest release), pinned
+        # to the tag's commit. Note: that repository is archived (no longer
+        # maintained); the release still works but gets no fixes.
+        uses: contributor-assistant/github-action@ca4a40a7d1004f18d9960b404b97e5f30a505a08 # v2.6.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          path-to-document: https://github.com/peetshortb-prog/Ekit-struggle-ai-engine/blob/main/CLA.md
+          path-to-signatures: signatures/version1/cla.json
+          branch: cla-signatures
+          custom-pr-sign-comment: I have read the CLA Document and I hereby sign the CLA
+          # Allowlist (matched against the GitHub login of each commit's author):
+          # - peetshortb-prog: the project owner.
+          # - dependabot[bot], github-actions[bot]: bots that cannot sign.
+          # - claude: commits written by the owner's Claude assistant
+          #   ("Claude <noreply@anthropic.com>", which GitHub links to the
+          #   `claude` account). That work is made by the owner's own tools
+          #   on the owner's behalf (work for hire), so the owner already
+          #   holds the rights. Caution: anyone can set that author email on
+          #   a commit, so a `claude` commit in a pull request NOT opened by
+          #   the owner must be treated as unsigned and checked by hand.
+          allowlist: peetshortb-prog,dependabot[bot],github-actions[bot],claude
