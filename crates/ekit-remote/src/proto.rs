@@ -209,6 +209,7 @@ pub fn core_code(e: &CoreError) -> u32 {
         | CoreError::LengthMismatch { .. } => code::SHAPE,
         CoreError::CapacityExceeded(_) => code::CAPACITY,
         CoreError::InvalidId(_)
+        | CoreError::InvalidInput(_)
         | CoreError::InvalidBrain(_)
         | CoreError::InvalidAdapter(_)
         | CoreError::FileSyntax { .. }

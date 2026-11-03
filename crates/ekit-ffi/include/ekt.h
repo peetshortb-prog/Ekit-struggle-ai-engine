@@ -140,6 +140,73 @@
 // `EktRemoteOptions::gpu_mode`: the host never touches the GPU.
 #define EKT_REMOTE_GPU_OFF 2
 
+// Most targets one `EktPerceiveInput` carries.
+#define EKT_PERCEIVE_MAX_TARGETS 4
+
+// Recent stimuli each memory row keeps (the oldest is replaced).
+#define EKT_MEMORY_MAX_STIMULI 8
+
+// Searched spots each memory row keeps (the weakest is replaced).
+#define EKT_MEMORY_MAX_SEARCHED 16
+
+// Characters each memory row knows (the weakest is replaced).
+#define EKT_MEMORY_MAX_KNOWN 8
+
+// Number of perception outputs (`EktMemoryView::outputs`,
+// `EktPerceptionBinding::columns`).
+#define EKT_PERCEPTION_OUTPUTS 10
+
+// Perception output: suspicion meter, 0 to 1 (adapter field
+// `perceive.suspicion`).
+#define EKT_PERCEPTION_SUSPICION 0
+
+// Perception output: how clearly the best-seen hostile target is seen
+// this pulse, 0 to 1 (`perceive.seen`).
+#define EKT_PERCEPTION_SEEN 1
+
+// Perception output: 1 if `seen >= seen_threshold` (`perceive.seen_player`).
+#define EKT_PERCEPTION_SEEN_PLAYER 2
+
+// Perception output: pulses since the last-known position was updated,
+// capped at `max_age` (`perceive.last_seen_age`).
+#define EKT_PERCEPTION_LAST_SEEN_AGE 3
+
+// Perception output: distance to the last-known position, `vision_range`
+// without one (`perceive.last_seen_dist`).
+#define EKT_PERCEPTION_LAST_SEEN_DIST 4
+
+// Perception output: loudest noise heard this pulse, 0 to 1
+// (`perceive.heard_noise`).
+#define EKT_PERCEPTION_HEARD_NOISE 5
+
+// Perception output: damage taken this pulse, 0 to 1 (`perceive.hurt`).
+#define EKT_PERCEPTION_HURT 6
+
+// Perception output: how searched the area around the last-known
+// position is, 0 to 1 (`perceive.searched_nearby`).
+#define EKT_PERCEPTION_SEARCHED_NEARBY 7
+
+// Perception output: 1 if there is a last-known position
+// (`perceive.has_last_known`).
+#define EKT_PERCEPTION_HAS_LAST_KNOWN 8
+
+// Perception output: highest threat among the characters known
+// (`perceive.max_threat`).
+#define EKT_PERCEPTION_MAX_THREAT 9
+
+// `EktPerceiveInput::flags`: the NPC is searching; its grid cell is marked
+// searched.
+#define EKT_PERCEIVE_SEARCHING 1
+
+// `EktStimulus::kind`: a sighting.
+#define EKT_STIMULUS_SIGHT 1
+
+// `EktStimulus::kind`: a noise.
+#define EKT_STIMULUS_SOUND 2
+
+// `EktStimulus::kind`: damage taken.
+#define EKT_STIMULUS_DAMAGE 3
+
 // Result code of every C entry point.
 typedef enum EktStatus {
   // Success.
@@ -251,6 +318,11 @@ typedef struct EktGraph EktGraph;
 
 // Opaque resident table for long-term life.
 typedef struct EktLife EktLife;
+
+// Opaque perception memory table: per-NPC suspicion, last-known position,
+// recent stimuli, searched spots and known characters, for a fixed number
+// of rows (`ekt_memory_create`).
+typedef struct EktMemory EktMemory;
 
 // Opaque compiled-plan handle.
 typedef struct EktPlan EktPlan;
@@ -960,6 +1032,188 @@ typedef struct EktTrainReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[8];
 } EktTrainReport;
+
+// Tuning of a memory table (`ekt_memory_create`), fixed at creation. Fill
+// it with `ekt_memory_config_default` and change what you need. Distances
+// are in the game's units; cosines are of half-angles from the facing
+// direction. Every value must be finite.
+typedef struct EktMemoryConfig {
+  // Farthest a target can be seen (`> 0`).
+  float vision_range;
+  // Within this distance a target is seen whatever the facing (`>= 0`).
+  float vision_near;
+  // Cosine of the full-sight cone's half-angle (`-1..=1`).
+  float vision_cos_fov;
+  // Cosine of the peripheral cone's half-angle (`<= vision_cos_fov`);
+  // between the cones sight falls from `peripheral_weight` to 0.
+  float vision_cos_peripheral;
+  // Sight at the inner edge of the peripheral band, `0..=1`.
+  float peripheral_weight;
+  // Sight multiplier in total darkness, `0..=1`.
+  float light_floor;
+  // `seen` at or above this is a sighting (`seen_player = 1`, the
+  // last-known position moves), `0..=1`.
+  float seen_threshold;
+  // How much a noise counts towards suspicion (`>= 0`).
+  float hearing_weight;
+  // A noise at or above this is a stimulus and, without a sighting,
+  // moves the last-known position, `0..=1`.
+  float hearing_threshold;
+  // Suspicion added per pulse at stimulus 1 (`>= 0`).
+  float suspicion_rise;
+  // Suspicion is multiplied by this every pulse (`0..=1`; see
+  // `ekt_memory_half_life_decay`).
+  float suspicion_decay;
+  // Familiarity added per pulse a character is seen, times how clearly.
+  float familiarity_rise;
+  // Familiarity is multiplied by this every pulse (`0..=1`).
+  float familiarity_decay;
+  // Threat added per pulse a hostile character is seen, times how
+  // clearly.
+  float threat_sight;
+  // Threat added to the character that dealt damage, times the damage.
+  float threat_damage;
+  // Threat is multiplied by this every pulse (`0..=1`).
+  float threat_decay;
+  // Side of a searched-spot grid cell (`> 0`).
+  float search_cell;
+  // A searched spot's weight is multiplied by this every pulse (`0..=1`).
+  float search_decay;
+  // Radius around the last-known position that `searched_nearby` counts
+  // and `ekt_memory_propose_search` proposes in (`>= 0`).
+  float search_radius;
+  // Summed spot weight within `search_radius` that reads as
+  // `searched_nearby = 1` (`> 0`).
+  float search_full;
+  // Waypoints in a cell searched at least this much are skipped (`0..=1`).
+  float search_skip;
+  // Cap of `last_seen_age`, and its value without a last-known position
+  // (`>= 1`).
+  uint32_t max_age;
+  // Reserved; must be 0.
+  uint32_t reserved[10];
+} EktMemoryConfig;
+
+// One character an NPC may perceive this pulse.
+typedef struct EktPerceiveTarget {
+  // The character's id (`EKT_NO_ID` = empty), as in `target_ids`.
+  uint32_t target_id;
+  // 1 if it counts for suspicion and the last-known position (the
+  // player); 0 for a friend or bystander, who only gains familiarity.
+  uint32_t hostile;
+  // 1 if the game's line-of-sight test to it was blocked.
+  uint32_t occluded;
+  // Its position.
+  float pos[3];
+  // Light on it, 0 (dark) to 1 (lit).
+  float light;
+  // How hidden it is by cover or crouching, 0 to 1.
+  float cover;
+  // Reserved; must be 0.
+  uint32_t reserved[2];
+} EktPerceiveTarget;
+
+// A noise made this pulse; every NPC of the call may hear it.
+typedef struct EktNoiseEvent {
+  // Where it was made.
+  float pos[3];
+  // How loud at the source, 0 to 1.
+  float loudness;
+  // Distance at which it fades to nothing (`> 0`).
+  float radius;
+  // Who made it (`EKT_NO_ID` if no one in particular).
+  uint32_t source_id;
+  // Reserved; must be 0.
+  uint32_t reserved[2];
+} EktNoiseEvent;
+
+// What one NPC perceives this pulse: the raw world facts.
+typedef struct EktPerceiveInput {
+  // The NPC's memory row (`0..rows`), at most once per call.
+  uint32_t row;
+  // `EKT_PERCEIVE_SEARCHING` or 0.
+  uint32_t flags;
+  // The NPC's eye position.
+  float pos[3];
+  // The way it looks (any length; zero sees only within `vision_near`).
+  float facing[3];
+  // How well it hears, 0 (deaf) to 1.
+  float hearing;
+  // Damage taken this pulse, 0 to 1.
+  float damage;
+  // The character that dealt it (`EKT_NO_ID` if unknown).
+  uint32_t damage_from;
+  // Used entries of `targets` (`0..=EKT_PERCEIVE_MAX_TARGETS`).
+  uint32_t target_count;
+  // The characters it may perceive.
+  struct EktPerceiveTarget targets[EKT_PERCEIVE_MAX_TARGETS];
+  // Reserved; must be 0.
+  uint32_t reserved[4];
+} EktPerceiveInput;
+
+// Which raw column each perception output is written to, and which target
+// features get familiarity and threat (`ekt_memory_bind`; plain data, may
+// be filled by hand).
+typedef struct EktPerceptionBinding {
+  // Per output (`EKT_PERCEPTION_*`): its raw column, or `EKT_NO_ID`.
+  uint32_t columns[EKT_PERCEPTION_OUTPUTS];
+  // Target feature slot for familiarity, or `EKT_NO_ID`.
+  uint32_t familiarity_slot;
+  // Target feature slot for threat, or `EKT_NO_ID`.
+  uint32_t threat_slot;
+  // Reserved; must be 0.
+  uint32_t reserved[4];
+} EktPerceptionBinding;
+
+// A candidate search waypoint (a navmesh point or cover spot).
+typedef struct EktSearchWaypoint {
+  // The game's waypoint id (`EKT_NO_ID` = skip).
+  uint32_t id;
+  // Its position.
+  float pos[3];
+  // Reserved; must be 0.
+  uint32_t reserved[4];
+} EktSearchWaypoint;
+
+// A summary of one memory row (`ekt_memory_view`).
+typedef struct EktMemoryView {
+  // The outputs of the row's last perceive, by `EKT_PERCEPTION_*` index.
+  float outputs[EKT_PERCEPTION_OUTPUTS];
+  // The last-known position (zeros without one).
+  float last_known[3];
+  // 1 if there is a last-known position.
+  uint32_t has_last_known;
+  // The character it belongs to, or `EKT_NO_ID`.
+  uint32_t last_target_id;
+  // The stimulus that set it (`EKT_STIMULUS_*`; 0 = none).
+  uint32_t last_kind;
+  // Perceive calls the row has had since creation or reset.
+  uint32_t pulses;
+  // Stimuli held.
+  uint32_t stimulus_count;
+  // Searched spots held.
+  uint32_t searched_count;
+  // Characters known.
+  uint32_t known_count;
+  // Written as 0.
+  uint32_t reserved[4];
+} EktMemoryView;
+
+// One remembered stimulus (`ekt_memory_stimulus`).
+typedef struct EktStimulus {
+  // `EKT_STIMULUS_SIGHT`, `_SOUND` or `_DAMAGE`.
+  uint32_t kind;
+  // The character or noise source behind it, or `EKT_NO_ID`.
+  uint32_t source_id;
+  // Where it came from.
+  float pos[3];
+  // How strong, 0 to 1.
+  float strength;
+  // Pulses since (0 = this pulse).
+  uint32_t age_pulses;
+  // Written as 0.
+  uint32_t reserved[1];
+} EktStimulus;
 
 // Settings for `ekt_remote_create`. Fill with `ekt_remote_options_default`.
 typedef struct EktRemoteOptions {
@@ -2570,7 +2824,7 @@ enum EktStatus ekt_replay_record_modes(struct EktReplay *replay,
 // each row's `EktSquadRow` before the call (`squad_before`, what was
 // passed in) and after it (`squad_after`, what it wrote), so
 // `ekt_replay_check_file` re-decides the tokens, roles and target
-// hysteresis bit for bit (replay format 7). Allocates nothing.
+// hysteresis bit for bit (replay format 8). Allocates nothing.
 //
 // # Safety
 // As `ekt_replay_record`; `squad_before` and `squad_after` valid for
@@ -2706,6 +2960,231 @@ enum EktStatus ekt_train_file(const char *log_path,
                               uint32_t passes,
                               float max_change,
                               struct EktTrainReport *out_report);
+
+// Fill `*out` with the default memory tuning (a human-sized guard in
+// metres: 20 m sight, an 80-degree full cone, suspicion decaying by 0.95
+// a pulse).
+//
+// # Safety
+// `out` valid for a write.
+enum EktStatus ekt_memory_config_default(struct EktMemoryConfig *out);
+
+// The per-pulse decay factor that halves a value in about `pulses` pulses
+// (`e^(-ln 2 / pulses)`, the same bits on every machine; 0 for 0), for the
+// `*_decay` fields of `EktMemoryConfig`.
+float ekt_memory_half_life_decay(uint32_t pulses);
+
+// Create a memory table of `rows` NPC rows (`>= 1`), every row fresh.
+// The only allocation the table makes; nothing allocates per pulse.
+//
+// # Safety
+// `config` valid for a read; `out` valid for a write.
+enum EktStatus ekt_memory_create(const struct EktMemoryConfig *config,
+                                 uint32_t rows,
+                                 struct EktMemory **out);
+
+// Destroy a memory table. NULL is a no-op.
+//
+// # Safety
+// `memory` must be NULL or a live handle from `ekt_memory_create`.
+void ekt_memory_destroy(struct EktMemory *memory);
+
+// Forget everything about `row` (an NPC that respawned or was replaced).
+//
+// # Safety
+// `memory` must be a live handle.
+enum EktStatus ekt_memory_reset_row(struct EktMemory *memory, uint32_t row);
+
+// How clearly an NPC at `npc_pos` (3 floats) looking along `facing` (3
+// floats, any length) sees `target`, 0 to 1, into `*out`: 0 if empty,
+// occluded or out of `vision_range`; else `(1 - dist / range) * angle *
+// light * (1 - cover)` (see "Perception and memory" in the README). The
+// same bits on every machine. What `ekt_memory_perceive` computes per
+// target; no table needed.
+//
+// # Safety
+// `config` and `target` valid for a read; `npc_pos` and `facing` for 3
+// reads; `out` for a write.
+enum EktStatus ekt_perceive_vision(const struct EktMemoryConfig *config,
+                                   const float *npc_pos,
+                                   const float *facing,
+                                   const struct EktPerceiveTarget *target,
+                                   float *out);
+
+// How loud `noise` is to a listener at `pos` (3 floats) with `hearing` (0
+// to 1), 0 to 1, into `*out`: `loudness * hearing * (1 - d^2 / radius^2)`
+// inside `radius`, else 0. The same bits on every machine.
+//
+// # Safety
+// `pos` valid for 3 reads; `noise` for a read; `out` for a write.
+enum EktStatus ekt_perceive_hearing(const float *pos,
+                                    float hearing,
+                                    const struct EktNoiseEvent *noise,
+                                    float *out);
+
+// One pulse of perception, before the think call: for each of the
+// `input_count` inputs, decay that row's meters and rings, then take in
+// what the NPC sees (its targets), hears (all `noise_count` noises) and
+// suffers (damage), and compute the row's outputs. Rows not named keep
+// their state. Call `ekt_memory_write_features` next. A bad input
+// (row out of range or named twice, a non-finite value, a reserved word
+// set) fails the whole call and changes nothing. Allocates nothing.
+//
+// # Safety
+// `memory` live; `inputs` valid for `input_count` reads and `noises` for
+// `noise_count` (either NULL when its count is 0).
+enum EktStatus ekt_memory_perceive(struct EktMemory *memory,
+                                   const struct EktPerceiveInput *inputs,
+                                   uint32_t input_count,
+                                   const struct EktNoiseEvent *noises,
+                                   uint32_t noise_count);
+
+// Resolve where each perception output goes, into `*out`: with an
+// `adapter`, each field named `perceive.<output>` (`map
+// perceive.suspicion -> suspicion ...`) gets that output in the raw row;
+// with `adapter` NULL (think calls on feature rows), each output goes to
+// the brain feature of the same name. Target features named `familiarity`
+// and `threat` get those. Unmatched outputs are `EKT_NO_ID`. Call it once,
+// at load.
+//
+// # Safety
+// `brain` live; `adapter` NULL or live; `out` valid for a write.
+enum EktStatus ekt_memory_bind(const struct EktBrain *brain,
+                               const struct EktAdapter *adapter,
+                               struct EktPerceptionBinding *out);
+
+// `ekt_memory_perceive`, recorded: the call's inputs, each named row's
+// memory before it, `binding` and `first_row` go into `replay` first (a
+// perception record; the file becomes replay format 7), so
+// `ekt_replay_check_file` re-runs the perception bit for bit and checks
+// the features it wrote. `first_row`: the think call's row that
+// `inputs[0]` feeds (`inputs[i]` feeds `first_row + i`: write the features
+// for those rows, in input order), or `EKT_NO_ID` if the outputs feed no
+// recorded row. Record the think call after it as usual
+// (`ekt_replay_record` or `_modes`). On error nothing is recorded or
+// changed. Allocates nothing.
+//
+// # Safety
+// As `ekt_memory_perceive`; `replay` live; `binding` valid for a read.
+enum EktStatus ekt_memory_perceive_recorded(struct EktMemory *memory,
+                                            struct EktReplay *replay,
+                                            const struct EktPerceptionBinding *binding,
+                                            uint32_t first_row,
+                                            const struct EktPerceiveInput *inputs,
+                                            uint32_t input_count,
+                                            const struct EktNoiseEvent *noises,
+                                            uint32_t noise_count);
+
+// Copy the outputs of the `row_count` memory rows in `memory_rows` into
+// `raw` (`row_count` rows of `row_stride` floats, `raw_len` floats in
+// all): raw row `i` gets memory row `memory_rows[i]`'s outputs in the
+// binding's columns; other columns are left as the game wrote them.
+// Allocates nothing.
+//
+// # Safety
+// `memory` live; `binding` valid for a read; `memory_rows` for
+// `row_count` reads; `raw` for `raw_len` writes.
+enum EktStatus ekt_memory_write_features(const struct EktMemory *memory,
+                                         const struct EktPerceptionBinding *binding,
+                                         const uint32_t *memory_rows,
+                                         uint32_t row_count,
+                                         float *raw,
+                                         size_t raw_len,
+                                         size_t row_stride);
+
+// Write familiarity and threat into `cands` (`row_count` rows; `cands[i]`
+// belongs to memory row `memory_rows[i]`): for every legal target slot
+// (`target_mask`), what the row knows of that `target_ids` character (0
+// for a stranger) goes to the binding's target feature slots. Allocates
+// nothing.
+//
+// # Safety
+// `memory` live; `binding` valid for a read; `memory_rows` and `cands`
+// valid for `row_count` reads (and `cands` for writes).
+enum EktStatus ekt_memory_write_target_features(const struct EktMemory *memory,
+                                                const struct EktPerceptionBinding *binding,
+                                                const uint32_t *memory_rows,
+                                                uint32_t row_count,
+                                                struct EktNpcCandidates *cands);
+
+// Mark the grid cell of `pos` (3 floats) searched for `row`, as an
+// `EKT_PERCEIVE_SEARCHING` pulse does for the NPC's own cell (a locker the
+// guard opened).
+//
+// # Safety
+// `memory` live; `pos` valid for 3 reads.
+enum EktStatus ekt_memory_mark_searched(struct EktMemory *memory, uint32_t row, const float *pos);
+
+// Search waypoints for `row`: of the `waypoint_count` `waypoints`, those
+// within `search_radius` of its last-known position (its own position
+// without one) whose cell is not searched, nearest first (ties to the
+// lower id). Writes up to `max_ids` (at most `EKT_MAX_WAYPOINTS`) ids to
+// `out_ids` and their number to `*out_count`. Allocates nothing.
+//
+// # Safety
+// `memory` live; `waypoints` valid for `waypoint_count` reads; `out_ids`
+// for `max_ids` writes; `out_count` for a write.
+enum EktStatus ekt_memory_propose_search(const struct EktMemory *memory,
+                                         uint32_t row,
+                                         const struct EktSearchWaypoint *waypoints,
+                                         uint32_t waypoint_count,
+                                         uint32_t *out_ids,
+                                         uint32_t max_ids,
+                                         uint32_t *out_count);
+
+// `ekt_memory_propose_search` straight into `cand`'s waypoint slots:
+// `waypoint_ids` get the proposals, `waypoint_costs` their distance from
+// the search centre, `waypoint_mask` one bit per proposal (the rest
+// cleared). `*out_count` (may be NULL) is how many.
+//
+// # Safety
+// `memory` live; `waypoints` valid for `waypoint_count` reads; `cand` for
+// a read and a write; `out_count` NULL or valid for a write.
+enum EktStatus ekt_memory_fill_search(const struct EktMemory *memory,
+                                      uint32_t row,
+                                      const struct EktSearchWaypoint *waypoints,
+                                      uint32_t waypoint_count,
+                                      struct EktNpcCandidates *cand,
+                                      uint32_t *out_count);
+
+// A summary of `row` into `*out`: its outputs, last-known position and
+// ring sizes.
+//
+// # Safety
+// `memory` live; `out` valid for a write.
+enum EktStatus ekt_memory_view(const struct EktMemory *memory,
+                               uint32_t row,
+                               struct EktMemoryView *out);
+
+// `row`'s `index`-th most recent stimulus (0 = newest) into `*out`;
+// `*out_found` is 1, or 0 (and `*out` untouched) when the row holds fewer.
+//
+// # Safety
+// `memory` live; `out` and `out_found` valid for a write.
+enum EktStatus ekt_memory_stimulus(const struct EktMemory *memory,
+                                   uint32_t row,
+                                   uint32_t index,
+                                   struct EktStimulus *out,
+                                   uint32_t *out_found);
+
+// What `row` knows of character `target_id`: its familiarity and threat,
+// each 0 to 1, into `*out_familiarity` and `*out_threat`, and 1 into
+// `*out_known`; for a stranger both values are 0 and `*out_known` is 0.
+// Any output may be NULL.
+//
+// # Safety
+// `memory` live; the outputs NULL or valid for a write.
+enum EktStatus ekt_memory_known_target(const struct EktMemory *memory,
+                                       uint32_t row,
+                                       uint32_t target_id,
+                                       float *out_familiarity,
+                                       float *out_threat,
+                                       uint32_t *out_known);
+
+// Static, NUL-terminated name of perception output `output`
+// (`EKT_PERCEPTION_*`: `"suspicion"`, ...), the part after `perceive.` in
+// an adapter field; NULL for an unknown index.
+const char *ekt_perception_output_name(uint32_t output);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).

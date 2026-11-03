@@ -518,7 +518,7 @@ fn a_replay_records_and_re_decides_modes() {
         live = fresh;
     }
     let bytes = log.to_bytes();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 7);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 6);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file.brain.has_modes());
     assert!(file.records.iter().all(|r| r.modes.is_some()));

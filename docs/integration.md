@@ -449,8 +449,9 @@ these docs keep those numbers (for example "C ABI 10").
   error. Boolean outputs are `uint32_t` (the ticket and remote poll flags
   were `int32_t`).
 
-Format versions in brief: brain format 15 (older binary brains still load),
-replay format 6 (older files are widened on read), training format 2,
+Format versions in brief: brain format 16 (older binary brains still load),
+replay format 8 (written only when a log holds squad records; 7 with perception records,
+otherwise 6; older files are widened on read), training format 2,
 helper protocol 7, decision-math version 3.
 
 ## 10. C examples
