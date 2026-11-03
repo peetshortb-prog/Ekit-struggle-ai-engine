@@ -7520,26 +7520,346 @@ pub extern "C" fn ekt_perception_output_name(output: u32) -> *const c_char {
     s.as_ptr().cast()
 }
 
+/// Size of what `p` points at (for field sizes in a `const`).
+const fn pointee_size<T>(_: *const T) -> usize {
+    std::mem::size_of::<T>()
+}
+
+/// Compile-time proof that a C struct and the core struct the library
+/// casts it to agree on size, alignment, and every field's offset and size.
+/// The two patterns name every field with no `..`, so a field added to
+/// either side fails to compile until it is listed here.
+macro_rules! mirror {
+    ($c:ident = $r:path { $($f:ident),+ $(,)? }) => {
+        const _: () = {
+            use std::mem::{align_of, offset_of, size_of, MaybeUninit};
+            #[allow(dead_code)]
+            fn every_field(c: $c, r: $r) {
+                let $c { $($f: _),+ } = c;
+                let $r { $($f: _),+ } = r;
+            }
+            assert!(size_of::<$c>() == size_of::<$r>(), concat!(stringify!($c), ": size"));
+            assert!(align_of::<$c>() == align_of::<$r>(), concat!(stringify!($c), ": align"));
+            let c = MaybeUninit::<$c>::uninit();
+            let r = MaybeUninit::<$r>::uninit();
+            let (c, r) = (c.as_ptr(), r.as_ptr());
+            $(
+                assert!(
+                    offset_of!($c, $f) == offset_of!($r, $f),
+                    concat!(stringify!($c), ".", stringify!($f), ": offset")
+                );
+                // SAFETY: only field addresses are taken; nothing is read.
+                let (cf, rf) = unsafe { (&raw const (*c).$f, &raw const (*r).$f) };
+                assert!(
+                    pointee_size(cf) == pointee_size(rf),
+                    concat!(stringify!($c), ".", stringify!($f), ": size")
+                );
+            )+
+        };
+    };
+}
+
+mirror!(
+    EktResidentInfo = ekit_core::life::ResidentInfo {
+        goal_id,
+        goal_target_id,
+        plan,
+        plan_step,
+        interrupted,
+        progress,
+        pulses_on_goal,
+        deadline_pulse,
+        memory,
+        memory_len,
+        reserved
+    }
+);
+mirror!(
+    EktBudgetReport = ekit_core::crowd::BudgetReport {
+        rows_decided,
+        rows_processed,
+        rows_failed,
+        rows_no_legal,
+        trace_count,
+        first_row,
+        next_row,
+        next_row_cap,
+        chunks,
+        overrun,
+        budget_ns,
+        spent_ns,
+        state_version,
+        reserved_tail
+    }
+);
+mirror!(
+    EktCutoffReport = ekit_core::gpu::CutoffReport {
+        sizes_measured,
+        cutoff_rows,
+        gpu_max_batch,
+        runs,
+        wall_ns,
+        rows,
+        cpu_ns,
+        gpu_ns,
+        reserved_tail
+    }
+);
+mirror!(
+    EktSharesReport = ekit_core::shares::SharesReport {
+        budget_ns,
+        spent_ns,
+        remaining_ns,
+        brains_done,
+        overrun,
+        frames,
+        overruns,
+        reserved_tail
+    }
+);
+mirror!(
+    EktFollowReport = ekit_core::squad::FollowReport {
+        followers,
+        copied,
+        kept,
+        reserved,
+        reserved_tail
+    }
+);
+mirror!(
+    EktReplayReport = ekit_core::replay::ReplayReport {
+        records,
+        rows,
+        mismatched_records,
+        first_mismatch_record,
+        first_mismatch_row,
+        dropped_before,
+        wall_ns,
+        reserved_tail
+    }
+);
+mirror!(
+    EktTrainReport = ekit_core::train::TrainReport {
+        rows,
+        rows_used,
+        rows_skipped,
+        passes,
+        weights_changed,
+        dropped_before,
+        mean_reward,
+        max_abs_change,
+        reserved_tail
+    }
+);
+mirror!(
+    EktDecision = ekit_core::thinker::Decision {
+        verb_id,
+        action_id,
+        target_id,
+        waypoint_id,
+        score
+    }
+);
+mirror!(
+    EktTraceEntry = ekit_core::thinker::TraceEntry {
+        npc_id,
+        goal_id,
+        plan_step,
+        action_id,
+        target_id,
+        waypoint_id,
+        score,
+        top_feature_id,
+        reason,
+        goal_age_pulses,
+        style_id,
+        mode_id,
+        mode_from_id,
+        mode_transition,
+        reserved_tail
+    }
+);
+mirror!(
+    EktNpcCandidates = ekit_core::thinker::NpcCandidates {
+        npc_id,
+        interrupt,
+        trace_sample,
+        goal_id,
+        plan_step,
+        goal_age_pulses,
+        style_id,
+        last_verb_id,
+        target_ids,
+        target_scores,
+        target_mask,
+        waypoint_ids,
+        waypoint_costs,
+        waypoint_mask,
+        legal_count,
+        legal_verbs,
+        target_features,
+        verb_age_pulses,
+        prev_verb_id,
+        variety_seed,
+        mode_id,
+        mode_age_pulses,
+        reserved
+    }
+);
+mirror!(
+    EktCompactRow = ekit_core::compact::CompactRow {
+        npc_id,
+        interrupt,
+        trace_sample,
+        goal_id,
+        plan_step,
+        goal_age_pulses,
+        style_id,
+        last_verb_id,
+        verb_age_pulses,
+        prev_verb_id,
+        variety_seed,
+        first_target,
+        target_count,
+        first_waypoint,
+        waypoint_count,
+        first_legal,
+        legal_count,
+        mode_id,
+        mode_age_pulses,
+        reserved
+    }
+);
+mirror!(
+    EktCompactTarget = ekit_core::compact::CompactTarget {
+        id,
+        score,
+        features
+    }
+);
+mirror!(EktCompactWaypoint = ekit_core::compact::CompactWaypoint { id, cost });
+mirror!(
+    EktThinkReport = ekit_core::thinker::ThinkReport {
+        rows_processed,
+        rows_failed,
+        rows_no_legal,
+        trace_count,
+        used_gpu,
+        reserved,
+        measured_cpu_ns,
+        state_version,
+        reserved_tail
+    }
+);
+mirror!(
+    EktModeState = ekit_core::modes::ModeState {
+        mode_id,
+        mode_age_pulses,
+        from_mode_id,
+        transition,
+        reserved_tail
+    }
+);
+mirror!(
+    EktMemoryConfig = ekit_core::perception::MemoryConfig {
+        vision_range,
+        vision_near,
+        vision_cos_fov,
+        vision_cos_peripheral,
+        peripheral_weight,
+        light_floor,
+        seen_threshold,
+        hearing_weight,
+        hearing_threshold,
+        suspicion_rise,
+        suspicion_decay,
+        familiarity_rise,
+        familiarity_decay,
+        threat_sight,
+        threat_damage,
+        threat_decay,
+        search_cell,
+        search_decay,
+        search_radius,
+        search_full,
+        search_skip,
+        max_age,
+        reserved
+    }
+);
+mirror!(
+    EktPerceiveTarget = ekit_core::perception::PerceiveTarget {
+        target_id,
+        hostile,
+        occluded,
+        pos,
+        light,
+        cover,
+        reserved
+    }
+);
+mirror!(
+    EktNoiseEvent = ekit_core::perception::NoiseEvent {
+        pos,
+        loudness,
+        radius,
+        source_id,
+        reserved
+    }
+);
+mirror!(
+    EktPerceiveInput = ekit_core::perception::PerceiveInput {
+        row,
+        flags,
+        pos,
+        facing,
+        hearing,
+        damage,
+        damage_from,
+        target_count,
+        targets,
+        reserved
+    }
+);
+mirror!(
+    EktPerceptionBinding = ekit_core::perception::PerceptionBinding {
+        columns,
+        familiarity_slot,
+        threat_slot,
+        reserved
+    }
+);
+mirror!(EktSearchWaypoint = ekit_core::perception::SearchWaypoint { id, pos, reserved });
+mirror!(
+    EktMemoryView = ekit_core::perception::MemoryView {
+        outputs,
+        last_known,
+        has_last_known,
+        last_target_id,
+        last_kind,
+        pulses,
+        stimulus_count,
+        searched_count,
+        known_count,
+        reserved
+    }
+);
+mirror!(
+    EktStimulus = ekit_core::perception::Stimulus {
+        kind,
+        source_id,
+        pos,
+        strength,
+        age_pulses,
+        reserved
+    }
+);
+
 const _: () = assert!(
-    std::mem::size_of::<EktMemoryConfig>() == std::mem::size_of::<ekit_core::MemoryConfig>()
-        && std::mem::size_of::<EktPerceiveTarget>()
-            == std::mem::size_of::<ekit_core::PerceiveTarget>()
-        && std::mem::size_of::<EktPerceiveInput>()
-            == std::mem::size_of::<ekit_core::PerceiveInput>()
-        && std::mem::size_of::<EktNoiseEvent>() == std::mem::size_of::<ekit_core::NoiseEvent>()
-        && std::mem::size_of::<EktPerceptionBinding>()
-            == std::mem::size_of::<ekit_core::PerceptionBinding>()
-        && std::mem::size_of::<EktSearchWaypoint>()
-            == std::mem::size_of::<ekit_core::SearchWaypoint>()
-        && std::mem::size_of::<EktMemoryView>() == std::mem::size_of::<ekit_core::MemoryView>()
-        && std::mem::size_of::<EktStimulus>() == std::mem::size_of::<ekit_core::Stimulus>()
-        && std::mem::offset_of!(EktPerceiveInput, targets)
-            == std::mem::offset_of!(ekit_core::PerceiveInput, targets)
-        && std::mem::offset_of!(EktMemoryConfig, max_age)
-            == std::mem::offset_of!(ekit_core::MemoryConfig, max_age)
-        && std::mem::offset_of!(EktMemoryView, pulses)
-            == std::mem::offset_of!(ekit_core::MemoryView, pulses)
-        && EKT_PERCEIVE_MAX_TARGETS == ekit_core::MAX_PERCEIVE_TARGETS
+    std::mem::size_of::<EktModeState>() == 32 && std::mem::size_of::<EktCompactRow>() == 96
+);
+const _: () = assert!(
+    EKT_PERCEIVE_MAX_TARGETS == ekit_core::MAX_PERCEIVE_TARGETS
         && EKT_MEMORY_MAX_STIMULI == ekit_core::MAX_STIMULI
         && EKT_MEMORY_MAX_SEARCHED == ekit_core::MAX_SEARCHED
         && EKT_MEMORY_MAX_KNOWN == ekit_core::MAX_KNOWN_TARGETS
@@ -7548,52 +7868,8 @@ const _: () = assert!(
         && EKT_STIMULUS_DAMAGE == ekit_core::perception::STIMULUS_DAMAGE
         && EKT_PERCEPTION_MAX_THREAT as usize == ekit_core::perception::OUT_MAX_THREAT
 );
-
-const _: () = assert!(std::mem::size_of::<EktDecision>() == std::mem::size_of::<Decision>());
-const _: () =
-    assert!(std::mem::size_of::<EktTrainReport>() == std::mem::size_of::<ekit_core::TrainReport>());
-const _: () = assert!(
-    std::mem::size_of::<EktReplayReport>() == std::mem::size_of::<ekit_core::ReplayReport>()
-);
-const _: () =
-    assert!(std::mem::size_of::<EktThinkReport>() == std::mem::size_of::<ekit_core::ThinkReport>());
-const _: () = assert!(
-    std::mem::size_of::<EktFollowReport>() == std::mem::size_of::<ekit_core::FollowReport>()
-);
-const _: () = assert!(
-    std::mem::size_of::<EktCutoffReport>() == std::mem::size_of::<ekit_core::gpu::CutoffReport>()
-);
-const _: () = assert!(
-    std::mem::size_of::<EktBudgetReport>() == std::mem::size_of::<ekit_core::BudgetReport>()
-);
-const _: () = assert!(
-    std::mem::size_of::<EktResidentInfo>() == std::mem::size_of::<ekit_core::ResidentInfo>()
-);
-const _: () = assert!(
-    std::mem::size_of::<EktSharesReport>() == std::mem::size_of::<ekit_core::SharesReport>()
-);
 const _: () =
     assert!(EKT_PLAN_LEN == ekit_core::PLAN_LEN && EKT_MEMORY_LEN == ekit_core::MEMORY_LEN);
-const _: () =
-    assert!(std::mem::size_of::<EktNpcCandidates>() == std::mem::size_of::<NpcCandidates>());
-const _: () =
-    assert!(std::mem::size_of::<EktTraceEntry>() == std::mem::size_of::<ekit_core::TraceEntry>());
-const _: () = assert!(
-    std::mem::size_of::<EktModeState>() == std::mem::size_of::<ekit_core::ModeState>()
-        && std::mem::size_of::<EktModeState>() == 32
-        && std::mem::offset_of!(EktNpcCandidates, mode_id)
-            == std::mem::offset_of!(NpcCandidates, mode_id)
-        && std::mem::offset_of!(EktTraceEntry, mode_id)
-            == std::mem::offset_of!(ekit_core::TraceEntry, mode_id)
-);
-const _: () = assert!(
-    std::mem::size_of::<EktCompactRow>() == std::mem::size_of::<ekit_core::compact::CompactRow>()
-        && std::mem::size_of::<EktCompactTarget>()
-            == std::mem::size_of::<ekit_core::compact::CompactTarget>()
-        && std::mem::size_of::<EktCompactWaypoint>()
-            == std::mem::size_of::<ekit_core::compact::CompactWaypoint>()
-        && std::mem::size_of::<EktCompactRow>() == 96
-);
 const _: () = assert!(
     EKT_MAX_LEGAL_VERBS == ekit_core::MAX_LEGAL_VERBS
         && EKT_MAX_TARGET_FEATURES == ekit_core::MAX_TARGET_FEATURES
