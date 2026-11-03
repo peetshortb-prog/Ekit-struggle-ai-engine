@@ -48,6 +48,9 @@
 // * Determinism: the CPU thinker decides bit-identically on every platform
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
+// * Memory and output: every heap allocation goes through the callbacks
+//   given to ekt_set_allocator (set first, once) when there are any. The
+//   library never prints; messages go to ekt_set_log_callback.
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
 
 // Maximum candidate targets nominated per NPC row.
@@ -139,6 +142,9 @@ typedef enum EktStatus {
   // A result was computed for a `state_version` the game has moved past.
   // It was not applied; every NPC keeps its last decision.
   EKT_STATUS_STALE_STATE = 14,
+  // `ekt_set_allocator` came too late (the library had already allocated)
+  // or a second time. Nothing changed: the allocator in use stays.
+  EKT_STATUS_ALLOCATOR_LOCKED = 15,
   // Never returned. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit; treat any
   // code you do not know as an error.

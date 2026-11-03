@@ -19,9 +19,22 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 # EKT_STATUS_HOST_SPAWN_FAILED. `--no-default-features` is the CPU-only
 # library: no wgpu, no shader compiler, no helper process.
 default = ["gpu", "remote"]
-gpu = ["ekit-core/gpu", "ekit-remote?/gpu"]
+gpu = ["ekit-core/gpu", "ekit-remote?/gpu", "dep:log"]
 remote = ["dep:ekit-remote"]
+# The console build (docs/consoles.md): `--no-default-features --features
+# console`. CPU-only, no helper process (a compile error if `gpu` or `remote`
+# is on), and the core never asks `std` for the time: the clock is the
+# game's (`ekt_set_clock`) or none.
+console = ["ekit-core/external-clock"]
 
 [dependencies]
 ekit-core = { path = "../ekit-core" }
 ekit-remote = { path = "../ekit-remote", optional = true }
+# wgpu logs through `log`; a GPU build forwards it to `ekt_set_log_callback`.
+log = { version = "0.4.22", optional = true }
+
+# Plain `main`, no test harness: it counts the process's allocations, and
+# libtest's own threads would allocate at random moments.
+[[test]]
+name = "alloc_hooks"
+harness = false

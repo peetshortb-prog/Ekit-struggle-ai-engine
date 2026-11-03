@@ -1,0 +1,343 @@
+//! The library's allocator shim, read through `ekt_memory_stats`: the C ABI
+//! decision calls allocate nothing once warmed up, and `ekt_set_allocator`
+//! refuses to change allocators after the first allocation.
+//!
+//! Own test binary with no test harness (`harness = false`): the counters
+//! are process-wide, and libtest's own threads would allocate at random
+//! moments. (A Rust program's runtime allocates before `main`, so here the
+//! game's allocator cannot be installed; the C example `console_smoke.c`
+//! runs the library on a custom allocator.)
+
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use ekt::*;
+
+fn stats() -> EktMemoryStats {
+    let mut s = EktMemoryStats::default();
+    // SAFETY: `s` is a live local.
+    assert_eq!(unsafe { ekt_memory_stats(&mut s) }, EktStatus::Ok);
+    s
+}
+
+unsafe extern "C" fn never_malloc(_: usize, _: usize, _: *mut c_void) -> *mut c_void {
+    unreachable!("a refused allocator is never called")
+}
+
+unsafe extern "C" fn never_free(_: *mut c_void, _: usize, _: usize, _: *mut c_void) {
+    unreachable!("a refused allocator is never called")
+}
+
+static LOG_LINES: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "C" fn count_log(_level: u32, _msg: *const std::ffi::c_char, _user: *mut c_void) {
+    LOG_LINES.fetch_add(1, Ordering::Relaxed);
+}
+
+fn view(v: &[f32]) -> EktTensorView {
+    EktTensorView {
+        data: v.as_ptr(),
+        len: v.len(),
+    }
+}
+
+const FIELDS: usize = 5;
+
+fn rows(n: usize) -> (Vec<f32>, Vec<EktNpcCandidates>) {
+    let raw = (0..n * FIELDS)
+        .map(|i| {
+            if i % 7 == 3 {
+                f32::NAN
+            } else {
+                ((i * 7) % 50) as f32
+            }
+        })
+        .collect();
+    let cands = (0..n)
+        .map(|i| {
+            // SAFETY: plain `#[repr(C)]` integers and floats.
+            let mut c: EktNpcCandidates = unsafe { std::mem::zeroed() };
+            c.npc_id = i as u32;
+            c.trace_sample = (i % 3 == 0) as u32;
+            c.last_verb_id = EKT_NO_ID;
+            c.prev_verb_id = EKT_NO_ID;
+            c.target_mask = 0b11;
+            c.target_scores[0] = 0.5;
+            c.target_scores[1] = 0.25;
+            c.waypoint_mask = 0b1;
+            c.legal_count = 4;
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+            c
+        })
+        .collect();
+    (raw, cands)
+}
+
+fn main() {
+    allocator_is_refused_after_the_first_allocation();
+    decision_calls_allocate_nothing_after_warm_up();
+    a_think_call_fits_a_small_stack();
+    println!(
+        "alloc_hooks: ekt_set_allocator refused once allocated; think_cpu (1 and 4 threads), \
+         think_budget and replay_record allocate nothing after warm-up; think_cpu runs on a small stack"
+    );
+}
+
+fn allocator_is_refused_after_the_first_allocation() {
+    let b = Box::new(7u64);
+    let s = stats();
+    assert!(s.allocations >= 1, "{s:?}");
+    assert!(s.bytes_live >= 8 && s.bytes_peak >= s.bytes_live, "{s:?}");
+    assert_eq!(s.custom_allocator, 0);
+    drop(b);
+    assert!(stats().frees >= 1);
+
+    let mut a = EktAllocator {
+        malloc_fn: Some(never_malloc),
+        realloc_fn: None,
+        free_fn: Some(never_free),
+        user: ptr::null_mut(),
+        reserved_tail: [0; 4],
+    };
+    // SAFETY: valid struct or NULL, as the call allows.
+    unsafe {
+        assert_eq!(ekt_set_allocator(ptr::null()), EktStatus::NullPointer);
+        a.reserved_tail[1] = 1;
+        assert_eq!(ekt_set_allocator(&a), EktStatus::InvalidArgument);
+        a.reserved_tail[1] = 0;
+        a.free_fn = None;
+        assert_eq!(ekt_set_allocator(&a), EktStatus::NullPointer);
+        a.free_fn = Some(never_free);
+        assert_eq!(ekt_set_allocator(&a), EktStatus::AllocatorLocked);
+        assert_eq!(ekt_set_allocator(&a), EktStatus::AllocatorLocked);
+    }
+    assert_eq!(stats().custom_allocator, 0, "the system allocator stays");
+}
+
+fn decision_calls_allocate_nothing_after_warm_up() {
+    let brain_text = include_str!("../../../examples/sample_role.brain");
+    let adapter_text = include_str!("../../../examples/sample_role.adapter");
+    const N: usize = 1024;
+    let (raw, cands) = rows(N);
+    // SAFETY: every pointer below references a live local of the right size.
+    unsafe {
+        // A sink at the most verbose level: the success path sends nothing.
+        ekt_set_log_callback(Some(count_log), ptr::null_mut());
+        ekt_set_log_level(EKT_LOG_TRACE);
+
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(brain_text.as_ptr(), brain_text.len(), &mut br),
+            EktStatus::Ok
+        );
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_text(
+                adapter_text.as_ptr().cast(),
+                adapter_text.len(),
+                br,
+                &mut ad
+            ),
+            EktStatus::Ok
+        );
+        let mut th1: *mut EktThinker = ptr::null_mut();
+        assert_eq!(
+            ekt_thinker_create(br, N as u32, 64, 1, &mut th1),
+            EktStatus::Ok
+        );
+        let mut th4: *mut EktThinker = ptr::null_mut();
+        assert_eq!(
+            ekt_thinker_create(br, N as u32, 64, 4, &mut th4),
+            EktStatus::Ok
+        );
+        let mut crowd: *mut EktCrowd = ptr::null_mut();
+        assert_eq!(ekt_crowd_create(N as u32, &mut crowd), EktStatus::Ok);
+        assert_eq!(ekt_crowd_set_fixed_rows(crowd, 256), EktStatus::Ok);
+        let mut log: *mut EktReplay = ptr::null_mut();
+        assert_eq!(
+            ekt_replay_create(br, ad, 1 << 22, 64, &mut log),
+            EktStatus::Ok
+        );
+
+        let mut live = vec![EktDecision::default(); N];
+        let mut fresh = vec![EktDecision::default(); N];
+        let mut traces = vec![EktTraceEntry::default(); 64];
+        let mut frame = |th: *mut EktThinker, v: u64, rows: usize| {
+            let mut rep = EktThinkReport::default();
+            let s = ekt_thinker_think_cpu(
+                th,
+                br,
+                v,
+                ad,
+                view(&raw[..rows * FIELDS]),
+                FIELDS,
+                cands.as_ptr(),
+                rows as u32,
+                fresh.as_mut_ptr(),
+                traces.as_mut_ptr(),
+                traces.len(),
+                &mut rep,
+            );
+            assert_eq!(s, EktStatus::Ok);
+            assert_eq!(rep.rows_processed, rows as u32);
+            if rows <= 64 {
+                assert_eq!(
+                    ekt_replay_record(
+                        log,
+                        v,
+                        view(&raw[..rows * FIELDS]),
+                        FIELDS,
+                        cands.as_ptr(),
+                        rows as u32,
+                        live.as_ptr(),
+                        fresh.as_ptr(),
+                        &rep
+                    ),
+                    EktStatus::Ok
+                );
+            }
+            live.copy_from_slice(&fresh);
+            let mut brep = EktBudgetReport::default();
+            assert_eq!(
+                ekt_thinker_think_budget(
+                    th,
+                    br,
+                    crowd,
+                    0,
+                    v,
+                    ad,
+                    view(&raw),
+                    FIELDS,
+                    cands.as_ptr(),
+                    live.as_mut_ptr(),
+                    traces.as_mut_ptr(),
+                    traces.len(),
+                    &mut brep
+                ),
+                EktStatus::Ok
+            );
+            assert_eq!(brep.rows_decided, 256);
+        };
+        // Warm up: the first calls may settle lazily created state.
+        for v in 0..3 {
+            frame(th1, v, 64);
+            frame(th4, v, N);
+        }
+        let before = stats();
+        let lines = LOG_LINES.load(Ordering::Relaxed);
+        for v in 3..103 {
+            frame(th1, v, 64);
+            frame(th4, v, N);
+        }
+        let after = stats();
+        assert_eq!(
+            after.allocations - before.allocations,
+            0,
+            "100 frames of think_cpu (1 and 4 threads), think_budget and replay_record allocated: {before:?} -> {after:?}"
+        );
+        assert_eq!(after.bytes_live, before.bytes_live);
+        assert_eq!(
+            LOG_LINES.load(Ordering::Relaxed),
+            lines,
+            "the success path logs nothing"
+        );
+
+        // A failing call sends its message at EKT_LOG_DEBUG.
+        let mut id = 0u32;
+        assert_eq!(
+            ekt_brain_verb_id(br, c"no_such_verb".as_ptr(), &mut id),
+            EktStatus::InvalidArgument
+        );
+        assert!(LOG_LINES.load(Ordering::Relaxed) > lines);
+        ekt_set_log_callback(None, ptr::null_mut());
+        ekt_set_log_level(EKT_LOG_WARN);
+
+        ekt_replay_destroy(log);
+        ekt_crowd_destroy(crowd);
+        ekt_thinker_destroy(th4);
+        ekt_thinker_destroy(th1);
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(br);
+        assert!(stats().bytes_live < after.bytes_live, "destroy frees");
+    }
+}
+
+/// Console job threads and fibers often have small stacks: a CPU think call
+/// (the whole C ABI path) runs on `EKT_TEST_STACK_KIB` (default 64) KiB.
+/// Loading stays on the main thread: it happens once, off the pulse.
+fn a_think_call_fits_a_small_stack() {
+    let kib: usize = std::env::var("EKT_TEST_STACK_KIB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(64);
+    let brain_text = include_str!("../../../examples/sample_role.brain");
+    let adapter_text = include_str!("../../../examples/sample_role.adapter");
+    let (raw, cands) = rows(64);
+    struct Handles(*mut EktBrain, *mut EktAdapter, *mut EktThinker);
+    // SAFETY: the handles move to one thread and are used there only.
+    unsafe impl Send for Handles {}
+    // SAFETY: every pointer below references a live local of the right size.
+    let h = unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(brain_text.as_ptr(), brain_text.len(), &mut br),
+            EktStatus::Ok
+        );
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_text(
+                adapter_text.as_ptr().cast(),
+                adapter_text.len(),
+                br,
+                &mut ad
+            ),
+            EktStatus::Ok
+        );
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(ekt_thinker_create(br, 64, 64, 1, &mut th), EktStatus::Ok);
+        Handles(br, ad, th)
+    };
+    let mut out = vec![EktDecision::default(); 64];
+    let mut traces = vec![EktTraceEntry::default(); 64];
+    let (out_p, traces_p) = (out.as_mut_ptr() as usize, traces.as_mut_ptr() as usize);
+    let (raw_p, cands_p) = (raw.as_ptr() as usize, cands.as_ptr() as usize);
+    let h = std::thread::Builder::new()
+        .stack_size(kib * 1024)
+        .spawn(move || {
+            let h = h;
+            let mut rep = EktThinkReport::default();
+            // SAFETY: the buffers outlive the thread (joined below) and are
+            // used by it alone meanwhile.
+            let s = unsafe {
+                ekt_thinker_think_cpu(
+                    h.2,
+                    h.0,
+                    1,
+                    h.1,
+                    EktTensorView {
+                        data: raw_p as *const f32,
+                        len: 64 * FIELDS,
+                    },
+                    FIELDS,
+                    cands_p as *const EktNpcCandidates,
+                    64,
+                    out_p as *mut EktDecision,
+                    traces_p as *mut EktTraceEntry,
+                    64,
+                    &mut rep,
+                )
+            };
+            assert_eq!((s, rep.rows_processed), (EktStatus::Ok, 64));
+            h
+        })
+        .unwrap();
+    let h = h.join().unwrap();
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        ekt_thinker_destroy(h.2);
+        ekt_adapter_destroy(h.1);
+        ekt_brain_destroy(h.0);
+    }
+    drop((out, traces, raw, cands));
+}

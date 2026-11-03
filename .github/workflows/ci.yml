@@ -150,6 +150,13 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_core_smoke
           ./target/ekt_core_smoke 2>&1 | tee core_smoke.log
           grep -q '^ok: ' core_smoke.log
+      - name: Build and run C console smoke (game allocator, log sink, clock, memory I/O)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/console_smoke.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_console_smoke
+          ./target/ekt_console_smoke 2>&1 | tee console_smoke.log
+          grep -q '^ok: ' console_smoke.log
       - name: Build and run C remote-loop example (helper process, host kill)
         env:
           EKT_HOST_PATH: target/debug/ekt-host
@@ -211,6 +218,47 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_smoke_cpu_only
           ./target/ekt_smoke_cpu_only 2>&1 | tee smoke_cpu_only.log || true
           grep -q 'built without GPU support' smoke_cpu_only.log
+      - name: Console feature set (docs/consoles.md) - clippy and tests
+        run: |
+          cargo clippy -p ekit-ffi --no-default-features --features console --all-targets -- -D warnings
+          cargo test -p ekit-ffi --no-default-features --features console
+          # `console` refuses the GPU engine and the helper process.
+          if cargo check -p ekit-ffi --features console 2> console_gpu.log; then
+            echo "::error::--features console with the default features must not build"
+            exit 1
+          fi
+          grep -q 'the `console` feature is the CPU-only build' console_gpu.log
+      - name: Console static library (profile `console`, panic=abort) + C console smoke
+        run: |
+          cargo build -p ekit-ffi --profile console --no-default-features --features console
+          ls -la target/console/libekt.a
+          if nm target/console/libekt.a 2>/dev/null | grep -qiE 'wgpu|naga'; then
+            echo "::error::the console library contains GPU code"
+            exit 1
+          fi
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/console_smoke.c target/console/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_console_smoke
+          ./target/ekt_console_smoke 2>&1 | tee console_smoke.log
+          grep -q '^ok: ' console_smoke.log
+          # The same program against the plain CPU-only release library.
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/console_smoke.c target/release/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_console_smoke_release
+          ./target/ekt_console_smoke_release 2>&1 | tee console_smoke_release.log
+          grep -q '^ok: ' console_smoke_release.log
+      - name: The console build never asks the OS for the time
+        run: |
+          # Linked with section GC, the program keeps only what it can reach:
+          # with the `console` feature nothing reaches clock_gettime.
+          cc -std=c99 -O2 -ffunction-sections -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/console_smoke.c target/console/libekt.a \
+            -Wl,--gc-sections -lpthread -ldl -lm -o target/ekt_console_gc
+          nm -u target/ekt_console_gc > imports.txt; wc -l < imports.txt
+          if grep -qE ' (clock_gettime|gettimeofday|time)(@|$)' imports.txt; then
+            echo "::error::the console build reads the OS clock"
+            exit 1
+          fi
 
   wasm:
     name: WebAssembly (golden battles under wasmtime)
@@ -480,7 +528,7 @@ jobs:
           EKT_HOST_PATH: target/debug/ekt-host
         run: |
           read -r -a libs <<< "$EKT_NATIVE_LIBS"
-          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke; do
+          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke console_smoke; do
             clang -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
               "crates/ekit-ffi/examples/c/$ex.c" target/debug/libekt.a "${libs[@]}" \
               -o "target/ekt_$ex"
@@ -560,7 +608,7 @@ jobs:
           EKT_HOST_PATH: target\debug\ekt-host.exe
         run: |
           $libs = $env:EKT_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
-          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu', 'core_smoke') {
+          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu', 'core_smoke', 'console_smoke') {
             # /MD matches the dynamic CRT the Rust staticlib is built against.
             $cl = cl /nologo /std:c11 /W4 /WX /MD /I crates\ekit-ffi\include `
               "crates\ekit-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\ekt_$ex.exe" `
