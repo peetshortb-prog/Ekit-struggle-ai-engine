@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Genre guides (`docs/genres/`): an index and one guide each for stealth
+  guards, squad shooters, lockstep RTS, colony and life sims, companions,
+  rollback fighting games and open-world crowds. Each names the features
+  that matter and why, carries a starter brain, the per-tick integration
+  loop, `.checks` rules (checked with `ekit-check --lint` against the
+  starter brain), how to record and replay a bug, and pitfalls; numbers
+  only from `MEASUREMENTS.md` and the tests. Starter brains and adapters in
+  `examples/genres/`; `tests/genres.rs` loads and lints each one, decides a
+  seeded run on one and two threads, fails on a verb that never wins, and
+  checks that every guide carries its brains verbatim. Brains that need an
+  open pull request (squad tokens #85, schedules and needs #86, the planner
+  #87) are in `examples/genres/pending/`, marked "coming in PR #N" in the
+  guides and skipped by the test. `docs/when-not-to-use.md` now mentions
+  the perception helpers and modes in its stealth paragraph.
 - Decisions no longer depend on the host thread's CPU float modes: every
   decision call and worker thread runs with IEEE defaults (no flush-to-zero,
   no denormals-are-zero, round-to-nearest) and restores the host's modes on

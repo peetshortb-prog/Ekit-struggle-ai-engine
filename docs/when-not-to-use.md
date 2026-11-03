@@ -18,11 +18,14 @@ character as a whole belongs in a tree.
 
 **Stealth and immersive-sim AI.** Perception (vision cones, hearing,
 light), suspicion meters, search patterns, investigation of a noise, and
-memory of where the player was last seen are the heart of these games. Ekit
-reads features the game computes and keeps the last 8 events a game pushes;
-it does no perception, no spatial reasoning and no search. Build the senses
-and the awareness model in the game; if you want, feed their output to Ekit
-as features and let it pick the response.
+memory of where the player was last seen are the heart of these games.
+Ekit's optional perception helpers ([perception.md](perception.md)) turn
+the game's raycasts, light and noises into suspicion, last-known-position
+and searched-area features the same way on every machine, and modes give a
+guard alert levels ([genres/stealth.md](genres/stealth.md)). It does no
+raycasting or pathfinding and searches only among the spots the game
+nominates: the game still owns the world, and an authored investigation
+sequence still belongs in a tree.
 
 **Heavy sequencing, animation or timing logic.** Multi-step choreography
 (vault, land, turn, aim), cover-to-cover traversal, synchronised takedowns,

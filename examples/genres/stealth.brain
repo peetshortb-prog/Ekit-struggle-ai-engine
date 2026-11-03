@@ -1,0 +1,121 @@
+# Ekit Brain - starter guard for a stealth game (docs/genres/stealth.md).
+#
+# Alert levels are modes; the senses come from the engine's perception and
+# memory helpers (docs/perception.md), so the game never computes suspicion
+# itself. Each pulse, per awake guard: ekt_memory_perceive with the guard's
+# eye position, facing, the player's position and the game's own raycast,
+# light and cover numbers, then ekt_memory_write_features into the row and
+# ekt_memory_fill_search into the waypoint slots. The game sends hp_ratio
+# and alarm_raised (1 once any guard has raised the base alarm) itself.
+#
+# Decided on the plain path (ekt_thinker_think_cpu); the game keeps each
+# guard's mode_id / mode_age_pulses and sends back what ekt_thinker_modes
+# returned.
+
+brain_version = 1
+schema_version = 1
+min_format = 15
+waypoint_slots = 4
+confidence_threshold = 0.20
+switch_cost = 0.3
+safe_action = look_around
+survive_action = take_cover
+features = suspicion, seen, seen_player, last_seen_age, heard_noise, searched_nearby, hp_ratio, alarm_raised
+range suspicion 0 1
+range seen 0 1
+range seen_player 0 1
+range last_seen_age 0 600
+range heard_noise 0 1
+range searched_nearby 0 1
+range hp_ratio 0 1
+range alarm_raised 0 1
+target_features = distance, threat
+target_range distance 0 50
+target_range threat 0 1
+styles = calm, wary, hostile
+modes = unaware, suspicious, searching, alert, giving_up
+
+action patrol
+  bias 1.0
+  feature suspicion -2.0
+
+action look_around
+  bias 0.5
+  feature heard_noise 1.0
+
+action investigate
+  feature suspicion 2.0
+  feature heard_noise 1.0
+  min_commit 2                                  # walk over and actually look
+
+action search
+  bias 0.8
+  feature searched_nearby -1.5                  # fresh ground first (waypoints from ekt_memory_fill_search)
+  min_commit 3                                  # a sweep of one spot is finished
+
+action raise_alarm
+  bias 0.5
+  feature seen_player 1.5
+  consider alarm_raised curve points 0:1 0.5:0  # the alarm is already ringing: never
+
+action chase
+  feature seen 2.0
+  feature hp_ratio 1.0
+  target distance -0.05
+  target threat 1.0
+
+action shoot
+  feature seen 3.0 curve step at=0.6           # only at a clear sighting
+  feature hp_ratio 0.5
+  target distance -0.1
+  target threat 1.5
+
+action take_cover
+  bias 0.5
+  feature hp_ratio -2.0
+
+action return_post
+  bias 0.5
+  feature searched_nearby 1.5
+
+style wary
+  search bias 1.0
+  investigate feature suspicion 2.5
+
+style hostile
+  chase bias 0.5
+  shoot bias 0.5
+
+# Alert levels. The first transition that applies fires, one per pulse.
+transition * -> alert when interrupt
+transition unaware -> alert when seen_player >= 1 and suspicion >= 0.5
+transition unaware -> suspicious when suspicion >= 0.3
+transition suspicious -> alert when seen_player >= 1
+transition suspicious -> searching when suspicion >= 0.6
+transition suspicious -> unaware when suspicion < 0.1 after 4 pulses
+transition searching -> alert when seen_player >= 1
+transition searching -> giving_up when searched_nearby >= 0.75 and last_seen_age >= 20
+transition searching -> giving_up when last_seen_age >= 120
+transition alert -> searching when seen_player < 1 and last_seen_age >= 6 and not interrupt
+transition giving_up -> suspicious when suspicion >= 0.5
+transition giving_up -> unaware after 5 pulses
+
+mode unaware
+  legal patrol look_around
+
+mode suspicious
+  legal look_around investigate
+  bias investigate 0.5
+
+mode searching
+  legal investigate search raise_alarm
+  style wary
+
+mode alert
+  legal raise_alarm chase shoot take_cover
+  style hostile
+  bias raise_alarm 3.0                          # first thing on alert: raise it
+  min_stay 6                                    # once alert, stay alert
+
+mode giving_up
+  legal return_post look_around
