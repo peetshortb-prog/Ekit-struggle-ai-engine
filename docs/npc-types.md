@@ -755,9 +755,12 @@ hierarchy.
 
 **Get a patent review before you ship one.** WB Games holds a US patent on
 the Nemesis System of *Middle-earth: Shadow of Mordor* and *Shadow of
-War*, granted in 2021. A rival system that remembers encounters,
-promotes enemies and has them return may come close to its claims,
-however it is built. Have a patent lawyer review your design against it
+War* (US 10,926,179, granted February 2021, reported to run to about
+2036). Its main claims are broad: the player interacts with one enemy
+and, because of that, a *second* enemy changes. Dropping the hierarchy or
+making it non-combat does not by itself avoid them. A rival system that
+remembers encounters, promotes enemies and has them return may come close
+to its claims, however it is built. Have a patent lawyer review your design against it
 before shipping. This page does not map engine features to this type, and
 this is not legal advice.
 
