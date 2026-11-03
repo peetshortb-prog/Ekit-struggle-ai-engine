@@ -135,7 +135,7 @@ The determinism promise is tested per target, in tiers:
 | 1 | `x86_64-pc-windows-msvc` | all tests (DX12), golden battles, C examples (MSVC) |
 | 2 | `wasm32-unknown-unknown` | `ekit-core` and the CPU-only `ekt.wasm` / `libekt.a` build |
 | 2 | `aarch64-linux-android` | CPU-only `libekt.so` / `libekt.a` with the runner's NDK (API 24), the golden test binary, `replay_check.c` linked against `libekt.a`; not run (no emulator) |
-| 2 | `aarch64-apple-ios` | CPU-only `libekt.a`, the golden test binary, `replay_check.c` linked with Xcode; not run. The job is non-blocking: macOS minutes on this account may run out |
+| 2 | `aarch64-apple-ios` | CPU-only `libekt.a`, the golden test binary, `replay_check.c` linked with Xcode; not run. Like the macOS job it runs on merges to main or when asked (a `macos` label), and is non-blocking: macOS minutes on this account may run out |
 | 3 | other 64-bit Linux, BSD, `x86_64-apple-darwin`, `aarch64-pc-windows-msvc`, `aarch64-apple-ios-sim`, `x86_64-linux-android`, `armv7-linux-androideabi`, `wasm32-unknown-emscripten` | expected to work |
 
 Notes:
