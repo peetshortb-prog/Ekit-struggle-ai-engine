@@ -17,6 +17,7 @@ use crate::crowd::{BudgetReport, CrowdCursor};
 use crate::dmath;
 use crate::error::{CoreError, Result};
 use crate::life::LifeTable;
+use crate::modes::ModeState;
 
 /// One game-field to brain-feature mapping inside an [`ObservationAdapter`].
 #[derive(Clone, Debug, PartialEq)]
@@ -363,11 +364,21 @@ pub struct TraceEntry {
     pub reason: u32,
     /// Number of pulses the current goal has been active.
     pub goal_age_pulses: u32,
-    /// The playstyle that scored this row: the row's `style_id`, or the
-    /// brain's `interrupt_style` while the row's interrupt flag was up.
+    /// The playstyle that scored this row: the row's `style_id`, the mode's
+    /// `style`, or the brain's `interrupt_style` while the row's interrupt
+    /// flag was up.
     pub style_id: u32,
+    /// The mode the row was decided in (after any transition); 0 for a
+    /// brain without modes.
+    pub mode_id: u32,
+    /// The mode the row was in before this pulse (`mode_id` when no
+    /// transition fired).
+    pub mode_from_id: u32,
+    /// The transition that fired this pulse, counted from 1 in file order;
+    /// 0 = none.
+    pub mode_transition: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 4],
+    pub reserved_tail: [u32; 1],
 }
 
 /// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
@@ -434,10 +445,19 @@ pub struct NpcCandidates {
     /// that changes per NPC and pulse (for example a hash of the match seed,
     /// the NPC and the pulse) to vary, or a constant to replay.
     pub variety_seed: u32,
+    /// The NPC's mode (a brain with `modes = ...`): `0` is the initial
+    /// mode. Send back the last call's [`crate::ModeState::mode_id`] for
+    /// this NPC. Must be 0 for a brain without modes; a mode the brain
+    /// lacks fails the row (it keeps its last decision).
+    pub mode_id: u32,
+    /// Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC).
+    /// Send back the last call's [`crate::ModeState::mode_age_pulses`].
+    /// Read by `min_stay` and `after`; must be 0 for a brain without modes.
+    pub mode_age_pulses: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
     /// for a later version is never silently misread.
-    pub reserved: [u32; 3],
+    pub reserved: [u32; 1],
 }
 
 impl Default for NpcCandidates {
@@ -463,7 +483,9 @@ impl Default for NpcCandidates {
             verb_age_pulses: 0,
             prev_verb_id: NO_ID,
             variety_seed: 0,
-            reserved: [0; 3],
+            mode_id: 0,
+            mode_age_pulses: 0,
+            reserved: [0; 1],
         }
     }
 }
@@ -585,6 +607,10 @@ pub struct CpuThinker {
     /// Rows of the last call whose legal verbs had a non-finite score (see
     /// [`CpuThinker::nonfinite_rows`]).
     nonfinite_rows: u32,
+    /// Per row of the last call: its mode after the call (`[max_batch]`).
+    modes_out: Vec<ModeState>,
+    /// Rows of `modes_out` the last call filled.
+    mode_rows: u32,
     /// Worker threads (none for a single-threaded thinker).
     pool: Option<crate::pool::ThinkPool>,
 }
@@ -676,6 +702,8 @@ impl CpuThinker {
             traces,
             trace_acc,
             nonfinite_rows: 0,
+            modes_out: try_filled(b, ModeState::default())?,
+            mode_rows: 0,
             pool: None,
         })
     }
@@ -762,6 +790,18 @@ impl CpuThinker {
     /// Sampled trace entries recorded during the most recent [`Self::think_batch`] call.
     pub fn traces(&self) -> &[TraceEntry] {
         &self.traces
+    }
+
+    /// Every row's mode after the most recent [`Self::think_batch`],
+    /// [`Self::think_batch_life`] or [`Self::think_batch_with_logits`] call
+    /// (threads included), one [`ModeState`] per row in batch order: store
+    /// each and send its `mode_id` and `mode_age_pulses` back in the NPC's
+    /// next candidates row. A failed row keeps what it sent. All zero for a
+    /// brain without modes. Empty after a [`Self::think_budget`] frame
+    /// (its rows span several calls: decide a mode brain's rows with plain
+    /// calls) or a call that returned an error.
+    pub fn row_modes(&self) -> &[ModeState] {
+        &self.modes_out[..self.mode_rows as usize]
     }
 
     /// Every verb's score for `row` of the most recent call: the softmax
@@ -1061,6 +1101,8 @@ impl CpuThinker {
         }
         std::mem::swap(&mut self.traces, &mut self.trace_acc);
         self.nonfinite_rows = nonfinite;
+        // A frame's rows span several calls: no per-row modes to read.
+        self.mode_rows = 0;
         let spent = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         rep.overrun = u32::from(cursor.finish(done as u32, planned as u32, budget_ns, spent));
         rep.rows_decided = done as u32;
@@ -1378,9 +1420,15 @@ impl CpuThinker {
         let max_trace = self.max_trace as usize;
         let traces = &mut self.traces;
         let nonfinite = &mut self.nonfinite_rows;
-        job.wait(|_, w| {
+        let modes_out = &mut self.modes_out;
+        job.wait(|i, w| {
             match w.result.take() {
                 Some(Ok(r)) => {
+                    // Worker `i` decided the rows after the head chunk.
+                    let start = chunk * (i + 1);
+                    if let Some(dst) = modes_out.get_mut(start..start + w.modes.len()) {
+                        dst.copy_from_slice(w.modes);
+                    }
                     *nonfinite += w.nonfinite_rows;
                     rep.rows_processed += r.rows_processed;
                     rep.rows_failed += r.rows_failed;
@@ -1402,6 +1450,7 @@ impl CpuThinker {
         rep.trace_count = self.traces.len() as u32;
         rep.measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         rep.state_version = state_version;
+        self.mode_rows = batch_rows;
         Ok(rep)
     }
 
@@ -1482,6 +1531,7 @@ impl CpuThinker {
     ) -> Result<ThinkReport> {
         let t0 = Instant::now();
         self.scored_rows = 0;
+        self.mode_rows = 0;
         if batch_rows == 0 {
             return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
         }
@@ -1553,6 +1603,7 @@ impl CpuThinker {
         let style_count = brain.style_count();
         let interrupt_style = brain.interrupt_style();
         let mut any_bad_style = false;
+        let has_modes = brain.has_modes();
         for (r, cand) in candidates.iter().enumerate() {
             let st = if cand.interrupt != 0 && interrupt_style != NO_ID {
                 interrupt_style
@@ -1598,7 +1649,14 @@ impl CpuThinker {
                 brain.expand_inputs(dst);
             }
             let lc = candidates[r].legal_count as usize;
-            let ok = ok && lc <= MAX_LEGAL_VERBS && candidates[r].reserved == [0; 3];
+            let c = &candidates[r];
+            // A mode brain needs a mode it has; any other brain, zeros.
+            let mode_ok = if has_modes {
+                c.mode_id < brain.modes().count()
+            } else {
+                c.mode_id == 0 && c.mode_age_pulses == 0
+            };
+            let ok = ok && lc <= MAX_LEGAL_VERBS && c.reserved == [0; 1] && mode_ok;
             // Build the dense mask from the legal list (ids outside the brain are ignored).
             let mrow = &mut self.mask_buf[r * a..(r + 1) * a];
             mrow.fill(0.0);
@@ -1618,6 +1676,36 @@ impl CpuThinker {
             }
         }
         let _ = any_bad_style;
+        // Modes: one step of each valid row's mode machine, before scoring
+        // (see `crate::modes`). The new mode narrows the legal verbs and
+        // may choose the row's style; failed rows keep the state they sent.
+        for (r, cand) in candidates.iter().enumerate().take(b) {
+            if !self.row_valid[r] {
+                self.modes_out[r] = ModeState::kept(cand.mode_id, cand.mode_age_pulses);
+                continue;
+            }
+            if !has_modes {
+                self.modes_out[r] = ModeState::default();
+                continue;
+            }
+            let st = brain.modes().step(
+                &self.feat_buf[r * f..r * f + fc],
+                cand.interrupt != 0,
+                cand.mode_id,
+                cand.mode_age_pulses,
+            );
+            self.modes_out[r] = st;
+            let md = &brain.modes().modes[st.mode_id as usize];
+            if md.legal.is_some() {
+                for (v, m) in self.mask_buf[r * a..(r + 1) * a].iter_mut().enumerate() {
+                    if !md.allows(v) {
+                        *m = 0.0;
+                    }
+                }
+            }
+            self.row_style[r] =
+                brain.row_style(cand.style_id, cand.interrupt != 0, st.mode_id) as u8;
+        }
 
         let num_layers = brain.num_layers();
         let out_len = b * a;
@@ -1694,6 +1782,18 @@ impl CpuThinker {
                     }
                     // What the resident remembers (`remember` lines).
                     table.add_memory(brain, i, &mut self.logits[r * a..(r + 1) * a]);
+                }
+            }
+        }
+        // The mode's `bias` lines.
+        if has_modes {
+            for r in 0..b {
+                if !self.row_valid[r] {
+                    continue;
+                }
+                let md = &brain.modes().modes[self.modes_out[r].mode_id as usize];
+                for &(v, bv) in &md.bias {
+                    self.logits[r * a + v as usize] += bv;
                 }
             }
         }
@@ -2150,8 +2250,12 @@ impl CpuThinker {
                 } else {
                     brain.input_feature(top_col)
                 };
+                let ms = self.modes_out[r];
                 self.traces.push(TraceEntry {
                     reserved_tail: Default::default(),
+                    mode_id: ms.mode_id,
+                    mode_from_id: ms.from_mode_id,
+                    mode_transition: ms.transition,
                     npc_id: cand.npc_id,
                     goal_id,
                     plan_step,
@@ -2168,6 +2272,7 @@ impl CpuThinker {
         }
 
         let measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        self.mode_rows = batch_rows;
         Ok(ThinkReport {
             reserved_tail: Default::default(),
             rows_processed,
@@ -3237,7 +3342,7 @@ mod tests {
         let brain = Brain::from_text(BRAIN).unwrap();
         let raw = [100.0, 10.0, 5.0, 0.0, 0.5, 100.0, 10.0, 5.0, 0.0, 0.5];
         let mut future = cand(2);
-        future.reserved[2] = 1;
+        future.reserved[0] = 1;
         let kept = Decision {
             verb_id: 9,
             action_id: 9,

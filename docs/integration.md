@@ -106,7 +106,7 @@ features), `candidates` an array of `n` `EktNpcCandidates`, `fresh` and
 three platforms, is `crates/ekit-ffi/examples/c/think_cpu.c`.
 
 **At load** (off the frame): `ekt_brain_load_file`, `ekt_adapter_load_file`,
-`ekt_brain_lint` (log what it says; section 9 of the designer guide), and
+`ekt_brain_lint` (log what it says; section 11 of the designer guide), and
 look ids up by name, never by position: `ekt_brain_verb_id`,
 `ekt_brain_target_feature_id`, `ekt_brain_style_id`, `ekt_brain_goal_id`,
 `ekt_brain_event_id`, `ekt_brain_feature_id`. `ekt_brain_name_count(brain,
@@ -406,12 +406,14 @@ from 1 to 13 before the reset (none was released); the history notes in
 these docs keep those numbers (for example "C ABI 10").
 
 - **Room to grow.** Every struct a game fills ends in reserved words that
-  must be 0 (`EktNpcCandidates.reserved[4]`, `reserved_tail[4]` on
+  must be 0 (`EktNpcCandidates.reserved[1]`, `reserved_tail[4]` on
   `EktRingConfig`, `EktEngineOptions`, `EktSliceOptions`,
   `EktRemoteOptions`); every report the library fills ends in reserved
   words it writes as 0 (`reserved_tail[8]` on the reports,
-  `reserved_tail[4]` on `EktTraceEntry`). A later version gives a reserved
-  word a meaning, with 0 meaning the old behaviour. A non-zero input word is
+  `reserved_tail[1]` on `EktTraceEntry`; modes took the rest, see
+  [modes](designer-guide.md#9-modes-alert-levels-and-other-states)). A
+  later version gives a reserved word a meaning, with 0 meaning the old
+  behaviour. A non-zero input word is
   refused (`EKT_STATUS_INVALID_ARGUMENT` for options; for a candidate row,
   the row fails and keeps its last decision; for a ticket,
   `EKT_STATUS_INVALID_TICKET`), so a game built against a later header is
@@ -432,8 +434,8 @@ these docs keep those numbers (for example "C ABI 10").
   error. Boolean outputs are `uint32_t` (the ticket and remote poll flags
   were `int32_t`).
 
-Format versions in brief: brain format 14 (older binary brains still load),
-replay format 4 (older files are widened on read), training format 2,
+Format versions in brief: brain format 15 (older binary brains still load),
+replay format 6 (older files are widened on read), training format 2,
 helper protocol 7, decision-math version 3.
 
 ## 10. C examples
