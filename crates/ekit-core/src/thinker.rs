@@ -1366,6 +1366,8 @@ impl CpuThinker {
     /// decides the first chunk, worker `i` the chunk after it. Sums the
     /// reports and concatenates the traces in row order (first `max_trace`),
     /// which is exactly what one thread would have recorded.
+    // Out of line, as `think_impl` (see fpenv).
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn think_parallel(
         &mut self,
@@ -1526,6 +1528,9 @@ impl CpuThinker {
         )
     }
 
+    // Out of line: the decision maths must stay inside the caller's
+    // FpGuard (see fpenv).
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn think_impl(
         &mut self,
