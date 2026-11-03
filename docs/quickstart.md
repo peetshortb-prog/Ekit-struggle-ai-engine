@@ -157,6 +157,9 @@ Errors name the line.
 
 ## Where next
 
+- Not sure which features your NPC needs? [npc-types.md](npc-types.md)
+  maps thirteen kinds of NPC (guard, soldier, companion, villager, boss,
+  RTS unit, director...) to the brain lines, inputs and rules for each.
 - Write your own brain: [designer-guide.md](designer-guide.md). Try a curve
   (`feature threat_level 8.0 curve logistic mid=0.7 k=8`) or a veto
   (`consider ammo_ratio curve step at=0.2`).

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `docs/npc-types.md`: which features for which NPC. A matrix of thirteen
+  NPC types (guard, soldier, squad leader, companion, villager,
+  shopkeeper, crowd, boss, wildlife, RTS unit, faction AI, AI director,
+  rival) against the engine's features, then per type what the game
+  senses and sends, what it does with the decision, which brain lines to
+  use and why, `.checks` rules that prove the behaviour (each linted
+  against a brain), and the file to start from. Features from open pull
+  requests are marked "coming in PR #N". Linked from the README and the
+  quickstart. Docs only.
 - Decisions no longer depend on the host thread's CPU float modes: every
   decision call and worker thread runs with IEEE defaults (no flush-to-zero,
   no denormals-are-zero, round-to-nearest) and restores the host's modes on
