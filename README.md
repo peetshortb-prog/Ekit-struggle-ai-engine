@@ -120,6 +120,7 @@ weight.
 |---|---|
 | a designer writing brains | [docs/designer-guide.md](docs/designer-guide.md): actions, features, curves, supervisor, styles, targets, goals and plans, errors and lint |
 | a programmer wiring it in | [docs/integration.md](docs/integration.md): the C API, threading, budgets and crowds, replays, hot-swap; GPU and helper process (experimental) |
+| spawning hundreds of NPCs that differ | [docs/census.md](docs/census.md): a seeded `.census` spec deals per-NPC parameters, styles and archetypes, the same population on every machine |
 | adding senses to guards or companions | [docs/perception.md](docs/perception.md): deterministic vision, hearing, suspicion and last-known-position memory that write plain feature columns |
 | relying on replays or lockstep | [docs/determinism.md](docs/determinism.md): exactly what is bit-identical, how it is tested, what the host must not do; [docs/desync-check.md](docs/desync-check.md): check it on your own hardware; [docs/lockstep.md](docs/lockstep.md): per-tick hashes and rollback |
 | deciding whether to use it | [docs/when-not-to-use.md](docs/when-not-to-use.md): where a behaviour tree or StateTree is the better tool |

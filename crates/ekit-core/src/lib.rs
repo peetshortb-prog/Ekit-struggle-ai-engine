@@ -19,6 +19,7 @@
 #![warn(missing_docs)]
 
 pub mod brain;
+pub mod census;
 mod clock;
 pub mod compact;
 pub mod compose;

@@ -340,3 +340,25 @@ struct EktRemoteOptions size=200 align=8
   EktRemoteOptions.host_path @152
   EktRemoteOptions.gpu_mode @160
   EktRemoteOptions.reserved_tail @168
+struct EktCensusBuffers size=96 align=8
+  EktCensusBuffers.npc_ids @0
+  EktCensusBuffers.style_ids @8
+  EktCensusBuffers.archetype_ids @16
+  EktCensusBuffers.params @24
+  EktCensusBuffers.param_feature_ids @32
+  EktCensusBuffers.names @40
+  EktCensusBuffers.names_capacity @48
+  EktCensusBuffers.row_capacity @56
+  EktCensusBuffers.param_stride @60
+  EktCensusBuffers.reserved_tail @64
+struct EktCensusInfo size=80 align=8
+  EktCensusInfo.population @0
+  EktCensusInfo.param_count @4
+  EktCensusInfo.style_count @8
+  EktCensusInfo.archetype_count @12
+  EktCensusInfo.seed @16
+  EktCensusInfo.digest @24
+  EktCensusInfo.names_bytes @32
+  EktCensusInfo.unfilled_rules @40
+  EktCensusInfo.unfilled_npcs @44
+  EktCensusInfo.reserved_tail @48

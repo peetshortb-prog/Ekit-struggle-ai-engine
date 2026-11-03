@@ -4103,3 +4103,256 @@ fn perception_and_memory_through_c_abi() {
     }
     let _ = std::fs::remove_dir_all(&out_dir);
 }
+
+#[test]
+fn census_generates_into_caller_buffers_and_checks_against_a_brain() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/census/");
+    let spec = std::fs::read_to_string(format!("{root}soldiers.census")).unwrap();
+    let core = ekit_core::census::CensusSpec::from_text(&spec).unwrap();
+    let want = core.generate();
+    let brain_path = std::ffi::CString::new(format!("{root}soldier.brain")).unwrap();
+    // SAFETY: driving the C ABI with valid local pointers and deliberate bad args.
+    unsafe {
+        let s = spec.as_ptr().cast::<std::ffi::c_char>();
+        // Sizing call: no buffers.
+        let mut info = EktCensusInfo::default();
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, ptr::null(), ptr::null(), &mut info),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(info.population, 2000);
+        assert_eq!(info.param_count, 4);
+        assert_eq!(info.style_count, 3);
+        assert_eq!(info.archetype_count, 3);
+        assert_eq!(info.seed, 7);
+        assert_eq!(info.digest, want.digest());
+        assert_eq!(info.digest, 0x036d_ba7b_c30f_20d0);
+        assert_eq!(info.unfilled_rules, 0);
+        let n = info.population as usize;
+
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(brain_path.as_ptr(), &mut br),
+            EktStatus::Ok
+        );
+        let stride = 6usize; // wider than param_count: extra columns untouched
+        let mut ids = vec![0u32; n];
+        let mut styles = vec![0u32; n];
+        let mut arch = vec![0u32; n];
+        let mut params = vec![-7.0f32; n * stride];
+        let mut feats = vec![0u32; stride];
+        let mut names = vec![0 as std::ffi::c_char; info.names_bytes as usize];
+        let mut buf = EktCensusBuffers {
+            npc_ids: ids.as_mut_ptr(),
+            style_ids: styles.as_mut_ptr(),
+            archetype_ids: arch.as_mut_ptr(),
+            params: params.as_mut_ptr(),
+            param_feature_ids: feats.as_mut_ptr(),
+            names: names.as_mut_ptr(),
+            names_capacity: names.len(),
+            row_capacity: n as u32,
+            param_stride: stride as u32,
+            reserved_tail: [0; 4],
+        };
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, br, &buf, ptr::null_mut()),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(ids, want.ids());
+        assert_eq!(arch, want.archetypes());
+        // The soldier brain's styles are regular, veteran, coward: the same
+        // order as the census's.
+        assert_eq!(styles, want.styles());
+        for i in 0..n {
+            assert_eq!(&params[i * stride..i * stride + 4], want.row(i));
+            assert_eq!(&params[i * stride + 4..(i + 1) * stride], [-7.0, -7.0]);
+        }
+        // bravery, caution, aggression, loyalty are features 3..=6.
+        assert_eq!(&feats[..4], [3, 4, 5, 6]);
+        let first = CStr::from_ptr(names.as_ptr()).to_str().unwrap();
+        assert_eq!(first, "soldier_0001");
+        assert_eq!(names.iter().filter(|&&c| c == 0).count(), n);
+
+        // A seed override changes the population.
+        assert_eq!(
+            ekt_census_generate(
+                s,
+                spec.len(),
+                99,
+                EKT_CENSUS_SEED_OVERRIDE,
+                ptr::null(),
+                ptr::null(),
+                &mut info
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(info.seed, 99);
+        assert_eq!(info.digest, core.generate_with_seed(99).digest());
+
+        // Too few rows: nothing written, info still filled.
+        ids.iter_mut().for_each(|v| *v = 0);
+        buf.row_capacity = n as u32 - 1;
+        info = EktCensusInfo::default();
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, ptr::null(), &buf, &mut info),
+            EktStatus::CapacityExceeded
+        );
+        assert!(last_error().contains("row_capacity 1999 < population 2000"));
+        assert_eq!(info.population, 2000);
+        assert!(ids.iter().all(|&v| v == 0));
+        buf.row_capacity = n as u32;
+        buf.param_stride = 3;
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, ptr::null(), &buf, ptr::null_mut()),
+            EktStatus::ShapeMismatch
+        );
+        buf.param_stride = stride as u32;
+        buf.names_capacity -= 1;
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, ptr::null(), &buf, ptr::null_mut()),
+            EktStatus::CapacityExceeded
+        );
+        buf.names_capacity += 1;
+        buf.reserved_tail[1] = 1;
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, ptr::null(), &buf, ptr::null_mut()),
+            EktStatus::InvalidArgument
+        );
+        buf.reserved_tail[1] = 0;
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 2, ptr::null(), &buf, ptr::null_mut()),
+            EktStatus::InvalidArgument
+        );
+
+        // A spec error names its line.
+        let bad = "population 10\nparam x uniform 1 0\n";
+        assert_eq!(
+            ekt_census_generate(
+                bad.as_ptr().cast(),
+                bad.len(),
+                0,
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut()
+            ),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!(last_error(), "census line 2: uniform needs low <= high");
+        assert_eq!(
+            ekt_census_generate(
+                ptr::null(),
+                0,
+                0,
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut()
+            ),
+            EktStatus::NullPointer
+        );
+
+        // Names.
+        let mut nb = [0 as std::ffi::c_char; 32];
+        let mut len = 0usize;
+        for (kind, index, name) in [
+            (EKT_CENSUS_NAME_PARAM, 2, "aggression"),
+            (EKT_CENSUS_NAME_STYLE, 0, "regular"),
+            (EKT_CENSUS_NAME_STYLE, 2, "coward"),
+            (EKT_CENSUS_NAME_ARCHETYPE, 0, "base"),
+            (EKT_CENSUS_NAME_ARCHETYPE, 1, "sergeant"),
+        ] {
+            assert_eq!(
+                ekt_census_name(
+                    s,
+                    spec.len(),
+                    kind,
+                    index,
+                    nb.as_mut_ptr(),
+                    nb.len(),
+                    &mut len
+                ),
+                EktStatus::Ok
+            );
+            assert_eq!(CStr::from_ptr(nb.as_ptr()).to_str().unwrap(), name);
+            assert_eq!(len, name.len());
+        }
+        assert_eq!(
+            ekt_census_name(
+                s,
+                spec.len(),
+                EKT_CENSUS_NAME_PARAM,
+                4,
+                nb.as_mut_ptr(),
+                32,
+                ptr::null_mut()
+            ),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!(
+            ekt_census_name(s, spec.len(), 9, 0, nb.as_mut_ptr(), 32, ptr::null_mut()),
+            EktStatus::InvalidArgument
+        );
+
+        // Check against the brain: clean, then a mismatched spec.
+        let mut count = 9u32;
+        assert_eq!(
+            ekt_census_check(s, spec.len(), br, ptr::null_mut(), 0, &mut len, &mut count),
+            EktStatus::Ok
+        );
+        assert_eq!((count, len), (0, 0));
+        let other = "population 10\nparam charisma uniform 0 1\nstyle hero 10%\n";
+        let mut text = [0 as std::ffi::c_char; 1024];
+        assert_eq!(
+            ekt_census_check(
+                other.as_ptr().cast(),
+                other.len(),
+                br,
+                text.as_mut_ptr(),
+                text.len(),
+                &mut len,
+                &mut count
+            ),
+            EktStatus::Ok
+        );
+        let t = CStr::from_ptr(text.as_ptr()).to_str().unwrap();
+        assert_eq!(t.len(), len);
+        assert!(
+            t.starts_with("unread-param: line 2: param 'charisma'"),
+            "{t}"
+        );
+        assert!(t.contains("unknown-style: line 3: style 'hero'"), "{t}");
+        assert_eq!(count as usize, t.lines().count());
+        // With a brain, a census style it lacks fails generation.
+        assert_eq!(
+            ekt_census_generate(
+                other.as_ptr().cast(),
+                other.len(),
+                0,
+                0,
+                br,
+                ptr::null(),
+                ptr::null_mut()
+            ),
+            EktStatus::InvalidArgument
+        );
+        assert!(last_error().contains("census style 'hero' is not a style of the brain"));
+        assert_eq!(
+            ekt_census_check(
+                s,
+                spec.len(),
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut()
+            ),
+            EktStatus::NullPointer
+        );
+        ekt_brain_destroy(br);
+    }
+}

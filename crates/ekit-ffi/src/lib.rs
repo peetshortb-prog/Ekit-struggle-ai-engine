@@ -60,6 +60,8 @@
 
 mod remote;
 pub use remote::*;
+mod census;
+pub use census::*;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, CStr};
