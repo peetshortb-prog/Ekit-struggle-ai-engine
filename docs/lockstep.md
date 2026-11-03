@@ -1,0 +1,214 @@
+# Ekit in lockstep and rollback games
+
+A lockstep game (most RTS, many fighting and co-op games) sends only player
+inputs over the network and has every peer simulate the whole world. That
+works only if every peer computes the same bits from the same inputs, every
+tick, for the whole match. Ekit's decision path is built for exactly that:
+given the same brain, adapter, rows and candidates, every machine decides the
+same verb, target, waypoint and score bits (see
+[determinism.md](determinism.md), and [desync-check.md](desync-check.md)
+for checking a target yourself).
+
+This page says what the game has to do so it stays that way, what to
+snapshot for rollback, and how to check it every tick with the AI state hash.
+The demo in `examples/lockstep/` does all of it with 200 units and 4 peers.
+
+## The demo
+
+```text
+cargo run --release -p ekit-core --example lockstep                  # lockstep, 4 peers, 10,000 ticks
+cargo run --release -p ekit-core --example lockstep -- --perturb 5000
+cargo run --release -p ekit-core --example lockstep -- --rollback
+cargo run --release -p ekit-core --example lockstep -- --cross-platform hashes.log
+```
+
+Each peer is a thread running the same toy battle: 200 units in two teams,
+integer physics (positions in centimetres, integer square roots), and Ekit
+deciding every unit every tick with `examples/sample_role.brain` (four
+verbs, verb x target scoring over the four nearest enemies, two styles,
+goals with plans, and an interrupt below 35 health), a `LifeTable` per peer
+for the goals. Each player sends a scripted command stream (a rally point
+and a stance, changed every 9 to 25 ticks). Peers exchange **only those
+inputs**, never AI state; every input message also carries the sender's AI
+state hash of the previous tick, so each peer checks every other peer.
+
+| mode | what happens | result on Linux x86_64 |
+|---|---|---|
+| default | lockstep with a 2-tick input delay | 10,000 ticks, 0 desyncs, all 4 peers agree on every tick |
+| `--perturb T` | peer 3 reads player 0's command for tick `T` 1 cm off (an input bug) | desync found at exactly tick `T`, before any later tick runs; prints the first differing unit and both peers' decisions |
+| `--rollback` | no input delay, remote inputs 0 to 6 ticks late, predicted until they arrive, re-simulated from snapshots | about 7,000 rollbacks and 22,000 re-simulated ticks over 4 peers; every final decision of every tick bit-identical to the plain run |
+| `--cross-platform F` | writes the per-tick hash log | the same file on every OS; CI diffs Linux against Windows |
+
+`--perturb` prints something like:
+
+```text
+DESYNC detected at tick 5000 (perturbed tick 5000): peer 0,1,2 hash 0x31a4...; peer 3 hash 0x9dfd...
+  first differing NPC: unit 0 (player 0, team 0); 46 of 200 rows differ
+    peer 0: flee (verb_id 1) target 45 waypoint none score 0.862646 (bits 0x3f5cd658)
+    peer 3: flee (verb_id 1) target 45 waypoint none score 0.862646 (bits 0x3f5cd65a)
+```
+
+The two decisions print the same to six digits: only the score's last bits
+differ, and the hash still catches it on the tick it happened. The rollback
+log and the lockstep log are the same file, byte for byte. The last line of
+every run is a machine-readable `EKIT-LOCKSTEP v1 result=PASS|FAIL ...`
+summary; the exit status is 0 when the mode's claim held.
+
+CI (`lockstep` jobs in `.github/workflows/ci.yml`) runs all three modes on
+Linux and Windows (and macOS when a runner is available), uploads each OS's
+hash log, and a final job checks that every log is identical.
+
+## The AI state hash
+
+```c
+uint64_t h;
+ekt_decisions_hash(live, n, tick, &h);  /* this tick's decisions */
+ekt_life_hash(life, h, &h);             /* + goals, plans, memory (if you use life) */
+```
+
+Rust: `ekit_core::decisions_hash(&decisions, tick)` and
+`LifeTable::state_hash(seed)`.
+
+- **What it covers.** Every field of every decision row (`verb_id`,
+  `action_id`, `target_id`, `waypoint_id`, the score by its exact bits), in
+  row order. The life hash covers everything in the resident table that later
+  decisions depend on: goal and its target, plan and step, progress, pulses on
+  the goal, deadline, the interrupt flag, the goal saved by an interrupt, and
+  the event memory oldest first.
+- **Strength.** 64 bits. Changing any single row always changes the hash;
+  two different ticks collide with probability about 2^-64.
+- **Cost.** Pure integer arithmetic, no allocation: about 1 ns per decision
+  row (measured 1.0 ns on a loaded 2-core cloud VM; the demo prints its own
+  measurement), and 5 to 20 ns per life resident. 200 units cost a few
+  microseconds per tick.
+- **Stable.** The algorithm is EKIT-AIHASH v1 and never changes. It is
+  defined on field values, not on memory, so it is the same on little- and
+  big-endian machines and in every float mode. If you need it outside Ekit
+  (a server written in another language, a replay tool), here it is in full:
+
+```text
+M = 0x9e3779b97f4a7c15
+K = [0x243f6a8885a308d3, 0x13198a2e03707344, 0xa4093822299f31d0, 0x082efa98ec4e6c89]
+
+u    = the rows' fields as u32s, five per row in field order:
+       verb_id, action_id, target_id, waypoint_id, bits(score)
+w[j] = u[2j] | u[2j+1] << 32          (odd count: the last high half is 0)
+       (= the EktDecision array, 20 bytes a row, read as little-endian u64s)
+
+lane[k] = seed ^ K[k]                 k = 0..3
+for j in 0..len(w):  lane[j % 4] = rotl64(lane[j % 4] ^ w[j], 29) * M     (mod 2^64)
+h    = lane[0] ^ rotl64(lane[1], 16) ^ rotl64(lane[2], 32) ^ rotl64(lane[3], 48) ^ rows
+hash = fmix64(h)      (h ^= h >> 33; h *= 0xff51afd7ed558ccd; h ^= h >> 33;
+                       h *= 0xc4ceb9fe1a85ec53; h ^= h >> 33)
+```
+
+The life hash feeds the same lanes, resident by resident, with 17 `u64`
+words each (`a | b << 32` packs two `u32`s, floats by their bits), and
+`rows` = the number of residents:
+
+```text
+goal | goal_target << 32,  plan[0] | plan[1] << 32,  plan[2] | plan[3] << 32,
+plan[4] | plan[5] << 32,   plan[6] | plan[7] << 32,  plan_step | progress << 32,
+pulses_on_goal | interrupted << 32,  deadline_pulse,
+saved goal | saved target << 32,  saved step | saved progress << 32,
+saved pulses,  saved pulses left,  memory_len,
+memory[0] | memory[1] << 32, ..., memory[6] | memory[7] << 32     (oldest first, EKT_NO_ID past memory_len)
+```
+
+Test vectors (from `crates/ekit-core/src/statehash.rs`, which an
+independent implementation of the text above reproduced): no rows, seed 0:
+`0x5d387212dd445ee0`; a fresh 3-resident life table, seed 0:
+`0xaace172ec0bed2d0`.
+
+## Lockstep: what the game must do
+
+1. **Same inputs to Ekit on every peer.** Ekit guarantees same output for
+   same input; the observation rows and candidates are the game's. Build
+   them only from simulated state and confirmed inputs, never from render
+   state, wall-clock time, frame rate, local camera or anything only one
+   peer has. Float math on the game side must itself be deterministic: no
+   fast-math, the same operation order everywhere, no `x87` builds. The
+   demo keeps positions in integers and computes each feature with one
+   correctly rounded operation (`sqrt`, `/`), which is the same everywhere.
+2. **Same order.** Fill rows in a fixed order (unit id, not a hash map's
+   iteration order). Pick the nominated targets with a deterministic
+   tie-break (the demo sorts by `(distance, unit id)`).
+3. **Same calls.** The same brain and adapter files (check
+   `ekt_brain_version` / a file hash in the lobby), the same per-tick call
+   sequence, `pulse` = the simulation tick. Swap brains only at a tick all
+   peers agreed on.
+4. **Hash after the decision call, every tick.** Hash the live decision
+   buffer after `ekt_thinker_think_cpu` / `ekt_thinker_think_life` (and
+   `ekt_decisions_apply` if you use it), then the life table. Seed with the
+   tick number so a mismatch names the tick, and send the hash in the next
+   input message. Hashing your own game state too is good practice; the AI
+   hash then tells you whether the AI or the rest of the game diverged
+   first.
+5. **On a mismatch, dump.** The tick's decisions (and `ekt_life_info` of the
+   residents) from both peers name the first differing NPC; the demo's
+   `--perturb` output is that report. Record the match with `ekt_replay_*`
+   and the developer can re-decide the exact rows offline.
+
+**Crowds and budgets.** A budgeted crowd (`ekt_thinker_think_budget`) adapts
+its row cap to the time each frame took, and time differs between machines.
+In a lockstep game decide every NPC every tick, or call
+`ekt_crowd_set_fixed_rows` so a frame decides a fixed number of rows
+regardless of time.
+
+**GPU path.** The GPU computes the layers in floating point that is not
+bit-identical across GPUs ([GPU thinker](integration.md#gpu-thinker)). Use
+the CPU thinker for anything inside the lockstep simulation; the GPU path is
+for crowds that only one machine simulates.
+
+## Threading
+
+- One thinker per simulation thread; a `EktBrain` / `EktAdapter` is
+  read-only once loaded and may be shared.
+- `ekt_thinker_create(..., threads, ...)` splits large batches (512 rows and
+  up) over worker threads. The decisions are bit for bit what one thread
+  gives (`tests/thinker_threads.rs`), so the thread count may differ between
+  peers.
+- `ekt_thinker_think_life` always runs on the calling thread.
+- The hash functions are pure; call them from any thread.
+
+## Float modes (flush-to-zero, rounding)
+
+Game engines often switch a thread to flush-to-zero / denormals-are-zero
+(x86 MXCSR FTZ/DAZ, Arm FPCR FZ) for speed. Those modes belong to the
+thread, so a peer whose sim thread flushes subnormals could decide a row
+differently from one that does not wherever a value is subnormal. On
+x86_64 and AArch64 every decision call sets the IEEE defaults for its own
+duration and restores the host's modes afterwards (`ekit_core::fpenv`), so
+the host's float modes no longer matter. Elsewhere, or on an older build,
+call Ekit from a thread with the default float modes, or the same modes on
+every peer. The desync-check kit's FTZ probe
+([desync-check.md](desync-check.md)) tells you which kind of build you
+have. The hash itself is integer-only and unaffected either way.
+
+## Rollback: what to snapshot
+
+Rollback netcode predicts remote inputs, and when the real input arrives and
+differs, restores the state of that tick and re-simulates to the present.
+For the AI to re-decide exactly, the snapshot must hold everything a
+decision depends on:
+
+| state | snapshot it? | how |
+|---|---|---|
+| your game state (positions, health, ...) | yes | your own copy |
+| the verb clock you send in candidates (`last_verb_id`, `prev_verb_id`, `verb_age_pulses`) | yes | it is game state |
+| the live decision buffer | yes | `memcpy` of the `EktDecision` array: it is in/out, a row that fails or has no legal verb keeps last tick's decision |
+| the resident table (goals, plans, memory) | yes, if you use life | `ekt_life_copy(snapshot, live)`; restore with `ekt_life_copy(live, snapshot)` (Rust: `LifeTable::copy_from`); no allocation |
+| a crowd cursor (`EktCrowd`) | yes, if you use budgets | fixed rows: its position, restored with `ekt_crowd_seek` |
+| the thinker (`EktThinker`) | no | scratch only, nothing carries over between calls |
+| brain and adapter | no | read-only; just re-simulate with the brain that was live at that tick |
+
+Keep one spare `EktLife` per saved tick (created once at match start, all
+with the same `max_residents`), so a snapshot is a copy, never an
+allocation. The demo keeps `max latency + 2` snapshots in a ring
+(`Snapshot` in `examples/lockstep/main.rs`), and the hash it records for a
+re-simulated tick replaces the predicted one; once every input of a tick is
+confirmed, that tick's hash and every decision row equal the plain run's.
+
+Re-simulation re-runs the decision call for each replayed tick, so its cost
+is the decision cost times the rollback depth; size the window (or decide a
+subset of NPCs per replayed tick with a fixed-rows crowd) accordingly.

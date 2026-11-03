@@ -18,6 +18,8 @@
 //! names in the same order (legal lists, last decisions and plans hold action
 //! ids), the same goal names in the same order (a [`crate::LifeTable`] holds
 //! goal ids, so goals, plans, progress and the last-8 memory carry over), the
+//! same mode names in the same order (rows hold mode ids; transitions and
+//! per-mode lines may change), the
 //! same target-feature names (the game fills them by index), the same layer
 //! shapes (a [`CpuThinker`] workspace is sized for them) and the same adapter
 //! fields (the game's raw row layout). Weights, biases, goal definitions,
@@ -306,6 +308,11 @@ fn compatible(live: &Pair, brain: &Brain, adapter: &ObservationAdapter) -> Resul
     if brain.style_names() != lb.style_names() {
         return Err(CoreError::ShapeMismatch(
             "styles differ from the live brain (names and order must match: rows hold style ids)",
+        ));
+    }
+    if brain.mode_names() != lb.mode_names() {
+        return Err(CoreError::ShapeMismatch(
+            "modes differ from the live brain (names and order must match: rows hold mode ids)",
         ));
     }
     let goal_names = |b: &Brain| b.goals().iter().map(|g| g.name.clone()).collect::<Vec<_>>();

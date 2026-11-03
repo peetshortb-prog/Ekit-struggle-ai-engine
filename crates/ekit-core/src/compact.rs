@@ -59,8 +59,12 @@ pub struct CompactRow {
     pub first_legal: u32,
     /// Number of legal verbs (`0..=64`; 0 keeps the last decision).
     pub legal_count: u32,
+    /// The NPC's mode (`NpcCandidates::mode_id`).
+    pub mode_id: u32,
+    /// Pulses in that mode (`NpcCandidates::mode_age_pulses`).
+    pub mode_age_pulses: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0.
-    pub reserved: [u32; 7],
+    pub reserved: [u32; 5],
 }
 
 /// One nominated target of a compact row.
@@ -170,6 +174,8 @@ pub fn expand(
             verb_age_pulses: r.verb_age_pulses,
             prev_verb_id: r.prev_verb_id,
             variety_seed: r.variety_seed,
+            mode_id: r.mode_id,
+            mode_age_pulses: r.mode_age_pulses,
             ..NpcCandidates::default()
         };
         for (s, x) in t.iter().enumerate() {
@@ -225,7 +231,7 @@ mod tests {
         assert!(expand(&[ok, past], &t, &[], &[], &mut out).is_err());
         assert_eq!(out[0].npc_id, 77, "nothing written");
         let res = CompactRow {
-            reserved: [0, 0, 0, 0, 0, 0, 1],
+            reserved: [0, 0, 0, 0, 1],
             ..Default::default()
         };
         assert!(expand(&[res], &t, &[], &[], &mut out).is_err());

@@ -457,6 +457,9 @@ fn every_entry_point_catches_panics() {
         "ekt_set_log_callback",
         "ekt_set_log_level",
         "ekt_set_clock",
+        // Plain maths and a static table.
+        "ekt_memory_half_life_decay",
+        "ekt_perception_output_name",
     ];
     let mut checked = 0;
     for src in [

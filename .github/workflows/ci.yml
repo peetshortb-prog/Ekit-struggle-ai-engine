@@ -689,3 +689,86 @@ jobs:
           line=$(grep '^EKIT-DESYNC v1 ' desync_c.log | tr -d '\r')
           echo "::notice title=desync check, C kit ($RUNNER_OS)::$line"
           exit "$status"
+
+  lockstep:
+    # The lockstep demo (docs/lockstep.md): 4 peers, 200 units, 10,000 ticks.
+    # Lockstep must show 0 desyncs, --perturb must find its desync at exactly
+    # the perturbed tick, --rollback must re-decide every tick to the plain
+    # run's bits. Each OS uploads its per-tick hash log; lockstep-compare
+    # diffs them.
+    name: lockstep demo (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the demo
+        run: cargo build --release -p ekit-core --no-default-features --example lockstep
+      - name: Lockstep, perturbed lockstep, rollback
+        run: |
+          demo=target/release/examples/lockstep
+          mkdir -p lockstep-logs
+          for mode in lockstep perturb rollback; do
+            case $mode in
+              lockstep) args=(--cross-platform lockstep-logs/lockstep.log) ;;
+              perturb) args=(--perturb 5000) ;;
+              rollback) args=(--rollback --cross-platform lockstep-logs/rollback.log) ;;
+            esac
+            set +e
+            "$demo" "${args[@]}" 2>&1 | tee "lockstep-logs/$mode.out"
+            status=${PIPESTATUS[0]}
+            set -e
+            line=$(grep '^EKIT-LOCKSTEP v1 ' "lockstep-logs/$mode.out" | tr -d '\r')
+            echo "::notice title=lockstep demo, $mode ($RUNNER_OS)::$line"
+            [ "$status" -eq 0 ] || { echo "::error::lockstep demo $mode failed"; exit 1; }
+          done
+          # Rollback re-decided every tick to the lockstep run's bits.
+          cmp lockstep-logs/lockstep.log lockstep-logs/rollback.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lockstep-${{ runner.os }}
+          path: lockstep-logs/
+
+  lockstep-compare:
+    # The per-tick AI hash logs of every OS must be the same file.
+    name: lockstep logs identical across OSes
+    needs: lockstep
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: lockstep-*
+      - name: Diff the hash logs
+        run: |
+          ls -l lockstep-*/
+          head -n 1 lockstep-Linux/lockstep.log
+          tail -n 1 lockstep-Linux/lockstep.log
+          for os in Windows; do
+            for log in lockstep rollback; do
+              diff "lockstep-Linux/$log.log" "lockstep-$os/$log.log"
+            done
+          done
+          echo "::notice title=lockstep cross-platform::Linux and Windows wrote identical per-tick AI hash logs ($(wc -l < lockstep-Linux/lockstep.log) lines, $(tail -n 1 lockstep-Linux/lockstep.log))"
+
+  lockstep-macos:
+    # macOS too, compared with the Linux log, when a runner is available
+    # (kept out of lockstep-compare so a missing runner does not block it).
+    name: lockstep demo (macos-latest) vs Linux
+    needs: lockstep
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: lockstep-Linux
+          path: lockstep-Linux
+      - name: Run and diff
+        run: |
+          cargo run -q --release -p ekit-core --no-default-features --example lockstep -- --cross-platform macos.log
+          diff lockstep-Linux/lockstep.log macos.log

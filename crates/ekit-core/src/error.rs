@@ -26,6 +26,10 @@ pub enum CoreError {
     /// implicitly; size it at init time instead.
     #[error("capacity exceeded: {0}")]
     CapacityExceeded(&'static str),
+    /// An input value is out of its documented range (a non-finite
+    /// position, a reserved word set, a row named twice).
+    #[error("invalid input: {0}")]
+    InvalidInput(&'static str),
     /// An id/handle does not refer to a live object.
     #[error("invalid id: {0}")]
     InvalidId(&'static str),

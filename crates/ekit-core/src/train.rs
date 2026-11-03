@@ -44,6 +44,8 @@ pub struct TrainLog {
     feature_count: usize,
     /// The brain's `interrupt_style`: a row under interrupt was scored with it.
     interrupt_style: u32,
+    /// The brain's modes: a mode's `style` scores its rows.
+    modes: crate::modes::Modes,
     ring: Vec<u32>,
     head: usize,
     len: usize,
@@ -129,6 +131,7 @@ impl TrainLog {
             brain: brain.to_bytes(),
             feature_count: f,
             interrupt_style: brain.interrupt_style(),
+            modes: brain.modes().clone(),
             ring,
             head: 0,
             len: 0,
@@ -205,11 +208,25 @@ impl TrainLog {
                 continue;
             }
             // The style that scored the row: under interrupt the brain's
-            // interrupt style, exactly as the thinker resolves it.
+            // interrupt style, else the mode's (after this pulse's step),
+            // exactly as the thinker resolves it.
             let style = if c.interrupt != 0 && self.interrupt_style != NO_ID {
                 self.interrupt_style
-            } else {
+            } else if self.modes.is_empty() {
                 c.style_id
+            } else {
+                if c.mode_id >= self.modes.count() {
+                    // The thinker fails such a row.
+                    continue;
+                }
+                let m = self
+                    .modes
+                    .step(&self.feat, c.interrupt != 0, c.mode_id, c.mode_age_pulses)
+                    .mode_id;
+                match self.modes.modes[m as usize].style {
+                    NO_ID => c.style_id,
+                    st => st,
+                }
             };
             self.push_row(c.npc_id, state_version, d, style, c, rewards[r]);
             recorded += 1;

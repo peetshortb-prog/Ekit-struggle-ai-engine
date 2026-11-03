@@ -130,6 +130,13 @@ impl GpuThinker {
                 "brain shape differs from the brain this GpuThinker was prepared for",
             ));
         }
+        // The GPU groups rows by style before the mode step has run, so a
+        // mode that picks a style would score with the wrong slice.
+        if brain.modes().modes.iter().any(|m| m.style != NO_ID) {
+            return Err(CoreError::InvalidBrain(
+                "a mode with a 'style' line is CPU-only: use the CPU thinker",
+            ));
+        }
         if batch_rows > thinker.max_batch() {
             return Err(CoreError::CapacityExceeded(
                 "batch_rows exceeds CpuThinker::max_batch",
