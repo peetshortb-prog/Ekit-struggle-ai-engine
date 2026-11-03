@@ -449,6 +449,7 @@ macOS (Clang) and Windows (MSVC `/W4 /WX`):
 | `tick_loop.c` | budgeted GPU job driven by `ekt_engine_tick`, warmup, measured cutoff |
 | `remote_loop.c` | the out-of-process helper with kill + respawn |
 | `replay_check.c` | re-decides replay files through the C ABI, bit for bit (the golden battles in CI, on Linux ARM64, WebAssembly, Android and iOS too) |
+| `desync_check.c` | the desync-check kit: re-decides the golden battles with and without flush-to-zero and prints a PASS/FAIL report ([desync-check.md](desync-check.md)) |
 
 Each file's header comment has its build line. `smoke.c`,
 `async_smoke.c`, `tick_loop.c` and `remote_loop.c` use experimental paths.
