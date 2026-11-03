@@ -78,6 +78,41 @@
 // Fixed number of remembered events per resident.
 #define EKT_MEMORY_LEN 8
 
+// `u32` words of one resident's whole state as `ekt_life_save_rows` copies
+// it (goal, plan, clocks, the goal an interrupt saved, the event ring, the
+// planner state). The words are opaque: a replay record carries them
+// (replay format 11; 34 words without the planner state in formats 8 to
+// 10) and only the engine reads them.
+#define EKT_LIFE_ROW_WORDS 45
+
+// `EktReplayReport::first_mismatch_kind`: nothing differed.
+#define EKT_REPLAY_MISMATCH_NONE 0
+
+// `EktReplayReport::first_mismatch_kind`: a decision differed.
+#define EKT_REPLAY_MISMATCH_DECISION 1
+
+// `EktReplayReport::first_mismatch_kind`: the call's report differed.
+#define EKT_REPLAY_MISMATCH_REPORT 2
+
+// `EktReplayReport::first_mismatch_kind`: a row's mode after the call.
+#define EKT_REPLAY_MISMATCH_MODE 3
+
+// `EktReplayReport::first_mismatch_kind`: a recorded perceive call wrote
+// other features.
+#define EKT_REPLAY_MISMATCH_PERCEPTION 4
+
+// `EktReplayReport::first_mismatch_kind`: a resident's state after the call
+// (goal, plan step, progress, memory ...): life re-ran differently.
+#define EKT_REPLAY_MISMATCH_RESIDENT 5
+
+// `EktReplayReport::first_mismatch_kind`: a row's squad state after the
+// call (role, token, target or their ages).
+#define EKT_REPLAY_MISMATCH_SQUAD 6
+
+// `EktReplayReport::first_mismatch_kind`: a row's routine state after the
+// call (needs, schedule block or order fields).
+#define EKT_REPLAY_MISMATCH_ROUTINE 7
+
 // `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
 #define EKT_NAME_FEATURE 0
 
@@ -104,10 +139,33 @@
 // brain without modes.
 #define EKT_NAME_MODE 7
 
+// `ekt_brain_name` kinds: token pools (`token <name> max <n>` lines), by
+// the id `EktSquadRow::token_id` carries.
+#define EKT_NAME_TOKEN 8
+
+// `ekt_brain_name` kinds: squad roles (`role <name>` lines), by the id
+// `EktSquadRow::role_id` carries.
+#define EKT_NAME_ROLE 9
+
+// `ekt_brain_name` kinds: needs (`need <name> decay ...`), by need id (the
+// index into `EktRoutineRow::needs`).
+#define EKT_NAME_NEED 10
+
+// `ekt_brain_name` kinds: schedule blocks, by block id
+// (`EktRoutineRow::block_id`).
+#define EKT_NAME_BLOCK 11
+
+// Floats in `EktRoutineRow::needs`: the most needs a brain may declare.
+#define EKT_MAX_NEEDS 8
+
+// `EktRoutineRow::order_code` / `EktOrderSlot::order_code` value meaning
+// "no order".
+#define EKT_NO_ORDER 0
+
 // `ekt_brain_name` kinds: planner facts (`facts = ...`), by fact id (bit
 // `k` of the word `ekt_life_set_facts` takes); 0 names for a brain without
 // a planner.
-#define EKT_NAME_FACT 8
+#define EKT_NAME_FACT 12
 
 // Most planner facts one brain may declare: one 64-bit word per resident.
 #define EKT_MAX_FACTS 64
@@ -355,6 +413,10 @@ typedef struct EktLife EktLife;
 // recent stimuli, searched spots and known characters, for a fixed number
 // of rows (`ekt_memory_create`).
 typedef struct EktMemory EktMemory;
+
+// Opaque order board: one order slot per group of a chain of command,
+// sized at creation.
+typedef struct EktOrderBoard EktOrderBoard;
 
 // Opaque compiled-plan handle.
 typedef struct EktPlan EktPlan;
@@ -774,6 +836,35 @@ typedef struct EktThinkReport {
   uint32_t reserved_tail[8];
 } EktThinkReport;
 
+// One NPC's squad state for `ekt_thinker_think_squad`: the game keeps one
+// per NPC beside its `EktDecision` and passes it back every pulse. Start
+// each with `ekt_squad_row_default` (every id `EKT_NO_ID`, every age 0)
+// and set `squad_id`; after that the engine writes every field but
+// `squad_id`. A zeroed row is not the default: it says role 0, token 0 and
+// target 0.
+typedef struct EktSquadRow {
+  // Input: the squad this NPC belongs to this pulse (any game number).
+  // Rows of one batch with the same `squad_id` share out the brain's
+  // roles. `EKT_NO_ID`: no squad, so no role.
+  uint32_t squad_id;
+  // In/out: the role held (`EKT_NAME_ROLE` id), or `EKT_NO_ID`.
+  uint32_t role_id;
+  // In/out: pulses `role_id` has been held (`0` = since this pulse).
+  uint32_t role_age_pulses;
+  // In/out: the token pool this NPC holds a token of (`EKT_NAME_TOKEN`
+  // id), or `EKT_NO_ID`. A holder keeps it next pulse first, while it
+  // still wants the pool (per target: at the same target).
+  uint32_t token_id;
+  // In/out: the target aimed at (the decision's `target_id`), or
+  // `EKT_NO_ID`; what the brain's target hysteresis keeps the NPC on.
+  uint32_t target_id;
+  // In/out: pulses `target_id` has been aimed at (`0` = since this pulse).
+  uint32_t target_age_pulses;
+  // Reserved, must be 0: a row with a non-zero word fails (it keeps its
+  // decision and squad state).
+  uint32_t reserved[2];
+} EktSquadRow;
+
 // One NPC of a compact batch (`ekt_thinker_think_compact`): the scalar
 // fields of `EktNpcCandidates`, and where the row's targets, waypoints and
 // legal verbs start in the batch's flat arrays. 96 bytes.
@@ -1053,8 +1144,22 @@ typedef struct EktReplayReport {
   uint32_t dropped_before;
   // Wall-clock nanoseconds of the replay.
   uint64_t wall_ns;
+  // What differed first: `EKT_REPLAY_MISMATCH_*` (`_NONE` when nothing
+  // did).
+  uint32_t first_mismatch_kind;
+  // Records of calls on the life path (replay format 8 and later).
+  uint32_t life_records;
+  // Life records whose residents started from a state the previous
+  // records and the recorded life events do not explain: the table
+  // changed between calls without being recorded (`ekt_life_push_event`
+  // instead of `ekt_life_push_event_recorded`), or calls are missing in
+  // between (a live buffer with gaps). Not a mismatch: each call
+  // re-decides from the state it carries.
+  uint32_t unrecorded_life_records;
+  // The first such record (`UINT32_MAX` if none).
+  uint32_t first_unrecorded_life_record;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[8];
+  uint32_t reserved_tail[4];
 } EktReplayReport;
 
 // What `ekt_train_file` did.
@@ -1260,6 +1365,55 @@ typedef struct EktStimulus {
   // Written as 0.
   uint32_t reserved[1];
 } EktStimulus;
+
+// One NPC's routine state (brain format 17: needs and orders), kept by the
+// game beside the NPC's decision and passed to
+// `ekt_thinker_think_routine` every pulse; the call updates it in place.
+// Start a fresh NPC from `ekt_routine_row_default` (needs 0, no groups)
+// and set its groups. 80 bytes.
+typedef struct EktRoutineRow {
+  // In/out: need values in `[0, 1]` (0 = satisfied, 1 = desperate), by
+  // need id (`EKT_NAME_NEED`). Each decided pulse a need rises by its
+  // `decay` and falls by the chosen verb's `satisfied_by` amount. Slots
+  // past the brain's needs pass through unchanged.
+  float needs[EKT_MAX_NEEDS];
+  // In: the group whose orders this NPC follows, or `EKT_NO_ID`.
+  uint32_t group_id;
+  // In: the group this NPC's `issue` lines post to, or `EKT_NO_ID`.
+  uint32_t lead_group_id;
+  // Out: the schedule block the row was decided in (`EKT_NAME_BLOCK`),
+  // or `EKT_NO_ID`.
+  uint32_t block_id;
+  // Out: the order active for this NPC this pulse (`ekt_order_code`),
+  // or `EKT_NO_ORDER`.
+  uint32_t order_code;
+  // Out: the `npc_id` that issued it, or `EKT_NO_ID`.
+  uint32_t order_issuer;
+  // Out: 1 when the brain's `ignore_orders` held, so the order's `legal`
+  // list did not bind (its other verbs paid the cost instead).
+  uint32_t order_ignored;
+  // Out: the order this NPC posted this pulse, or `EKT_NO_ORDER`.
+  uint32_t issued_code;
+  // Reserved for fields added later. Must be 0: a row with a non-zero
+  // word fails (it keeps its decision and its state).
+  uint32_t reserved[5];
+} EktRoutineRow;
+
+// One group's order on an `EktOrderBoard`. 32 bytes.
+typedef struct EktOrderSlot {
+  // `ekt_order_code` of the order, or `EKT_NO_ORDER` for an empty slot.
+  uint32_t order_code;
+  // Its priority (`issue ... priority <n>`).
+  uint32_t priority;
+  // The `npc_id` that issued it.
+  uint32_t issuer;
+  // Reserved, 0.
+  uint32_t reserved;
+  // The pulse it was issued in.
+  uint64_t issued_pulse;
+  // The last pulse it is active in (`issued_pulse + expires`).
+  uint64_t expires_pulse;
+} EktOrderSlot;
 
 // Settings for `ekt_remote_create`. Fill with `ekt_remote_options_default`.
 typedef struct EktRemoteOptions {
@@ -2085,6 +2239,51 @@ enum EktStatus ekt_thinker_think_cpu(struct EktThinker *thinker,
                                      size_t max_traces_out,
                                      struct EktThinkReport *out_report);
 
+// `ekt_thinker_think_cpu` for a squad (brain format 16): the brain's
+// `token`, `role` and target hysteresis lines coordinate the rows of this
+// batch. `squad_rows` (`batch_rows` entries, in/out) is each row's
+// `EktSquadRow`, kept by the game beside its decision.
+//
+// Roles are shared out per `squad_id` (role lines in order, the role's
+// `prefer` feature, last pulse's holder counting `role_switch_cost`
+// extra, then `npc_id`), and `role_bias` / `only_role` apply. Each verb's
+// target choice favours last pulse's target (`target_keep_bonus +
+// target_switch_cost`) and holds it for `target_min_commit` pulses. After
+// every row has picked, each token pool grants at most `max` tokens (per
+// target with `per_target`): last pulse's holders that still want it,
+// then by score, the verb's `token_priority` feature and `npc_id`; a row
+// left without one picks again without that verb. A row that keeps its
+// decision keeps its token while that decision needs it.
+//
+// No result depends on row order (give each NPC of a batch its own
+// `npc_id`). A failed row keeps its decision and its squad row. CPU only,
+// on the caller's thread; allocates nothing. A brain without squad lines
+// decides exactly as with `ekt_thinker_think_cpu`.
+//
+// # Safety
+// As `ekt_thinker_think_cpu`; `squad_rows` valid for `batch_rows` reads
+// and writes and not overlapping `candidates` or `out_decisions`.
+enum EktStatus ekt_thinker_think_squad(struct EktThinker *thinker,
+                                       const struct EktBrain *brain,
+                                       uint64_t state_version,
+                                       const struct EktAdapter *adapter,
+                                       struct EktTensorView raw_or_features,
+                                       size_t row_stride,
+                                       const struct EktNpcCandidates *candidates,
+                                       struct EktSquadRow *squad_rows,
+                                       uint32_t batch_rows,
+                                       struct EktDecision *out_decisions,
+                                       struct EktTraceEntry *out_traces,
+                                       size_t max_traces_out,
+                                       struct EktThinkReport *out_report);
+
+// Fill `out` with the starting `EktSquadRow`: `squad_id` as given, every
+// other id `EKT_NO_ID`, every age 0.
+//
+// # Safety
+// `out` must be valid for a write of `EktSquadRow` (NULL is refused).
+enum EktStatus ekt_squad_row_default(uint32_t squad_id, struct EktSquadRow *out);
+
 // `ekt_thinker_think_cpu` with long-term life (build-order step 3).
 //
 // `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
@@ -2245,6 +2444,46 @@ enum EktStatus ekt_life_push_event(struct EktLife *life, uint32_t resident, uint
 // `life` must be a live handle.
 enum EktStatus ekt_life_clear(struct EktLife *life, uint32_t resident);
 
+// `ekt_life_push_event`, recorded: the event goes into `replay` first (a
+// life event; the file becomes replay format 11), then into the table, so
+// the replay runs life forward through it. A game that records life calls
+// (`ekt_replay_record_life`) should push every event this way: the next
+// life record of the resident carries its state with the event anyway, but
+// an event pushed unrecorded shows up in the replay report's
+// `unrecorded_life_records`. On error nothing is recorded or changed.
+// Allocates nothing.
+//
+// # Safety
+// `life` and `replay` must be live handles.
+enum EktStatus ekt_life_push_event_recorded(struct EktLife *life,
+                                            struct EktReplay *replay,
+                                            uint32_t resident,
+                                            uint32_t event_id);
+
+// `ekt_life_clear`, recorded (see `ekt_life_push_event_recorded`).
+//
+// # Safety
+// `life` and `replay` must be live handles.
+enum EktStatus ekt_life_clear_recorded(struct EktLife *life,
+                                       struct EktReplay *replay,
+                                       uint32_t resident);
+
+// Copy the whole state of the `count` residents in `residents` into
+// `out_words`, `EKT_LIFE_ROW_WORDS` opaque words each, in order
+// (`out_len` words in all, at least `count * EKT_LIFE_ROW_WORDS`). Call it
+// right before `ekt_thinker_think_life` with the call's residents: that is
+// the `life_before` of `ekt_replay_record_life` (and of a live-stream life
+// record). Allocates nothing.
+//
+// # Safety
+// `life` must be a live handle; `residents` valid for `count` reads;
+// `out_words` valid for `out_len` writes.
+enum EktStatus ekt_life_save_rows(const struct EktLife *life,
+                                  const uint32_t *residents,
+                                  uint32_t count,
+                                  uint32_t *out_words,
+                                  size_t out_len);
+
 // Read one resident's goal, plan, progress and memory.
 //
 // # Safety
@@ -2282,13 +2521,26 @@ enum EktStatus ekt_life_copy(struct EktLife *dst, const struct EktLife *src);
 // (`ekt_life_clear` zeroes them). A resident whose goal is `plan auto`
 // plans from them: its plan is made again when the next step's `pre`
 // fails or a fact the plan reads is not what it expected. Copied by
-// `ekt_life_copy` and hashed by `ekt_life_hash`. Replay: a log that
-// records life calls records these words with them (life recording is
-// replay format 8 and later).
+// `ekt_life_copy` and hashed by `ekt_life_hash`. Replay: every life record
+// carries each resident's facts before and after the call (replay format
+// 11); set them with `ekt_life_set_facts_recorded` so the replay also sees
+// them between calls.
 //
 // # Safety
 // `life` must be a live handle.
 enum EktStatus ekt_life_set_facts(struct EktLife *life, uint32_t resident, uint64_t facts);
+
+// `ekt_life_set_facts`, recorded (see `ekt_life_push_event_recorded`): the
+// facts go into `replay` first (a life event; the file becomes replay
+// format 11), then into the table. On error nothing is recorded or
+// changed. Allocates nothing.
+//
+// # Safety
+// `life` and `replay` must be live handles.
+enum EktStatus ekt_life_set_facts_recorded(struct EktLife *life,
+                                           struct EktReplay *replay,
+                                           uint32_t resident,
+                                           uint64_t facts);
 
 // Read one resident's planner state: its facts, the facts its plan started
 // from, status, why the plan was made, cost, nodes and pulse.
@@ -2885,6 +3137,69 @@ enum EktStatus ekt_replay_record_modes(struct EktReplay *replay,
                                        const struct EktThinkReport *report,
                                        const struct EktModeState *modes);
 
+// Record one `ekt_thinker_think_squad` call: as `ekt_replay_record`, plus
+// each row's `EktSquadRow` before the call (`squad_before`, what was
+// passed in) and after it (`squad_after`, what it wrote), so
+// `ekt_replay_check_file` re-decides the tokens, roles and target
+// hysteresis bit for bit (replay format 9). Allocates nothing.
+//
+// # Safety
+// As `ekt_replay_record`; `squad_before` and `squad_after` valid for
+// `batch_rows` reads.
+enum EktStatus ekt_replay_record_squad(struct EktReplay *replay,
+                                       uint64_t state_version,
+                                       struct EktTensorView raw_or_features,
+                                       size_t row_stride,
+                                       const struct EktNpcCandidates *candidates,
+                                       uint32_t batch_rows,
+                                       const struct EktDecision *before,
+                                       const struct EktDecision *after,
+                                       const struct EktSquadRow *squad_before,
+                                       const struct EktSquadRow *squad_after,
+                                       const struct EktThinkReport *report);
+
+// Record one `ekt_thinker_think_life` call (replay format 11): what
+// `ekt_replay_record` stores, each row's mode after the call (`modes`,
+// `batch_rows` long from `ekt_thinker_modes`, or NULL for a brain without
+// modes), the call's `pulse` and `residents`, each row's resident state
+// before the call (`life_before`, `batch_rows * EKT_LIFE_ROW_WORDS` words
+// that `ekt_life_save_rows` copied right before the think call) and after
+// it (read from `life` now). `ekt_replay_check_file` re-decides the call
+// from `life_before` and checks the decisions, the modes and every
+// resident's state after the call bit for bit; it needs nothing recorded
+// before the call, so a trimmed window or a stream that dropped calls
+// re-decides too. Push events with `ekt_life_push_event_recorded` and
+// forget residents with `ekt_life_clear_recorded` so the replay also sees
+// them between calls. Allocates nothing.
+//
+// # Safety
+// As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
+// `residents` valid for `batch_rows` reads; `life_before` valid for
+// `batch_rows * EKT_LIFE_ROW_WORDS` reads; `life` a live handle.
+enum EktStatus ekt_replay_record_life(struct EktReplay *replay,
+                                      uint64_t state_version,
+                                      struct EktTensorView raw_or_features,
+                                      size_t row_stride,
+                                      const struct EktNpcCandidates *candidates,
+                                      uint32_t batch_rows,
+                                      const struct EktDecision *before,
+                                      const struct EktDecision *after,
+                                      const struct EktThinkReport *report,
+                                      const struct EktModeState *modes,
+                                      uint64_t pulse,
+                                      const uint32_t *residents,
+                                      const uint32_t *life_before,
+                                      const struct EktLife *life);
+
+// The planner node budget the life calls recorded from now on ran with:
+// pass the thinker's (`ekt_thinker_set_planner_budget`) so the replay
+// defers the same rows (replay format 11 stores it in each life record).
+// `0`, the default, = none.
+//
+// # Safety
+// `replay` must be a live handle.
+enum EktStatus ekt_replay_set_planner_budget(struct EktReplay *replay, uint32_t nodes);
+
 // Records held, and records dropped because the ring was full. Either
 // output may be NULL.
 //
@@ -2903,21 +3218,54 @@ enum EktStatus ekt_replay_state(const struct EktReplay *replay,
 // `replay` must be a live handle; `path` a valid NUL-terminated string.
 enum EktStatus ekt_replay_write(const struct EktReplay *replay, const char *path);
 
+// `ekt_replay_write` of the last `keep_calls` recorded calls only, with
+// the perception and life events recorded before each of them: what a
+// crash dump that keeps the last seconds writes (count the calls in the
+// window, pass that). The calls left out count as dropped before the file
+// was written. Every record re-decides without the ones before it (a life
+// record carries its residents' state), so the window re-decides exactly
+// as the whole recording would. Off the pulse: it allocates the file image.
+//
+// # Safety
+// `replay` must be a live handle; `path` a valid NUL-terminated string.
+enum EktStatus ekt_replay_write_last(const struct EktReplay *replay,
+                                     uint64_t keep_calls,
+                                     const char *path);
+
+// Trim a replay file: write `path`'s last `keep_calls` calls to
+// `out_path` (they may be the same file), as `ekt_replay_write_last`
+// does for a live log. Any replay format reads; the window keeps the
+// file's format. A file that does not decode is refused
+// (`EKT_STATUS_INVALID_ARGUMENT`) and nothing is written.
+//
+// # Safety
+// `path` and `out_path` valid NUL-terminated strings.
+enum EktStatus ekt_replay_trim_file(const char *path, uint64_t keep_calls, const char *out_path);
+
 // Open a replay file, re-decide every record with the brain and adapter it
 // carries on the deterministic CPU thinker, and compare bit for bit
-// (decisions; the report's counts and `state_version`). The first mismatch
-// is named in `*out_report`. A file that cannot be read or decoded returns
+// (decisions; the report's counts and `state_version`; recorded modes and
+// perceived features; for a life record, every resident's state after the
+// call, and its state before the call against what the previous records
+// and the recorded life events left, counted in `unrecorded_life_records`).
+// The first mismatch is named in `*out_report`, with its kind
+// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 11 reads. A file that cannot be read or decoded returns
 // `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 //
 // # Safety
 // `path` a valid NUL-terminated string; `out_report` valid for a write.
-enum EktStatus ekt_replay_check_file(const char *path, struct EktReplayReport *out_report);
+enum EktStatus ekt_replay_check_file(const char *path,
+                                     struct EktReplayReport *out_report);
 
 // `ekt_replay_check_file`, and the digest of every decision it re-decided:
 // FNV-1a 64 over each decision's `verb_id`, `action_id`, `target_id`,
 // `waypoint_id` and the score's bits (4 little-endian bytes each), oldest
-// record first. Two machines that re-decide a replay to the same digest
-// decided every row to the same bits; the desync-check kit
+// record first; after a life record's decisions (replay format 8) also the
+// `ekt_life_hash` (seed 0) of its residents after the call, as 8
+// little-endian bytes, so a goal, plan step or memory that diverged changes
+// it (files without life digest as before). Two machines that re-decide a
+// replay to the same digest decided every row to the same bits; the
+// desync-check kit
 // (`examples/c/desync_check.c`) compares it with the committed golden
 // digests. `*out_digest` is written 0 on failure.
 //
@@ -3229,6 +3577,150 @@ enum EktStatus ekt_memory_known_target(const struct EktMemory *memory,
 // (`EKT_PERCEPTION_*`: `"suspicion"`, ...), the part after `perceive.` in
 // an adapter field; NULL for an unknown index.
 const char *ekt_perception_output_name(uint32_t output);
+
+// Write a fresh NPC's routine row to `*out`: needs 0, `group_id` and
+// `lead_group_id` `EKT_NO_ID`, the out fields empty.
+//
+// # Safety
+// `out` valid for a write.
+enum EktStatus ekt_routine_row_default(struct EktRoutineRow *out);
+
+// The code an order travels under (`EktRoutineRow::order_code`,
+// `EktOrderSlot::order_code`): FNV-1a 32 of the NUL-terminated `name`
+// (never `EKT_NO_ORDER`). Brains agree on an order by its name.
+//
+// # Safety
+// `name` a valid NUL-terminated string; `out_code` valid for a write.
+enum EktStatus ekt_order_code(const char *name, uint32_t *out_code);
+
+// Create an order board for groups `0..max_groups` (at least 1), all
+// empty. One board serves one chain of command (or one side); pass it to
+// every `ekt_thinker_think_routine` call of that chain.
+//
+// # Safety
+// `out` valid for a pointer write.
+enum EktStatus ekt_order_board_create(uint32_t max_groups, struct EktOrderBoard **out);
+
+// Destroy an order board. NULL is a no-op.
+//
+// # Safety
+// `board` must be NULL or a live handle from `ekt_order_board_create`.
+void ekt_order_board_destroy(struct EktOrderBoard *board);
+
+// Copy every group's slot (for a save game or `ekt_replay_record_routine`)
+// into `out_slots`, up to `max_slots`; `*out_count` (may be NULL) is the
+// board's group count.
+//
+// # Safety
+// `board` a live handle; `out_slots` valid for `max_slots` writes (NULL
+// allowed when `max_slots == 0`); `out_count` NULL or valid for a write.
+enum EktStatus ekt_order_board_slots(const struct EktOrderBoard *board,
+                                     struct EktOrderSlot *out_slots,
+                                     uint32_t max_slots,
+                                     uint32_t *out_count);
+
+// Set group `group`'s slot (loading a save game, a scripted order). An
+// all-zero slot empties it. `EKT_STATUS_INVALID_ARGUMENT` for a group past
+// the board.
+//
+// # Safety
+// `board` a live handle; `slot` valid for a read.
+enum EktStatus ekt_order_board_set(struct EktOrderBoard *board,
+                                   uint32_t group,
+                                   const struct EktOrderSlot *slot);
+
+// Empty every slot of `board`.
+//
+// # Safety
+// `board` a live handle.
+enum EktStatus ekt_order_board_clear(struct EktOrderBoard *board);
+
+// `ekt_thinker_think_cpu` with routines (brain format 17): needs and
+// orders, on the caller's thread.
+//
+// `routine_rows` (`batch_rows` entries, in/out) is each row's
+// `EktRoutineRow`; `board` the order board of the rows' groups (NULL: no
+// order is read or posted); `pulse` the game's pulse counter. For every
+// row whose features and routine row are valid: the schedule block and
+// the active order of its `group_id` (as the board was when the call
+// started) narrow the legal verbs, unless `ignore_orders` holds (the
+// order's left-out verbs pay its cost instead); the block's and the
+// order's `bias` lines and each need term (`weight * curve(need)`) are
+// added; a decided row's needs take one step with the chosen verb, and the
+// chosen verb's `issue` line posts its order to the row's `lead_group_id`.
+// The posts are committed after every row: visible from `pulse + 1` on,
+// resolved by priority, then issuer `npc_id`, never by row order. A row
+// with a non-zero reserved word, a need of the brain's outside `[0, 1]`,
+// or a group past the board fails (keeps its decision and its needs).
+// Plain calls (`ekt_thinker_think_cpu`) apply the schedule but read every
+// need as 0 and no order. Allocates nothing.
+//
+// # Safety
+// As `ekt_thinker_think_cpu`; `routine_rows` valid for `batch_rows` reads
+// and writes and not overlapping the other arrays; `board` NULL or a live
+// handle used by one thread.
+enum EktStatus ekt_thinker_think_routine(struct EktThinker *thinker,
+                                         const struct EktBrain *brain,
+                                         struct EktRoutineRow *routine_rows,
+                                         struct EktOrderBoard *board,
+                                         uint64_t pulse,
+                                         uint64_t state_version,
+                                         const struct EktAdapter *adapter,
+                                         struct EktTensorView raw_or_features,
+                                         size_t row_stride,
+                                         const struct EktNpcCandidates *candidates,
+                                         uint32_t batch_rows,
+                                         struct EktDecision *out_decisions,
+                                         struct EktTraceEntry *out_traces,
+                                         size_t max_traces_out,
+                                         struct EktThinkReport *out_report);
+
+// Record one `ekt_thinker_think_routine` call: what
+// `ekt_replay_record_modes` stores (`modes` from `ekt_thinker_modes`, or
+// NULL for a brain without modes), plus `pulse`, every row's routine row
+// before (`rows_in`) and after (`rows_out`) the call, and the order board
+// as it was before the call (`board_before`, `board_groups` slots from
+// `ekt_order_board_slots`; NULL and 0 for a call without a board).
+// `ekt_replay_check_file` restores the board and re-decides decisions,
+// modes and routine rows bit for bit (replay format 10).
+//
+// # Safety
+// As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
+// `rows_in` and `rows_out` valid for `batch_rows` reads; `board_before`
+// valid for `board_groups` reads (NULL allowed when 0).
+enum EktStatus ekt_replay_record_routine(struct EktReplay *replay,
+                                         uint64_t state_version,
+                                         uint64_t pulse,
+                                         struct EktTensorView raw_or_features,
+                                         size_t row_stride,
+                                         const struct EktNpcCandidates *candidates,
+                                         uint32_t batch_rows,
+                                         const struct EktDecision *before,
+                                         const struct EktDecision *after,
+                                         const struct EktThinkReport *report,
+                                         const struct EktModeState *modes,
+                                         const struct EktRoutineRow *rows_in,
+                                         const struct EktRoutineRow *rows_out,
+                                         const struct EktOrderSlot *board_before,
+                                         uint32_t board_groups);
+
+// Lint the brains of one chain of command together (`brains`, `count`
+// live handles): `order-unread` (an order some brain issues that no brain
+// reads with a `when order` line) and `order-never-issued` (a `when order`
+// line for an order no brain issues). Writes one `code: message` line per
+// finding into `buf` like `ekt_brain_lint` (`*out_len` the full length,
+// `*out_count` the findings; either may be NULL).
+//
+// # Safety
+// `brains` valid for `count` reads of live handles; `buf` valid for
+// `buf_len` writes (NULL allowed when `buf_len == 0`); `out_len` and
+// `out_count` NULL or valid for a write.
+enum EktStatus ekt_lint_orders(const struct EktBrain *const *brains,
+                               uint32_t count,
+                               char *buf,
+                               size_t buf_len,
+                               size_t *out_len,
+                               uint32_t *out_count);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).

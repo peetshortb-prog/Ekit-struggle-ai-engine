@@ -1,5 +1,5 @@
 //! The bounded deterministic planner (`facts`, `pre`, `eff`, `cost`,
-//! `want`, `plan auto`; brain format 16).
+//! `want`, `plan auto`; brain format 18).
 
 use ekit_core::brain::BRAIN_FORMAT_VERSION;
 use ekit_core::plan::{PlanAction, PlanDef, PlanGoal, Planner, MIN_PLAN_COST};
@@ -108,7 +108,7 @@ fn the_example_loads_round_trips_and_is_lint_clean() {
         u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
         BRAIN_FORMAT_VERSION
     );
-    assert_eq!(BRAIN_FORMAT_VERSION, 16);
+    assert_eq!(BRAIN_FORMAT_VERSION, 18);
     assert_eq!(Brain::from_bytes(&bytes).unwrap(), b);
     let w = ekit_core::lint::lint(&b);
     let codes: Vec<_> = w.iter().map(|w| w.code).collect();
@@ -629,4 +629,112 @@ fn planner_lines_are_checked() {
     // An older brain without any of it still loads and decides as before.
     let old = Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();
     assert!(!old.has_planner());
+}
+
+/// Planned life calls record and replay bit for bit (replay format 11): the
+/// residents' facts and plan state travel in each life record, facts set
+/// between calls are life events (`set_facts_recorded`), and the node budget
+/// the calls ran with is stored, so the replay defers the same rows.
+#[test]
+fn planned_life_calls_replay_bit_for_bit() {
+    const ADAPTER: &str = "schema_version = 1
+map hurt -> player_hurt scale=1.0 bias=0.0 default=0.0
+map door -> door_dist scale=1.0 bias=0.0 default=0.0
+map medkit -> medkit_dist scale=1.0 bias=0.0 default=0.0
+map player -> player_dist scale=1.0 bias=0.0 default=0.0
+";
+    let record = |log_budget: u32| -> Vec<u8> {
+        let n = 8u32;
+        let mut w = World::new(n);
+        w.th.set_plan_budget(64);
+        let ad = ekit_core::ObservationAdapter::from_text(ADAPTER, &w.brain).unwrap();
+        let mut log = ekit_core::ReplayLog::new(&w.brain, &ad, 8 << 20, n).unwrap();
+        log.set_plan_budget(log_budget);
+        let rows: Vec<u32> = (0..n).collect();
+        let cands: Vec<NpcCandidates> = rows.iter().map(|&r| cand(r)).collect();
+        let mut live = vec![Decision::default(); n as usize];
+        let mut rng = Lcg(7);
+        let mut before = vec![0u32; n as usize * ekit_core::LIFE_ROW_WORDS];
+        let mut deferred = 0;
+        for pulse in 0..60u64 {
+            for &r in &rows {
+                let mut f = w.life.plan_info(r).unwrap().facts;
+                if pulse % 10 == 0 {
+                    f &= !HEALED; // everyone's player gets hurt at once
+                }
+                if (pulse * 3 + u64::from(r)) % 17 == 0 {
+                    f &= !DOOR;
+                }
+                w.life.set_facts_recorded(&mut log, r, f).unwrap();
+            }
+            let raw: Vec<f32> = rows
+                .iter()
+                .flat_map(|&r| {
+                    let x = (rng.next() % 1000) as f32 / 1000.0;
+                    let hurt = if pulse % 10 < 5 { 1.0 } else { x * 0.2 };
+                    [
+                        hurt,
+                        (r % 7) as f32 * 3.0 + x,
+                        (r % 5) as f32 * 4.0,
+                        x * 10.0,
+                    ]
+                })
+                .collect();
+            for (k, &r) in rows.iter().enumerate() {
+                before[k * ekit_core::LIFE_ROW_WORDS..(k + 1) * ekit_core::LIFE_ROW_WORDS]
+                    .copy_from_slice(&w.life.row_words(r).unwrap());
+            }
+            let mut fresh = live.clone();
+            let rep =
+                w.th.think_batch_life(
+                    &w.brain,
+                    &mut w.life,
+                    &rows,
+                    pulse,
+                    pulse,
+                    Some(&ad),
+                    &raw,
+                    4,
+                    &cands,
+                    &mut fresh,
+                    n,
+                )
+                .unwrap();
+            log.record_life(
+                pulse, &raw, 4, &cands, &live, &fresh, &rep, None, pulse, &rows, &before, &w.life,
+            )
+            .unwrap();
+            deferred += w.th.plan_report().plans_deferred;
+            w.act(&rows, &fresh);
+            live = fresh;
+        }
+        assert!(deferred > 0, "the budget defers some rows");
+        log.to_bytes()
+    };
+    let bytes = record(64);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 11);
+    let file = ekit_core::ReplayFile::from_bytes(&bytes).unwrap();
+    assert!(file
+        .records
+        .iter()
+        .all(|r| r.life.as_ref().unwrap().plan_budget == 64));
+    assert!(file.records[1]
+        .life_ops
+        .iter()
+        .any(|op| matches!(op, ekit_core::LifeOp::SetFacts { .. })));
+    let rep = file.replay().unwrap();
+    assert_eq!(
+        (rep.records, rep.mismatched_records, rep.life_records),
+        (60, 0, 60),
+        "{rep:?}"
+    );
+    assert_eq!(rep.unrecorded_life_records, 0, "{rep:?}");
+    // The plan state is in the records: some resident planned.
+    assert!(file.records.iter().any(|r| {
+        let l = r.life.as_ref().unwrap();
+        (0..l.residents.len()).any(|k| l.row_after(k)[ekit_core::LIFE_ROW_WORDS_V8 + 4] != 0)
+    }));
+    // A log that does not know the budget re-decides some rows differently.
+    let wrong = ekit_core::ReplayFile::from_bytes(&record(0)).unwrap();
+    assert!(wrong.replay().unwrap().mismatched_records > 0);
 }

@@ -76,6 +76,19 @@ use crate::error::{CoreError, Result};
 /// Fixed number of remembered events per resident.
 pub const MEMORY_LEN: usize = 8;
 
+/// `u32` words of one resident's state ([`LifeTable::row_words`]): goal,
+/// target, the plan, 13 words of clocks and the saved goal, the event ring,
+/// its count and head, the last goal change, then the planner state.
+pub const LIFE_ROW_WORDS: usize = LIFE_ROW_WORDS_V8 + PLAN_STATE_WORDS;
+/// Words of a resident's state in replay formats 8 to 10 (before the
+/// planner): everything [`LIFE_ROW_WORDS`] holds but the planner words,
+/// which read as 0 (no planner state).
+pub const LIFE_ROW_WORDS_V8: usize = 2 + PLAN_LEN + 13 + MEMORY_LEN + 3;
+/// The planner words at the end of a resident's state (replay format 11):
+/// facts and plan facts (2 each), status, why, cap flag, cost bits, nodes,
+/// planned pulse (2).
+const PLAN_STATE_WORDS: usize = 11;
+
 /// Why a resident's goal was (re)picked in the last [`LifeTable::goal_pass`].
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +299,44 @@ impl LifeTable {
         })
     }
 
+    /// [`Self::push_event`], recorded: the event goes into `log` first (a
+    /// life event; the file becomes replay format 11), so the replay's life
+    /// runs forward through it. The next life record of this resident
+    /// carries its state with the event anyway; recording the event lets the
+    /// replay tell a recorded change from one made behind its back. On error
+    /// nothing is recorded or changed. Allocates nothing.
+    pub fn push_event_recorded(
+        &mut self,
+        log: &mut crate::ReplayLog,
+        resident: u32,
+        event_id: u32,
+    ) -> Result<()> {
+        self.check(resident)?;
+        log.record_life_op(crate::replay::OP_REMEMBER, resident, u64::from(event_id))?;
+        self.push_event(resident, event_id)
+    }
+
+    /// [`Self::clear`], recorded (see [`Self::push_event_recorded`]).
+    pub fn clear_recorded(&mut self, log: &mut crate::ReplayLog, resident: u32) -> Result<()> {
+        self.check(resident)?;
+        log.record_life_op(crate::replay::OP_FORGET, resident, 0)?;
+        self.clear(resident)
+    }
+
+    /// [`Self::set_facts`], recorded (see [`Self::push_event_recorded`]):
+    /// the new facts go into `log` first (a life event; the file becomes
+    /// replay format 11), so the replay's life runs forward through them.
+    pub fn set_facts_recorded(
+        &mut self,
+        log: &mut crate::ReplayLog,
+        resident: u32,
+        facts: u64,
+    ) -> Result<()> {
+        self.check(resident)?;
+        log.record_life_op(crate::replay::OP_SET_FACTS, resident, facts)?;
+        self.set_facts(resident, facts)
+    }
+
     /// Snapshot of one resident.
     pub fn info(&self, resident: u32) -> Result<ResidentInfo> {
         let i = self.check(resident)?;
@@ -309,6 +360,127 @@ impl LifeTable {
             memory_len: n as u32,
             reserved: 0,
         })
+    }
+
+    /// One resident's whole state as [`LIFE_ROW_WORDS`] opaque words: goal,
+    /// target, plan, step, progress, pulses on goal, deadline, the interrupt
+    /// flag and the goal it saved, the event ring as stored (with its head),
+    /// what the last goal pass did and, since replay format 11, the planner
+    /// state (facts, plan facts, status, why, cap flag, cost, nodes, planned
+    /// pulse). A replay record carries these words for each resident it
+    /// touched, before and after the call, so the call re-decides from them
+    /// alone (replay format 8; 11 with the planner words). The layout is the
+    /// engine's, versioned with the replay format; treat it as opaque.
+    pub fn row_words(&self, resident: u32) -> Result<[u32; LIFE_ROW_WORDS]> {
+        let i = self.check(resident)?;
+        let mut w = [0u32; LIFE_ROW_WORDS];
+        let s = &self.saved[i];
+        w[0] = self.goal[i];
+        w[1] = self.target[i];
+        w[2..2 + PLAN_LEN].copy_from_slice(&self.plan[i]);
+        let mut q = 2 + PLAN_LEN;
+        let mut put = |v: u32| {
+            w[q] = v;
+            q += 1;
+        };
+        put(self.step[i]);
+        put(self.progress[i].to_bits());
+        put(self.pulses[i]);
+        put(self.deadline[i] as u32);
+        put((self.deadline[i] >> 32) as u32);
+        put(u32::from(self.interrupted[i]));
+        put(s.goal);
+        put(s.target);
+        put(s.step);
+        put(s.progress.to_bits());
+        put(s.pulses);
+        put(s.left as u32);
+        put((s.left >> 32) as u32);
+        for &m in &self.memory[i] {
+            put(m);
+        }
+        put(u32::from(self.mem_len[i]));
+        put(u32::from(self.mem_head[i]));
+        put(self.change[i] as u32);
+        // Replay format 11: the planner state.
+        put(self.facts[i] as u32);
+        put((self.facts[i] >> 32) as u32);
+        put(self.plan_facts[i] as u32);
+        put((self.plan_facts[i] >> 32) as u32);
+        put(u32::from(self.plan_status[i]));
+        put(u32::from(self.plan_why[i]));
+        put(u32::from(self.plan_cap[i]));
+        put(self.plan_cost[i].to_bits());
+        put(self.plan_nodes[i]);
+        put(self.plan_pulse[i] as u32);
+        put((self.plan_pulse[i] >> 32) as u32);
+        debug_assert_eq!(q, LIFE_ROW_WORDS);
+        Ok(w)
+    }
+
+    /// Set one resident's whole state from [`Self::row_words`]. Words that
+    /// cannot come from `row_words` (a memory count above [`MEMORY_LEN`], an
+    /// unknown goal change) are refused and nothing changes.
+    pub fn set_row_words(&mut self, resident: u32, w: &[u32]) -> Result<()> {
+        let i = self.check(resident)?;
+        let w = w.get(..LIFE_ROW_WORDS).ok_or(CoreError::InvalidShape(
+            "resident state is LIFE_ROW_WORDS words",
+        ))?;
+        let m = 2 + PLAN_LEN + 13;
+        let (len, head) = (w[m + MEMORY_LEN], w[m + MEMORY_LEN + 1]);
+        let change = match w[m + MEMORY_LEN + 2] {
+            0 => GoalChange::None,
+            1 => GoalChange::Picked,
+            2 => GoalChange::Deadline,
+            3 => GoalChange::Interrupted,
+            4 => GoalChange::Resumed,
+            _ => {
+                return Err(CoreError::InvalidShape(
+                    "resident state: unknown goal change",
+                ))
+            }
+        };
+        if len as usize > MEMORY_LEN || head as usize >= MEMORY_LEN || w[2 + PLAN_LEN + 5] > 1 {
+            return Err(CoreError::InvalidShape("resident state: bad memory ring"));
+        }
+        let p = LIFE_ROW_WORDS_V8;
+        if w[p + 4] > PlanStatus::Failed as u32
+            || w[p + 5] > PlanWhy::FactChanged as u32
+            || w[p + 6] > 1
+        {
+            return Err(CoreError::InvalidShape("resident state: bad planner state"));
+        }
+        let u64_at = |k: usize| u64::from(w[k]) | (u64::from(w[k + 1]) << 32);
+        let b = 2 + PLAN_LEN;
+        self.goal[i] = w[0];
+        self.target[i] = w[1];
+        self.plan[i].copy_from_slice(&w[2..b]);
+        self.step[i] = w[b];
+        self.progress[i] = f32::from_bits(w[b + 1]);
+        self.pulses[i] = w[b + 2];
+        self.deadline[i] = u64_at(b + 3);
+        self.interrupted[i] = w[b + 5] != 0;
+        self.saved[i] = Saved {
+            goal: w[b + 6],
+            target: w[b + 7],
+            step: w[b + 8],
+            progress: f32::from_bits(w[b + 9]),
+            pulses: w[b + 10],
+            left: u64_at(b + 11),
+        };
+        self.memory[i].copy_from_slice(&w[m..m + MEMORY_LEN]);
+        self.mem_len[i] = len as u8;
+        self.mem_head[i] = head as u8;
+        self.change[i] = change;
+        self.facts[i] = u64_at(p);
+        self.plan_facts[i] = u64_at(p + 2);
+        self.plan_status[i] = w[p + 4] as u8;
+        self.plan_why[i] = w[p + 5] as u8;
+        self.plan_cap[i] = w[p + 6] != 0;
+        self.plan_cost[i] = f32::from_bits(w[p + 7]);
+        self.plan_nodes[i] = w[p + 8];
+        self.plan_pulse[i] = u64_at(p + 9);
+        Ok(())
     }
 
     /// Make this table a copy of `src` without allocating: the rollback

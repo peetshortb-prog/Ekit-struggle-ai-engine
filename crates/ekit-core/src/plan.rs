@@ -1,4 +1,4 @@
-//! Bounded, deterministic planner (GOAP-like, brain format 16).
+//! Bounded, deterministic planner (GOAP-like, brain format 18).
 //!
 //! A brain names up to [`MAX_FACTS`] boolean world facts (`facts = ...`),
 //! gives actions preconditions, effects and a cost, and gives goals wanted

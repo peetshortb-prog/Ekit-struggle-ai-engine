@@ -2,7 +2,92 @@
 
 ## Unreleased
 
-- Bounded, deterministic planner (brain format 16; GOAP-like, for
+- Replays of life (replay format 8): `ekt_replay_record_life` records an
+  `ekt_thinker_think_life` call with its pulse, each row's resident and
+  every resident's whole state before and after the call
+  (`ekt_life_save_rows`, `EKT_LIFE_ROW_WORDS` = 34 opaque words; core
+  `LifeTable::row_words` / `set_row_words`), plus the rows' modes when
+  given; `ekt_life_push_event_recorded` and `ekt_life_clear_recorded` record
+  the events between calls. `ekt_replay_check_file` / `ReplayFile::replay`
+  re-decide each life call from its recorded state and compare decisions,
+  modes and every resident's state after the call bit for bit, and run
+  life forward through the recorded events to count calls that start from
+  a state the record before does not explain (an unrecorded event, or calls
+  missing in between). `EktReplayReport` gains `first_mismatch_kind`
+  (`EKT_REPLAY_MISMATCH_*`), `life_records`, `unrecorded_life_records` and
+  `first_unrecorded_life_record` from its reserved tail (size unchanged). Every record re-decides without the ones before it, so
+  `ekt_replay_write_last` (the last N calls of a log) and
+  `ekt_replay_trim_file` (core `trim_replay`, `ReplayLog::to_bytes_last`)
+  trim any file at any call: the plugins' crash dumps no longer parse the
+  record layout. Core: `ReplayRecord::life` (`LifeCall`) and `::life_ops`
+  (`LifeOp`), `resident_info`. Logs without life are still written as
+  format 7 or 6; formats 1 to 7 load and re-decide unchanged (every golden
+  digest unchanged). The replay digest (`replay_file_with_digest`,
+  `ekt_replay_digest_file`, the desync-check kit) takes each life call's
+  residents after the call through the lockstep life hash (`ekt_life_hash`,
+  seed 0), so a diverged goal, plan step or memory changes it; files without
+  life digest as before. New golden `tests/golden/battle-life.ekreplay`
+  (listed in `tests/golden/digests.txt`). C ABI
+  stays 1 (functions and constants added, reserved words given meaning);
+  brain format and decision math unchanged.
+- Squad coordination (brain format 16, replay format 9): attack tokens
+  (`token attack_player max 2 [per_target]`, `needs_token`,
+  `token_priority`), squad roles (`role leader max 1 prefer leadership`,
+  `role_bias`, `only_role`, `role_switch_cost`) and target hysteresis
+  (`target_switch_cost`, `target_keep_bonus`, `target_min_commit`). Read by
+  the new `ekt_thinker_think_squad` / `CpuThinker::think_squad`, which takes
+  one `EktSquadRow` per NPC (squad id in; role, token, target and their ages
+  in/out; `ekt_squad_row_default`). Tokens go to last pulse's holders first,
+  then by score, priority feature and `npc_id`; a row refused a token takes
+  its next-best legal verb. No result depends on row order. Squad calls are
+  recorded with `ekt_replay_record_squad` and re-decide bit for bit; new
+  golden replay `tests/golden/battle-squad.ekreplay`. Name kinds
+  `EKT_NAME_TOKEN` (8) and `EKT_NAME_ROLE` (9); seven lint codes
+  (`squad-only`, `unused-token`, `token-on-supervisor`, `no-default-role`,
+  `unreachable-role`, `unused-role`, `role-limited-supervisor`). Additive:
+  older brains and replays load and decide exactly as before, and every
+  other think call ignores the new lines, so the decision math is unchanged
+  (3). Example: `examples/squad_tokens.brain`.
+- Schedules, needs and a command hierarchy (brain format 17, replay
+  format 10). **Schedules:** `schedule <clock feature> [period <p>] [offset
+  <feature>]` and `block <from>..<to> <name> [legal ...; bias <verb> <n>;
+  for <styles>]` lines: the clock plus a per-NPC offset, wrapped into the
+  period, picks the first block that holds it (half-open, `22..6` wraps
+  across midnight), which narrows the legal verbs and adds biases; `for`
+  keeps a block to some styles. Pure features: every think call applies
+  it. **Needs:** `need <name> decay <d> satisfied_by <verb> <amount> ...`
+  in the header; actions read a need with `need <name> <w> [curve ...]` or
+  `feature need.<name> <w> [curve ...]` (`w * curve(value)` added to the
+  score). Values are urgencies in `[0, 1]` the game keeps in the new
+  `EktRoutineRow.needs` (80-byte per-NPC block, in/out) and each decided
+  pulse steps `min(1, max(0, (v + decay) - satisfied))`. **Orders:**
+  `issue <order> [priority p] [expires n]` in an action posts the order to
+  the group the NPC leads (`EktRoutineRow.lead_group_id`) on an
+  `EktOrderBoard`; members (`group_id`) read it with `when order =
+  <name|none> legal ...; bias ...`, and `ignore_orders when <cond> cost
+  <c>` lets a member under fire break the order's legal list at a cost.
+  Orders take effect from the next pulse (one pulse per rank; no
+  dependence on row order, batch splits or threads) and resolve by
+  priority, then issuer `npc_id`; an issuer may replace its own order.
+  Orders match across brains by name (`ekt_order_code`, FNV-1a). New C
+  calls: `ekt_thinker_think_routine`, `ekt_routine_row_default`,
+  `ekt_order_board_create` / `_destroy` / `_slots` / `_set` / `_clear`,
+  `ekt_order_code`, `ekt_replay_record_routine` (replay format 10: pulse,
+  board, routine rows before and after; logs without routine records are
+  still written as 9 or lower), `ekt_lint_orders`; `EKT_NAME_NEED` (10),
+  `EKT_NAME_BLOCK` (11), `EKT_MAX_NEEDS`, `EKT_NO_ORDER`. New lints
+  `routine-only`, `schedule-overlap`, `schedule-gap`, `need-unsatisfied`,
+  `need-unread`, and across brains `order-unread`, `order-never-issued`.
+  `examples/villager_schedule.brain` and `examples/squad_orders.brain`
+  (with adapters), designer guide section 11, golden replays
+  `tests/golden/village-routine.ekreplay` and
+  `tests/golden/company-orders.ekreplay`. Older brains and replays load and
+  decide exactly as before (every existing golden digest unchanged); C ABI
+  stays 1 (functions and types only added); decision math unchanged (3).
+  Not yet: routine terms in `ekt_explain_row`, routine calls through
+  `ekit-remote`, and needs or orders on the life, compact, threaded or GPU
+  calls (they read every need as 0 and no order; schedules work there).
+- Bounded, deterministic planner (brain format 18, replay format 11; GOAP-like, for
   companions and immersive-sim NPCs). `facts = a, b, ...` (up to 64) names
   world facts the game reports per resident as one 64-bit word
   (`ekt_life_set_facts`, `LifeTable::set_facts`); actions get `pre` and
@@ -23,7 +108,7 @@
   that cannot pay a full search keeps its previous plan and plans later;
   `ekt_thinker_planner_report` (`EktPlannerReport`). `ekt_life_plan_info`
   (`EktLifePlanInfo`: facts, plan facts, status, why, cost, nodes, pulse)
-  and `ekt_life_explain_plan` (text); `EKT_NAME_FACT`, `EKT_MAX_FACTS`,
+  and `ekt_life_explain_plan` (text); `EKT_NAME_FACT` (12), `EKT_MAX_FACTS`,
   `EKT_MAX_PLAN_NODES`, `EKT_PLANNER_*`. `ekt_life_copy` copies the plan
   state; `ekt_life_hash` adds three words for a resident with planner state
   (tables without it hash as before). New lints `unreachable-want`,
@@ -31,9 +116,17 @@
   (fetch the medkit, open the door, heal the player, regroup) and
   `tests/planner.rs`: optimal against brute force on 400 random problems,
   the same under row shuffles, node budget and cap, replanning, rollback,
-  and a 300-pulse golden digest. Life-call replay recording (replay format
-  8, pending) records the facts words with the other life inputs once it
-  lands; until then determinism is tested by re-running. C ABI stays 1
+  and a 300-pulse golden digest. Life replays (replay format 11): each
+  resident's recorded state carries the facts and plan state
+  (`EKT_LIFE_ROW_WORDS` / `LIFE_ROW_WORDS` 34 -> 45; format 8 to 10 life
+  records still load, the planner words read as 0), each life record
+  carries the planner node budget the call ran with
+  (`ekt_replay_set_planner_budget`, `ReplayLog::set_plan_budget`), and
+  `ekt_life_set_facts_recorded` / `LifeTable::set_facts_recorded` records a
+  facts change between calls (`LifeOp::SetFacts`); a log with life records
+  is written as format 11. `tests/golden/battle-life.ekreplay` is
+  re-recorded as format 11 and the format-8 file is kept as
+  `battle-life-format8.ekreplay` (same digest). C ABI stays 1
   (functions and structs only added); decision math unchanged (3); older
   brains and replays decide exactly as before (every golden digest
   unchanged).
