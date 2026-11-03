@@ -2537,17 +2537,20 @@ enum EktStatus ekt_replay_write_memory(const struct EktReplay *replay,
                                        size_t buf_len,
                                        size_t *out_len);
 
-// `ekt_replay_check_file` on a replay image in memory (`len` bytes at
-// `bytes`, as `ekt_replay_write_memory` or `ekt_replay_write` made it):
-// re-decide every record and compare bit for bit; the first mismatch is
-// named in `*out_report`. Bytes that do not decode return
-// `EKT_STATUS_INVALID_ARGUMENT`.
+// `ekt_replay_check_file` and `ekt_replay_digest_file` on a replay image in
+// memory (`len` bytes at `bytes`, as `ekt_replay_write_memory` or
+// `ekt_replay_write` made it): re-decide every record and compare bit for
+// bit; the first mismatch is named in `*out_report`. When `out_digest` is
+// not NULL it gets the digest `ekt_replay_digest_file` gives (0 on
+// failure). Bytes that do not decode return `EKT_STATUS_INVALID_ARGUMENT`.
 //
 // # Safety
-// `bytes` valid for `len` reads; `out_report` valid for a write.
+// `bytes` valid for `len` reads; `out_report` valid for a write;
+// `out_digest` NULL or valid for a write.
 enum EktStatus ekt_replay_check_memory(const uint8_t *bytes,
                                        size_t len,
-                                       struct EktReplayReport *out_report);
+                                       struct EktReplayReport *out_report,
+                                       uint64_t *out_digest);
 
 // `ekt_train_write` into memory: the same file image (the brain and the
 // rows, oldest first), byte for byte, into `buf`.

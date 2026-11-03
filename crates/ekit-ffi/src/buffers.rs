@@ -95,36 +95,50 @@ pub unsafe extern "C" fn ekt_replay_write_memory(
     })
 }
 
-/// `ekt_replay_check_file` on a replay image in memory (`len` bytes at
-/// `bytes`, as `ekt_replay_write_memory` or `ekt_replay_write` made it):
-/// re-decide every record and compare bit for bit; the first mismatch is
-/// named in `*out_report`. Bytes that do not decode return
-/// `EKT_STATUS_INVALID_ARGUMENT`.
+/// `ekt_replay_check_file` and `ekt_replay_digest_file` on a replay image in
+/// memory (`len` bytes at `bytes`, as `ekt_replay_write_memory` or
+/// `ekt_replay_write` made it): re-decide every record and compare bit for
+/// bit; the first mismatch is named in `*out_report`. When `out_digest` is
+/// not NULL it gets the digest `ekt_replay_digest_file` gives (0 on
+/// failure). Bytes that do not decode return `EKT_STATUS_INVALID_ARGUMENT`.
 ///
 /// # Safety
-/// `bytes` valid for `len` reads; `out_report` valid for a write.
+/// `bytes` valid for `len` reads; `out_report` valid for a write;
+/// `out_digest` NULL or valid for a write.
 #[no_mangle]
 pub unsafe extern "C" fn ekt_replay_check_memory(
     bytes: *const u8,
     len: usize,
     out_report: *mut EktReplayReport,
+    out_digest: *mut u64,
 ) -> EktStatus {
     guard(|| {
         if out_report.is_null() {
             return Err(fail(EktStatus::NullPointer, "out_report is NULL"));
         }
-        if !out_report.is_aligned() {
-            return Err(fail(EktStatus::InvalidArgument, "out_report is misaligned"));
+        if !out_report.is_aligned() || !out_digest.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "an output is misaligned"));
         }
-        // SAFETY: non-null, aligned and writable by contract.
-        unsafe { out_report.write(EktReplayReport::default()) };
+        // SAFETY: non-null (or, for the digest, checked), aligned and
+        // writable by contract.
+        unsafe {
+            out_report.write(EktReplayReport::default());
+            if !out_digest.is_null() {
+                out_digest.write(0);
+            }
+        }
         // SAFETY: forwarded caller contract.
         let image = unsafe { input(bytes, len, "bytes") }?;
-        let rep = ReplayFile::from_bytes(image)
-            .and_then(|f| f.replay())
+        let (rep, digest) = ReplayFile::from_bytes(image)
+            .and_then(|f| f.replay_with_digest())
             .map_err(map_err)?;
         // SAFETY: as above; same `#[repr(C)]` layout.
-        unsafe { out_report.cast::<ekit_core::ReplayReport>().write(rep) };
+        unsafe {
+            out_report.cast::<ekit_core::ReplayReport>().write(rep);
+            if !out_digest.is_null() {
+                out_digest.write(digest);
+            }
+        }
         Ok(())
     })
 }

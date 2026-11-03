@@ -234,7 +234,7 @@ int main(int argc, char **argv) {
     image = (unsigned char *)malloc(image_len);
     EXPECT(image != NULL);
     CHECK(ekt_replay_write_memory(replay, image, image_len, &image_len));
-    CHECK(ekt_replay_check_memory(image, image_len, &rr));
+    CHECK(ekt_replay_check_memory(image, image_len, &rr, NULL));
     EXPECT(rr.records == FRAMES + 3 && rr.mismatched_records == 0);
     free(image);
 

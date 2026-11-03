@@ -143,7 +143,7 @@ has a buffer twin, and the console build should use only the twins:
 | `ekt_adapter_load_file`, `ekt_adapter_check_file` | `ekt_adapter_load_text` |
 | `ekt_slots_stage_files` | `ekt_slots_stage_text` |
 | `ekt_replay_write` | `ekt_replay_write_memory` (new) |
-| `ekt_replay_check_file` | `ekt_replay_check_memory` (new) |
+| `ekt_replay_check_file`, `ekt_replay_digest_file` | `ekt_replay_check_memory` (new; the digest is optional) |
 | `ekt_train_write` | `ekt_train_write_memory` (new) |
 | `ekt_train_file` (offline) | `ekt_train_memory` (new) |
 
@@ -246,9 +246,11 @@ Run on the devkit, with the SDK:
 2. **Determinism on the console's CPU**: re-decide the golden replays
    (`crates/ekit-core/tests/golden/*.uaereplay`, `*.ekreplay`) with
    `ekt_replay_check_memory` (embed them or load them through the SDK's
-   file API): 0 mismatched records means the console decides bit for bit
-   like every CI platform. `examples/c/replay_check.c` is the same check by
-   path.
+   file API): 0 mismatched records, and digests equal to
+   `crates/ekit-core/tests/golden/digests.txt`, mean the console decides
+   bit for bit like every CI platform. This is the
+   [desync-check kit](desync-check.md) (`examples/c/desync_check.c`) with
+   buffers instead of paths.
 3. Your `std` port: thread-local storage and atomics work as on the
    reference platforms (the library keeps one error string per thread, and
    the allocator shim uses atomics).

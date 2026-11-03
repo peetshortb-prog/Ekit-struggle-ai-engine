@@ -305,18 +305,30 @@ fn memory_variants_match_the_files() {
         );
 
         let mut rr = EktReplayReport::default();
+        let (mut d_mem, mut d_file) = (0u64, 1u64);
         assert_eq!(
-            ekt_replay_check_memory(mem.as_ptr(), got, &mut rr),
+            ekt_replay_check_memory(mem.as_ptr(), got, &mut rr, &mut d_mem),
             EktStatus::Ok
         );
         assert_eq!((rr.records, rr.rows, rr.mismatched_records), (4, 32, 0));
+        let mut rf = EktReplayReport::default();
         assert_eq!(
-            ekt_replay_check_memory(mem.as_ptr(), 10, &mut rr),
+            ekt_replay_digest_file(cpath.as_ptr(), &mut rf, &mut d_file),
+            EktStatus::Ok
+        );
+        assert_eq!(d_mem, d_file, "the same digest as ekt_replay_digest_file");
+        assert_ne!(d_mem, 0);
+        assert_eq!(
+            ekt_replay_check_memory(mem.as_ptr(), got, &mut rr, ptr::null_mut()),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            ekt_replay_check_memory(mem.as_ptr(), 10, &mut rr, ptr::null_mut()),
             EktStatus::InvalidArgument
         );
         assert_eq!(rr, EktReplayReport::default());
         assert_eq!(
-            ekt_replay_check_memory(ptr::null(), 0, &mut rr),
+            ekt_replay_check_memory(ptr::null(), 0, &mut rr, ptr::null_mut()),
             EktStatus::NullPointer
         );
         ekt_replay_destroy(log);
