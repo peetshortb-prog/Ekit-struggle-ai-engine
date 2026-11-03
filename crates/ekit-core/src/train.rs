@@ -1,4 +1,4 @@
-//! Out-of-band training log (build-order step 8, built on the owner's
+//! Out-of-band training log (built on the owner's
 //! request). Learning never happens inside the tick or the daily pulse: the
 //! game records what each NPC saw, what it was allowed to do, what it did and
 //! what that earned, and an offline job turns the log into a new brain file.
@@ -26,7 +26,7 @@ use crate::thinker::{Decision, NpcCandidates, ObservationAdapter};
 
 /// File magic: `UAETRN01`.
 pub const TRAIN_MAGIC: u64 = 0x3130_4e52_5445_4155;
-/// Format version of the training file. Version 2 (ABI 11) stores 64 legal
+/// Format version of the training file. Version 2 stores 64 legal
 /// verbs per row; version 1 files (16) are still read.
 pub const TRAIN_FORMAT_VERSION: u32 = 2;
 /// Largest ring a log may be given (1 GiB).

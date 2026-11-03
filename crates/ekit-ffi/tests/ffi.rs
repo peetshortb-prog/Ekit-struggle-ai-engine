@@ -87,7 +87,7 @@ fn null_and_bad_arguments_are_reported() {
             EktStatus::ShapeMismatch
         );
         assert_eq!(ekt_graph_mark_output(g, 1234), EktStatus::InvalidArgument);
-        // Row ops (ABI 6): unary entry point, codes shared with ekit_core::Op.
+        // Row ops: unary entry point, codes shared with ekit_core::Op.
         for (c, core) in [
             (EktOp::Add, ekit_core::Op::Add),
             (EktOp::Mul, ekit_core::Op::Mul),
@@ -1198,7 +1198,7 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             EktStatus::InvalidArgument
         );
 
-        // Event lookup (ABI 10): the sample brain declares none; one that
+        // Event lookup: the sample brain declares none; one that
         // does names them in `events = ...` order.
         let c_shot = CString::new("was_shot").unwrap();
         let mut eid = 99u32;
@@ -1900,7 +1900,7 @@ fn budgeted_crowd_through_the_c_abi() {
         ekt_crowd_destroy(crowd);
         ekt_crowd_destroy(ptr::null_mut());
 
-        // Priority mode (ABI 8): the two important rows every frame, the
+        // Priority mode: the two important rows every frame, the
         // rest by age; the contiguous apply refuses, the rows apply works.
         let mut pc: *mut EktCrowd = ptr::null_mut();
         assert_eq!(
@@ -2022,7 +2022,7 @@ fn budgeted_crowd_through_the_c_abi() {
         assert_eq!(live, decs, "the same brain, the same decisions");
         ekt_crowd_destroy(pc);
 
-        // Budget shares (ABI 8): the split is data; slices follow the weights
+        // Budget shares: the split is data; slices follow the weights
         // and leftovers flow to later brains.
         let mut sh: *mut EktShares = ptr::null_mut();
         let text = "combat 3\nambient 1\n";
@@ -2175,7 +2175,7 @@ fn measured_cutoff_through_c_abi() {
             EktStatus::Ok
         );
 
-        // The GPU profile returns the same three ids (ABI 8): the layers on
+        // The GPU profile returns the same three ids: the layers on
         // the GPU, the decision on the CPU, row for row the CPU thinker's.
         let mut gt: *mut EktGpuThinker = ptr::null_mut();
         assert_eq!(

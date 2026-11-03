@@ -525,12 +525,11 @@ typedef struct EktNpcCandidates {
   // The NPC's mode, for a brain with `modes = ...` (`0` = the initial
   // mode): send back the `mode_id` the last call returned for this NPC
   // (`ekt_thinker_modes`). Must be 0 for a brain without modes; a mode
-  // the brain lacks fails the row. (Was a reserved word: 0 keeps the old
-  // behaviour.)
+  // the brain lacks fails the row.
   uint32_t mode_id;
   // Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
   // send back the last call's `mode_age_pulses`. Must be 0 for a brain
-  // without modes. (Was a reserved word.)
+  // without modes.
   uint32_t mode_age_pulses;
   // Reserved for fields added after the ABI freeze. Must be 0: a row with
   // a non-zero word fails (it keeps its last decision), so a game built
@@ -593,7 +592,7 @@ typedef struct EktExplainVerb {
   // Number of the verb's terms there.
   uint32_t term_count;
   // The row's mode's `bias` line for this verb, included in `logit` (0
-  // without one). (Was a reserved word.)
+  // without one).
   float mode_term;
   // Written as 0.
   uint32_t reserved_tail[3];
@@ -636,7 +635,7 @@ typedef struct EktExplainReport {
   // Terms written in all.
   uint32_t term_count;
   // The mode the row was decided in (0 without modes). Its legal list
-  // narrows each verb's `legal`. (Was a reserved word.)
+  // narrows each verb's `legal`.
   uint32_t mode_id;
   // The mode before this pulse (`mode_id` when no transition fired).
   uint32_t mode_from_id;
@@ -699,13 +698,13 @@ typedef struct EktTraceEntry {
   // flag was up.
   uint32_t style_id;
   // The mode the row was decided in (after any transition); 0 for a
-  // brain without modes. (Was a reserved word.)
+  // brain without modes.
   uint32_t mode_id;
   // The mode the row was in before this pulse (`mode_id` when no
-  // transition fired). (Was a reserved word.)
+  // transition fired).
   uint32_t mode_from_id;
   // The transition that fired this pulse, counted from 1 in file order;
-  // 0 = none. (Was a reserved word.)
+  // 0 = none.
   uint32_t mode_transition;
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[1];
@@ -2002,7 +2001,7 @@ enum EktStatus ekt_thinker_think_cpu(struct EktThinker *thinker,
                                      size_t max_traces_out,
                                      struct EktThinkReport *out_report);
 
-// `ekt_thinker_think_cpu` with long-term life (build-order step 3).
+// `ekt_thinker_think_cpu` with long-term life.
 //
 // `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
 // resident at most once per batch (not checked). For every valid row with at
@@ -2481,7 +2480,7 @@ enum EktStatus ekt_crowd_state(const struct EktCrowd *crowd,
                                uint64_t *out_overruns);
 
 // Decide as many of the crowd's NPCs as fit in `budget_ns`, starting where
-// the last frame stopped, and return (build-order step 6). `raw_or_features`,
+// the last frame stopped, and return. `raw_or_features`,
 // `candidates` and `decisions` hold the whole population (`population` rows,
 // laid out as for `ekt_thinker_think_cpu`); `decisions` is in/out, and NPCs
 // not reached this frame keep their entry. The walk wraps at the end of the
@@ -2678,7 +2677,7 @@ enum EktStatus ekt_squads_apply(const struct EktSquads *squads,
                                 struct EktDecision *decisions,
                                 struct EktFollowReport *out_report);
 
-// Create a replay log for `brain` + `adapter` (build-order step 8): a ring
+// Create a replay log for `brain` + `adapter`: a ring
 // of `capacity_bytes` (at most 1 GiB) that must fit one record of
 // `max_rows` rows. Recording copies plain data and allocates nothing; when
 // the ring is full the oldest records go, so the log holds the latest calls.
@@ -2781,7 +2780,7 @@ enum EktStatus ekt_replay_digest_file(const char *path,
                                       struct EktReplayReport *out_report,
                                       uint64_t *out_digest);
 
-// Create a training log for `brain` (build-order step 8, on request): a ring
+// Create a training log for `brain` (on request): a ring
 // of `capacity_bytes` (at most 1 GiB) of decided rows with their rewards.
 // Recording allocates nothing; when the ring is full the oldest rows go.
 // Learning never happens here: `ekt_train_write` saves the log, the offline

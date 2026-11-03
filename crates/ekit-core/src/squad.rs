@@ -1,4 +1,4 @@
-//! Squad followers (build-order step 6): an NPC that follows a leader copies
+//! Squad followers: an NPC that follows a leader copies
 //! the leader's decision and takes no row of thinking, on the CPU or the
 //! GPU. That is how a visible crowd can be larger than the think list.
 //!

@@ -1,19 +1,18 @@
 //! # ekit-core
 //!
-//! Core of the Ekit:
+//! The Ekit decision engine: deterministic NPC decisions, bit-identical on
+//! every machine.
 //!
-//! * [`tensor`] – structure-of-arrays tensor storage over one contiguous `f32` arena.
-//! * [`cpu`] – CPU reference kernels (ground truth for tests).
-//! * [`graph`] – a minimal static compute graph (`add`, `mul`, `matmul`, `relu`,
-//!   `softmax`, `sum_last`, `max_last`, `sum_all`, `max_all`) with a CPU executor.
-//! * [`gpu`] – headless `wgpu` context, the fixed GPU ring buffer, WGSL kernels and
-//!   the GPU executor.
-//!
-//! ## Ring-buffer rule
-//! Every GPU buffer is created once in [`gpu::GpuEngine::new`]. Per-frame work only
-//! sub-allocates ranges inside fixed ring segments and recycles them; no buffer is
-//! created or destroyed afterwards. [`gpu::GpuEngine::buffer_creations`] exposes a
-//! counter that tests use to prove this.
+//! * [`brain`] – one readable text brain per role (verbs, features, styles,
+//!   goals, modes); [`thinker::ObservationAdapter`] maps game fields onto it.
+//! * [`thinker`] – the CPU thinker: a batch of NPC rows in, one decision
+//!   (verb, target, waypoint, score) per row out, with no allocation per call.
+//! * [`crowd`], [`shares`], [`squad`], [`life`], [`perception`] – time-budgeted
+//!   crowds, budget splits, followers, long-term goals and perception memory.
+//! * [`replay`], [`train`], [`swap`] – bug-report replays, the offline
+//!   training log and hot-swap of brains.
+//! * [`gpu`] (cargo feature `gpu`) – an optional wgpu profile: the GPU
+//!   thinker and a small compute graph over a fixed ring buffer.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 // Library code reports errors instead of panicking; tests may unwrap.

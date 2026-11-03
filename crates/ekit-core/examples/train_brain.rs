@@ -1,4 +1,4 @@
-//! The offline training job (build-order step 8, on request): turn a
+//! The offline training job (on request): turn a
 //! training log written by the game into a new, still readable brain file.
 //!
 //! `cargo run -p ekit-core --example train_brain -- <log.uaetrain> <in.brain> <out.brain> [learning_rate] [passes] [max_change]`

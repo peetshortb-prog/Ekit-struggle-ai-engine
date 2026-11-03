@@ -805,7 +805,7 @@ impl Brain {
         })
     }
 
-    /// Give the brain `names.len()` playstyles (build-order step 7). Style 0
+    /// Give the brain `names.len()` playstyles. Style 0
     /// keeps the brain's own weights and target weights; `style_weights` holds
     /// one full slice per further style, each `weights().len()` long in the
     /// same layout, and `style_target_weights` one `target_weights().len()`
@@ -853,7 +853,7 @@ impl Brain {
         Ok(self)
     }
 
-    /// The same brain with new weights (build-order step 8, the offline
+    /// The same brain with new weights (the offline
     /// training job): `weights` replaces the default style's
     /// `[W_0, b_0, ...]` and `style_weights` the further styles' slices, both
     /// in the brain's own layout and lengths. Every value must be finite and

@@ -33,16 +33,16 @@
 //!   counted (`EktTickReport::cap_overruns`, `ekt_engine_cap_stats`) and make
 //!   the cost model more conservative for plans created afterwards
 //!   (`ekt_plan_within_cap` tells when to re-create a plan).
-//! * Optional helper process (`ekt_remote_*`, ABI 5): the engine runs in a
+//! * Optional helper process (`ekt_remote_*`): the engine runs in a
 //!   separate `ekt-host` process so a GPU driver crash or hang cannot take
 //!   the game down; see the `remote` module. The in-process API above is
 //!   unchanged and remains the default.
-//! * Row ops (ABI 6): `ekt_graph_unary` appends ReLU, softmax (last axis) and
+//! * Row ops: `ekt_graph_unary` appends ReLU, softmax (last axis) and
 //!   sum / max reductions (last axis or all elements). They run as bounded
 //!   GPU passes, so they work with every plan kind (sliced, capped,
 //!   budgeted) and in the helper process. `ekt_graph_op` takes only the
 //!   two-operand ops.
-//! * Plug-and-play NPC brain files and batched execution (ABI 7): `ekt_brain_*`
+//! * Plug-and-play NPC brain files and batched execution: `ekt_brain_*`
 //!   loads a self-contained binary brain file (`EktBrain`), computes the exact
 //!   `max_batch` from a `EktRingConfig`, builds the batched compute `EktGraph`,
 //!   binds `EktTensorView` inputs without heap allocation, and selects actions
@@ -834,13 +834,13 @@ pub struct EktTraceEntry {
     /// flag was up.
     pub style_id: u32,
     /// The mode the row was decided in (after any transition); 0 for a
-    /// brain without modes. (Was a reserved word.)
+    /// brain without modes.
     pub mode_id: u32,
     /// The mode the row was in before this pulse (`mode_id` when no
-    /// transition fired). (Was a reserved word.)
+    /// transition fired).
     pub mode_from_id: u32,
     /// The transition that fired this pulse, counted from 1 in file order;
-    /// 0 = none. (Was a reserved word.)
+    /// 0 = none.
     pub mode_transition: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
     pub reserved_tail: [u32; 1],
@@ -912,12 +912,11 @@ pub struct EktNpcCandidates {
     /// The NPC's mode, for a brain with `modes = ...` (`0` = the initial
     /// mode): send back the `mode_id` the last call returned for this NPC
     /// (`ekt_thinker_modes`). Must be 0 for a brain without modes; a mode
-    /// the brain lacks fails the row. (Was a reserved word: 0 keeps the old
-    /// behaviour.)
+    /// the brain lacks fails the row.
     pub mode_id: u32,
     /// Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
     /// send back the last call's `mode_age_pulses`. Must be 0 for a brain
-    /// without modes. (Was a reserved word.)
+    /// without modes.
     pub mode_age_pulses: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
@@ -1083,7 +1082,7 @@ pub struct EktExplainVerb {
     /// Number of the verb's terms there.
     pub term_count: u32,
     /// The row's mode's `bias` line for this verb, included in `logit` (0
-    /// without one). (Was a reserved word.)
+    /// without one).
     pub mode_term: f32,
     /// Written as 0.
     pub reserved_tail: [u32; 3],
@@ -1104,7 +1103,7 @@ pub struct EktExplainReport {
     /// Terms written in all.
     pub term_count: u32,
     /// The mode the row was decided in (0 without modes). Its legal list
-    /// narrows each verb's `legal`. (Was a reserved word.)
+    /// narrows each verb's `legal`.
     pub mode_id: u32,
     /// The mode before this pulse (`mode_id` when no transition fired).
     pub mode_from_id: u32,
@@ -3822,7 +3821,7 @@ pub unsafe extern "C" fn ekt_thinker_think_cpu(
     })
 }
 
-/// `ekt_thinker_think_cpu` with long-term life (build-order step 3).
+/// `ekt_thinker_think_cpu` with long-term life.
 ///
 /// `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
 /// resident at most once per batch (not checked). For every valid row with at
@@ -5456,7 +5455,7 @@ pub unsafe extern "C" fn ekt_crowd_state(
 }
 
 /// Decide as many of the crowd's NPCs as fit in `budget_ns`, starting where
-/// the last frame stopped, and return (build-order step 6). `raw_or_features`,
+/// the last frame stopped, and return. `raw_or_features`,
 /// `candidates` and `decisions` hold the whole population (`population` rows,
 /// laid out as for `ekt_thinker_think_cpu`); `decisions` is in/out, and NPCs
 /// not reached this frame keep their entry. The walk wraps at the end of the
@@ -6116,7 +6115,7 @@ pub unsafe extern "C" fn ekt_squads_apply(
     })
 }
 
-/// Create a replay log for `brain` + `adapter` (build-order step 8): a ring
+/// Create a replay log for `brain` + `adapter`: a ring
 /// of `capacity_bytes` (at most 1 GiB) that must fit one record of
 /// `max_rows` rows. Recording copies plain data and allocates nothing; when
 /// the ring is full the oldest records go, so the log holds the latest calls.
@@ -6445,7 +6444,7 @@ pub unsafe extern "C" fn ekt_replay_digest_file(
     })
 }
 
-/// Create a training log for `brain` (build-order step 8, on request): a ring
+/// Create a training log for `brain` (on request): a ring
 /// of `capacity_bytes` (at most 1 GiB) of decided rows with their rewards.
 /// Recording allocates nothing; when the ring is full the oldest rows go.
 /// Learning never happens here: `ekt_train_write` saves the log, the offline

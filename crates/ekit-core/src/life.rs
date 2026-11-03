@@ -1,4 +1,4 @@
-//! Long-term life on the CPU thinker (build-order step 3).
+//! Long-term life on the CPU thinker.
 //!
 //! A [`LifeTable`] is the fixed resident table the game sizes at create
 //! (`max_residents`, from its own RAM budget). Each resident stores, in

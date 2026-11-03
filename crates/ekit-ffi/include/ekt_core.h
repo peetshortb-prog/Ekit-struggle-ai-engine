@@ -255,12 +255,11 @@ typedef struct EktNpcCandidates {
   // The NPC's mode, for a brain with `modes = ...` (`0` = the initial
   // mode): send back the `mode_id` the last call returned for this NPC
   // (`ekt_thinker_modes`). Must be 0 for a brain without modes; a mode
-  // the brain lacks fails the row. (Was a reserved word: 0 keeps the old
-  // behaviour.)
+  // the brain lacks fails the row.
   uint32_t mode_id;
   // Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
   // send back the last call's `mode_age_pulses`. Must be 0 for a brain
-  // without modes. (Was a reserved word.)
+  // without modes.
   uint32_t mode_age_pulses;
   // Reserved for fields added after the ABI freeze. Must be 0: a row with
   // a non-zero word fails (it keeps its last decision), so a game built
@@ -320,13 +319,13 @@ typedef struct EktTraceEntry {
   // flag was up.
   uint32_t style_id;
   // The mode the row was decided in (after any transition); 0 for a
-  // brain without modes. (Was a reserved word.)
+  // brain without modes.
   uint32_t mode_id;
   // The mode the row was in before this pulse (`mode_id` when no
-  // transition fired). (Was a reserved word.)
+  // transition fired).
   uint32_t mode_from_id;
   // The transition that fired this pulse, counted from 1 in file order;
-  // 0 = none. (Was a reserved word.)
+  // 0 = none.
   uint32_t mode_transition;
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[1];
@@ -603,7 +602,7 @@ void ekt_crowd_destroy(struct EktCrowd *crowd);
 enum EktStatus ekt_crowd_set_fixed_rows(struct EktCrowd *crowd, uint32_t rows);
 
 // Decide as many of the crowd's NPCs as fit in `budget_ns`, starting where
-// the last frame stopped, and return (build-order step 6). `raw_or_features`,
+// the last frame stopped, and return. `raw_or_features`,
 // `candidates` and `decisions` hold the whole population (`population` rows,
 // laid out as for `ekt_thinker_think_cpu`); `decisions` is in/out, and NPCs
 // not reached this frame keep their entry. The walk wraps at the end of the
@@ -658,7 +657,7 @@ enum EktStatus ekt_budget_apply(const struct EktBudgetReport *report,
                                 struct EktDecision *live,
                                 uint32_t rows);
 
-// Create a replay log for `brain` + `adapter` (build-order step 8): a ring
+// Create a replay log for `brain` + `adapter`: a ring
 // of `capacity_bytes` (at most 1 GiB) that must fit one record of
 // `max_rows` rows. Recording copies plain data and allocates nothing; when
 // the ring is full the oldest records go, so the log holds the latest calls.
