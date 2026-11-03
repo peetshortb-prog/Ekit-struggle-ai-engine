@@ -17,6 +17,7 @@
 use std::path::Path;
 
 use crate::brain::Brain;
+use crate::coord::SquadRow;
 use crate::error::{CoreError, Result};
 use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
 
@@ -30,7 +31,13 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// 32 target slots and 64 legal verbs per row; older files (8 and 16) are
 /// widened on read, the new slots empty. Version 5 (ABI 12) adds the
 /// candidates' reserved words (always 0); format 4 rows read without them.
-pub const REPLAY_FORMAT_VERSION: u32 = 5;
+/// Version 6 (squad coordination) may hold squad records
+/// ([`ReplayLog::record_squad`]): each row's [`SquadRow`] before and after
+/// the call, re-decided with [`CpuThinker::think_squad`]. A format-5 file
+/// reads as format 6 without squad records.
+pub const REPLAY_FORMAT_VERSION: u32 = 6;
+/// First replay format that may hold squad records.
+const SQUAD_FORMAT: u32 = 6;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
@@ -50,6 +57,11 @@ const _: () = assert!(std::mem::offset_of!(ThinkReport, reserved_tail) == REPORT
 /// Record header words: marker, rows, row_stride, raw_len, state_version (2).
 const HEAD_WORDS: usize = 6;
 const RECORD_MARKER: u32 = 0x5245_4344; // "RECD"
+/// A squad record: each row's [`SquadRow`] before and after (format 6).
+const RECORD_MARKER_SQUAD: u32 = 0x5245_4353; // "RECS"
+/// Words of one recorded [`SquadRow`]: its fields before `reserved`.
+const SQUAD_WORDS: usize = 6;
+const _: () = assert!(std::mem::offset_of!(SquadRow, reserved) == SQUAD_WORDS * 4);
 
 /// Fixed ring of recorded decision calls for one brain + adapter pair.
 #[derive(Clone, Debug)]
@@ -153,6 +165,65 @@ impl ReplayLog {
         after: &[Decision],
         report: &ThinkReport,
     ) -> Result<()> {
+        self.record_impl(
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            None,
+        )
+    }
+
+    /// [`Self::record`] for a [`CpuThinker::think_squad`] call: also each
+    /// row's squad state before and after it, so the replay re-decides the
+    /// tokens, roles and target hysteresis bit for bit. Allocates nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_squad(
+        &mut self,
+        state_version: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        squad_before: &[SquadRow],
+        squad_after: &[SquadRow],
+        report: &ThinkReport,
+    ) -> Result<()> {
+        let rows = candidates.len();
+        if squad_before.len() != rows || squad_after.len() != rows {
+            return Err(CoreError::LengthMismatch {
+                expected: rows,
+                got: squad_before.len().min(squad_after.len()),
+            });
+        }
+        self.record_impl(
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            Some((squad_before, squad_after)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_impl(
+        &mut self,
+        state_version: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        report: &ThinkReport,
+        squad: Option<(&[SquadRow], &[SquadRow])>,
+    ) -> Result<()> {
         let rows = candidates.len();
         if before.len() != rows || after.len() != rows {
             return Err(CoreError::LengthMismatch {
@@ -163,7 +234,8 @@ impl ReplayLog {
         if rows == 0 || rows > u32::MAX as usize || row_stride > u32::MAX as usize {
             return Err(CoreError::InvalidShape("replay record of 0 rows"));
         }
-        let need = HEAD_WORDS + raw.len() + rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS;
+        let sw = if squad.is_some() { 2 * SQUAD_WORDS } else { 0 };
+        let need = HEAD_WORDS + raw.len() + rows * (CAND_WORDS + 2 * DEC_WORDS + sw) + REPORT_WORDS;
         let cap = self.ring.len();
         if need > cap {
             return Err(CoreError::CapacityExceeded(
@@ -178,7 +250,11 @@ impl ReplayLog {
             self.ring[pos] = v;
             pos = (pos + 1) % cap;
         };
-        put(RECORD_MARKER);
+        put(if squad.is_some() {
+            RECORD_MARKER_SQUAD
+        } else {
+            RECORD_MARKER
+        });
         put(rows as u32);
         put(row_stride as u32);
         put(raw.len() as u32);
@@ -197,6 +273,20 @@ impl ReplayLog {
                 put(w);
             }
         }
+        if let Some((sb, sa)) = squad {
+            for q in sb.iter().chain(sa) {
+                for w in [
+                    q.squad_id,
+                    q.role_id,
+                    q.role_age_pulses,
+                    q.token_id,
+                    q.target_id,
+                    q.target_age_pulses,
+                ] {
+                    put(w);
+                }
+            }
+        }
         for &w in report_words(report) {
             put(w);
         }
@@ -207,9 +297,14 @@ impl ReplayLog {
 
     fn drop_oldest(&mut self) {
         let cap = self.ring.len();
+        let sw = if self.ring[self.head] == RECORD_MARKER_SQUAD {
+            2 * SQUAD_WORDS
+        } else {
+            0
+        };
         let rows = self.ring[(self.head + 1) % cap] as usize;
         let raw_len = self.ring[(self.head + 3) % cap] as usize;
-        let n = HEAD_WORDS + raw_len + rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS;
+        let n = HEAD_WORDS + raw_len + rows * (CAND_WORDS + 2 * DEC_WORDS + sw) + REPORT_WORDS;
         self.head = (self.head + n) % cap;
         self.len -= n;
         self.records -= 1;
@@ -369,6 +464,9 @@ pub struct ReplayRecord {
     pub after: Vec<Decision>,
     /// The call's report.
     pub report: ThinkReport,
+    /// A squad record's [`SquadRow`]s before and after the call (`None`
+    /// for a plain call).
+    pub squad: Option<(Vec<SquadRow>, Vec<SquadRow>)>,
 }
 
 /// A replay file, decoded: the pair and the records, oldest first.
@@ -407,7 +505,7 @@ impl ReplayFile {
             2 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V2),
             3 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V3),
             4 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V4),
-            5 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
+            5 | SQUAD_FORMAT if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
             _ => return Err(bad("unsupported format version")),
         };
         let brain_len = u32_at(h) as usize;
@@ -447,9 +545,11 @@ impl ReplayFile {
             let head = w
                 .get(p..p + HEAD_WORDS)
                 .ok_or_else(|| bad("record header cut short"))?;
-            if head[0] != RECORD_MARKER {
+            let with_squad = head[0] == RECORD_MARKER_SQUAD && u32_at(8) >= SQUAD_FORMAT;
+            if head[0] != RECORD_MARKER && !with_squad {
                 return Err(bad("record marker missing"));
             }
+            let sw = if with_squad { 2 * SQUAD_WORDS } else { 0 };
             let rows = head[1] as usize;
             let row_stride = head[2] as usize;
             let raw_len = head[3] as usize;
@@ -458,7 +558,7 @@ impl ReplayFile {
                 return Err(bad("record of 0 rows"));
             }
             let total = rows
-                .checked_mul(cw + 2 * DEC_WORDS)
+                .checked_mul(cw + 2 * DEC_WORDS + sw)
                 .and_then(|n| n.checked_add(HEAD_WORDS + REPORT_WORDS))
                 .and_then(|n| n.checked_add(raw_len))
                 .ok_or_else(|| bad("record cut short"))?;
@@ -484,6 +584,25 @@ impl ReplayFile {
                 .map(|i| dec_from_words(&rec[q + i * DEC_WORDS..]))
                 .collect();
             q += rows * DEC_WORDS;
+            let squad = with_squad.then(|| {
+                let row = |i: usize| {
+                    let m = &rec[q + i * SQUAD_WORDS..];
+                    SquadRow {
+                        squad_id: m[0],
+                        role_id: m[1],
+                        role_age_pulses: m[2],
+                        token_id: m[3],
+                        target_id: m[4],
+                        target_age_pulses: m[5],
+                        reserved: [0; 2],
+                    }
+                };
+                (
+                    (0..rows).map(row).collect(),
+                    (rows..2 * rows).map(row).collect(),
+                )
+            });
+            q += rows * sw;
             let report = report_from_words(&rec[q..q + REPORT_WORDS]);
             records.push(ReplayRecord {
                 state_version,
@@ -493,6 +612,7 @@ impl ReplayFile {
                 before,
                 after,
                 report,
+                squad,
             });
             p += total;
         }
@@ -540,16 +660,30 @@ impl ReplayFile {
             let rows = r.candidates.len() as u32;
             rep.rows += rows;
             let mut dec = r.before.clone();
-            let got = th.think_batch(
-                &self.brain,
-                r.state_version,
-                Some(&self.adapter),
-                &r.raw,
-                r.row_stride,
-                &r.candidates,
-                &mut dec,
-                rows,
-            );
+            let mut squad = r.squad.as_ref().map(|(b, _)| b.clone());
+            let got = match squad.as_mut() {
+                Some(sq) => th.think_squad(
+                    &self.brain,
+                    r.state_version,
+                    Some(&self.adapter),
+                    &r.raw,
+                    r.row_stride,
+                    &r.candidates,
+                    sq,
+                    &mut dec,
+                    rows,
+                ),
+                None => th.think_batch(
+                    &self.brain,
+                    r.state_version,
+                    Some(&self.adapter),
+                    &r.raw,
+                    r.row_stride,
+                    &r.candidates,
+                    &mut dec,
+                    rows,
+                ),
+            };
             let same_report = match got {
                 Ok(g) => {
                     g.rows_processed == r.report.rows_processed
@@ -560,7 +694,13 @@ impl ReplayFile {
                 Err(_) => false,
             };
             dec.iter().for_each(|d| digest.eat(d));
-            let first_row = dec.iter().zip(&r.after).position(|(a, b)| !same_bits(a, b));
+            let mut first_row = dec.iter().zip(&r.after).position(|(a, b)| !same_bits(a, b));
+            // A squad record's squad state must come out the same too.
+            if let (Some(got), Some((_, want))) = (&squad, &r.squad) {
+                if let Some(i) = got.iter().zip(want).position(|(a, b)| a != b) {
+                    first_row = Some(first_row.map_or(i, |x| x.min(i)));
+                }
+            }
             if !same_report || first_row.is_some() {
                 rep.mismatched_records += 1;
                 if rep.first_mismatch_record == u32::MAX {
