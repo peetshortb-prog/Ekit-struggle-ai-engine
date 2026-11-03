@@ -6,7 +6,7 @@ from) and the exact outputs the reference engine produced (decision bits,
 report counts, traces, statuses). An implementation of Ekit, in any
 language, conforms to a suite version when it passes every vector of it.
 
-Suite 2.0.0: **233 vectors**, for brain feature level 15, decision math 3,
+Suite 2.1.0: **211 vectors**, for brain feature level 15, decision math 3,
 replay format 7, perception 1 and AIHASH 1 (the
 [specifications](../spec/README.md) at revision 2).
 
@@ -22,7 +22,10 @@ replay format 7, perception 1 and AIHASH 1 (the
 | `exp` | 1 (2,306 cases) | The engine's `exp`, bit for bit | no (reference-only) |
 | `curve` | 1 (12 curves x 24 inputs) | Every curve kind on edge inputs | no (reference-only) |
 | `brain_binary` | 5 | A text brain's binary form (format 15), byte for byte | no (reference-only) |
-| `checks` | 22 | The Workbench's `.checks` language | no (the Workbench) |
+
+2.1.0 removed the `checks` kind (22 vectors of the Workbench's `.checks`
+language): the checks vectors moved to the Workbench, which is a separate
+product. Every other vector is unchanged apart from its `suite_version`.
 
 What 2.0.0 added to 1.0.0: candidate rows carry `mode_id` and
 `mode_age_pulses`, traces carry `mode_id`, `mode_from_id` and
@@ -49,7 +52,6 @@ conformance/
   manifest.json            suite name and version, spec versions, every vector
   vectors/<kind>/<id>.json one vector per file
   vectors/replay/*.uaereplay
-  tools/checks_vectors.rs  generator of vectors/checks (runs in the Workbench)
 ```
 
 `manifest.json` lists the vectors in order with their `kind`, `file` and
@@ -192,18 +194,13 @@ status 0 the values it MUST produce:
 A binding is `{"columns": [10 ids], "familiarity_slot": ...,
 "threat_slot": ...}`.
 
-### `exp`, `curve`, `brain_binary`, `checks`
+### `exp`, `curve`, `brain_binary`
 
 * `exp`: `cases` is a list of `[x, exp(x)]` bit pairs.
 * `curve`: `cases` is a list of `{"curve": "<text after 'curve'>",
   "points": [[x, y], ...]}`.
 * `brain_binary`: `binary_hex` is `brain.text`'s binary form (format 15);
   loading it gives the same brain.
-* `checks`: `brain`, `checks` (the file's text), `rows` (decided rows:
-  `record`, `npc`, `style`, `interrupt`, `legal`, `verb`, `recorded`,
-  `reason`, `kept`, `features` as bits) and `expect`: `{"status": "ok",
-  "results": [{name, line, status, pass, rows, offenders_total, fails_run,
-  details}]}` or `{"status": "error", "message": ...}`.
 
 ## Running the suite against your library: `certify`
 
@@ -266,10 +263,10 @@ apply the rules of the section above. The reference harness is
   "platform": {"os": "linux", "arch": "x86_64", "family": "unix", "endian": "little"},
   "compiler": "...",
   "suite": "ekit-conformance",
-  "suite_version": "2.0.0",
+  "suite_version": "2.1.0",
   "suite_manifest_sha256": "...",
   "generated_unix": 1793000000,
-  "summary": {"vectors": 233, "passed": 204, "failed": 0, "skipped": 29,
+  "summary": {"vectors": 211, "passed": 204, "failed": 0, "skipped": 7,
               "desync_checks": 5, "desync_failed": 0},
   "verdict": "pass",
   "results": [{"id": "think/targets", "kind": "think", "status": "pass"}, ...],
@@ -314,7 +311,7 @@ with a retired key stay valid for the suite version they name.
 "**Ekit Verified**" (to become "Fatelock Verified") may be used for an
 implementation, on a named platform, for a named suite version, when Ekit
 has signed a report for it whose `verdict` is `pass`. The mark names what was
-verified: "Ekit Verified: suite 2.0.0, linux/x86_64, clang 18". It is not
+verified: "Ekit Verified: suite 2.1.0, linux/x86_64, clang 18". It is not
 transferable to other platforms, compilers or suite versions; a new suite
 version requires a new report. Ekit maintains the specifications and the
 suite, and decides what the mark means; implementing the specifications needs
@@ -332,11 +329,7 @@ After a deliberate change (a decision-math bump, a new vector):
 EKT_WRITE_CONFORMANCE=1 cargo test -p ekit-ffi --test conformance
 ```
 
-The `checks` vectors come from the Workbench: copy
-[`tools/checks_vectors.rs`](tools/checks_vectors.rs) to its `examples/`
-folder and run it with `vectors/checks` as the output folder, then
-regenerate the manifest as above (the generator stamps the current suite
-version into them). Bump `SUITE_VERSION` (in `suite.rs`) whenever the vector
+Bump `SUITE_VERSION` (in `suite.rs`) whenever the vector
 set changes. The `the_spec_replay_encoder_writes_what_the_engine_writes`
 test checks the generator's own encoder of `spec/replay-v7.md` against the
 engine's `ReplayLog::to_bytes` for plain, mode and perception records.

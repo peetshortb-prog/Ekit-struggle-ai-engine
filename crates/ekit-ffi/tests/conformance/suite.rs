@@ -24,7 +24,7 @@ use super::json::{f32_hex, hex_bytes, hex_f32, Json};
 /// Version of the suite (the vector format and the vector set). A vector
 /// that changes meaning bumps the minor version; a format change bumps the
 /// major version.
-pub const SUITE_VERSION: &str = "2.0.0";
+pub const SUITE_VERSION: &str = "2.1.0";
 /// Name written into every manifest and report.
 pub const SUITE_NAME: &str = "ekit-conformance";
 
@@ -950,9 +950,8 @@ impl Default for RunOptions {
 }
 
 /// Kinds with no C entry point: `exp`, `curve` and `brain_binary` are
-/// checked against the reference engine's own API, `checks` (the Workbench's
-/// `.checks` language) against the Workbench.
-pub const REFERENCE_ONLY: [&str; 4] = ["exp", "curve", "brain_binary", "checks"];
+/// checked against the reference engine's own API.
+pub const REFERENCE_ONLY: [&str; 3] = ["exp", "curve", "brain_binary"];
 
 struct Owned {
     abi: Abi,

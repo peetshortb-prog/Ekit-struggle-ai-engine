@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.0.0",
+  "suite_version": "2.1.0",
   "id": "life/sample-role-goals",
   "kind": "life",
   "description": "The sample role on the life path over 10 pulses: goals picked by bias + sum(feature * weight), goal_weight * advance and plan_bonus on every verb, progress, complete_at, deadline, interrupt_goal while the interrupt is up and the saved goal resumed (trace reason resumed_goal).",

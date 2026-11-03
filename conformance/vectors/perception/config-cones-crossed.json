@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.0.0",
+  "suite_version": "2.1.0",
   "id": "perception/config-cones-crossed",
   "kind": "perception",
   "description": "ekt_memory_create refuses a tuning with a peripheral cone narrower than the full-sight cone (status 2).",

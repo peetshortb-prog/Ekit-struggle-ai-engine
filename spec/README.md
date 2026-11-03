@@ -12,12 +12,11 @@ same decisions as this engine, bit for bit:
 | [replay-v7.md](replay-v7.md) | Byte layouts: the replay file (`UAEREPL1`, formats 1 to 7: decision, mode and perception records) and its re-check, the binary brain (`UAEBRN01`, formats 9 to 15), compatibility rules | Replay format 7, binary brain format 15 | 2 (was `replay-v5.md`) |
 | [perception-v1.md](perception-v1.md) | The perception and memory helpers (`ekt_memory_*`): their structures word by word, vision, hearing, the suspicion meter, the rings, the outputs and how they are written into rows | Perception 1 | 1 |
 | [aihash-v1.md](aihash-v1.md) | EKIT-AIHASH v1, the lockstep hash of a tick's decisions (`ekt_decisions_hash`) and of the life table (`ekt_life_hash`) | AIHASH 1 (frozen) | 1 |
-| [checks-v1.md](checks-v1.md) | The Brain Workbench's `.checks` language: designer rules checked against recorded battles | Checks 1 | 1 |
 
 The [conformance suite](../conformance/README.md) turns these documents into
 test vectors: inputs and the reference engine's exact outputs. An
 implementation conforms when it passes every vector of the suite version it
-claims (`certify` runs them and writes a report). Suite **2.0.0** goes with
+claims (`certify` runs them and writes a report). Suite **2.1.0** goes with
 the revisions in the table above.
 
 ## Status and authority
@@ -53,7 +52,7 @@ Two numbers are kept apart:
 * **The version of the thing a document fixes** is part of the file name:
   `brain-v1` is brain language 1, `decision-math-v3` decision math 3,
   `replay-v7` replay file format 7 (with binary brain format 15),
-  `perception-v1`, `aihash-v1`, `checks-v1`. When the thing gets a new
+  `perception-v1`, `aihash-v1`. When the thing gets a new
   version that changes how existing input is read or decided, the document
   gets a new file (the old one stays as long as readers must support the old
   version). When the thing only grows (a new keyword at a higher feature
@@ -62,7 +61,8 @@ Two numbers are kept apart:
   became `replay-v7`.
 * **The document revision** counts edits of one document. Each document
   ends with a revision history table naming the suite version each revision
-  goes with. Revision 2 of every older document goes with suite 2.0.0.
+  goes with. Revision 2 of every older document goes with suite 2.0.0;
+  suite 2.1.0 changed no document.
 
 What each version means:
 
@@ -75,19 +75,20 @@ What each version means:
   without them decides exactly as before.
 * **Replay format** (`replay-v7`) and **binary brain format** (15): bumped
   when bytes change. Readers keep reading the older formats listed.
-* **Perception** (`perception-v1`), **AIHASH** (`aihash-v1`, frozen) and
-  **checks** (`checks-v1`).
+* **Perception** (`perception-v1`) and **AIHASH** (`aihash-v1`, frozen).
 * **Conformance suite** (`suite_version` in `conformance/manifest.json`):
   semantic versioning; a new vector is a minor bump, a changed expected
   output follows a decision-math bump, a change of the vector format (new
   fields an implementation must check) is a major bump. 2.0.0 changed the
   vector format (candidate rows carry the mode fields, traces the mode
   fields, think calls the expected modes, new kinds `hash` and
-  `perception`).
+  `perception`). 2.1.0 removed the `checks` kind (the Workbench's `.checks`
+  vectors moved to the Workbench).
 
 ## Revision history (this README)
 
 | Revision | Suite | Changes |
 |---|---|---|
-| 1 | 1.0.0 | Brain-v1 r1, decision-math-v3 r1, replay-v5 r1, checks-v1 r1; an appendix listed the engine pull requests not yet specified (#72 considerations, #75 desync kit, #76 semantic lint, #78 modes, #79 per-tick hash, #80 perception and memory). |
+| 1 | 1.0.0 | Brain-v1 r1, decision-math-v3 r1, replay-v5 r1; an appendix listed the engine pull requests not yet specified (#72 considerations, #75 desync kit, #76 semantic lint, #78 modes, #79 per-tick hash, #80 perception and memory). |
 | 2 | 2.0.0 | Every pending extension is merged in the engine and now specified: #72 and #78 in brain-v1 r2 and decision-math-v3 r2, #76 (declared ranges, lint codes) in brain-v1 r2, #80 in perception-v1 and replay-v7 (format 7), #79 in aihash-v1, #75's replay digest in replay-v7 section 1.4. The appendix is gone. Not specified: engine features with no effect on decisions or files (the console hooks, release packaging), and anything not yet merged on the reference engine. |
+| 3 | 2.1.0 | The Workbench's `.checks` language is no longer specified here: the Workbench is a separate product, and its checks vectors moved to the Workbench. The engine documents are unchanged. |

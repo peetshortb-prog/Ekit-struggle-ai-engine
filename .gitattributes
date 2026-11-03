@@ -12,4 +12,3 @@ fuzz/corpus/** -text
 
 # Conformance vectors are compared with what the reference engine generates.
 conformance/**/*.json text eol=lf
-*.checks text eol=lf

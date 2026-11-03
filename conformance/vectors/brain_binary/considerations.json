@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.0.0",
+  "suite_version": "2.1.0",
   "id": "brain_binary/considerations",
   "kind": "brain_binary",
   "description": "A considerations brain with a temperature (format 14 fields). Its binary form (UAEBRN01, format 15), byte for byte (spec/replay-v7.md, 'Binary brain').",

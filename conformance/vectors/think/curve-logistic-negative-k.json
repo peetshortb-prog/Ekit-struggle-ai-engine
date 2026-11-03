@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.0.0",
+  "suite_version": "2.1.0",
   "id": "think/curve-logistic-negative-k",
   "kind": "think",
   "description": "'feature a 2.0 curve logistic mid=0.25 k=-3.5' plus the raw feature on the same verb: the curved value is its own input column, filled by the engine.",

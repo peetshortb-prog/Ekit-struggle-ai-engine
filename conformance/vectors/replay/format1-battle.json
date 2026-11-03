@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.0.0",
+  "suite_version": "2.1.0",
   "id": "replay/format1-battle",
   "kind": "replay",
   "description": "The same calls written in replay format 1: older files are still read (narrower candidate rows are widened, missing fields read as their defaults).",

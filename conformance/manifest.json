@@ -1,14 +1,14 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.0.0",
-  "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/perception-v1.md", "spec/aihash-v1.md", "spec/checks-v1.md"],
+  "suite_version": "2.1.0",
+  "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/perception-v1.md", "spec/aihash-v1.md"],
   "decision_math_version": 3,
   "brain_format_version": 15,
   "brain_max_min_format": 15,
   "replay_format_version": 7,
   "aihash_version": 1,
   "c_abi_version": 1,
-  "vector_count": 233,
+  "vector_count": 211,
   "vectors": [
     {
       "id": "think/sample-role-battle",
@@ -1275,138 +1275,6 @@
       "kind": "perception",
       "file": "vectors/perception/config-nan-value.json",
       "covers": ["perception", "memory config"]
-    },
-    {
-      "id": "checks/error-bad-number",
-      "kind": "checks",
-      "file": "vectors/checks/error-bad-number.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-check-name-spaces",
-      "kind": "checks",
-      "file": "vectors/checks/error-check-name-spaces.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-check-twice",
-      "kind": "checks",
-      "file": "vectors/checks/error-check-twice.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-in-on-expect",
-      "kind": "checks",
-      "file": "vectors/checks/error-in-on-expect.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-in-on-number",
-      "kind": "checks",
-      "file": "vectors/checks/error-in-on-number.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-interrupt-value",
-      "kind": "checks",
-      "file": "vectors/checks/error-interrupt-value.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-known-issue-empty",
-      "kind": "checks",
-      "file": "vectors/checks/error-known-issue-empty.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-min-rows",
-      "kind": "checks",
-      "file": "vectors/checks/error-min-rows.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-no-checks",
-      "kind": "checks",
-      "file": "vectors/checks/error-no-checks.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-no-expect",
-      "kind": "checks",
-      "file": "vectors/checks/error-no-expect.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-order-on-name",
-      "kind": "checks",
-      "file": "vectors/checks/error-order-on-name.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-rows-share",
-      "kind": "checks",
-      "file": "vectors/checks/error-rows-share.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-unknown-field",
-      "kind": "checks",
-      "file": "vectors/checks/error-unknown-field.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-unknown-line",
-      "kind": "checks",
-      "file": "vectors/checks/error-unknown-line.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-unknown-reason",
-      "kind": "checks",
-      "file": "vectors/checks/error-unknown-reason.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-unknown-style",
-      "kind": "checks",
-      "file": "vectors/checks/error-unknown-style.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-unknown-verb",
-      "kind": "checks",
-      "file": "vectors/checks/error-unknown-verb.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/error-where-before-check",
-      "kind": "checks",
-      "file": "vectors/checks/error-where-before-check.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/expect-forms",
-      "kind": "checks",
-      "file": "vectors/checks/expect-forms.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/min-rows-and-known-issues",
-      "kind": "checks",
-      "file": "vectors/checks/min-rows-and-known-issues.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/operator-spacing",
-      "kind": "checks",
-      "file": "vectors/checks/operator-spacing.json",
-      "covers": ["checks"]
-    },
-    {
-      "id": "checks/where-fields",
-      "kind": "checks",
-      "file": "vectors/checks/where-fields.json",
-      "covers": ["checks"]
     }
   ]
 }

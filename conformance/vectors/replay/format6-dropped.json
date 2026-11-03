@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.0.0",
+  "suite_version": "2.1.0",
   "id": "replay/format6-dropped",
   "kind": "replay",
   "description": "A ring too small for every call: the oldest records were dropped and the header counts them.",
