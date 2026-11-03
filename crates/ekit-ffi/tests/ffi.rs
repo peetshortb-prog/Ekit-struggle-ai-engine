@@ -2773,6 +2773,32 @@ fn replay_log_through_c_abi() {
             ekt_replay_check_file(cpath.as_ptr(), ptr::null_mut()),
             EktStatus::NullPointer
         );
+
+        // The digest call: same report, and the digest of the re-decided rows.
+        let mut dr = EktReplayReport::default();
+        let mut digest = 1u64;
+        assert_eq!(
+            ekt_replay_digest_file(cpath.as_ptr(), &mut dr, &mut digest),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!((dr.records, dr.rows, dr.mismatched_records), (6, 48, 0));
+        let file_rows = ekit_core::ReplayFile::from_bytes(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            digest,
+            ekit_core::decisions_digest(file_rows.records.iter().flat_map(|r| &r.after))
+        );
+        assert_ne!(digest, 0);
+        assert_eq!(
+            ekt_replay_digest_file(missing.as_ptr(), &mut dr, &mut digest),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!((dr, digest), (EktReplayReport::default(), 0));
+        assert_eq!(
+            ekt_replay_digest_file(cpath.as_ptr(), &mut dr, ptr::null_mut()),
+            EktStatus::NullPointer
+        );
         ekt_thinker_destroy(th);
         ekt_adapter_destroy(ad);
         ekt_brain_destroy(br);
@@ -3438,6 +3464,76 @@ fn compact_rows_through_c_abi_refuse_bad_runs() {
         );
         ekt_thinker_destroy(th);
         ekt_brain_destroy(br);
+    }
+}
+
+#[test]
+fn state_hash_through_c_abi() {
+    let rows: Vec<EktDecision> = (0..37u32)
+        .map(|i| EktDecision {
+            verb_id: i % 3,
+            action_id: i % 4,
+            target_id: 100 + i,
+            waypoint_id: EKT_NO_ID,
+            score: 0.5 + i as f32 / 64.0,
+        })
+        .collect();
+    let core: Vec<ekit_core::Decision> = rows
+        .iter()
+        .map(|d| ekit_core::Decision {
+            verb_id: d.verb_id,
+            action_id: d.action_id,
+            target_id: d.target_id,
+            waypoint_id: d.waypoint_id,
+            score: d.score,
+        })
+        .collect();
+    // SAFETY: every pointer below is valid for what each call reads / writes.
+    unsafe {
+        let mut h = 0u64;
+        assert_eq!(
+            ekt_decisions_hash(rows.as_ptr(), 37, 9, &mut h),
+            EktStatus::Ok
+        );
+        assert_eq!(h, ekit_core::decisions_hash(&core, 9));
+        assert_eq!(ekt_decisions_hash(ptr::null(), 0, 9, &mut h), EktStatus::Ok);
+        assert_eq!(h, ekit_core::decisions_hash(&[], 9));
+        assert_eq!(
+            ekt_decisions_hash(ptr::null(), 1, 9, &mut h),
+            EktStatus::NullPointer
+        );
+        assert_eq!(h, 0);
+        assert_eq!(
+            ekt_decisions_hash(rows.as_ptr(), 1, 9, ptr::null_mut()),
+            EktStatus::NullPointer
+        );
+
+        let (mut a, mut b, mut c) = (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+        assert_eq!(ekt_life_create(4, &mut a), EktStatus::Ok);
+        assert_eq!(ekt_life_create(4, &mut b), EktStatus::Ok);
+        assert_eq!(ekt_life_create(5, &mut c), EktStatus::Ok);
+        let (mut ha, mut hb) = (0u64, 0u64);
+        assert_eq!(ekt_life_hash(a, h, &mut ha), EktStatus::Ok);
+        assert_eq!(ekt_life_push_event(a, 2, 1), EktStatus::Ok);
+        assert_eq!(ekt_life_hash(a, h, &mut hb), EktStatus::Ok);
+        assert_ne!(ha, hb);
+        // Snapshot into b, change a, restore a from b.
+        assert_eq!(ekt_life_copy(b, a), EktStatus::Ok, "{}", last_error());
+        assert_eq!(ekt_life_push_event(a, 0, 3), EktStatus::Ok);
+        assert_eq!(ekt_life_copy(a, b), EktStatus::Ok);
+        assert_eq!(ekt_life_hash(a, h, &mut ha), EktStatus::Ok);
+        assert_eq!(ha, hb);
+        assert_eq!(ekt_life_copy(c, a), EktStatus::ShapeMismatch);
+        assert_eq!(ekt_life_copy(a, a), EktStatus::InvalidArgument);
+        assert_eq!(ekt_life_copy(ptr::null_mut(), a), EktStatus::NullPointer);
+        assert_eq!(
+            ekt_life_hash(ptr::null(), 0, &mut ha),
+            EktStatus::NullPointer
+        );
+        assert_eq!(ha, 0);
+        ekt_life_destroy(a);
+        ekt_life_destroy(b);
+        ekt_life_destroy(c);
     }
 }
 

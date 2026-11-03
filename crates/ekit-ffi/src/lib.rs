@@ -4349,6 +4349,56 @@ pub unsafe extern "C" fn ekt_decisions_apply(
     })
 }
 
+/// Per-tick AI state hash for lockstep and rollback games (EKIT-AIHASH v1):
+/// one `uint64_t` over `rows` decisions, from `seed`. Every field of every
+/// row counts, in row order, the score by its exact bits; a single differing
+/// row always changes the hash. Pure integer arithmetic on the field values
+/// (the same on every OS, CPU, endianness and float mode), no allocation,
+/// well under a nanosecond a row. Pass the tick number as `seed` to key the
+/// hash by tick, or the previous hash to chain ticks; `ekt_life_hash` adds
+/// the long-term life state. The algorithm is written out in
+/// `docs/lockstep.md` and never changes. `rows == 0` is valid (`decisions`
+/// may then be NULL). `*out_hash` is written 0 on failure.
+///
+/// # Safety
+/// `decisions` valid for `rows` reads (or NULL when `rows == 0`);
+/// `out_hash` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_decisions_hash(
+    decisions: *const EktDecision,
+    rows: u32,
+    seed: u64,
+    out_hash: *mut u64,
+) -> EktStatus {
+    guard(|| {
+        if out_hash.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_hash is NULL"));
+        }
+        if !out_hash.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out_hash is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out_hash.write(0) };
+        let d: &[Decision] = if rows == 0 {
+            &[]
+        } else {
+            if decisions.is_null() {
+                return Err(fail(EktStatus::NullPointer, "decisions is NULL"));
+            }
+            if !decisions.is_aligned() {
+                return Err(fail(EktStatus::InvalidArgument, "decisions is misaligned"));
+            }
+            // SAFETY: non-null, aligned and valid for `rows` reads by contract;
+            // `EktDecision` and `Decision` have identical `#[repr(C)]` layout.
+            unsafe { std::slice::from_raw_parts(decisions.cast::<Decision>(), rows as usize) }
+        };
+        let h = ekit_core::decisions_hash(d, seed);
+        // SAFETY: as above.
+        unsafe { out_hash.write(h) };
+        Ok(())
+    })
+}
+
 /// Steps a goal's plan may have in this brain: the file's `plan_len`
 /// (`1..=EKT_PLAN_LEN`, 4 when the file does not say). `EktResidentInfo.plan`
 /// is `EKT_NO_ID` past it.
@@ -4627,6 +4677,69 @@ pub unsafe extern "C" fn ekt_life_info(
         // SAFETY: non-null, aligned and writable by contract.
         unsafe { out.write(o) };
         Ok(())
+    })
+}
+
+/// EKIT-AIHASH v1 of every resident's long-term life (goal, target, plan,
+/// step, progress, pulses, deadline, interrupt, the goal saved by an
+/// interrupt, and the memory oldest first), from `seed`: the part of the AI's
+/// state that the next decisions depend on, for a lockstep checksum next to
+/// `ekt_decisions_hash` (pass that hash as `seed` to get one number per
+/// tick). Allocates nothing. The word order is in `docs/lockstep.md`.
+/// `*out_hash` is written 0 on failure.
+///
+/// # Safety
+/// `life` must be a live handle; `out_hash` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_hash(
+    life: *const EktLife,
+    seed: u64,
+    out_hash: *mut u64,
+) -> EktStatus {
+    guard(|| {
+        if out_hash.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_hash is NULL"));
+        }
+        if !out_hash.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out_hash is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out_hash.write(0) };
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        let h = l.inner.state_hash(seed);
+        // SAFETY: as above.
+        unsafe { out_hash.write(h) };
+        Ok(())
+    })
+}
+
+/// Copy every resident of `src` into `dst`, which must have been created
+/// with the same `max_residents` (else `EKT_STATUS_SHAPE_MISMATCH` and `dst`
+/// is unchanged): the rollback snapshot and restore of the long-term life.
+/// Keep one spare table per saved tick, copy into it after the tick, and copy
+/// back from it to re-simulate. Allocates nothing.
+///
+/// # Safety
+/// `dst` and `src` must be live, distinct handles; `dst` not used by another
+/// thread during the call.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_copy(dst: *mut EktLife, src: *const EktLife) -> EktStatus {
+    guard(|| {
+        if ptr::eq(dst.cast_const(), src) && !src.is_null() {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "dst and src are the same table",
+            ));
+        }
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let d =
+            unsafe { dst.as_mut() }.ok_or_else(|| fail(EktStatus::NullPointer, "dst is NULL"))?;
+        // SAFETY: as above; distinct from `dst` (checked).
+        let s =
+            unsafe { src.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "src is NULL"))?;
+        d.inner.copy_from(&s.inner).map_err(map_err)
     })
 }
 
@@ -6610,6 +6723,59 @@ pub unsafe extern "C" fn ekt_replay_check_file(
         let rep = ekit_core::replay_file(Path::new(s)).map_err(map_err)?;
         // SAFETY: as above; same `#[repr(C)]` layout.
         unsafe { out_report.cast::<ekit_core::ReplayReport>().write(rep) };
+        Ok(())
+    })
+}
+
+/// `ekt_replay_check_file`, and the digest of every decision it re-decided:
+/// FNV-1a 64 over each decision's `verb_id`, `action_id`, `target_id`,
+/// `waypoint_id` and the score's bits (4 little-endian bytes each), oldest
+/// record first; after a life record's decisions (replay format 8) also the
+/// `ekt_life_hash` (seed 0) of its residents after the call, as 8
+/// little-endian bytes, so a goal, plan step or memory that diverged changes
+/// it (files without life digest as before). Two machines that re-decide a
+/// replay to the same digest decided every row to the same bits; the
+/// desync-check kit
+/// (`examples/c/desync_check.c`) compares it with the committed golden
+/// digests. `*out_digest` is written 0 on failure.
+///
+/// # Safety
+/// `path` a valid NUL-terminated string; `out_report` and `out_digest`
+/// valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_replay_digest_file(
+    path: *const c_char,
+    out_report: *mut EktReplayReport,
+    out_digest: *mut u64,
+) -> EktStatus {
+    guard(|| {
+        if out_report.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_report is NULL"));
+        }
+        if out_digest.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_digest is NULL"));
+        }
+        if !out_report.is_aligned() || !out_digest.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "an output is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe {
+            out_report.write(EktReplayReport::default());
+            out_digest.write(0);
+        }
+        if path.is_null() {
+            return Err(fail(EktStatus::NullPointer, "path is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .map_err(|_| fail(EktStatus::InvalidArgument, "path is not valid UTF-8"))?;
+        let (rep, digest) = ekit_core::replay_file_with_digest(Path::new(s)).map_err(map_err)?;
+        // SAFETY: as above; same `#[repr(C)]` layout.
+        unsafe {
+            out_report.cast::<ekit_core::ReplayReport>().write(rep);
+            out_digest.write(digest);
+        }
         Ok(())
     })
 }

@@ -1,0 +1,57 @@
+# Ekit gallery - RTS worker (peasant, probe, drone).
+#
+# One brain for every worker of a faction. The game decides *where* things
+# are (nearest resource node, nearest drop-off, the build site) and nominates
+# them as targets; this file decides *what* the worker does about them.
+#
+#   gather        mine / chop / harvest the best nominated node
+#   return_cargo  carry what it holds to the drop-off
+#   build         work on an ordered build site (never abandons it mid-pulse)
+#   idle          stand by (safe action: low confidence lands here)
+#   flee          run to the town hall (survive action, and when raided)
+#
+# Every feature is 0..1 (the adapter scales the game's units).
+# Plain think path: no goals, no memory. Works with ekt_thinker_think_cpu,
+# ekt_thinker_think_compact and the budgeted crowd.
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+confidence_threshold = 0.25
+switch_cost = 0.6
+safe_action = idle
+survive_action = flee
+features = cargo, node_near, build_order, threat, hp_ratio, dropoff_near
+target_features = distance, value
+
+action idle
+  bias 0.2
+  feature build_order -0.5                     # an open order makes standing around worse
+
+action gather
+  bias 0.4
+  feature node_near 2.0
+  feature cargo -1.5                           # the fuller the bag, the less appealing
+  feature threat -1.5
+  target value 1.0                             # richer node first
+  target distance -1.0 curve clamp lo=0 hi=0.8 # beyond 80% of the leash all nodes are "far"
+  consider cargo curve points 0:1 0.85:1 0.95:0 # a full bag can not take more: never
+
+action return_cargo
+  feature cargo 4.0 curve logistic mid=0.7 k=10 # walk back once the bag is mostly full
+  feature dropoff_near 0.8                     # a near drop-off makes a part load worth it
+  feature threat -0.5
+  keep_bonus 0.6                               # once walking back, keep walking
+  consider cargo curve step at=0.15            # nothing to deliver: never
+
+action build
+  bias -0.5
+  feature build_order 3.0 curve step at=0.5    # the player gave an order (game sends 1)
+  feature threat -2.0
+  target distance -0.5
+  min_commit 4                                 # a started scaffold is worked for 4 pulses
+
+action flee
+  feature threat 5.0 curve logistic mid=0.7 k=12 # raiders close: drop everything
+  feature hp_ratio -1.5
+  switch_cost 0.1                              # cheap to start running

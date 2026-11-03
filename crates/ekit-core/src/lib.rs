@@ -19,6 +19,7 @@
 #![warn(missing_docs)]
 
 pub mod brain;
+mod clock;
 pub mod compact;
 pub mod compose;
 pub mod cpu;
@@ -27,6 +28,7 @@ pub mod curve;
 pub mod dmath;
 pub mod error;
 pub mod explain;
+pub mod fpenv;
 pub mod gpu;
 pub mod graph;
 pub mod life;
@@ -37,6 +39,7 @@ mod pool;
 pub mod replay;
 pub mod shares;
 pub mod squad;
+pub mod statehash;
 pub mod swap;
 pub mod tensor;
 pub mod thinker;
@@ -65,11 +68,12 @@ pub use perception::{
     MAX_PERCEIVE_TARGETS, MAX_SEARCHED, MAX_STIMULI, PERCEPTION_OUTPUTS,
 };
 pub use replay::{
-    replay_file, resident_info, trim_replay, LifeCall, LifeOp, LifeRun, PerceptionRecord,
-    ReplayFile, ReplayLog, ReplayRecord, ReplayReport,
+    decisions_digest, replay_file, replay_file_with_digest, resident_info, trim_replay, LifeCall,
+    LifeOp, LifeRun, PerceptionRecord, ReplayFile, ReplayLog, ReplayRecord, ReplayReport,
 };
 pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};
+pub use statehash::decisions_hash;
 pub use swap::{BrainSlots, StageReport};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{

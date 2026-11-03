@@ -299,3 +299,50 @@ fn a_decoded_life_file_re_encodes_to_the_same_bytes() {
         r.life.as_ref().unwrap().info_after(2).unwrap()
     );
 }
+
+#[test]
+fn the_replay_digest_takes_life_through_the_lockstep_life_hash() {
+    let (bytes, _, _) = life_battle::record(8 << 20, Faults::default());
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    let (rep, got) = file.replay_with_digest().unwrap();
+    assert_eq!(rep.mismatched_records, 0);
+    // The same digest computed from the file: FNV-1a 64 over each record's
+    // decisions, then the EKIT-AIHASH v1 life hash (seed 0) of its
+    // residents after the call, as 8 little-endian bytes.
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let mut eat = |b: &[u8]| {
+        for &x in b {
+            h ^= u64::from(x);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for r in &file.records {
+        for d in &r.after {
+            for w in [
+                d.verb_id,
+                d.action_id,
+                d.target_id,
+                d.waypoint_id,
+                d.score.to_bits(),
+            ] {
+                eat(&w.to_le_bytes());
+            }
+        }
+        let l = r.life.as_ref().unwrap();
+        let mut seen: Vec<u32> = Vec::new();
+        let mut t = ekit_core::LifeTable::new(ROWS as u32).unwrap();
+        for (k, &res) in l.residents.iter().enumerate() {
+            if !seen.contains(&res) {
+                t.set_row_words(seen.len() as u32, l.row_after(k)).unwrap();
+                seen.push(res);
+            }
+        }
+        eat(&t.state_hash(0).to_le_bytes());
+    }
+    assert_eq!(got, h);
+    // Life is in it: decisions alone digest differently.
+    assert_ne!(
+        got,
+        ekit_core::decisions_digest(file.records.iter().flat_map(|r| &r.after))
+    );
+}
