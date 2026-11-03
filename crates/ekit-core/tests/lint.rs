@@ -3,8 +3,14 @@
 use ekit_core::lint::lint;
 use ekit_core::Brain;
 
+/// `path` relative to this crate, made absolute: the WebAssembly runner
+/// (wasmtime) maps the checkout at its own path but has no working directory.
+fn here(path: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
+}
+
 fn findings(path: &str) -> Vec<String> {
-    let b = Brain::load_path(std::path::Path::new(path)).unwrap();
+    let b = Brain::load_path(&here(path)).unwrap();
     lint(&b)
         .into_iter()
         .map(|w| format!("{}: {}", w.code, w.message))
@@ -31,7 +37,7 @@ fn the_example_brains_are_clean_apart_from_life_lines() {
 
 #[test]
 fn an_unused_event_is_named() {
-    let text = std::fs::read_to_string("../../examples/showcase_soldier.brain").unwrap();
+    let text = std::fs::read_to_string(here("../../examples/showcase_soldier.brain")).unwrap();
     let line = text.lines().find(|l| l.starts_with("events = ")).unwrap();
     let b = Brain::from_text(&text.replacen(line, &format!("{line}, door_opened"), 1)).unwrap();
     let f: Vec<_> = lint(&b)
@@ -309,6 +315,8 @@ fn considerations_brains_are_linted_in_their_own_terms() {
 }
 
 #[test]
+// wasm32-wasip1 has no temporary directory to write the files into.
+#[cfg_attr(target_os = "wasi", ignore)]
 fn a_line_from_an_included_file_names_both_files() {
     let dir = std::env::temp_dir().join(format!("ekit-lint-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

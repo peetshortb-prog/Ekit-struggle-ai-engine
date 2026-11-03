@@ -264,7 +264,8 @@ jobs:
           tar -xzf wasi-sdk.tar.gz -C "$RUNNER_TEMP/wasi-sdk" --strip-components=1
           "$RUNNER_TEMP/wasi-sdk/bin/clang" --target=wasm32-wasip1 -std=c99 -Wall -Wextra -Werror \
             -I crates/ekit-ffi/include crates/ekit-ffi/examples/c/replay_check.c \
-            target/wasm32-wasip1/release/libekt.a -o target/ekt_replay_check.wasm
+            target/wasm32-wasip1/release/libekt.a -lwasi-emulated-pthread \
+            -o target/ekt_replay_check.wasm
           wasmtime run --dir=. target/ekt_replay_check.wasm \
             crates/ekit-core/tests/golden/battle.uaereplay \
             crates/ekit-core/tests/golden/battle-format3.uaereplay \
@@ -344,8 +345,14 @@ jobs:
 
   ios:
     name: iOS aarch64 (CPU-only C library, build only; non-blocking)
-    # Tier 2. Non-blocking: macOS minutes on this account may run out, and a
-    # cancelled or unscheduled iOS build must not fail the PR.
+    # Tier 2. A macOS runner, so gated like the macOS job: merges to main,
+    # or when asked (workflow_dispatch with "macos" ticked, or a "macos"
+    # label on the PR). Non-blocking: macOS minutes on this account may run
+    # out, and a cancelled or unscheduled iOS build must not fail main.
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.macos) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
     runs-on: macos-latest
     continue-on-error: true
     steps:
@@ -575,13 +582,14 @@ jobs:
   desync:
     # The desync-check kit (docs/desync-check.md) on every OS CI has: the C
     # kit against the CPU-only release library, and the Rust kit. The summary
-    # line goes into the run's annotations.
+    # line goes into the run's annotations. macOS only where the macOS job
+    # runs (merges to main, workflow_dispatch with "macos", a "macos" label).
     name: desync check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
