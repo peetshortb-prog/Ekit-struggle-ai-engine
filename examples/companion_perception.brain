@@ -1,0 +1,55 @@
+# Ekit Brain - a companion that tells friends from threats by memory.
+#
+# The perception and memory helpers keep, per companion, what it knows of
+# each character: familiarity (rises while the character is seen, decays
+# very slowly) and threat (rises while a hostile character is seen and
+# when it deals damage, decays). ekt_memory_write_target_features writes
+# them into the target features named familiarity and threat of every
+# nominated target, so one brain line can prefer to stand by an old friend
+# and to attack whoever hurt the party, with no game-side bookkeeping.
+# Row features: hurt (damage this pulse), max_threat (the worst threat the
+# companion knows) and heard_noise, from the same memory
+# (adapter fields perceive.hurt, perceive.max_threat, perceive.heard_noise),
+# plus hp_ratio from the game.
+
+brain_version = 1
+schema_version = 1
+confidence_threshold = 0.10
+switch_cost = 0.2
+safe_action = follow
+survive_action = retreat
+features = hurt, max_threat, heard_noise, hp_ratio
+range hurt 0 1
+range max_threat 0 1
+range heard_noise 0 1
+range hp_ratio 0 1
+target_features = distance, familiarity, threat
+target_range distance 0 50
+target_range familiarity 0 1
+target_range threat 0 1
+
+action follow
+  bias 1.0
+  feature max_threat -1.0
+
+action stand_by
+  bias 0.2
+  target familiarity 2.0
+  target threat -2.0
+  target distance -0.02
+
+action attack
+  feature max_threat 2.0
+  feature hp_ratio 1.0
+  target threat 3.0
+  target familiarity -1.0
+  target distance -0.05
+
+action look_around
+  feature heard_noise 1.5
+  feature max_threat 0.5
+
+action retreat
+  feature hp_ratio -3.0
+  feature hurt 1.0
+  bias 0.3

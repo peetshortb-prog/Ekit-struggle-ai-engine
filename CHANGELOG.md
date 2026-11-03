@@ -93,6 +93,38 @@
   snapshots, and every final decision equals the plain run bit for bit;
   `--cross-platform FILE` writes the per-tick hash log. CI runs all modes on
   Linux and Windows and diffs the logs across them.
+- Perception and memory (optional helpers, outside the think call): a
+  per-NPC memory table (`ekt_memory_create`/`_destroy`/`_reset_row`, fixed
+  capacity, no per-pulse allocation) holding a suspicion meter, the
+  last-known target position and its age, a ring of 8 recent stimuli
+  (sight, sound, damage), 16 searched grid cells with decay and 8 known
+  characters with familiarity and threat. `ekt_memory_perceive` takes the
+  game's raw world facts (`EktPerceiveInput`: position, facing, hearing,
+  damage, up to 4 targets with light, cover and the game's own occlusion
+  raycast; `EktNoiseEvent`s) and computes `suspicion`, `seen`,
+  `seen_player`, `last_seen_age`, `last_seen_dist`, `heard_noise`, `hurt`,
+  `searched_nearby`, `has_last_known` and `max_threat`;
+  `ekt_memory_write_features` writes them into the raw rows through
+  adapter fields named `perceive.<output>` (`ekt_memory_bind`; a misspelt
+  one is an adapter error), and `ekt_memory_write_target_features` writes
+  `familiarity` and `threat` target features. Vision cone by dot product
+  against given cosines, hearing by squared distance, decay by a constant
+  factor (`ekt_memory_half_life_decay`, via dmath), values below a floor
+  stored as exact 0: only exact IEEE operations, the same bits everywhere.
+  `ekt_memory_propose_search` / `_fill_search` rank the game's search spots
+  around the last-known position, skipping searched cells, nearest first.
+  `ekt_perceive_vision` / `_hearing` expose the formulas alone;
+  `ekt_memory_view`, `_stimulus`, `_known_target`, `_mark_searched`,
+  `ekt_perception_output_name`. Replay format 7:
+  `ekt_memory_perceive_recorded` stores each perceive call's inputs and
+  the memory before it, and `ekt_replay_check_file` re-perceives, checks the
+  written features bit for bit and re-decides (logs without perception
+  are still written as format 6). `examples/stealth_guard_perception.brain`
+  (+ `.adapter`), `examples/companion_perception.brain`, the golden replay
+  `tests/golden/battle-perception.ekreplay` and a 10,000-pulse decay digest
+  checked on every CI platform. New `CoreError::InvalidInput`. C ABI stays
+  1 (functions and structs only added); decision math unchanged (3); every
+  existing golden digest unchanged.
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely

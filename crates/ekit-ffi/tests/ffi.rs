@@ -3797,3 +3797,309 @@ map cover -> cover scale=1 bias=0 default=5\nmap alarm -> alarm scale=1 bias=0 d
     }
     let _ = std::fs::remove_dir_all(&out_dir);
 }
+
+/// Perception and memory through the C ABI: a guard perceives (recorded),
+/// its features and target features are written into the rows the thinker
+/// reads, search waypoints fill its candidates, and the replay file
+/// re-perceives and re-decides bit for bit.
+#[test]
+fn perception_and_memory_through_c_abi() {
+    use std::ffi::CString;
+
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent().unwrap().parent().unwrap();
+    let brain_path = CString::new(
+        root.join("examples/stealth_guard_perception.brain")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let adapter_text =
+        std::fs::read_to_string(root.join("examples/stealth_guard_perception.adapter")).unwrap();
+    let out_dir = std::env::temp_dir().join(format!("ekt-perception-{}", std::process::id()));
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let replay_path = CString::new(out_dir.join("guard.ekreplay").to_str().unwrap()).unwrap();
+
+    // SAFETY: driving the C ABI with valid local pointers.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(brain_path.as_ptr(), &mut br),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_text(
+                adapter_text.as_ptr().cast(),
+                adapter_text.len(),
+                br,
+                &mut ad
+            ),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        // Nine fields: seven perceive.*, then health and alarm.
+        let stride = 9usize;
+        let mut verbs = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_VERB, &mut verbs),
+            EktStatus::Ok
+        );
+
+        let mut cfg: EktMemoryConfig = std::mem::zeroed();
+        assert_eq!(ekt_memory_config_default(&mut cfg), EktStatus::Ok);
+        assert_eq!(cfg.vision_range, 20.0);
+        cfg.suspicion_decay = ekt_memory_half_life_decay(10);
+        let mut mem: *mut EktMemory = ptr::null_mut();
+        assert_eq!(
+            ekt_memory_create(&cfg, 0, &mut mem),
+            EktStatus::ShapeMismatch
+        );
+        assert!(mem.is_null());
+        assert_eq!(ekt_memory_create(&cfg, 2, &mut mem), EktStatus::Ok);
+        let mut bind: EktPerceptionBinding = std::mem::zeroed();
+        assert_eq!(ekt_memory_bind(br, ad, &mut bind), EktStatus::Ok);
+        assert_eq!(bind.threat_slot, 1);
+        assert_ne!(bind.columns[EKT_PERCEPTION_SUSPICION as usize], EKT_NO_ID);
+        assert_eq!(bind.columns[EKT_PERCEPTION_HURT as usize], EKT_NO_ID);
+        assert_eq!(
+            CStr::from_ptr(ekt_perception_output_name(EKT_PERCEPTION_SEARCHED_NEARBY))
+                .to_str()
+                .unwrap(),
+            "searched_nearby"
+        );
+        assert!(ekt_perception_output_name(EKT_PERCEPTION_OUTPUTS as u32).is_null());
+
+        // The pure helpers.
+        let player = EktPerceiveTarget {
+            target_id: 7,
+            hostile: 1,
+            occluded: 0,
+            pos: [10.0, 0.0, 0.0],
+            light: 1.0,
+            cover: 0.0,
+            reserved: [0; 2],
+        };
+        let mut v = 0.0f32;
+        let eye = [0.0f32; 3];
+        let ahead = [1.0f32, 0.0, 0.0];
+        assert_eq!(
+            ekt_perceive_vision(&cfg, eye.as_ptr(), ahead.as_ptr(), &player, &mut v),
+            EktStatus::Ok
+        );
+        assert_eq!(v, 0.5);
+        let step = EktNoiseEvent {
+            pos: [0.0, 0.0, 6.0],
+            loudness: 1.0,
+            radius: 12.0,
+            source_id: 7,
+            reserved: [0; 2],
+        };
+        assert_eq!(
+            ekt_perceive_hearing(eye.as_ptr(), 1.0, &step, &mut v),
+            EktStatus::Ok
+        );
+        assert_eq!(v, 0.75);
+
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(ekt_thinker_create(br, 2, 0, 1, &mut th), EktStatus::Ok);
+        let mut log: *mut EktReplay = ptr::null_mut();
+        assert_eq!(
+            ekt_replay_create(br, ad, 1 << 20, 2, &mut log),
+            EktStatus::Ok
+        );
+        let spots: Vec<EktSearchWaypoint> = (0..10)
+            .map(|i| EktSearchWaypoint {
+                id: 40 + i,
+                pos: [i as f32 * 3.0, 0.0, 0.0],
+                reserved: [0; 4],
+            })
+            .collect();
+        let rows = [0u32, 1];
+        let mut live = [EktDecision::default(); 2];
+        let mut modes = [EktModeState::default(); 2];
+        for pulse in 0..12u64 {
+            let mut inputs: [EktPerceiveInput; 2] = std::mem::zeroed();
+            for (i, inp) in inputs.iter_mut().enumerate() {
+                inp.row = i as u32;
+                inp.pos = [0.0, 0.0, i as f32 * 4.0];
+                inp.facing = if i == 0 { ahead } else { [-1.0, 0.0, 0.0] };
+                inp.hearing = 1.0;
+                inp.damage_from = EKT_NO_ID;
+                inp.target_count = 1;
+                inp.targets[0] = EktPerceiveTarget {
+                    pos: [10.0 - pulse as f32 * 0.5, 0.0, 0.0],
+                    ..player
+                };
+            }
+            assert_eq!(
+                ekt_memory_perceive_recorded(mem, log, &bind, 0, inputs.as_ptr(), 2, &step, 1),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            let mut raw = vec![0.0f32; 2 * stride];
+            for r in 0..2 {
+                raw[r * stride + stride - 2] = 100.0; // health
+            }
+            assert_eq!(
+                ekt_memory_write_features(
+                    mem,
+                    &bind,
+                    rows.as_ptr(),
+                    2,
+                    raw.as_mut_ptr(),
+                    raw.len(),
+                    stride
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            let mut cands: [EktNpcCandidates; 2] = std::mem::zeroed();
+            for (i, c) in cands.iter_mut().enumerate() {
+                c.npc_id = i as u32;
+                c.last_verb_id = live[i].action_id;
+                c.prev_verb_id = EKT_NO_ID;
+                c.mode_id = modes[i].mode_id;
+                c.mode_age_pulses = modes[i].mode_age_pulses;
+                c.target_ids[0] = 7;
+                c.target_mask = 1;
+                c.legal_count = verbs;
+                for v in 0..verbs as usize {
+                    c.legal_verbs[v] = v as u32;
+                }
+                let mut n = 0u32;
+                assert_eq!(
+                    ekt_memory_fill_search(mem, i as u32, spots.as_ptr(), 10, c, &mut n),
+                    EktStatus::Ok
+                );
+                assert!(n >= 1);
+            }
+            assert_eq!(
+                ekt_memory_write_target_features(mem, &bind, rows.as_ptr(), 2, cands.as_mut_ptr()),
+                EktStatus::Ok
+            );
+            let mut fresh = live;
+            let mut rep = EktThinkReport::default();
+            assert_eq!(
+                ekt_thinker_think_cpu(
+                    th,
+                    br,
+                    pulse,
+                    ad,
+                    EktTensorView {
+                        data: raw.as_ptr(),
+                        len: raw.len()
+                    },
+                    stride,
+                    cands.as_ptr(),
+                    2,
+                    fresh.as_mut_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut rep,
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            let mut n = 0u32;
+            assert_eq!(
+                ekt_thinker_modes(th, modes.as_mut_ptr(), 2, &mut n),
+                EktStatus::Ok
+            );
+            assert_eq!(
+                ekt_replay_record_modes(
+                    log,
+                    pulse,
+                    EktTensorView {
+                        data: raw.as_ptr(),
+                        len: raw.len()
+                    },
+                    stride,
+                    cands.as_ptr(),
+                    2,
+                    live.as_ptr(),
+                    fresh.as_ptr(),
+                    &rep,
+                    modes.as_ptr(),
+                ),
+                EktStatus::Ok
+            );
+            live = fresh;
+        }
+        let mut view: EktMemoryView = std::mem::zeroed();
+        assert_eq!(ekt_memory_view(mem, 0, &mut view), EktStatus::Ok);
+        assert_eq!((view.pulses, view.has_last_known), (12, 1));
+        assert_eq!(view.last_kind, EKT_STIMULUS_SIGHT);
+        assert_eq!(view.outputs[EKT_PERCEPTION_SEEN_PLAYER as usize], 1.0);
+        let mut s: EktStimulus = std::mem::zeroed();
+        let mut found = 0u32;
+        assert_eq!(
+            ekt_memory_stimulus(mem, 1, 0, &mut s, &mut found),
+            EktStatus::Ok
+        );
+        assert_eq!((found, s.kind), (1, EKT_STIMULUS_SOUND));
+        assert_eq!(
+            ekt_memory_stimulus(mem, 1, 99, &mut s, &mut found),
+            EktStatus::Ok
+        );
+        assert_eq!(found, 0);
+        let (mut fam, mut thr, mut known) = (0.0f32, 0.0f32, 0u32);
+        assert_eq!(
+            ekt_memory_known_target(mem, 0, 7, &mut fam, &mut thr, &mut known),
+            EktStatus::Ok
+        );
+        assert!(known == 1 && thr > 0.0 && fam > 0.0);
+        let mut ids = [0u32; 8];
+        let mut n = 0u32;
+        let spot = [3.0f32, 0.0, 0.0];
+        assert_eq!(
+            ekt_memory_mark_searched(mem, 0, spot.as_ptr()),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            ekt_memory_propose_search(mem, 0, spots.as_ptr(), 10, ids.as_mut_ptr(), 3, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 3);
+        assert!(!ids[..3].contains(&41), "the searched spot is skipped");
+        // Bad input changes nothing and says why.
+        let mut bad: EktPerceiveInput = std::mem::zeroed();
+        bad.row = 5;
+        assert_eq!(
+            ekt_memory_perceive(mem, &bad, 1, ptr::null(), 0),
+            EktStatus::InvalidArgument
+        );
+        assert!(
+            last_error().contains("row out of range"),
+            "{}",
+            last_error()
+        );
+        assert_eq!(ekt_memory_reset_row(mem, 1), EktStatus::Ok);
+        assert_eq!(ekt_memory_view(mem, 1, &mut view), EktStatus::Ok);
+        assert_eq!(view.pulses, 0);
+
+        assert_eq!(ekt_replay_write(log, replay_path.as_ptr()), EktStatus::Ok);
+        let mut rr = EktReplayReport::default();
+        assert_eq!(
+            ekt_replay_check_file(replay_path.as_ptr(), &mut rr),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!((rr.records, rr.mismatched_records), (12, 0));
+
+        ekt_memory_destroy(mem);
+        ekt_memory_destroy(ptr::null_mut());
+        ekt_replay_destroy(log);
+        ekt_thinker_destroy(th);
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(br);
+    }
+    let _ = std::fs::remove_dir_all(&out_dir);
+}

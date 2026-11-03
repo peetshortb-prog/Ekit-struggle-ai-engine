@@ -91,6 +91,17 @@ impl ObservationAdapter {
                 if field_names.iter().any(|f| f == field_name) {
                     return Err(err(ln, format!("field '{field_name}' is mapped twice")));
                 }
+                if let Some(out) = field_name.strip_prefix(crate::perception::FIELD_PREFIX) {
+                    if crate::perception::output_id(out).is_none() {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "unknown perception output '{out}' (one of: {})",
+                                crate::perception::OUTPUT_NAMES.join(", ")
+                            ),
+                        ));
+                    }
+                }
                 let mut tokens = right.split_whitespace();
                 let feat_name = tokens
                     .next()

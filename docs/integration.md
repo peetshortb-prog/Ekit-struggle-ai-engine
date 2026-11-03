@@ -435,7 +435,7 @@ these docs keep those numbers (for example "C ABI 10").
   were `int32_t`).
 
 Format versions in brief: brain format 15 (older binary brains still load),
-replay format 6 (older files are widened on read), training format 2,
+replay format 7 (6 when a log holds no perception records; older files are widened on read), training format 2,
 helper protocol 7, decision-math version 3.
 
 ## 10. C examples
