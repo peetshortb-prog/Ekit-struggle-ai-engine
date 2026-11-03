@@ -67,6 +67,11 @@
 - `ekt_replay_digest_file` (new function, ABI unchanged): `ekt_replay_check_file`
   plus the FNV-1a digest of every re-decided decision
   (`ekit_core::decisions_digest`, `replay_file_with_digest`).
+- Semantic lint: `range <feature> <lo> <hi>` / `target_range` header lines
+  declare what the game sends (no decision changes; text form only), and
+  `ekt_brain_lint` gains `never-legal`, `never-wins`, `curve-range`,
+  `saturating-weights`, `idle-style`, `twin-actions` and `idle-variety`.
+  Every message about a line names it (`line 12: ...`). No ABI change.
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely

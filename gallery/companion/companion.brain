@@ -71,10 +71,8 @@ action retreat
 style defensive
   guard_player bias 0.6
   assist_attack bias -0.6
-  follow bias 0.3
 
 style aggressive
   assist_attack bias 0.8
   assist_attack feature own_hp 0.5
   guard_player bias -0.5
-  heal_player bias -0.5

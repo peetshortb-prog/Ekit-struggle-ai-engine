@@ -650,6 +650,34 @@ at load and logs what it says:
 | `unused-token` / `unused-role` | a pool no `needs_token` names / a role no `role_bias` or `only_role` names |
 | `token-on-supervisor` / `role-limited-supervisor` | `safe_action` or `survive_action` needs a token or is limited to roles |
 | `no-default-role` / `unreachable-role` | every role has a `max` / a role after the catch-all role |
+| `idle-style` | a style, or a line of it, that sets the default's value |
+| `twin-actions` | two verbs with identical lines: they split one verb's probability, or under considerations the later never wins |
+| `idle-variety` | `variety` under considerations with `temperature = 0` |
+
+A message about a line starts with it, like a load error (`line 12: ...`,
+or `line 3 (base.brain line 12): ...` for an included file).
+
+**Declared ranges** make lint check what the numbers mean. In the header,
+after `features =` / `target_features =`:
+
+```text
+range hp_ratio 0 1           # what the game sends for this feature
+range cover_dist 0 6
+target_range distance 0 50
+```
+
+They change no decision (and are kept by the text form only; a binary brain
+has none). With them lint also reports:
+
+| code | meaning |
+|---|---|
+| `never-legal` | a verb vetoed in every situation (a `consider` curve that is 0 over the whole range; under considerations, `weight 0` in every style). Not even the supervisor can play it |
+| `never-wins` | a verb whose best score over the ranges is below another verb's worst in every style, so it loses whenever both are legal (with `variety = N`, below N others). Goal, memory and switch terms are counted at their extremes; `safe_action` and `survive_action` are exempt |
+| `curve-range` | a curve set outside its feature's range: `step` always 0 or 1, a `logistic` midpoint outside, a `clamp` that clamps nothing, `points` breakpoints the feature never reaches, a constant curve |
+| `saturating-weights` | (utility) a verb whose score spans more than 20 over the ranges; past a gap of about 10 the softmax gives one verb ~100%, so `confidence_threshold`, `variety` and the score bars stop telling verbs apart |
+
+A feature without a range may take any value, except where a curve bounds
+it, so the checks only conclude what is certain.
 
 **Explain a row.** The game (or a debug tool) can ask, for one NPC: per verb
 the bias, every feature or curve term (value x weight), the best target's

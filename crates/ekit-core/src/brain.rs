@@ -162,6 +162,69 @@ pub(crate) fn plain_name(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
+/// What a text brain says about itself that does not change a decision:
+/// the declared feature ranges and where each line came from, for
+/// [`crate::lint`]. Not part of a brain's identity: two brains that decide
+/// alike compare equal whatever their annotations, and the binary form does
+/// not keep them (a brain loaded from bytes has none).
+#[derive(Clone, Debug, Default)]
+pub struct Annotations {
+    /// Per feature: `range <feature> <lo> <hi>`, if declared.
+    pub ranges: Vec<Option<(f32, f32)>>,
+    /// Per target feature: `target_range <name> <lo> <hi>`, if declared.
+    pub target_ranges: Vec<Option<(f32, f32)>>,
+    /// Source lines (0 = unknown), indexes into [`Annotations::label`].
+    pub lines: SourceLines,
+    /// Per composed line (index = line - 1): `line 12`, or for a line from
+    /// an included file `line 3 (base.brain line 12)`.
+    labels: Vec<String>,
+}
+
+impl PartialEq for Annotations {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Annotations {
+    /// `line N` for a line recorded in [`SourceLines`], `None` for 0 or a
+    /// brain loaded from bytes.
+    pub fn label(&self, line: usize) -> Option<&str> {
+        line.checked_sub(1)
+            .and_then(|i| self.labels.get(i))
+            .map(String::as_str)
+    }
+}
+
+/// Where a text brain's lines are (0 = unknown). Lines count in the brain
+/// as composed (includes expanded); [`Annotations::label`] names them.
+#[derive(Clone, Debug, Default)]
+pub struct SourceLines {
+    /// The `features = ...` line.
+    pub features: usize,
+    /// The `target_features = ...` line.
+    pub target_features: usize,
+    /// The `variety = ...` line.
+    pub variety: usize,
+    /// Each action's `action <name>` line.
+    pub actions: Vec<usize>,
+    /// The first line that made each derived input column (curve / times).
+    pub curves: Vec<usize>,
+    /// Each `consider` line, in [`Brain::considers`] order.
+    pub considers: Vec<usize>,
+    /// Each target-line curve, in [`Brain::target_curves`] order.
+    pub target_curves: Vec<usize>,
+    /// Each style's `style <name>` line (0 for the default style).
+    pub styles: Vec<usize>,
+    /// Each style override line: `(style, action, kind, index, line)` with
+    /// kind 0 feature (index = input column), 1 bias / weight, 2 target.
+    pub style_lines: Vec<(u32, u32, u8, u32, usize)>,
+    /// Each `remember` line, in [`Brain::remembers`] order.
+    pub remembers: Vec<usize>,
+    /// Each goal's `goal <name>` line.
+    pub goals: Vec<usize>,
+}
+
 /// One parsed `action` block: name, bias, and `(feature index, weight)` terms.
 type ActionBlock = (String, f32, Vec<(usize, f32)>);
 
@@ -373,6 +436,9 @@ pub struct Brain {
     temperature: f32,
     /// Squad lines: tokens, roles, target hysteresis (read by `think_squad`).
     coord: Coordination,
+    /// Declared ranges and source lines (text brains only; see
+    /// [`Annotations`]).
+    annotations: Annotations,
 }
 
 impl Brain {
@@ -584,6 +650,7 @@ impl Brain {
             scoring: Scoring::Utility,
             temperature: 0.0,
             coord: Coordination::empty(action_count as usize),
+            annotations: Annotations::default(),
         })
     }
 
@@ -948,6 +1015,22 @@ impl Brain {
     /// `variety = N` (1 = always the best verb).
     pub fn variety(&self) -> u32 {
         self.variety
+    }
+
+    /// Declared ranges and source lines of a text brain (empty for one
+    /// loaded from bytes).
+    pub fn annotations(&self) -> &Annotations {
+        &self.annotations
+    }
+
+    /// `range <feature> <lo> <hi>` of feature `f`, if declared.
+    pub fn feature_range(&self, f: usize) -> Option<(f32, f32)> {
+        self.annotations.ranges.get(f).copied().flatten()
+    }
+
+    /// `target_range <name> <lo> <hi>` of target feature `k`, if declared.
+    pub fn target_feature_range(&self, k: usize) -> Option<(f32, f32)> {
+        self.annotations.target_ranges.get(k).copied().flatten()
     }
 
     /// How the brain scores its verbs (`scoring = ...`).
@@ -1422,6 +1505,11 @@ impl Brain {
             self.action_names[self.survive_action_id as usize]
         ));
         s.push_str(&format!("features = {}\n", self.feature_names.join(", ")));
+        for (f, name) in self.feature_names.iter().enumerate() {
+            if let Some((lo, hi)) = self.feature_range(f) {
+                s.push_str(&format!("range {name} {lo:?} {hi:?}\n"));
+            }
+        }
         if self.style_count > 1 || self.style_names[0] != "default" {
             s.push_str(&format!("styles = {}\n", self.style_names.join(", ")));
             if self.interrupt_style != NO_ID {
@@ -1436,6 +1524,11 @@ impl Brain {
                 "target_features = {}\n",
                 self.target_feature_names.join(", ")
             ));
+            for (k, name) in self.target_feature_names.iter().enumerate() {
+                if let Some((lo, hi)) = self.target_feature_range(k) {
+                    s.push_str(&format!("target_range {name} {lo:?} {hi:?}\n"));
+                }
+            }
         }
         if !self.event_names.is_empty() {
             s.push_str(&format!("events = {}\n", self.event_names.join(", ")));
@@ -1665,17 +1758,29 @@ impl Brain {
             .map(|l| l.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        Self::parse_text(&text).map_err(|e| match e {
-            CoreError::FileSyntax { line, msg, .. } => match lines.get(line.wrapping_sub(1)) {
-                Some(l) => crate::compose::err_at(l, msg),
-                None => CoreError::FileSyntax {
-                    file: "brain",
-                    line,
-                    msg,
+        let labels: Vec<String> = lines
+            .iter()
+            .map(|l| match &l.file {
+                None => format!("line {}", l.line),
+                Some(f) => format!("line {} ({f} line {})", l.top_line, l.line),
+            })
+            .collect();
+        Self::parse_text(&text)
+            .map(|mut b| {
+                b.annotations.labels = labels;
+                b
+            })
+            .map_err(|e| match e {
+                CoreError::FileSyntax { line, msg, .. } => match lines.get(line.wrapping_sub(1)) {
+                    Some(l) => crate::compose::err_at(l, msg),
+                    None => CoreError::FileSyntax {
+                        file: "brain",
+                        line,
+                        msg,
+                    },
                 },
-            },
-            other => other,
-        })
+                other => other,
+            })
     }
 
     fn parse_text(text: &str) -> Result<Self> {
@@ -1720,6 +1825,9 @@ impl Brain {
         let mut verb_token: Vec<(usize, u32)> = Vec::new();
         let mut verb_token_prio: Vec<(usize, u32)> = Vec::new();
         let mut verb_only: Vec<(usize, u32)> = Vec::new();
+        // Where things are, and `range` / `target_range` lines, for lint.
+        let mut src = SourceLines::default();
+        let mut range_lines: Vec<(usize, bool, String, f32, f32)> = Vec::new();
         // Resolve `<name> <weight> [curve <kind> <params>] [times <name>]` to
         // (input column, weight).
         fn feature_term<'a>(
@@ -1875,6 +1983,7 @@ impl Brain {
                             let feats = feature_names.as_ref().ok_or_else(|| {
                                 err(ln, "put 'features = ...' before the first action")
                             })?;
+                            let had = curves.len();
                             let (col, wv) = feature_term(
                                 ln,
                                 feats,
@@ -1882,6 +1991,9 @@ impl Brain {
                                 words.by_ref(),
                                 "<action> feature <name> <weight>",
                             )?;
+                            if curves.len() > had {
+                                src.curves.push(ln);
+                            }
                             (0u8, col, wv)
                         }
                         "bias" => {
@@ -1922,6 +2034,56 @@ impl Brain {
                         ));
                     }
                     over.push((ai, kind, idx, val));
+                    src.style_lines
+                        .push((si as u32, ai as u32, kind, idx as u32, ln));
+                    continue;
+                }
+                "range" | "target_range" if !line.contains('=') => {
+                    let target = head == "target_range";
+                    let form = format!("expected '{head} <name> <lo> <hi>'");
+                    let (Some(name), Some(lo), Some(hi), None) =
+                        (words.next(), words.next(), words.next(), words.next())
+                    else {
+                        return Err(err(ln, form));
+                    };
+                    if !actions.is_empty() {
+                        return Err(err(
+                            ln,
+                            format!("'{head}' lines go in the header, before the first action"),
+                        ));
+                    }
+                    let known = if target {
+                        target_names.iter().any(|t| t == name)
+                    } else {
+                        feature_names
+                            .as_ref()
+                            .is_some_and(|f| f.iter().any(|n| n == name))
+                    };
+                    if !known {
+                        let list = if target {
+                            "target_features"
+                        } else {
+                            "features"
+                        };
+                        return Err(err(
+                            ln,
+                            format!(
+                                "unknown {} '{name}' (declare it in '{list} = ...' first)",
+                                if target { "target feature" } else { "feature" }
+                            ),
+                        ));
+                    }
+                    let (lo, hi): (f32, f32) = (num(ln, head, lo)?, num(ln, head, hi)?);
+                    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                        return Err(err(ln, format!("{head} needs finite numbers with lo < hi")));
+                    }
+                    if range_lines
+                        .iter()
+                        .any(|(_, t, n, _, _)| *t == target && n == name)
+                    {
+                        return Err(err(ln, format!("'{name}' has two {head} lines")));
+                    }
+                    range_lines.push((ln, target, name.to_owned(), lo, hi));
                     continue;
                 }
                 "style" => {
@@ -1958,6 +2120,10 @@ impl Brain {
                         return Err(err(ln, format!("style '{name}' has two blocks")));
                     }
                     style_seen.push(si);
+                    if src.styles.len() <= si {
+                        src.styles.resize(si + 1, 0);
+                    }
+                    src.styles[si] = ln;
                     in_style = Some(si);
                     in_goal = false;
                     continue;
@@ -1994,6 +2160,7 @@ impl Brain {
                         0.0
                     };
                     actions.push((name.to_owned(), start, Vec::new()));
+                    src.actions.push(ln);
                     bias_seen = false;
                     continue;
                 }
@@ -2016,6 +2183,7 @@ impl Brain {
                     if goals.len() >= MAX_GOALS {
                         return Err(err(ln, format!("more than {MAX_GOALS} goals")));
                     }
+                    src.goals.push(ln);
                     goals.push(GoalBlock {
                         name: name.to_owned(),
                         line: ln,
@@ -2192,12 +2360,14 @@ impl Brain {
                         target_feature: k as u32,
                         kind,
                     });
+                    src.target_curves.push(ln);
                     continue;
                 }
                 "feature" => {
                     let feats = feature_names
                         .as_ref()
                         .ok_or_else(|| err(ln, "put 'features = ...' before the first action"))?;
+                    let had = curves.len();
                     let (fi, wv) = feature_term(
                         ln,
                         feats,
@@ -2205,6 +2375,9 @@ impl Brain {
                         words.by_ref(),
                         "feature <name> <weight>",
                     )?;
+                    if curves.len() > had {
+                        src.curves.push(ln);
+                    }
                     let fname = &feats[fi.min(feats.len() - 1)];
                     if in_goal {
                         let g = goals.last_mut().expect("in_goal implies a goal");
@@ -2272,6 +2445,7 @@ impl Brain {
                             target_feature: k as u32,
                             kind,
                         });
+                        src.target_curves.push(ln);
                     }
                     continue;
                 }
@@ -2301,6 +2475,7 @@ impl Brain {
                         feature: fi as u32,
                         kind,
                     });
+                    src.considers.push(ln);
                     continue;
                 }
                 "remember" => {
@@ -2335,6 +2510,7 @@ impl Brain {
                     if remember_lines.len() >= MAX_REMEMBERS {
                         return Err(err(ln, format!("more than {MAX_REMEMBERS} remember lines")));
                     }
+                    src.remembers.push(ln);
                     remember_lines.push(Remember {
                         action: ai as u32,
                         event: ev as u32,
@@ -2716,6 +2892,7 @@ impl Brain {
                         ));
                     }
                     variety = n;
+                    src.variety = ln;
                 }
                 "scoring" => {
                     scoring = match val {
@@ -2865,6 +3042,7 @@ impl Brain {
                         }
                     }
                     target_names = list;
+                    src.target_features = ln;
                 }
                 "features" => {
                     let list: Vec<String> = val
@@ -2889,6 +3067,7 @@ impl Brain {
                         }
                     }
                     feature_names = Some(list);
+                    src.features = ln;
                 }
                 "style_count" => {
                     return Err(err(
@@ -3151,9 +3330,27 @@ impl Brain {
                     as u32;
             }
         }
-        let brain = brain
+        let mut brain = brain
             .with_coordination(coord)
             .map_err(|e| err(last, format!("{e}")))?;
+        let mut ranges = vec![None; brain.feature_names.len()];
+        let mut target_ranges = vec![None; brain.target_feature_names.len()];
+        for (_, target, name, lo, hi) in range_lines {
+            let (names, out) = if target {
+                (&brain.target_feature_names, &mut target_ranges)
+            } else {
+                (&brain.feature_names, &mut ranges)
+            };
+            if let Some(i) = names.iter().position(|n| *n == name) {
+                out[i] = Some((lo, hi));
+            }
+        }
+        brain.annotations = Annotations {
+            ranges,
+            target_ranges,
+            lines: src,
+            labels: Vec::new(),
+        };
         Ok(brain)
     }
 

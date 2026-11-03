@@ -1,7 +1,9 @@
 //! Brain lint: lines that load fine but will not do what they look like.
 //!
 //! [`lint`] never refuses a brain (the loader does that); it lists what a
-//! designer would want to know before shipping one:
+//! designer would want to know before shipping one. Each message starts
+//! with the line it is about (`line 12: ...`, or `line 3 (base.brain line
+//! 12): ...` for an included file) when the brain was read from text.
 //!
 //! * `life-only`: `remember` lines and `goal` blocks are read only by the
 //!   life path (`CpuThinker::think_batch_life`, C `ekt_thinker_think_life`).
@@ -25,11 +27,43 @@
 //! * `unused-role`: a role no `role_bias` or `only_role` line names.
 //! * `role-limited-supervisor`: `safe_action` or `survive_action` is
 //!   limited by `only_role`, so NPCs without those roles can not fall back.
+//! * `never-legal`: a verb that is vetoed in every situation: a `consider`
+//!   line whose curve is 0 over the feature's whole range (or, under
+//!   `scoring = considerations`, `weight 0` in every style). Not even the
+//!   supervisor can play it.
+//! * `never-wins`: a verb whose best possible score is below another
+//!   verb's worst in every style, so whenever both are legal it loses (with
+//!   `variety = N`, below N other verbs). `safe_action` and
+//!   `survive_action` are exempt: the supervisor plays them anyway.
+//! * `curve-range`: a curve whose parameters sit outside the feature's
+//!   declared range: a `step` that is always 0 or 1, a `logistic` midpoint
+//!   outside the range, a `clamp` that clamps nothing, `points` breakpoints
+//!   the feature never reaches, or a curve that is constant there.
+//! * `idle-style`: a style block, or one line of it, that changes nothing.
+//! * `saturating-weights`: (utility) a verb whose score spans more than 20
+//!   over the declared ranges: past a gap of about 10 the softmax gives one
+//!   verb ~100%, so `confidence_threshold`, `variety` and the score bars
+//!   stop telling verbs apart.
+//! * `twin-actions`: two verbs with identical lines: under utility they
+//!   split one verb's probability between them; under considerations the
+//!   later one never wins.
+//! * `idle-variety`: `variety` under `scoring = considerations` with
+//!   `temperature = 0`: all the probability is on the best verb, so there
+//!   is nothing to vary.
+//!
+//! The score checks use the declared ranges (`range <feature> <lo> <hi>`,
+//! `target_range <name> <lo> <hi>` in the header); a feature without one may
+//! take any value, except where a curve bounds it. They assume the game
+//! nominates targets the way the brain's target lines expect and count the
+//! switch, goal and memory terms at their extremes.
 //!
 //! A trained multi-layer brain has no per-feature lines, so only
 //! `life-only` and `unused-event` apply to it.
 
-use crate::brain::Brain;
+use crate::brain::{
+    consideration_factor, consideration_mod_factor, Brain, Scoring, MAX_TARGET_FEATURES,
+};
+use crate::curve::CurveKind;
 
 /// One lint finding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,17 +74,341 @@ pub struct Warning {
     pub message: String,
 }
 
+/// A logit's widest possible span before the softmax is all-or-nothing.
+const SATURATION_SPAN: f64 = 20.0;
+
+/// A closed interval of possible values (`-inf` / `+inf` = unbounded).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Iv {
+    lo: f64,
+    hi: f64,
+}
+
+impl Iv {
+    const ALL: Iv = Iv {
+        lo: f64::NEG_INFINITY,
+        hi: f64::INFINITY,
+    };
+
+    fn pt(x: f64) -> Iv {
+        Iv { lo: x, hi: x }
+    }
+
+    fn new(a: f64, b: f64) -> Iv {
+        if a.is_nan() || b.is_nan() {
+            return Iv::ALL;
+        }
+        Iv {
+            lo: a.min(b),
+            hi: a.max(b),
+        }
+    }
+
+    fn finite(self) -> bool {
+        self.lo.is_finite() && self.hi.is_finite()
+    }
+
+    fn add(self, o: Iv) -> Iv {
+        let lo = self.lo + o.lo;
+        let hi = self.hi + o.hi;
+        Iv {
+            lo: if lo.is_nan() { f64::NEG_INFINITY } else { lo },
+            hi: if hi.is_nan() { f64::INFINITY } else { hi },
+        }
+    }
+
+    fn mul(self, o: Iv) -> Iv {
+        let p = [
+            self.lo * o.lo,
+            self.lo * o.hi,
+            self.hi * o.lo,
+            self.hi * o.hi,
+        ];
+        if p.iter().any(|v| v.is_nan()) {
+            return Iv::ALL;
+        }
+        Iv {
+            lo: p.iter().copied().fold(f64::INFINITY, f64::min),
+            hi: p.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        }
+    }
+
+    fn scale(self, w: f64) -> Iv {
+        if w == 0.0 {
+            Iv::pt(0.0)
+        } else {
+            self.mul(Iv::pt(w))
+        }
+    }
+
+    fn hull(self, o: Iv) -> Iv {
+        Iv {
+            lo: self.lo.min(o.lo),
+            hi: self.hi.max(o.hi),
+        }
+    }
+}
+
+fn range_iv(r: Option<(f32, f32)>) -> Iv {
+    r.map_or(Iv::ALL, |(lo, hi)| Iv::new(f64::from(lo), f64::from(hi)))
+}
+
+/// The curve's possible outputs for inputs in `x`.
+fn curve_iv(kind: &CurveKind, x: Iv) -> Iv {
+    let at = |v: f64| f64::from(kind.apply(v as f32));
+    match kind {
+        CurveKind::Clamp { lo, hi } => {
+            let (lo, hi) = (f64::from(*lo), f64::from(*hi));
+            Iv::new(x.lo.clamp(lo, hi), x.hi.clamp(lo, hi))
+        }
+        CurveKind::Step { at } => {
+            let at = f64::from(*at);
+            if x.hi < at {
+                Iv::pt(0.0)
+            } else if x.lo >= at {
+                Iv::pt(1.0)
+            } else {
+                Iv::new(0.0, 1.0)
+            }
+        }
+        CurveKind::Logistic { k, .. } => {
+            // Monotonic; an unbounded end is the curve's limit.
+            let end = |v: f64| {
+                if v.is_finite() {
+                    at(v)
+                } else if (v > 0.0) == (*k > 0.0) {
+                    1.0
+                } else {
+                    0.0
+                }
+            };
+            Iv::new(end(x.lo), end(x.hi))
+        }
+        CurveKind::Points(pts) => {
+            let (x0, xn) = (f64::from(pts[0].0), f64::from(pts[pts.len() - 1].0));
+            let mut out = Iv::new(at(x.lo.clamp(x0, xn)), at(x.hi.clamp(x0, xn)));
+            for &(px, py) in pts {
+                let px = f64::from(px);
+                if px >= x.lo && px <= x.hi {
+                    out = out.hull(Iv::pt(f64::from(py)));
+                }
+            }
+            out
+        }
+    }
+}
+
+/// A response clamped to `0..=1`, as the engine reads a consideration.
+fn clamp01(x: Iv) -> Iv {
+    Iv::new(x.lo.clamp(0.0, 1.0), x.hi.clamp(0.0, 1.0))
+}
+
+/// `consideration_factor` is increasing in its response: the bounds map.
+fn factor_iv(r: Iv, m: f32) -> Iv {
+    let f = |v: f64| f64::from(consideration_factor(v as f32, m));
+    Iv::new(f(r.lo), f(r.hi))
+}
+
+struct Ctx<'a> {
+    brain: &'a Brain,
+    a: usize,
+    tf: usize,
+}
+
+impl Ctx<'_> {
+    fn at(&self, line: usize) -> String {
+        match self.brain.annotations().label(line) {
+            Some(l) => format!("{l}: "),
+            None => String::new(),
+        }
+    }
+
+    fn name(&self, v: usize) -> &str {
+        &self.brain.action_names()[v]
+    }
+
+    fn action_line(&self, v: usize) -> String {
+        self.at(self
+            .brain
+            .annotations()
+            .lines
+            .actions
+            .get(v)
+            .copied()
+            .unwrap_or(0))
+    }
+
+    /// The possible values of input column `col`.
+    fn col_iv(&self, col: usize) -> Iv {
+        let b = self.brain;
+        let f = b.input_feature(col as u32) as usize;
+        let mut x = range_iv(b.feature_range(f));
+        if let Some(k) = b.input_curve(col as u32) {
+            x = curve_iv(k, x);
+        }
+        if let Some(t) = b.input_times(col as u32) {
+            x = x.mul(range_iv(b.feature_range(t as usize)));
+        }
+        x
+    }
+
+    /// The response interval (clamped to 0..1) of target line `k` of `v`.
+    fn target_response(&self, v: usize, k: usize) -> Iv {
+        let b = self.brain;
+        let x = range_iv(b.target_feature_range(k));
+        let y = match b.target_curve(v as u32, k as u32) {
+            Some(c) => curve_iv(c, x),
+            None => x,
+        };
+        clamp01(y)
+    }
+
+    /// Switch, goal and memory terms of verb `v` at their extremes.
+    fn extra_iv(&self, v: usize) -> Iv {
+        let b = self.brain;
+        let mut iv = Iv::pt(0.0);
+        let mut sw = Iv::pt(0.0);
+        let c = f64::from(b.verb_switch_cost(v));
+        if c > 0.0 {
+            sw = sw.hull(Iv::pt(-c));
+        }
+        let k = f64::from(b.keep_bonus(v));
+        if k > 0.0 {
+            sw = sw.hull(Iv::pt(k));
+        }
+        iv = iv.add(sw);
+        let mut goal = Iv::pt(0.0);
+        for g in b.goals() {
+            let mut t = f64::from(b.goal_weight()) * f64::from(g.advance[v]);
+            goal = goal.hull(Iv::pt(t));
+            if g.plan.contains(&(v as u32)) {
+                t += f64::from(b.plan_bonus());
+                goal = goal.hull(Iv::pt(t));
+            }
+        }
+        iv = iv.add(goal);
+        let mut mem = Iv::pt(0.0);
+        for m in b.remembers().iter().filter(|m| m.action as usize == v) {
+            let w = f64::from(m.weight);
+            mem = Iv::new(mem.lo + w.min(0.0), mem.hi + w.max(0.0));
+        }
+        iv.add(mem)
+    }
+
+    /// Utility: verb `v`'s feature terms (bias + weighted columns) in
+    /// `style`.
+    fn feature_logit(&self, style: u32, v: usize) -> Iv {
+        let b = self.brain;
+        let w = b.layer_weights_styled(style, 0).unwrap_or(&[]);
+        let bias = b.layer_bias_styled(style, 0).unwrap_or(&[]);
+        let mut iv = Iv::pt(f64::from(bias.get(v).copied().unwrap_or(0.0)));
+        for col in 0..b.input_count() as usize {
+            let wv = w.get(col * self.a + v).copied().unwrap_or(0.0);
+            if wv != 0.0 {
+                iv = iv.add(self.col_iv(col).scale(f64::from(wv)));
+            }
+        }
+        iv
+    }
+
+    /// Utility: verb `v`'s target term relative to the best game score,
+    /// hulled with 0 (no target nominated).
+    fn target_logit(&self, style: u32, v: usize) -> Iv {
+        let tw = self.brain.target_weights_styled(style).unwrap_or(&[]);
+        let mut iv = Iv::pt(0.0);
+        let mut any = false;
+        for k in 0..self.tf {
+            let w = tw.get(v * self.tf + k).copied().unwrap_or(0.0);
+            if w != 0.0 {
+                any = true;
+                let x = range_iv(self.brain.target_feature_range(k));
+                let x = match self.brain.target_curve(v as u32, k as u32) {
+                    Some(c) => curve_iv(c, x),
+                    None => x,
+                };
+                iv = iv.add(x.scale(f64::from(w)));
+            }
+        }
+        if any {
+            iv.hull(Iv::pt(0.0))
+        } else {
+            Iv::pt(0.0)
+        }
+    }
+
+    /// The range of verb `v`'s `consider` gate (utility: their product).
+    fn gate_iv(&self, v: usize) -> Iv {
+        let mut iv = Iv::pt(1.0);
+        for c in self
+            .brain
+            .considers()
+            .iter()
+            .filter(|c| c.action as usize == v)
+        {
+            let x = range_iv(self.brain.feature_range(c.feature as usize));
+            iv = iv.mul(clamp01(curve_iv(&c.kind, x)));
+        }
+        iv
+    }
+
+    /// Considerations: verb `v`'s `weight * product` in `style`, the upper
+    /// bound leaving target lines out (no target nominated skips them).
+    fn cons_base(&self, style: u32, v: usize) -> Iv {
+        let b = self.brain;
+        let m = consideration_mod_factor(b.consideration_count(v));
+        let mut lo = 1.0f64;
+        let mut hi = 1.0f64;
+        for c in b.considers().iter().filter(|c| c.action as usize == v) {
+            let x = range_iv(b.feature_range(c.feature as usize));
+            let f = factor_iv(clamp01(curve_iv(&c.kind, x)), m);
+            lo *= f.lo;
+            hi *= f.hi;
+        }
+        for k in 0..self.tf {
+            if b.target_weight(v, k) != 0.0 {
+                lo *= factor_iv(self.target_response(v, k), m).lo;
+            }
+        }
+        let w = f64::from(b.action_weight(style, v).unwrap_or(1.0));
+        Iv::new(lo * w, hi * w)
+    }
+
+    /// Verb `v`'s whole score interval in `style`, and whether it can be
+    /// vetoed (a zero gate or a zero considerations product).
+    fn score(&self, style: u32, v: usize) -> (Iv, bool) {
+        if self.brain.scoring() == Scoring::Considerations {
+            let base = self.cons_base(style, v);
+            (base.add(self.extra_iv(v)), base.lo <= 0.0)
+        } else {
+            let iv = self
+                .feature_logit(style, v)
+                .add(self.target_logit(style, v))
+                .add(self.extra_iv(v));
+            // A gate below 1 scales the probability down: such a verb does
+            // not dominate reliably.
+            (iv, self.gate_iv(v).lo < 1.0)
+        }
+    }
+}
+
 /// Everything about `brain` that loads but may not do what it looks like.
 /// Empty for a clean brain.
 pub fn lint(brain: &Brain) -> Vec<Warning> {
     let mut out = Vec::new();
     let mut warn = |code, message: String| out.push(Warning { code, message });
+    let lines = &brain.annotations().lines;
+    let cx = Ctx {
+        brain,
+        a: brain.action_count() as usize,
+        tf: brain.target_feature_names().len().min(MAX_TARGET_FEATURES),
+    };
 
     if !brain.remembers().is_empty() {
         warn(
             "life-only",
             format!(
-                "{} remember line(s) are read only by the life path (think_batch_life, ekt_thinker_think_life); a plain think call ignores them",
+                "{}{} remember line(s) are read only by the life path (think_batch_life, ekt_thinker_think_life); a plain think call ignores them",
+                cx.at(lines.remembers.first().copied().unwrap_or(0)),
                 brain.remembers().len()
             ),
         );
@@ -59,13 +417,14 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
         warn(
             "life-only",
             format!(
-                "{} goal block(s) are read only by the life path (think_batch_life, ekt_thinker_think_life); a plain think call ignores them",
+                "{}{} goal block(s) are read only by the life path (think_batch_life, ekt_thinker_think_life); a plain think call ignores them",
+                cx.at(lines.goals.first().copied().unwrap_or(0)),
                 brain.goals().len()
             ),
         );
     }
 
-    let a = brain.action_count() as usize;
+    let a = cx.a;
     if brain.num_layers() == 1 {
         let fc = brain.feature_count() as usize;
         let cols = brain.input_count() as usize;
@@ -117,7 +476,8 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
                 warn(
                     "unread-feature",
                     format!(
-                        "feature '{name}' is never read (no action, style, goal, consider or times line weighs it); the game still has to send it"
+                        "{}feature '{name}' is never read (no action, style, goal, consider or times line weighs it); the game still has to send it",
+                        cx.at(lines.features)
                     ),
                 );
             }
@@ -145,10 +505,15 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
             if !tread[k] {
                 warn(
                     "unread-target-feature",
-                    format!("target feature '{name}' is never read (no target line weighs it)"),
+                    format!(
+                        "{}target feature '{name}' is never read (no target line weighs it)",
+                        cx.at(lines.target_features)
+                    ),
                 );
             }
         }
+
+        semantic(&cx, &mut warn);
     }
 
     let co = brain.coordination();
@@ -239,6 +604,346 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
     out
 }
 
+/// The checks that read the declared ranges, the styles and the verbs'
+/// lines together (one-layer brains).
+fn semantic(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
+    let b = cx.brain;
+    let a = cx.a;
+    let lines = &b.annotations().lines;
+    let cons = b.scoring() == Scoring::Considerations;
+    let styles = b.style_count();
+
+    // never-legal: vetoed in every situation.
+    let mut never_legal = vec![false; a];
+    for (v, nl) in never_legal.iter_mut().enumerate() {
+        let mut why = None;
+        for (i, c) in b.considers().iter().enumerate() {
+            if c.action as usize != v {
+                continue;
+            }
+            let x = range_iv(b.feature_range(c.feature as usize));
+            if clamp01(curve_iv(&c.kind, x)).hi <= 0.0 {
+                why = Some(format!(
+                    "{}its consider line on '{}' is 0 over the feature's whole range, so action '{}' is vetoed in every situation",
+                    cx.at(lines.considers.get(i).copied().unwrap_or(0)),
+                    b.feature_names()[c.feature as usize],
+                    cx.name(v)
+                ));
+                break;
+            }
+        }
+        if why.is_none()
+            && cons
+            && (0..styles).all(|st| b.action_weight(st, v).unwrap_or(1.0) <= 0.0)
+        {
+            why = Some(format!(
+                "{}action '{}' has weight 0 in every style, so it always scores 0 and is vetoed",
+                cx.action_line(v),
+                cx.name(v)
+            ));
+        }
+        if let Some(m) = why {
+            *nl = true;
+            warn(
+                "never-legal",
+                format!("{m}; not even the supervisor can play it"),
+            );
+        }
+    }
+
+    // never-wins: dominated by at least `need` other verbs in every style.
+    let need = if cons && b.temperature() == 0.0 {
+        1
+    } else {
+        b.variety().max(1) as usize
+    };
+    let exempt = |v: usize| v == b.safe_action_id() as usize || v == b.survive_action_id() as usize;
+    let scores: Vec<Vec<(Iv, bool)>> = (0..styles)
+        .map(|st| (0..a).map(|v| cx.score(st, v)).collect())
+        .collect();
+    for v in 0..a {
+        if never_legal[v] || exempt(v) {
+            continue;
+        }
+        let mut example = None;
+        let dominated = scores.iter().all(|row| {
+            let (sv, _) = row[v];
+            let doms: Vec<usize> = (0..a)
+                .filter(|&u| {
+                    let (su, vetoable) = row[u];
+                    u != v && !never_legal[u] && !vetoable && su.lo > sv.hi
+                })
+                .collect();
+            if let Some(&u) = doms.first() {
+                example.get_or_insert((u, sv.hi, row[u].0.lo));
+            }
+            doms.len() >= need
+        });
+        if dominated {
+            let (u, mine, theirs) = example.expect("dominated implies a dominator");
+            let others = if need > 1 {
+                format!(
+                    " (and below {} other verbs, with variety = {need})",
+                    need - 1
+                )
+            } else {
+                String::new()
+            };
+            warn(
+                "never-wins",
+                format!(
+                    "{}action '{}' can never win when '{}' is also legal: its best score under the declared ranges ({mine:.3}) is below '{}''s worst ({theirs:.3}){others}",
+                    cx.action_line(v),
+                    cx.name(v),
+                    cx.name(u),
+                    cx.name(u)
+                ),
+            );
+        }
+    }
+
+    // saturating-weights (utility): a verb's feature score spans too much.
+    if !cons {
+        for v in 0..a {
+            let worst = (0..styles)
+                .map(|st| cx.feature_logit(st, v))
+                .filter(|iv| iv.finite())
+                .max_by(|x, y| (x.hi - x.lo).total_cmp(&(y.hi - y.lo)));
+            if let Some(iv) = worst {
+                if iv.hi - iv.lo > SATURATION_SPAN {
+                    warn(
+                        "saturating-weights",
+                        format!(
+                            "{}action '{}' scores from {:.3} to {:.3} over the declared ranges; past a gap of about 10 the softmax gives one verb ~100%, so confidence_threshold, variety and the score bars stop telling verbs apart (scale its weights down)",
+                            cx.action_line(v),
+                            cx.name(v),
+                            iv.lo,
+                            iv.hi
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    curve_ranges(cx, warn);
+
+    // idle-style: a whole style, or one of its lines, that changes nothing.
+    let base_w = b.style_weights(0).unwrap_or(&[]);
+    let base_tw = b.target_weights_styled(0).unwrap_or(&[]);
+    let n_in = b.input_count() as usize;
+    for st in 1..styles {
+        let same = b.style_weights(st).unwrap_or(&[]) == base_w
+            && b.target_weights_styled(st).unwrap_or(&[]) == base_tw;
+        let line = lines.styles.get(st as usize).copied().unwrap_or(0);
+        if same {
+            warn(
+                "idle-style",
+                format!(
+                    "{}style '{}' changes nothing: every line it has sets the default's value",
+                    cx.at(line),
+                    b.style_names()[st as usize]
+                ),
+            );
+            continue;
+        }
+        for &(s2, v, kind, idx, ln) in &lines.style_lines {
+            if s2 != st {
+                continue;
+            }
+            let (v, idx) = (v as usize, idx as usize);
+            let (mine, base) = match kind {
+                0 => (
+                    b.layer_weights_styled(st, 0)
+                        .and_then(|w| w.get(idx * a + v)),
+                    b.layer_weights_styled(0, 0)
+                        .and_then(|w| w.get(idx * a + v)),
+                ),
+                1 => (
+                    b.layer_bias_styled(st, 0).and_then(|w| w.get(v)),
+                    b.layer_bias_styled(0, 0).and_then(|w| w.get(v)),
+                ),
+                _ => (
+                    b.target_weights_styled(st)
+                        .and_then(|w| w.get(v * cx.tf + idx)),
+                    base_tw.get(v * cx.tf + idx),
+                ),
+            };
+            if mine.is_some() && mine == base {
+                let what = match kind {
+                    0 if idx < n_in => format!("'{}'", b.input_label(idx as u32)),
+                    1 if cons => "its weight".to_owned(),
+                    1 => "its bias".to_owned(),
+                    _ => format!("target '{}'", b.target_feature_names()[idx]),
+                };
+                warn(
+                    "idle-style",
+                    format!(
+                        "{}style '{}' sets {what} of '{}' to the default's value; the line changes nothing",
+                        cx.at(ln),
+                        b.style_names()[st as usize],
+                        cx.name(v)
+                    ),
+                );
+            }
+        }
+    }
+
+    // twin-actions: two verbs with the same lines.
+    let same_lines = |v: usize, u: usize| {
+        let col = |st: u32, x: usize| -> Vec<f32> {
+            let w = b.layer_weights_styled(st, 0).unwrap_or(&[]);
+            let bias = b.layer_bias_styled(st, 0).unwrap_or(&[]);
+            let tw = b.target_weights_styled(st).unwrap_or(&[]);
+            let mut c: Vec<f32> = (0..n_in).map(|k| w[k * a + x]).collect();
+            c.push(bias[x]);
+            c.extend((0..cx.tf).map(|k| tw[x * cx.tf + k]));
+            c
+        };
+        let considers = |x: usize| -> Vec<(u32, &CurveKind)> {
+            b.considers()
+                .iter()
+                .filter(|c| c.action as usize == x)
+                .map(|c| (c.feature, &c.kind))
+                .collect()
+        };
+        let tcurves = |x: usize| -> Vec<Option<&CurveKind>> {
+            (0..cx.tf)
+                .map(|k| b.target_curve(x as u32, k as u32))
+                .collect()
+        };
+        let remembers = |x: usize| -> Vec<(u32, u32, bool)> {
+            b.remembers()
+                .iter()
+                .filter(|m| m.action as usize == x)
+                .map(|m| (m.event, m.weight.to_bits(), m.fade))
+                .collect()
+        };
+        (0..styles).all(|st| col(st, v) == col(st, u))
+            && considers(v) == considers(u)
+            && tcurves(v) == tcurves(u)
+            && remembers(v) == remembers(u)
+            && b.verb_switch_cost_override(v) == b.verb_switch_cost_override(u)
+            && b.keep_bonus(v) == b.keep_bonus(u)
+            && b.min_commit(v) == b.min_commit(u)
+            && b.cooldown(v) == b.cooldown(u)
+            && b.goals().iter().all(|g| g.advance[v] == g.advance[u])
+    };
+    for u in 0..a {
+        if let Some(v) = (0..u).find(|&v| same_lines(v, u)) {
+            let effect = if cons {
+                format!(
+                    "they always tie and ties go to the first, so '{}' never wins",
+                    cx.name(u)
+                )
+            } else {
+                "they always score alike and split one verb's probability, which can push both under confidence_threshold".to_owned()
+            };
+            warn(
+                "twin-actions",
+                format!(
+                    "{}action '{}' has the same lines as '{}': {effect}",
+                    cx.action_line(u),
+                    cx.name(u),
+                    cx.name(v)
+                ),
+            );
+        }
+    }
+
+    // idle-variety: nothing to vary with all the probability on one verb.
+    if cons && b.variety() > 1 && b.temperature() == 0.0 {
+        warn(
+            "idle-variety",
+            format!(
+                "{}variety = {} does nothing under 'scoring = considerations' with temperature = 0 (all the probability is on the best verb); set a temperature above 0",
+                cx.at(lines.variety),
+                b.variety()
+            ),
+        );
+    }
+}
+
+/// `curve-range`: curve parameters outside the declared range.
+fn curve_ranges(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
+    let b = cx.brain;
+    let lines = &b.annotations().lines;
+    let mut check = |line: usize, name: &str, range: Option<(f32, f32)>, kind: &CurveKind| {
+        let Some((lo, hi)) = range else {
+            return;
+        };
+        let at = cx.at(line);
+        let r = format!("'{name}''s declared range {lo}..{hi}");
+        let msg = match kind {
+            CurveKind::Step { at: s } if *s <= lo => Some(format!(
+                "step at={s} is at or below {r}: the curve is always 1"
+            )),
+            CurveKind::Step { at: s } if *s > hi => {
+                Some(format!("step at={s} is above {r}: the curve is always 0"))
+            }
+            CurveKind::Logistic { mid, .. } if *mid < lo || *mid > hi => Some(format!(
+                "logistic mid={mid} is outside {r}: only one tail of the curve is ever used"
+            )),
+            CurveKind::Clamp { lo: cl, hi: ch } if *cl <= lo && *ch >= hi => Some(format!(
+                "clamp lo={cl} hi={ch} covers {r}: it changes nothing"
+            )),
+            CurveKind::Clamp { lo: cl, hi: ch } if *ch <= lo || *cl >= hi => Some(format!(
+                "clamp lo={cl} hi={ch} lies outside {r}: the curve is constant"
+            )),
+            CurveKind::Points(pts) => {
+                let out: Vec<String> = pts
+                    .iter()
+                    .filter(|p| p.0 < lo || p.0 > hi)
+                    .map(|p| format!("{}:{}", p.0, p.1))
+                    .collect();
+                (!out.is_empty()).then(|| {
+                    format!(
+                        "points {} lie outside {r}: the feature never reaches them",
+                        out.join(" ")
+                    )
+                })
+            }
+            _ => None,
+        };
+        let msg = msg.or_else(|| {
+            let y = curve_iv(kind, range_iv(range));
+            (y.lo == y.hi).then(|| format!("the curve is constant ({}) over {r}", y.lo as f32))
+        });
+        if let Some(m) = msg {
+            warn("curve-range", format!("{at}{m}"));
+        }
+    };
+    for (i, c) in b.curves().iter().enumerate() {
+        if let Some(k) = &c.kind {
+            let f = c.feature as usize;
+            check(
+                lines.curves.get(i).copied().unwrap_or(0),
+                &b.feature_names()[f],
+                b.feature_range(f),
+                k,
+            );
+        }
+    }
+    for (i, c) in b.considers().iter().enumerate() {
+        let f = c.feature as usize;
+        check(
+            lines.considers.get(i).copied().unwrap_or(0),
+            &b.feature_names()[f],
+            b.feature_range(f),
+            &c.kind,
+        );
+    }
+    for (i, c) in b.target_curves().iter().enumerate() {
+        let k = c.target_feature as usize;
+        check(
+            lines.target_curves.get(i).copied().unwrap_or(0),
+            &b.target_feature_names()[k],
+            b.target_feature_range(k),
+            &c.kind,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +969,7 @@ mod tests {
         assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!(w[0].0, "unread-feature");
         assert!(w[0].1.contains("'b'"), "{w:?}");
+        assert!(w[0].1.starts_with("line 7: "), "{w:?}");
     }
 
     #[test]
@@ -302,5 +1008,27 @@ mod tests {
             "  feature a 1.0\n  consider b curve step at=0.5\n",
         );
         assert_eq!(codes(&c), vec![]);
+    }
+
+    #[test]
+    fn intervals_follow_the_curves() {
+        let x = Iv::new(0.0, 1.0);
+        assert_eq!(
+            curve_iv(&CurveKind::Clamp { lo: 0.25, hi: 0.5 }, x),
+            Iv::new(0.25, 0.5)
+        );
+        assert_eq!(curve_iv(&CurveKind::Step { at: 2.0 }, x), Iv::pt(0.0));
+        assert_eq!(curve_iv(&CurveKind::Step { at: 0.5 }, x), Iv::new(0.0, 1.0));
+        let l = curve_iv(&CurveKind::Logistic { mid: 0.5, k: -4.0 }, Iv::ALL);
+        assert_eq!(l, Iv::new(0.0, 1.0));
+        let p = CurveKind::Points(vec![(0.0, 0.0), (0.5, 2.0), (1.0, 1.0)]);
+        assert_eq!(curve_iv(&p, Iv::new(0.25, 0.75)), Iv::new(1.0, 2.0));
+        assert_eq!(curve_iv(&p, Iv::ALL), Iv::new(0.0, 2.0));
+        assert_eq!(Iv::ALL.scale(0.0), Iv::pt(0.0));
+        assert_eq!(
+            Iv::new(-1.0, 2.0).mul(Iv::new(3.0, 4.0)),
+            Iv::new(-4.0, 8.0)
+        );
+        assert_eq!(Iv::ALL.add(Iv::pt(1.0)), Iv::ALL);
     }
 }
