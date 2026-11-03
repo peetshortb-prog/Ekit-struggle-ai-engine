@@ -214,6 +214,7 @@ pub fn core_code(e: &CoreError) -> u32 {
         | CoreError::InvalidAdapter(_)
         | CoreError::FileSyntax { .. }
         | CoreError::Replay(_)
+        | CoreError::InvalidRow { .. }
         // Stale state is decided by the client (`apply_decisions`), never by
         // the host, so it cannot come back over the wire.
         | CoreError::StaleState { .. } => code::INVALID_ARGUMENT,
