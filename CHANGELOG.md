@@ -77,6 +77,22 @@
   replay `tests/golden/battle-modes.ekreplay`. C ABI stays 1 (struct sizes
   unchanged, functions only added); decision math unchanged (3); every
   existing golden digest unchanged.
+- Lockstep and rollback support (`docs/lockstep.md`). New functions, ABI
+  unchanged (still 1): `ekt_decisions_hash` (`ekit_core::decisions_hash`),
+  the per-tick AI state hash over a decision array (EKIT-AIHASH v1: integer
+  only, the same on every OS, CPU and float mode, about 1 ns a row, written
+  out in the doc with test vectors); `ekt_life_hash`
+  (`LifeTable::state_hash`) over the resident table's goals, plans, progress,
+  interrupts and memory; `ekt_life_copy` (`LifeTable::copy_from`), the
+  allocation-free rollback snapshot / restore of a resident table.
+- Lockstep demo, `cargo run --release -p ekit-core --example lockstep`
+  (`examples/lockstep/`): 4 peers exchanging only inputs run a 200-unit
+  battle for 10,000 ticks with 0 desyncs; `--perturb T` feeds one peer a
+  1 cm-off input and the desync is found at exactly tick `T` with the first
+  differing NPC; `--rollback` predicts late inputs and re-simulates from
+  snapshots, and every final decision equals the plain run bit for bit;
+  `--cross-platform FILE` writes the per-tick hash log. CI runs all modes on
+  Linux and Windows and diffs the logs across them.
 - `ekt_explain_row`: every term behind every verb's score, the engine's own
   probability and decision, for debuggers.
 - `variety = N` with a per-row `variety_seed`: pick among the N most likely
