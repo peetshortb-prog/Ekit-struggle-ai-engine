@@ -1823,7 +1823,12 @@ impl CpuThinker {
         // Routines: the schedule block (every call) and the group's active
         // order (routine calls) narrow the legal verbs (see `crate::routine`).
         let reads_orders = !rt.order_rules.is_empty() || rt.ignore.is_some();
-        for (r, cand) in candidates.iter().enumerate().take(b) {
+        let rt_rows = if rt.is_empty() && routine.is_none() {
+            0
+        } else {
+            b
+        };
+        for (r, cand) in candidates.iter().enumerate().take(rt_rows) {
             self.rt_block[r] = NO_ID;
             self.rt_code[r] = NO_ORDER;
             self.rt_issuer[r] = NO_ID;
