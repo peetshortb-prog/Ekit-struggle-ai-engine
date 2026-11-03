@@ -48,7 +48,7 @@ and the trainer need no GPU and no `wgpu`. The features:
 - `ekit-ffi`: features `gpu` and `remote`, both on by default so the
   workspace build and the C examples are unchanged. `cargo build -p ekit-ffi
   --no-default-features` is the CPU-only library: the **same header and the
-  same 145 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
+  same 164 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
   with `ekt_last_error_message` saying "built without GPU support", and a
   `ekt_remote_*` entry point returns `EKT_STATUS_HOST_SPAWN_FAILED`. A C
   program links against either library without changing a line. The release
@@ -106,7 +106,7 @@ features), `candidates` an array of `n` `EktNpcCandidates`, `fresh` and
 three platforms, is `crates/ekit-ffi/examples/c/think_cpu.c`.
 
 **At load** (off the frame): `ekt_brain_load_file`, `ekt_adapter_load_file`,
-`ekt_brain_lint` (log what it says; section 11 of the designer guide), and
+`ekt_brain_lint` (log what it says; section 12 of the designer guide), and
 look ids up by name, never by position: `ekt_brain_verb_id`,
 `ekt_brain_target_feature_id`, `ekt_brain_style_id`, `ekt_brain_goal_id`,
 `ekt_brain_event_id`, `ekt_brain_feature_id`. `ekt_brain_name_count(brain,
@@ -300,6 +300,44 @@ pre-release C ABI 9, with brain binary format 6 and helper protocol 6). CPU only
 the calling thread, no allocation per call (`crates/ekit-core/tests/life.rs`).
 The engine does not invent biography: memory only holds events the game
 pushed.
+
+### Routines: schedules, needs and orders
+
+A brain with `need`, `issue`, `when order` or `ignore_orders` lines
+(designer guide section 10) is decided with
+`ekt_thinker_think_routine(thinker, brain, routine_rows, board, pulse,
+state_version, adapter, raw, row_stride, candidates, batch_rows,
+out_decisions, out_traces, max_traces, &report)`: `ekt_thinker_think_cpu`
+plus one `EktRoutineRow` (80 bytes) per row, in/out, and an order board.
+The game owns both, the way it owns the decisions:
+
+```c
+EktRoutineRow rows[N];
+for (int i = 0; i < N; i++) {
+    ekt_routine_row_default(&rows[i]);    /* needs 0, no groups */
+    rows[i].group_id = squad_of(i);       /* whose orders it follows */
+    rows[i].lead_group_id = commands(i);  /* the group it orders, or EKT_NO_ID */
+}
+EktOrderBoard *board;
+ekt_order_board_create(num_groups, &board);
+/* every pulse, the same rows back: */
+ekt_thinker_think_routine(th, brain, rows, board, pulse, pulse, adapter, raw, stride,
+                          cands, N, decisions, NULL, 0, &report);
+```
+
+`rows[i].needs` come back stepped (save them with the NPC);
+`block_id`, `order_code`, `order_issuer`, `order_ignored` and
+`issued_code` say what the schedule and the orders did. Orders posted in a
+call are visible from the next pulse on, so the rows may come in any
+order and in any number of calls per pulse; one board per chain of
+command (or per side), used from one thread. `ekt_order_board_slots` /
+`ekt_order_board_set` save and restore it, `ekt_order_code(name)` gives an
+order's code (FNV-1a of its name). A row fails (keeps its decision and
+its needs) for a non-zero reserved word, a need outside `[0, 1]` or a
+group past the board. The call runs on the caller's thread and allocates
+nothing. A schedule alone needs none of this: it is pure features and
+works on every think call. `ekt_lint_orders(brains, n, ...)` checks the
+brains of one chain together.
 
 ## 7. Replays and training logs
 

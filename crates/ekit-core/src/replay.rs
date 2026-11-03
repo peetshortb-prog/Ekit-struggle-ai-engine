@@ -19,6 +19,7 @@ use std::path::Path;
 use crate::brain::Brain;
 use crate::error::{CoreError, Result};
 use crate::modes::ModeState;
+use crate::routine::{OrderBoard, OrderSlot, RoutineRow};
 use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
 
 /// File magic: `UAEREPL1`.
@@ -36,7 +37,15 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// row was in is already in its candidates (`mode_id`, `mode_age_pulses`,
 /// once reserved words), so a format-5 file reads as format 6 without
 /// recorded modes.
+///
+/// Version 9 (routines, brain format 16) adds records written by
+/// [`ReplayLog::record_routine`]: the call's pulse, every row's
+/// [`RoutineRow`] before and after, the order board before the call and
+/// each row's mode. A log without such records is still written as format
+/// 6. (Formats 7 and 8 are taken by perception and life records.)
 pub const REPLAY_FORMAT_VERSION: u32 = 6;
+/// Format written when the log holds a routine record.
+pub const REPLAY_FORMAT_ROUTINE: u32 = 9;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
@@ -60,6 +69,93 @@ const RECORD_MARKER: u32 = 0x5245_4344; // "RECD"
 const RECORD_MARKER_MODES: u32 = 0x5245_434d; // "RECM"
 /// Words of one recorded [`ModeState`]: its fields before `reserved_tail`.
 const MODE_WORDS: usize = 4;
+/// A routine record (format 9): pulse, board, routine rows and modes.
+const RECORD_MARKER_ROUTINE: u32 = 0x5245_4352; // "RECR"
+/// Extra header words of a routine record: pulse (2), board groups.
+const ROUTINE_HEAD_WORDS: usize = 3;
+/// Words of one [`RoutineRow`].
+const RROW_WORDS: usize = std::mem::size_of::<RoutineRow>() / 4;
+/// Words of one [`OrderSlot`].
+const SLOT_WORDS: usize = std::mem::size_of::<OrderSlot>() / 4;
+const _: () = assert!(RROW_WORDS == 20 && SLOT_WORDS == 8);
+
+/// Words of a record whose header starts at `head` (marker, rows, stride,
+/// raw_len, ...; for a routine record also the board's group count at
+/// word 8).
+fn record_len(marker: u32, rows: usize, raw_len: usize, groups: usize, cw: usize) -> usize {
+    let per_row = cw + 2 * DEC_WORDS;
+    match marker {
+        RECORD_MARKER_MODES => HEAD_WORDS + raw_len + rows * (per_row + MODE_WORDS) + REPORT_WORDS,
+        RECORD_MARKER_ROUTINE => {
+            HEAD_WORDS
+                + ROUTINE_HEAD_WORDS
+                + raw_len
+                + rows * (per_row + MODE_WORDS + 2 * RROW_WORDS)
+                + groups * SLOT_WORDS
+                + REPORT_WORDS
+        }
+        _ => HEAD_WORDS + raw_len + rows * per_row + REPORT_WORDS,
+    }
+}
+
+fn rrow_words(r: &RoutineRow) -> &[u32] {
+    // SAFETY: `RoutineRow` is `#[repr(C)]` of 4-byte `f32`/`u32` fields only
+    // (no padding), so its bytes are valid `u32`s, 4-aligned.
+    unsafe { std::slice::from_raw_parts((r as *const RoutineRow).cast::<u32>(), RROW_WORDS) }
+}
+
+fn rrow_from_words(w: &[u32]) -> RoutineRow {
+    let mut r = RoutineRow::default();
+    // SAFETY: as `rrow_words`, writing every word; any bits are valid.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            w[..RROW_WORDS].as_ptr(),
+            (&mut r as *mut RoutineRow).cast::<u32>(),
+            RROW_WORDS,
+        );
+    }
+    r
+}
+
+fn slot_words(s: &OrderSlot) -> [u32; SLOT_WORDS] {
+    [
+        s.order_code,
+        s.priority,
+        s.issuer,
+        s.reserved,
+        s.issued_pulse as u32,
+        (s.issued_pulse >> 32) as u32,
+        s.expires_pulse as u32,
+        (s.expires_pulse >> 32) as u32,
+    ]
+}
+
+fn slot_from_words(w: &[u32]) -> OrderSlot {
+    OrderSlot {
+        order_code: w[0],
+        priority: w[1],
+        issuer: w[2],
+        reserved: w[3],
+        issued_pulse: u64::from(w[4]) | (u64::from(w[5]) << 32),
+        expires_pulse: u64::from(w[6]) | (u64::from(w[7]) << 32),
+    }
+}
+
+/// What a routine record adds: pulse, rows before and after, board before.
+type RoutineIn<'a> = (u64, &'a [RoutineRow], &'a [RoutineRow], &'a [OrderSlot]);
+
+/// The routine part of a recorded call (format 9).
+#[derive(Clone, Debug)]
+pub struct RoutineRecord {
+    /// The call's pulse.
+    pub pulse: u64,
+    /// The order board when the call started (empty: the call had none).
+    pub board: Vec<OrderSlot>,
+    /// Every row's routine state as sent.
+    pub rows_in: Vec<RoutineRow>,
+    /// Every row's routine state after the call.
+    pub rows_out: Vec<RoutineRow>,
+}
 
 /// Fixed ring of recorded decision calls for one brain + adapter pair.
 #[derive(Clone, Debug)]
@@ -172,6 +268,7 @@ impl ReplayLog {
             after,
             report,
             None,
+            None,
         )
     }
 
@@ -205,6 +302,55 @@ impl ReplayLog {
             after,
             report,
             Some(modes),
+            None,
+        )
+    }
+
+    /// Record one [`CpuThinker::think_batch_routine`] call: what
+    /// [`Self::record_modes`] stores, plus the `pulse`, the order board as
+    /// it was when the call started (`board_before`, every slot; empty for
+    /// a call without a board) and every row's [`RoutineRow`] before
+    /// (`rows_in`) and after (`rows_out`). The replay restores the board
+    /// and re-decides decisions, modes and routine rows bit for bit.
+    /// Writes the file as format 9.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_routine(
+        &mut self,
+        state_version: u64,
+        pulse: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        report: &ThinkReport,
+        modes: &[ModeState],
+        rows_in: &[RoutineRow],
+        rows_out: &[RoutineRow],
+        board_before: &[OrderSlot],
+    ) -> Result<()> {
+        let rows = candidates.len();
+        for n in [modes.len(), rows_in.len(), rows_out.len()] {
+            if n != rows {
+                return Err(CoreError::LengthMismatch {
+                    expected: rows,
+                    got: n,
+                });
+            }
+        }
+        if board_before.len() > u32::MAX as usize {
+            return Err(CoreError::InvalidShape("order board too large to record"));
+        }
+        self.record_impl(
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            Some(modes),
+            Some((pulse, rows_in, rows_out, board_before)),
         )
     }
 
@@ -219,6 +365,7 @@ impl ReplayLog {
         after: &[Decision],
         report: &ThinkReport,
         modes: Option<&[ModeState]>,
+        routine: Option<RoutineIn<'_>>,
     ) -> Result<()> {
         let rows = candidates.len();
         if before.len() != rows || after.len() != rows {
@@ -230,11 +377,13 @@ impl ReplayLog {
         if rows == 0 || rows > u32::MAX as usize || row_stride > u32::MAX as usize {
             return Err(CoreError::InvalidShape("replay record of 0 rows"));
         }
-        let mode_words = if modes.is_some() { MODE_WORDS } else { 0 };
-        let need = HEAD_WORDS
-            + raw.len()
-            + rows * (CAND_WORDS + 2 * DEC_WORDS + mode_words)
-            + REPORT_WORDS;
+        let marker = match (modes.is_some(), routine.is_some()) {
+            (_, true) => RECORD_MARKER_ROUTINE,
+            (true, false) => RECORD_MARKER_MODES,
+            _ => RECORD_MARKER,
+        };
+        let groups = routine.map_or(0, |r| r.3.len());
+        let need = record_len(marker, rows, raw.len(), groups, CAND_WORDS);
         let cap = self.ring.len();
         if need > cap {
             return Err(CoreError::CapacityExceeded(
@@ -249,16 +398,17 @@ impl ReplayLog {
             self.ring[pos] = v;
             pos = (pos + 1) % cap;
         };
-        put(if modes.is_some() {
-            RECORD_MARKER_MODES
-        } else {
-            RECORD_MARKER
-        });
+        put(marker);
         put(rows as u32);
         put(row_stride as u32);
         put(raw.len() as u32);
         put(state_version as u32);
         put((state_version >> 32) as u32);
+        if let Some((pulse, _, _, board)) = routine {
+            put(pulse as u32);
+            put((pulse >> 32) as u32);
+            put(board.len() as u32);
+        }
         for &f in raw {
             put(f.to_bits());
         }
@@ -278,6 +428,18 @@ impl ReplayLog {
             put(m.from_mode_id);
             put(m.transition);
         }
+        if let Some((_, rows_in, rows_out, board)) = routine {
+            for r in rows_in.iter().chain(rows_out) {
+                for &w in rrow_words(r) {
+                    put(w);
+                }
+            }
+            for sl in board {
+                for w in slot_words(sl) {
+                    put(w);
+                }
+            }
+        }
         for &w in report_words(report) {
             put(w);
         }
@@ -287,20 +449,31 @@ impl ReplayLog {
     }
 
     fn drop_oldest(&mut self) {
-        let cap = self.ring.len();
-        let mode_words = if self.ring[self.head] == RECORD_MARKER_MODES {
-            MODE_WORDS
-        } else {
-            0
-        };
-        let rows = self.ring[(self.head + 1) % cap] as usize;
-        let raw_len = self.ring[(self.head + 3) % cap] as usize;
-        let n =
-            HEAD_WORDS + raw_len + rows * (CAND_WORDS + 2 * DEC_WORDS + mode_words) + REPORT_WORDS;
-        self.head = (self.head + n) % cap;
+        let n = self.len_at(self.head);
+        self.head = (self.head + n) % self.ring.len();
         self.len -= n;
         self.records -= 1;
         self.dropped += 1;
+    }
+
+    /// Words of the record starting at ring index `at`.
+    fn len_at(&self, at: usize) -> usize {
+        let cap = self.ring.len();
+        let w = |i: usize| self.ring[(at + i) % cap] as usize;
+        record_len(w(0) as u32, w(1), w(3), w(8), CAND_WORDS)
+    }
+
+    /// Does the ring hold a routine record?
+    fn has_routine(&self) -> bool {
+        let mut p = 0;
+        while p < self.len {
+            let at = (self.head + p) % self.ring.len();
+            if self.ring[at] == RECORD_MARKER_ROUTINE {
+                return true;
+            }
+            p += self.len_at(at);
+        }
+        false
     }
 
     /// The whole log as one file: brain bytes, adapter text, then the records
@@ -308,7 +481,12 @@ impl ReplayLog {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + self.brain.len() + self.adapter.len() + self.len * 4);
         out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
-        out.extend_from_slice(&REPLAY_FORMAT_VERSION.to_le_bytes());
+        let version = if self.has_routine() {
+            REPLAY_FORMAT_ROUTINE
+        } else {
+            REPLAY_FORMAT_VERSION
+        };
+        out.extend_from_slice(&version.to_le_bytes());
         out.extend_from_slice(&crate::dmath::DECISION_MATH_VERSION.to_le_bytes());
         out.extend_from_slice(&(self.brain.len() as u32).to_le_bytes());
         out.extend_from_slice(&(self.adapter.len() as u32).to_le_bytes());
@@ -459,6 +637,9 @@ pub struct ReplayRecord {
     /// Each row's mode after the call, when the record stored them
     /// ([`ReplayLog::record_modes`]).
     pub modes: Option<Vec<ModeState>>,
+    /// The routine part, when the record stored it
+    /// ([`ReplayLog::record_routine`], format 9).
+    pub routine: Option<RoutineRecord>,
 }
 
 /// A replay file, decoded: the pair and the records, oldest first.
@@ -497,7 +678,7 @@ impl ReplayFile {
             2 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V2),
             3 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V3),
             4 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V4),
-            5 | 6 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
+            5 | 6 | REPLAY_FORMAT_ROUTINE if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
             _ => return Err(bad("unsupported format version")),
         };
         let brain_len = u32_at(h) as usize;
@@ -537,7 +718,9 @@ impl ReplayFile {
             let head = w
                 .get(p..p + HEAD_WORDS)
                 .ok_or_else(|| bad("record header cut short"))?;
-            let with_modes = head[0] == RECORD_MARKER_MODES && u32_at(8) >= 6;
+            let with_routine =
+                head[0] == RECORD_MARKER_ROUTINE && u32_at(8) == REPLAY_FORMAT_ROUTINE;
+            let with_modes = (head[0] == RECORD_MARKER_MODES && u32_at(8) >= 6) || with_routine;
             if head[0] != RECORD_MARKER && !with_modes {
                 return Err(bad("record marker missing"));
             }
@@ -549,16 +732,30 @@ impl ReplayFile {
             if rows == 0 {
                 return Err(bad("record of 0 rows"));
             }
+            let (rh, rw, groups, pulse) = if with_routine {
+                let x = w
+                    .get(p + HEAD_WORDS..p + HEAD_WORDS + ROUTINE_HEAD_WORDS)
+                    .ok_or_else(|| bad("record header cut short"))?;
+                (
+                    ROUTINE_HEAD_WORDS,
+                    2 * RROW_WORDS,
+                    x[2] as usize,
+                    u64::from(x[0]) | (u64::from(x[1]) << 32),
+                )
+            } else {
+                (0, 0, 0, 0)
+            };
             let total = rows
-                .checked_mul(cw + 2 * DEC_WORDS + mw)
-                .and_then(|n| n.checked_add(HEAD_WORDS + REPORT_WORDS))
+                .checked_mul(cw + 2 * DEC_WORDS + mw + rw)
+                .and_then(|n| n.checked_add(HEAD_WORDS + rh + REPORT_WORDS))
                 .and_then(|n| n.checked_add(raw_len))
+                .and_then(|n| n.checked_add(groups.checked_mul(SLOT_WORDS)?))
                 .ok_or_else(|| bad("record cut short"))?;
             let rec = p
                 .checked_add(total)
                 .and_then(|e| w.get(p..e))
                 .ok_or_else(|| bad("record cut short"))?;
-            let mut q = HEAD_WORDS;
+            let mut q = HEAD_WORDS + rh;
             let raw: Vec<f32> = rec[q..q + raw_len]
                 .iter()
                 .map(|&b| f32::from_bits(b))
@@ -591,6 +788,26 @@ impl ReplayFile {
                     .collect()
             });
             q += rows * mw;
+            let routine = with_routine.then(|| {
+                let rows_in: Vec<RoutineRow> = (0..rows)
+                    .map(|i| rrow_from_words(&rec[q + i * RROW_WORDS..]))
+                    .collect();
+                let q2 = q + rows * RROW_WORDS;
+                let rows_out: Vec<RoutineRow> = (0..rows)
+                    .map(|i| rrow_from_words(&rec[q2 + i * RROW_WORDS..]))
+                    .collect();
+                let q3 = q2 + rows * RROW_WORDS;
+                let board = (0..groups)
+                    .map(|g| slot_from_words(&rec[q3 + g * SLOT_WORDS..]))
+                    .collect();
+                RoutineRecord {
+                    pulse,
+                    board,
+                    rows_in,
+                    rows_out,
+                }
+            });
+            q += rows * rw + groups * SLOT_WORDS;
             let report = report_from_words(&rec[q..q + REPORT_WORDS]);
             records.push(ReplayRecord {
                 state_version,
@@ -601,6 +818,7 @@ impl ReplayFile {
                 after,
                 report,
                 modes,
+                routine,
             });
             p += total;
         }
@@ -648,16 +866,44 @@ impl ReplayFile {
             let rows = r.candidates.len() as u32;
             rep.rows += rows;
             let mut dec = r.before.clone();
-            let got = th.think_batch(
-                &self.brain,
-                r.state_version,
-                Some(&self.adapter),
-                &r.raw,
-                r.row_stride,
-                &r.candidates,
-                &mut dec,
-                rows,
-            );
+            let mut rt_rows = Vec::new();
+            let got = match &r.routine {
+                None => th.think_batch(
+                    &self.brain,
+                    r.state_version,
+                    Some(&self.adapter),
+                    &r.raw,
+                    r.row_stride,
+                    &r.candidates,
+                    &mut dec,
+                    rows,
+                ),
+                Some(rt) => {
+                    let mut board = if rt.board.is_empty() {
+                        None
+                    } else {
+                        let mut b = OrderBoard::new(rt.board.len() as u32)?;
+                        for (g, sl) in rt.board.iter().enumerate() {
+                            b.set(g as u32, *sl)?;
+                        }
+                        Some(b)
+                    };
+                    rt_rows = rt.rows_in.clone();
+                    th.think_batch_routine(
+                        &self.brain,
+                        &mut rt_rows,
+                        board.as_mut(),
+                        rt.pulse,
+                        r.state_version,
+                        Some(&self.adapter),
+                        &r.raw,
+                        r.row_stride,
+                        &r.candidates,
+                        &mut dec,
+                        rows,
+                    )
+                }
+            };
             let same_report = match got {
                 Ok(g) => {
                     g.rows_processed == r.report.rows_processed
@@ -674,6 +920,15 @@ impl ReplayFile {
                 let got = th.row_modes();
                 let bad_mode = (0..m.len()).find(|&i| got.get(i) != Some(&m[i]));
                 first_row = match (first_row, bad_mode) {
+                    (Some(x), Some(y)) => Some(x.min(y)),
+                    (x, y) => x.or(y),
+                };
+            }
+            // And recorded routine rows, word for word.
+            if let Some(rt) = &r.routine {
+                let bad_row = (0..rt.rows_out.len())
+                    .find(|&i| rt_rows.get(i).map(rrow_words) != Some(rrow_words(&rt.rows_out[i])));
+                first_row = match (first_row, bad_row) {
                     (Some(x), Some(y)) => Some(x.min(y)),
                     (x, y) => x.or(y),
                 };

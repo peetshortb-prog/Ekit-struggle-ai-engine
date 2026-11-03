@@ -1,0 +1,95 @@
+# Ekit Brain - a villager's day: sleep, eat, work, socialise.
+#
+# A schedule reads the game's clock and a per-villager offset:
+#
+#   schedule day_hour period 24 offset schedule_offset
+#
+# The villager's time is day_hour + schedule_offset, wrapped into 0..24
+# (a night watchman sends schedule_offset = 12 and lives the same day
+# twelve hours later). The first block whose hours hold that time applies:
+# blocks are half-open (9..17 holds 9:00 but not 17:00) and a block whose
+# start is after its end wraps across midnight (22..6). A block narrows
+# the legal verbs (legal ...) and adds biases (bias <verb> <n>); 'for
+# <style>' keeps a block to villagers scored with that style.
+#
+# Needs live in the game's EktRoutineRow (needs[0..8], 0 = satisfied,
+# 1 = desperate) and the game sends back what the last call returned:
+#
+#   need hunger decay 0.02 satisfied_by eat 0.25
+#
+# rises 0.02 every decided pulse and falls 0.25 on a pulse the villager
+# eats. An action reads a need with 'need <name> <weight> [curve ...]'
+# (or 'feature need.<name> ...'): weight * curve(value) is added to its
+# score.
+#
+# Features the game sends each pulse:
+#   day_hour         hour of the day, 0 to 24
+#   schedule_offset  hours this villager's day is shifted by, 0 to 24
+#   danger           threat nearby, 0 to 1
+#   friends_near     friends within talking range, 0 to 1
+#   food_near        food within reach, 0 to 1
+
+brain_version = 1
+schema_version = 1
+min_format = 16
+waypoint_slots = 2
+confidence_threshold = 0.0
+switch_cost = 0.3
+safe_action = idle
+survive_action = flee
+features = day_hour, schedule_offset, danger, friends_near, food_near
+range day_hour 0 24
+range schedule_offset 0 24
+range danger 0 1
+range friends_near 0 1
+range food_near 0 1
+styles = day_person, night_owl
+
+need hunger decay 0.02 satisfied_by eat 0.25
+need energy decay 0.01 satisfied_by sleep 0.06 rest 0.02
+need social decay 0.015 satisfied_by talk 0.1
+
+action sleep
+  bias -0.5
+  need energy 4.0 curve logistic mid=0.5 k=10
+
+action eat
+  bias -0.5
+  feature food_near 0.5
+  need hunger 5.0 curve logistic mid=0.4 k=10
+
+action work
+  bias 1.2
+  need energy -1.5
+
+action rest
+  bias -0.2
+  need energy 1.5
+
+action talk
+  bias -0.4
+  feature friends_near 1.0
+  feature need.social 3.0
+
+action wander
+  bias 0.2
+  feature friends_near -0.5
+
+action idle
+  bias -0.5
+
+action flee
+  bias -2.0
+  feature danger 6.0
+
+style night_owl
+  sleep bias -1.0
+  talk bias 0.2
+
+# The day. A night owl takes a siesta after lunch; everyone else works on.
+schedule day_hour period 24 offset schedule_offset
+block 13..14 siesta legal rest, sleep, flee; for night_owl
+block 6..9 breakfast bias eat 1.5; bias talk 0.5
+block 9..17 work legal work, rest, talk, eat, flee
+block 17..22 evening bias talk 1.0; bias wander 0.5; bias eat 0.5
+block 22..6 night legal sleep, rest, idle, flee; bias sleep 1.0

@@ -104,6 +104,21 @@
 // brain without modes.
 #define EKT_NAME_MODE 7
 
+// `ekt_brain_name` kinds: needs (`need <name> decay ...`), by need id (the
+// index into `EktRoutineRow::needs`).
+#define EKT_NAME_NEED 8
+
+// `ekt_brain_name` kinds: schedule blocks, by block id
+// (`EktRoutineRow::block_id`).
+#define EKT_NAME_BLOCK 9
+
+// Floats in `EktRoutineRow::needs`: the most needs a brain may declare.
+#define EKT_MAX_NEEDS 8
+
+// `EktRoutineRow::order_code` / `EktOrderSlot::order_code` value meaning
+// "no order".
+#define EKT_NO_ORDER 0
+
 // `EktResidentInfo::deadline_pulse` value meaning "no deadline".
 #define EKT_NO_DEADLINE 18446744073709551615ull
 
@@ -243,6 +258,10 @@ typedef struct EktGraph EktGraph;
 
 // Opaque resident table for long-term life.
 typedef struct EktLife EktLife;
+
+// Opaque order board: one order slot per group of a chain of command,
+// sized at creation.
+typedef struct EktOrderBoard EktOrderBoard;
 
 // Opaque compiled-plan handle.
 typedef struct EktPlan EktPlan;
@@ -923,6 +942,55 @@ typedef struct EktTrainReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[8];
 } EktTrainReport;
+
+// One NPC's routine state (brain format 16: needs and orders), kept by the
+// game beside the NPC's decision and passed to
+// `ekt_thinker_think_routine` every pulse; the call updates it in place.
+// Start a fresh NPC from `ekt_routine_row_default` (needs 0, no groups)
+// and set its groups. 80 bytes.
+typedef struct EktRoutineRow {
+  // In/out: need values in `[0, 1]` (0 = satisfied, 1 = desperate), by
+  // need id (`EKT_NAME_NEED`). Each decided pulse a need rises by its
+  // `decay` and falls by the chosen verb's `satisfied_by` amount. Slots
+  // past the brain's needs pass through unchanged.
+  float needs[EKT_MAX_NEEDS];
+  // In: the group whose orders this NPC follows, or `EKT_NO_ID`.
+  uint32_t group_id;
+  // In: the group this NPC's `issue` lines post to, or `EKT_NO_ID`.
+  uint32_t lead_group_id;
+  // Out: the schedule block the row was decided in (`EKT_NAME_BLOCK`),
+  // or `EKT_NO_ID`.
+  uint32_t block_id;
+  // Out: the order active for this NPC this pulse (`ekt_order_code`),
+  // or `EKT_NO_ORDER`.
+  uint32_t order_code;
+  // Out: the `npc_id` that issued it, or `EKT_NO_ID`.
+  uint32_t order_issuer;
+  // Out: 1 when the brain's `ignore_orders` held, so the order's `legal`
+  // list did not bind (its other verbs paid the cost instead).
+  uint32_t order_ignored;
+  // Out: the order this NPC posted this pulse, or `EKT_NO_ORDER`.
+  uint32_t issued_code;
+  // Reserved for fields added later. Must be 0: a row with a non-zero
+  // word fails (it keeps its decision and its state).
+  uint32_t reserved[5];
+} EktRoutineRow;
+
+// One group's order on an `EktOrderBoard`. 32 bytes.
+typedef struct EktOrderSlot {
+  // `ekt_order_code` of the order, or `EKT_NO_ORDER` for an empty slot.
+  uint32_t order_code;
+  // Its priority (`issue ... priority <n>`).
+  uint32_t priority;
+  // The `npc_id` that issued it.
+  uint32_t issuer;
+  // Reserved, 0.
+  uint32_t reserved;
+  // The pulse it was issued in.
+  uint64_t issued_pulse;
+  // The last pulse it is active in (`issued_pulse + expires`).
+  uint64_t expires_pulse;
+} EktOrderSlot;
 
 // Settings for `ekt_remote_create`. Fill with `ekt_remote_options_default`.
 typedef struct EktRemoteOptions {
@@ -2561,6 +2629,150 @@ enum EktStatus ekt_train_file(const char *log_path,
                               uint32_t passes,
                               float max_change,
                               struct EktTrainReport *out_report);
+
+// Write a fresh NPC's routine row to `*out`: needs 0, `group_id` and
+// `lead_group_id` `EKT_NO_ID`, the out fields empty.
+//
+// # Safety
+// `out` valid for a write.
+enum EktStatus ekt_routine_row_default(struct EktRoutineRow *out);
+
+// The code an order travels under (`EktRoutineRow::order_code`,
+// `EktOrderSlot::order_code`): FNV-1a 32 of the NUL-terminated `name`
+// (never `EKT_NO_ORDER`). Brains agree on an order by its name.
+//
+// # Safety
+// `name` a valid NUL-terminated string; `out_code` valid for a write.
+enum EktStatus ekt_order_code(const char *name, uint32_t *out_code);
+
+// Create an order board for groups `0..max_groups` (at least 1), all
+// empty. One board serves one chain of command (or one side); pass it to
+// every `ekt_thinker_think_routine` call of that chain.
+//
+// # Safety
+// `out` valid for a pointer write.
+enum EktStatus ekt_order_board_create(uint32_t max_groups, struct EktOrderBoard **out);
+
+// Destroy an order board. NULL is a no-op.
+//
+// # Safety
+// `board` must be NULL or a live handle from `ekt_order_board_create`.
+void ekt_order_board_destroy(struct EktOrderBoard *board);
+
+// Copy every group's slot (for a save game or `ekt_replay_record_routine`)
+// into `out_slots`, up to `max_slots`; `*out_count` (may be NULL) is the
+// board's group count.
+//
+// # Safety
+// `board` a live handle; `out_slots` valid for `max_slots` writes (NULL
+// allowed when `max_slots == 0`); `out_count` NULL or valid for a write.
+enum EktStatus ekt_order_board_slots(const struct EktOrderBoard *board,
+                                     struct EktOrderSlot *out_slots,
+                                     uint32_t max_slots,
+                                     uint32_t *out_count);
+
+// Set group `group`'s slot (loading a save game, a scripted order). An
+// all-zero slot empties it. `EKT_STATUS_INVALID_ARGUMENT` for a group past
+// the board.
+//
+// # Safety
+// `board` a live handle; `slot` valid for a read.
+enum EktStatus ekt_order_board_set(struct EktOrderBoard *board,
+                                   uint32_t group,
+                                   const struct EktOrderSlot *slot);
+
+// Empty every slot of `board`.
+//
+// # Safety
+// `board` a live handle.
+enum EktStatus ekt_order_board_clear(struct EktOrderBoard *board);
+
+// `ekt_thinker_think_cpu` with routines (brain format 16): needs and
+// orders, on the caller's thread.
+//
+// `routine_rows` (`batch_rows` entries, in/out) is each row's
+// `EktRoutineRow`; `board` the order board of the rows' groups (NULL: no
+// order is read or posted); `pulse` the game's pulse counter. For every
+// row whose features and routine row are valid: the schedule block and
+// the active order of its `group_id` (as the board was when the call
+// started) narrow the legal verbs, unless `ignore_orders` holds (the
+// order's left-out verbs pay its cost instead); the block's and the
+// order's `bias` lines and each need term (`weight * curve(need)`) are
+// added; a decided row's needs take one step with the chosen verb, and the
+// chosen verb's `issue` line posts its order to the row's `lead_group_id`.
+// The posts are committed after every row: visible from `pulse + 1` on,
+// resolved by priority, then issuer `npc_id`, never by row order. A row
+// with a non-zero reserved word, a need of the brain's outside `[0, 1]`,
+// or a group past the board fails (keeps its decision and its needs).
+// Plain calls (`ekt_thinker_think_cpu`) apply the schedule but read every
+// need as 0 and no order. Allocates nothing.
+//
+// # Safety
+// As `ekt_thinker_think_cpu`; `routine_rows` valid for `batch_rows` reads
+// and writes and not overlapping the other arrays; `board` NULL or a live
+// handle used by one thread.
+enum EktStatus ekt_thinker_think_routine(struct EktThinker *thinker,
+                                         const struct EktBrain *brain,
+                                         struct EktRoutineRow *routine_rows,
+                                         struct EktOrderBoard *board,
+                                         uint64_t pulse,
+                                         uint64_t state_version,
+                                         const struct EktAdapter *adapter,
+                                         struct EktTensorView raw_or_features,
+                                         size_t row_stride,
+                                         const struct EktNpcCandidates *candidates,
+                                         uint32_t batch_rows,
+                                         struct EktDecision *out_decisions,
+                                         struct EktTraceEntry *out_traces,
+                                         size_t max_traces_out,
+                                         struct EktThinkReport *out_report);
+
+// Record one `ekt_thinker_think_routine` call: what
+// `ekt_replay_record_modes` stores (`modes` from `ekt_thinker_modes`, or
+// NULL for a brain without modes), plus `pulse`, every row's routine row
+// before (`rows_in`) and after (`rows_out`) the call, and the order board
+// as it was before the call (`board_before`, `board_groups` slots from
+// `ekt_order_board_slots`; NULL and 0 for a call without a board).
+// `ekt_replay_check_file` restores the board and re-decides decisions,
+// modes and routine rows bit for bit (replay format 9).
+//
+// # Safety
+// As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
+// `rows_in` and `rows_out` valid for `batch_rows` reads; `board_before`
+// valid for `board_groups` reads (NULL allowed when 0).
+enum EktStatus ekt_replay_record_routine(struct EktReplay *replay,
+                                         uint64_t state_version,
+                                         uint64_t pulse,
+                                         struct EktTensorView raw_or_features,
+                                         size_t row_stride,
+                                         const struct EktNpcCandidates *candidates,
+                                         uint32_t batch_rows,
+                                         const struct EktDecision *before,
+                                         const struct EktDecision *after,
+                                         const struct EktThinkReport *report,
+                                         const struct EktModeState *modes,
+                                         const struct EktRoutineRow *rows_in,
+                                         const struct EktRoutineRow *rows_out,
+                                         const struct EktOrderSlot *board_before,
+                                         uint32_t board_groups);
+
+// Lint the brains of one chain of command together (`brains`, `count`
+// live handles): `order-unread` (an order some brain issues that no brain
+// reads with a `when order` line) and `order-never-issued` (a `when order`
+// line for an order no brain issues). Writes one `code: message` line per
+// finding into `buf` like `ekt_brain_lint` (`*out_len` the full length,
+// `*out_count` the findings; either may be NULL).
+//
+// # Safety
+// `brains` valid for `count` reads of live handles; `buf` valid for
+// `buf_len` writes (NULL allowed when `buf_len == 0`); `out_len` and
+// `out_count` NULL or valid for a write.
+enum EktStatus ekt_lint_orders(const struct EktBrain *const *brains,
+                               uint32_t count,
+                               char *buf,
+                               size_t buf_len,
+                               size_t *out_len,
+                               uint32_t *out_count);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).

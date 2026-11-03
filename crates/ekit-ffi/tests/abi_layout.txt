@@ -253,6 +253,23 @@ struct EktModeState size=32 align=4
   EktModeState.from_mode_id @8
   EktModeState.transition @12
   EktModeState.reserved_tail @16
+struct EktRoutineRow size=80 align=4
+  EktRoutineRow.needs @0
+  EktRoutineRow.group_id @32
+  EktRoutineRow.lead_group_id @36
+  EktRoutineRow.block_id @40
+  EktRoutineRow.order_code @44
+  EktRoutineRow.order_issuer @48
+  EktRoutineRow.order_ignored @52
+  EktRoutineRow.issued_code @56
+  EktRoutineRow.reserved @60
+struct EktOrderSlot size=32 align=8
+  EktOrderSlot.order_code @0
+  EktOrderSlot.priority @4
+  EktOrderSlot.issuer @8
+  EktOrderSlot.reserved @12
+  EktOrderSlot.issued_pulse @16
+  EktOrderSlot.expires_pulse @24
 struct EktRemoteOptions size=200 align=8
   EktRemoteOptions.ring @0
   EktRemoteOptions.engine @64

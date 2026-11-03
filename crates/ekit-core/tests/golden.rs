@@ -633,3 +633,336 @@ fn the_committed_modes_replay_re_decides_bit_for_bit_here() {
         .collect();
     assert_eq!(modes_digest(&decisions, &modes), MODES_DIGEST);
 }
+
+/// Routines (brain format 16, replay format 9): a village of 24 lives two
+/// days on a schedule with needs (night watchmen on a 12-hour offset, night
+/// owls with a siesta), and a company of one commander, three squad
+/// leaders and twelve members passes orders down the chain. Recorded once
+/// on Linux x86_64 with every row's routine state and the order board;
+/// re-decided on every CI platform: decisions, needs, blocks and orders,
+/// bit for bit.
+const VILLAGER: &str = include_str!("../../../examples/villager_schedule.brain");
+const VILLAGER_ADAPTER: &str = include_str!("../../../examples/villager_schedule.adapter");
+const SQUAD_ORDERS: &str = include_str!("../../../examples/squad_orders.brain");
+const SQUAD_ADAPTER: &str = include_str!("../../../examples/squad_orders.adapter");
+const VILLAGE_ROWS: usize = 12;
+const VILLAGE_PULSES: u64 = 64;
+const COMPANY_ROWS: usize = 16;
+const COMPANY_PULSES: u64 = 40;
+const VILLAGE_DIGEST: u64 = 0x1565_502e_3d67_ca02;
+const COMPANY_DIGEST: u64 = 0xf60c_c4e0_69ab_9224;
+
+fn village_path() -> PathBuf {
+    golden_path().with_file_name("village-routine.ekreplay")
+}
+
+fn company_path() -> PathBuf {
+    golden_path().with_file_name("company-orders.ekreplay")
+}
+
+/// FNV-1a over the decisions, then every routine row's words.
+fn routine_digest(decisions: &[Decision], rows: &[ekit_core::RoutineRow]) -> u64 {
+    let mut h = digest(decisions);
+    for r in rows {
+        let mut w: Vec<u32> = r.needs.iter().map(|x| x.to_bits()).collect();
+        w.extend_from_slice(&[
+            r.group_id,
+            r.lead_group_id,
+            r.block_id,
+            r.order_code,
+            r.order_issuer,
+            r.order_ignored,
+            r.issued_code,
+        ]);
+        for x in w {
+            for b in x.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    h
+}
+
+type RoutineRun = (Vec<u8>, Vec<Decision>, Vec<ekit_core::RoutineRow>);
+
+/// Run `pulses` pulses of `rows` NPCs: `raw(pulse, i, rnd)` gives a row's
+/// raw fields, `cand(pulse, i, c, rnd)` finishes its candidates, `rt` holds
+/// the routine rows the game keeps.
+#[allow(clippy::too_many_arguments)]
+fn record_routine_run(
+    brain_text: &str,
+    adapter_text: &str,
+    rows: usize,
+    pulses: u64,
+    groups: u32,
+    mut rt: Vec<ekit_core::RoutineRow>,
+    mut raw_of: impl FnMut(u64, usize, &mut dyn FnMut() -> f32) -> Vec<f32>,
+    mut cand_of: impl FnMut(u64, usize, &mut NpcCandidates, &mut dyn FnMut() -> f32),
+) -> RoutineRun {
+    let brain = Brain::from_text(brain_text).unwrap();
+    let ad = ObservationAdapter::from_text(adapter_text, &brain).unwrap();
+    let stride = ad.num_fields() as usize;
+    let mut th = CpuThinker::new(&brain, rows as u32, 0).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 8 << 20, rows as u32).unwrap();
+    let mut board = (groups > 0).then(|| ekit_core::OrderBoard::new(groups).unwrap());
+    let mut live = vec![
+        Decision {
+            verb_id: NO_ID,
+            action_id: NO_ID,
+            target_id: NO_ID,
+            waypoint_id: NO_ID,
+            score: 0.0,
+        };
+        rows
+    ];
+    let mut seed = 0x51ed_u64;
+    let mut rnd = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 40) as u32) as f32 / (1u32 << 24) as f32
+    };
+    let mut age = vec![0u32; rows];
+    let mut prev = vec![NO_ID; rows];
+    let (mut all, mut all_rows) = (Vec::new(), Vec::new());
+    let a = brain.action_count();
+    for pulse in 0..pulses {
+        let mut raw = Vec::with_capacity(rows * stride);
+        let mut cands = Vec::with_capacity(rows);
+        for i in 0..rows {
+            raw.extend(raw_of(pulse, i, &mut rnd));
+            let mut c = NpcCandidates {
+                npc_id: 500 + i as u32,
+                last_verb_id: live[i].action_id,
+                verb_age_pulses: age[i],
+                prev_verb_id: prev[i],
+                target_mask: 1,
+                ..NpcCandidates::default()
+            };
+            c.target_ids[0] = 77;
+            c.waypoint_ids[0] = 3;
+            c.waypoint_mask = 1;
+            c.legal_count = a;
+            for v in 0..a {
+                c.legal_verbs[v as usize] = v;
+            }
+            cand_of(pulse, i, &mut c, &mut rnd);
+            cands.push(c);
+        }
+        let rows_in = rt.clone();
+        let board_in = board.as_ref().map_or(Vec::new(), |b| b.slots().to_vec());
+        let mut fresh = live.clone();
+        let rep = th
+            .think_batch_routine(
+                &brain,
+                &mut rt,
+                board.as_mut(),
+                pulse,
+                3000 + pulse,
+                Some(&ad),
+                &raw,
+                stride,
+                &cands,
+                &mut fresh,
+                rows as u32,
+            )
+            .unwrap();
+        log.record_routine(
+            3000 + pulse,
+            pulse,
+            &raw,
+            stride,
+            &cands,
+            &live,
+            &fresh,
+            &rep,
+            th.row_modes(),
+            &rows_in,
+            &rt,
+            &board_in,
+        )
+        .unwrap();
+        for i in 0..rows {
+            if fresh[i].action_id != live[i].action_id {
+                prev[i] = live[i].action_id;
+                age[i] = 0;
+            } else {
+                age[i] += 1;
+            }
+        }
+        all.extend_from_slice(&fresh);
+        all_rows.extend_from_slice(&rt);
+        live = fresh;
+    }
+    (log.to_bytes(), all, all_rows)
+}
+
+fn record_village() -> RoutineRun {
+    record_routine_run(
+        VILLAGER,
+        VILLAGER_ADAPTER,
+        VILLAGE_ROWS,
+        VILLAGE_PULSES,
+        0,
+        vec![ekit_core::RoutineRow::default(); VILLAGE_ROWS],
+        |pulse, i, rnd| {
+            let hour = (pulse as f32 * 0.75 + (i % 3) as f32 * 0.25) % 24.0;
+            vec![
+                hour,
+                if i % 6 == 0 { 12.0 } else { 0.0 },
+                if rnd() < 0.04 { rnd() } else { 0.0 },
+                rnd(),
+                rnd(),
+            ]
+        },
+        |_, i, c, rnd| {
+            c.style_id = u32::from(i % 4 == 1);
+            c.interrupt = u32::from(rnd() < 0.02);
+            c.trace_sample = u32::from(i % 8 == 0);
+            // Some villagers have no food at hand: no eating.
+            if i % 7 == 3 {
+                c.legal_count -= 1;
+                c.legal_verbs[1..c.legal_count as usize + 1].rotate_left(1);
+            }
+        },
+    )
+}
+
+fn record_company() -> RoutineRun {
+    let mut rt = vec![ekit_core::RoutineRow::default(); COMPANY_ROWS];
+    rt[0].lead_group_id = 0;
+    for (i, r) in rt.iter_mut().enumerate().skip(1) {
+        if i < 4 {
+            r.group_id = 0;
+            r.lead_group_id = i as u32;
+        } else {
+            r.group_id = 1 + (i as u32 - 4) % 3;
+        }
+    }
+    record_routine_run(
+        SQUAD_ORDERS,
+        SQUAD_ADAPTER,
+        COMPANY_ROWS,
+        COMPANY_PULSES,
+        4,
+        rt,
+        |pulse, i, rnd| {
+            // The enemy pushes for 12 pulses, falls away, then pushes again.
+            // The commander sees it all; everyone else sees a little.
+            let push = (6..18).contains(&pulse) || pulse >= 30;
+            let fire = if rnd() < 0.1 {
+                0.85 + rnd() * 0.15
+            } else {
+                rnd() * 0.5
+            };
+            if i == 0 {
+                return if push {
+                    vec![0.0, 0.2, 1.0, 0.5]
+                } else {
+                    vec![0.0, 0.8, 0.1, 0.5]
+                };
+            }
+            let enemy = if push { 0.9 } else { 0.2 };
+            vec![
+                fire,
+                0.5 + (rnd() - 0.5) * 0.2,
+                0.5 + (enemy - 0.5) * 0.4,
+                rnd(),
+            ]
+        },
+        |_, i, c, rnd| {
+            c.interrupt = u32::from(i >= 4 && rnd() < 0.02);
+            c.trace_sample = u32::from(i % 5 == 0);
+            // Only the commander and the leaders give orders.
+            if i >= 4 {
+                c.legal_count -= 2;
+            }
+        },
+    )
+}
+
+#[test]
+fn the_routine_battles_decide_the_same_bits_on_every_platform() {
+    for (name, (bytes, decisions, rows), want, path) in [
+        ("village", record_village(), VILLAGE_DIGEST, village_path()),
+        ("company", record_company(), COMPANY_DIGEST, company_path()),
+    ] {
+        let got = routine_digest(&decisions, &rows);
+        if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+            std::fs::write(&path, &bytes).unwrap();
+            println!(
+                "wrote {} ({} bytes); {name} digest {got:#018x}, decisions {:#018x}",
+                path.display(),
+                bytes.len(),
+                digest(&decisions)
+            );
+            continue;
+        }
+        assert_eq!(
+            got, want,
+            "this machine decides the {name} battle differently ({got:#018x})"
+        );
+    }
+    // The battles use what they are there to show.
+    let (_, dv, rv) = record_village();
+    let brain = Brain::from_text(VILLAGER).unwrap();
+    for blk in 0..5u32 {
+        assert!(
+            rv.iter().any(|r| r.block_id == blk),
+            "block {blk} never used"
+        );
+    }
+    for v in ["sleep", "eat", "work", "talk", "rest"] {
+        let id = brain.verb_id(v).unwrap();
+        assert!(dv.iter().any(|d| d.action_id == id), "{v} never chosen");
+    }
+    let (_, dc, rc) = record_company();
+    let squad = Brain::from_text(SQUAD_ORDERS).unwrap();
+    assert!(rc.iter().any(|r| r.order_ignored == 1));
+    for o in ["attack_point", "fall_back"] {
+        let code = ekit_core::order_code(o);
+        assert!(rc.iter().any(|r| r.issued_code == code), "{o} never issued");
+        assert!(
+            rc.iter().skip(4).any(|r| r.order_code == code),
+            "{o} never reached a member"
+        );
+    }
+    assert!(dc
+        .iter()
+        .any(|d| d.action_id == squad.verb_id("retreat").unwrap()));
+}
+
+#[test]
+fn the_committed_routine_replays_re_decide_bit_for_bit_here() {
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        return;
+    }
+    for (path, want, pulses) in [
+        (village_path(), VILLAGE_DIGEST, VILLAGE_PULSES),
+        (company_path(), COMPANY_DIGEST, COMPANY_PULSES),
+    ] {
+        let bytes = std::fs::read(&path).expect("tests/golden routine replay");
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 9);
+        let file = ReplayFile::from_bytes(&bytes).unwrap();
+        assert_eq!(file.math_version, DECISION_MATH_VERSION);
+        assert!(!file.brain.routine().is_empty());
+        assert_eq!(file.records.len() as u64, pulses);
+        let rep = file.replay().unwrap();
+        assert_eq!(
+            rep.mismatched_records,
+            0,
+            "{}: record {} row {} re-decided differently on this machine",
+            path.display(),
+            rep.first_mismatch_record,
+            rep.first_mismatch_row
+        );
+        let decisions: Vec<Decision> = file.records.iter().flat_map(|r| r.after.clone()).collect();
+        let rows: Vec<ekit_core::RoutineRow> = file
+            .records
+            .iter()
+            .flat_map(|r| r.routine.clone().expect("routine recorded").rows_out)
+            .collect();
+        assert_eq!(routine_digest(&decisions, &rows), want);
+    }
+}

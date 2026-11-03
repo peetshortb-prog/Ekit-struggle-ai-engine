@@ -1,0 +1,88 @@
+# Ekit Brain - a chain of command: commander -> squad leaders -> members.
+#
+# One brain plays every rank; the game's legal lists and the rows' groups
+# make the difference. Each NPC's EktRoutineRow names the group whose
+# orders it follows (group_id) and the group it commands (lead_group_id):
+#
+#   commander     group_id = none   lead_group_id = 0
+#   squad leader  group_id = 0      lead_group_id = 1 + squad
+#   member        group_id = 1 + squad
+#
+# When an action with an 'issue' line wins for an NPC that leads a group,
+# its order goes on the order board (EktOrderBoard) for that group:
+#
+#   issue fall_back priority 5 expires 8
+#
+# Orders take effect from the next pulse on (one pulse per rank, like a
+# radio call), for 'expires' pulses. If two orders reach one group, the
+# higher priority stays, then the lower issuer npc_id; an NPC may always
+# replace its own order. Members read the active order:
+#
+#   when order = fall_back legal retreat, take_cover, order_fall_back
+#
+# narrows their verbs while the order holds ('none' = no active order),
+# and 'ignore_orders when threat > 0.8 cost 2.5' lets a member under
+# direct fire break orders: the order's legal list stops binding and every
+# verb it leaves out pays 2.5 instead.
+#
+# Features the game sends each pulse:
+#   threat          fire on this NPC, 0 to 1
+#   own_strength    the side's strength as this NPC sees it, 0 to 1
+#   enemy_strength  the enemy's strength as this NPC sees it, 0 to 1
+#   cover_near      cover within reach, 0 to 1
+
+brain_version = 1
+schema_version = 1
+min_format = 16
+waypoint_slots = 2
+confidence_threshold = 0.0
+switch_cost = 0.2
+safe_action = hold
+survive_action = take_cover
+features = threat, own_strength, enemy_strength, cover_near
+range threat 0 1
+range own_strength 0 1
+range enemy_strength 0 1
+range cover_near 0 1
+
+action advance
+  feature own_strength 1.5
+  feature enemy_strength -1.0
+  feature threat -1.5
+
+action hold
+  bias 0.3
+
+action retreat
+  bias -0.5
+  feature threat 1.0
+  feature own_strength -1.0
+  feature enemy_strength 1.0
+
+action take_cover
+  bias -0.3
+  feature threat 2.0
+  feature cover_near 1.0
+
+action shoot
+  bias -0.2
+  feature threat 0.8
+  feature enemy_strength 0.6
+
+action order_attack
+  bias -0.5
+  feature own_strength 2.5
+  feature enemy_strength -2.0
+  issue attack_point priority 1 expires 6
+
+action order_fall_back
+  bias -1.0
+  feature enemy_strength 2.5
+  feature own_strength -2.0
+  issue fall_back priority 5 expires 8
+
+# Members obey; leaders relay the commander's order to their squads.
+when order = attack_point bias advance 1.5; bias shoot 0.5; bias order_attack 2.5
+when order = fall_back legal retreat, take_cover, order_fall_back; bias retreat 1.0; bias order_fall_back 3.0
+when order = none bias hold 0.5
+ignore_orders when threat > 0.8 cost 2.5

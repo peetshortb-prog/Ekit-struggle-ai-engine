@@ -36,6 +36,7 @@ pub mod lint;
 pub mod modes;
 mod pool;
 pub mod replay;
+pub mod routine;
 pub mod shares;
 pub mod squad;
 pub mod swap;
@@ -62,7 +63,10 @@ pub use modes::{
 };
 pub use replay::{
     decisions_digest, replay_file, replay_file_with_digest, ReplayFile, ReplayLog, ReplayRecord,
-    ReplayReport,
+    ReplayReport, RoutineRecord,
+};
+pub use routine::{
+    order_code, OrderBoard, OrderSlot, Routine, RoutineRow, MAX_BLOCKS, MAX_NEEDS, NO_ORDER,
 };
 pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};

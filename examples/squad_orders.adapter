@@ -1,0 +1,5 @@
+schema_version = 1
+map fire  -> threat         scale=1 bias=0 default=0
+map ours  -> own_strength   scale=1 bias=0 default=0.5
+map enemy -> enemy_strength scale=1 bias=0 default=0.5
+map cover -> cover_near     scale=1 bias=0 default=0
