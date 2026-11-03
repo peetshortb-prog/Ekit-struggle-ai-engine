@@ -1,0 +1,90 @@
+# Ekit gallery - boss with phases.
+#
+# One boss, three phases, one file. Each phase is a playstyle: the game sends
+# style_id = phase_one above 66% health, phase_two above 33%, enraged below
+# (or when the enrage timer runs out). The action blocks are phase one; each
+# style block lists what that phase changes. Big moves have cooldowns so the
+# fight has a rhythm the players can learn, and a min_commit so a wind-up is
+# never cancelled. The interrupt is the stagger: when the players break its
+# guard, the game raises the flag and the boss recovers (survive action).
+# Targets: the players, with aggro (threat table, 0..1) and distance (0..1).
+#
+#   slam            heavy single-target hit on the top-aggro player
+#   sweep           wide swing when several players are in melee
+#   charge          rush a far player
+#   barrage         ranged volley at the spread-out party
+#   summon_adds     call minions (never while minions are up)
+#   roar            buff itself, knock players back
+#   stalk           circle and pick a target (safe action)
+#   recover         regain its guard (survive action: staggered)
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+confidence_threshold = 0.2
+switch_cost = 0.5
+safe_action = stalk
+survive_action = recover
+features = hp_ratio, adds_alive, melee_crowd, spread, enrage
+target_features = aggro, distance
+styles = phase_one, phase_two, enraged
+interrupt_style = enraged
+
+action stalk
+  bias 0.5
+
+action slam
+  bias 0.2
+  feature melee_crowd 1.0 curve points 0:0 0.2:1 0.5:0.6 1:0.3
+  target aggro 2.0
+  target distance -2.0 curve clamp lo=0 hi=0.5
+  min_commit 2                                     # the wind-up is the tell
+  cooldown 2
+
+action sweep
+  bias -0.6
+  feature melee_crowd 3.0 curve logistic mid=0.5 k=8
+  min_commit 2
+  cooldown 4
+
+action charge
+  bias -0.6
+  feature spread 1.5
+  feature melee_crowd -1.5
+  target distance 2.0 curve step at=0.6           # only at a far player
+  target aggro 0.5
+  cooldown 6
+
+action barrage
+  bias -0.8
+  feature spread 2.5
+  feature melee_crowd -1.0
+  cooldown 5
+
+action summon_adds
+  bias 1.5
+  feature hp_ratio -2.0                            # more likely as it weakens
+  consider adds_alive curve points 0:1 0.3:1 0.5:0  # minions up: never
+  cooldown 12
+
+action roar
+  bias -1.8
+  feature melee_crowd 1.5
+  feature enrage 1.5
+  cooldown 10
+
+action recover
+  bias -2.0
+
+style phase_two
+  summon_adds bias 0.5
+  sweep bias 0.5
+  barrage bias 0.3
+  stalk bias -0.3
+
+style enraged
+  slam bias 1.0
+  charge bias 0.8
+  roar bias 0.8
+  stalk bias -1.0
+  summon_adds bias -1.0

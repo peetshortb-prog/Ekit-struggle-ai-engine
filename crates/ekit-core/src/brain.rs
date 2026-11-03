@@ -24,6 +24,8 @@
 
 use crate::cpu;
 use crate::curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
+use crate::modes::{CmpOp, Condition, ModeDef, Modes, Transition};
+use crate::modes::{MAX_CONDITIONS, MAX_MODES, MAX_TRANSITIONS};
 use std::path::Path;
 
 use crate::error::{CoreError, Result};
@@ -43,8 +45,10 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// Version 8 added response curves. Version 9 added per-action
 /// `switch_cost` / `keep_bonus` and `consider` lines. Version 12 added
 /// `variety`. Version 13 added `times <feature>` on derived input columns
-/// (per-NPC parameters).
-pub const BRAIN_FORMAT_VERSION: u32 = 13;
+/// (per-NPC parameters). Version 14 added `scoring = considerations` and
+/// `temperature`. Version 15 added modes (`modes = ...`, `mode` blocks and
+/// `transition` lines, see [`crate::modes`]).
+pub const BRAIN_FORMAT_VERSION: u32 = 15;
 
 /// Binary curve tag of a derived column without a curve (`times` only).
 const NO_CURVE_TAG: u32 = u32::MAX;
@@ -55,7 +59,7 @@ pub const MAX_STYLES: usize = 8;
 /// Highest brain `min_abi` level this build reads. It continues the
 /// pre-release C ABI numbering and is not `EKT_ABI_VERSION` (1 since 1.0):
 /// it only says which brain-file features a brain needs.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 13;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 15;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside
@@ -89,12 +93,287 @@ pub const MAX_LEGAL_VERBS: usize = 64;
 /// sum of terms cannot overflow `f32` for sensible feature values.
 pub const MAX_UTILITY_WEIGHT: f32 = 1.0e6;
 
+/// How a brain turns its lines into each verb's score (`scoring = ...`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scoring {
+    /// `scoring = utility` (the default): `bias + sum(weight * feature)`
+    /// plus the target term, into a softmax; `consider` lines gate the
+    /// probabilities.
+    #[default]
+    Utility,
+    /// `scoring = considerations` (bounded, "infinite axis"): each verb's
+    /// score is its `weight` times the product of its considerations, each
+    /// a curve output clamped to `0..=1` and compensated for how many the
+    /// verb has (see [`consideration_factor`]). The best score wins; with
+    /// `temperature > 0` the probabilities are a softmax of
+    /// `score / temperature`.
+    Considerations,
+}
+
+impl Scoring {
+    /// The word after `scoring =`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scoring::Utility => "utility",
+            Scoring::Considerations => "considerations",
+        }
+    }
+}
+
+/// Largest `temperature` a brain may set.
+pub const MAX_TEMPERATURE: f32 = 1.0e6;
+
+/// One consideration's contribution under `scoring = considerations`: the
+/// response `s` (a curve output; non-finite counts as 0, then clamped to
+/// `0..=1`) with Dave Mark's compensation for a verb of `mod_factor = 1 -
+/// 1/n` (`n` considerations): `s + (1 - s) * mod_factor * s`. Without it a
+/// verb with many considerations would always lose to one with few, since
+/// every factor below 1 shrinks the product. With `n = 1` (`mod_factor = 0`)
+/// the factor is `s` itself; 0 stays 0 and 1 stays 1. Only `+ - *` and a
+/// comparison: the same bits on every platform.
+#[inline]
+pub fn consideration_factor(s: f32, mod_factor: f32) -> f32 {
+    let s = if s.is_finite() {
+        s.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    s + (1.0 - s) * mod_factor * s
+}
+
+/// `1 - 1/n` for a verb with `n` considerations (`0` for `n <= 1`).
+#[inline]
+pub fn consideration_mod_factor(n: usize) -> f32 {
+    if n <= 1 {
+        0.0
+    } else {
+        1.0 - 1.0 / n as f32
+    }
+}
+
+/// The form of a transition line, for error messages.
+const TRANSITION_FORM: &str = "expected 'transition <from|*> -> <to> [when <feature> <op> <number> [and ...]] [after <n> pulses]' (op is <, <=, > or >=; a condition may also be 'interrupt' or 'not interrupt')";
+
+/// Parse what follows `transition`: `<from|*> -> <to> [when <cond> [and
+/// <cond>]...] [after <n> pulses]`. Operators may be written without
+/// spaces (`noise>0.3`, `a->b`).
+fn parse_transition(
+    rest: &str,
+    modes: &[String],
+    feats: &[String],
+) -> std::result::Result<Transition, String> {
+    // Space out `->`, `<`, `<=`, `>`, `>=` so they are words of their own.
+    let cs: Vec<char> = rest.chars().collect();
+    let mut spaced = String::with_capacity(rest.len() + 16);
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        if c == '-' && cs.get(i + 1) == Some(&'>') {
+            spaced.push_str(" -> ");
+            i += 2;
+            continue;
+        }
+        if c == '<' || c == '>' {
+            spaced.push(' ');
+            spaced.push(c);
+            if cs.get(i + 1) == Some(&'=') {
+                spaced.push('=');
+                i += 1;
+            }
+            spaced.push(' ');
+            i += 1;
+            continue;
+        }
+        spaced.push(c);
+        i += 1;
+    }
+    let words: Vec<&str> = spaced.split_whitespace().collect();
+    let mode_of = |n: &str| {
+        modes
+            .iter()
+            .position(|m| m == n)
+            .map(|i| i as u32)
+            .ok_or_else(|| format!("unknown mode '{n}' (list it in 'modes = ...')"))
+    };
+    let (Some(&from), Some(&"->"), Some(&to)) = (words.first(), words.get(1), words.get(2)) else {
+        return Err(TRANSITION_FORM.to_owned());
+    };
+    let from = if from == "*" { NO_ID } else { mode_of(from)? };
+    let to = mode_of(to)?;
+    if from == to {
+        return Err("a transition must lead to another mode".to_owned());
+    }
+    let mut rest = &words[3..];
+    let mut when = Vec::new();
+    if rest.first() == Some(&"when") {
+        rest = &rest[1..];
+        loop {
+            let (cond, used) = match rest {
+                ["interrupt", ..] => (Condition::Interrupt(true), 1),
+                ["not", "interrupt", ..] => (Condition::Interrupt(false), 2),
+                [f, op, v, ..] => {
+                    let op = CmpOp::parse(op).ok_or_else(|| TRANSITION_FORM.to_owned())?;
+                    let fi = feats
+                        .iter()
+                        .position(|x| x == f)
+                        .ok_or_else(|| format!("unknown feature '{f}' in a transition (declare it in 'features = ...' first)"))?;
+                    let value: f32 =
+                        v.parse()
+                            .ok()
+                            .filter(|x: &f32| x.is_finite())
+                            .ok_or_else(|| {
+                                format!("a transition compares '{f}' with a number, got '{v}'")
+                            })?;
+                    (
+                        Condition::Feature {
+                            feature: fi as u32,
+                            op,
+                            value,
+                        },
+                        3,
+                    )
+                }
+                _ => return Err(TRANSITION_FORM.to_owned()),
+            };
+            if when.len() >= MAX_CONDITIONS {
+                return Err(format!(
+                    "a transition joins at most {MAX_CONDITIONS} conditions"
+                ));
+            }
+            when.push(cond);
+            rest = &rest[used..];
+            match rest.first() {
+                Some(&"and") => rest = &rest[1..],
+                _ => break,
+            }
+        }
+    }
+    let mut after = 0u32;
+    match rest {
+        [] => {}
+        ["after", n, unit] if matches!(*unit, "pulse" | "pulses") => {
+            after = n
+                .parse()
+                .ok()
+                .filter(|&p| p <= MAX_TIMING_PULSES)
+                .ok_or_else(|| {
+                    format!("'after' needs a whole number of pulses, 0 to {MAX_TIMING_PULSES}")
+                })?;
+        }
+        _ => return Err(TRANSITION_FORM.to_owned()),
+    }
+    if when.is_empty() && after == 0 {
+        return Err("a transition needs a 'when' condition or 'after <n> pulses'".to_owned());
+    }
+    Ok(Transition {
+        from,
+        to,
+        when,
+        after,
+    })
+}
+
+/// A transition line as [`parse_transition`] reads it.
+fn transition_text(t: &Transition, modes: &[String], feats: &[String]) -> String {
+    let from = if t.from == NO_ID {
+        "*"
+    } else {
+        modes[t.from as usize].as_str()
+    };
+    let mut s = format!("transition {from} -> {}", modes[t.to as usize]);
+    for (i, c) in t.when.iter().enumerate() {
+        s.push_str(if i == 0 { " when " } else { " and " });
+        match *c {
+            Condition::Feature { feature, op, value } => s.push_str(&format!(
+                "{} {} {value:?}",
+                feats[feature as usize],
+                op.as_str()
+            )),
+            Condition::Interrupt(true) => s.push_str("interrupt"),
+            Condition::Interrupt(false) => s.push_str("not interrupt"),
+        }
+    }
+    if t.after > 0 {
+        s.push_str(&format!(" after {} pulses", t.after));
+    }
+    s
+}
+
 /// Feature and action names: letters, digits, `_`, `-`, `.`.
 fn plain_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_NAME_BYTES
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// What a text brain says about itself that does not change a decision:
+/// the declared feature ranges and where each line came from, for
+/// [`crate::lint`]. Not part of a brain's identity: two brains that decide
+/// alike compare equal whatever their annotations, and the binary form does
+/// not keep them (a brain loaded from bytes has none).
+#[derive(Clone, Debug, Default)]
+pub struct Annotations {
+    /// Per feature: `range <feature> <lo> <hi>`, if declared.
+    pub ranges: Vec<Option<(f32, f32)>>,
+    /// Per target feature: `target_range <name> <lo> <hi>`, if declared.
+    pub target_ranges: Vec<Option<(f32, f32)>>,
+    /// Source lines (0 = unknown), indexes into [`Annotations::label`].
+    pub lines: SourceLines,
+    /// Per composed line (index = line - 1): `line 12`, or for a line from
+    /// an included file `line 3 (base.brain line 12)`.
+    labels: Vec<String>,
+}
+
+impl PartialEq for Annotations {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Annotations {
+    /// `line N` for a line recorded in [`SourceLines`], `None` for 0 or a
+    /// brain loaded from bytes.
+    pub fn label(&self, line: usize) -> Option<&str> {
+        line.checked_sub(1)
+            .and_then(|i| self.labels.get(i))
+            .map(String::as_str)
+    }
+}
+
+/// Where a text brain's lines are (0 = unknown). Lines count in the brain
+/// as composed (includes expanded); [`Annotations::label`] names them.
+#[derive(Clone, Debug, Default)]
+pub struct SourceLines {
+    /// The `features = ...` line.
+    pub features: usize,
+    /// The `target_features = ...` line.
+    pub target_features: usize,
+    /// The `variety = ...` line.
+    pub variety: usize,
+    /// Each action's `action <name>` line.
+    pub actions: Vec<usize>,
+    /// The first line that made each derived input column (curve / times).
+    pub curves: Vec<usize>,
+    /// Each `consider` line, in [`Brain::considers`] order.
+    pub considers: Vec<usize>,
+    /// Each target-line curve, in [`Brain::target_curves`] order.
+    pub target_curves: Vec<usize>,
+    /// Each style's `style <name>` line (0 for the default style).
+    pub styles: Vec<usize>,
+    /// Each style override line: `(style, action, kind, index, line)` with
+    /// kind 0 feature (index = input column), 1 bias / weight, 2 target.
+    pub style_lines: Vec<(u32, u32, u8, u32, usize)>,
+    /// Each `remember` line, in [`Brain::remembers`] order.
+    pub remembers: Vec<usize>,
+    /// Each goal's `goal <name>` line.
+    pub goals: Vec<usize>,
+    /// The `modes = ...` line.
+    pub modes: usize,
+    /// Each mode's `mode <name>` line (0 for a mode without a block).
+    pub mode_blocks: Vec<usize>,
+    /// Each `transition` line, in [`Modes::transitions`] order.
+    pub transitions: Vec<usize>,
 }
 
 /// One parsed `action` block: name, bias, and `(feature index, weight)` terms.
@@ -300,6 +579,17 @@ pub struct Brain {
     style_weights: Vec<f32>,
     /// Target weights of styles `1..style_count`, each `target_weights.len()`.
     style_target_weights: Vec<f32>,
+    /// `scoring = ...`. Under [`Scoring::Considerations`] layer 0's weights
+    /// are all 0 and its bias holds each action's `weight` (priority).
+    scoring: Scoring,
+    /// `temperature = ...` (considerations only): `0` picks the best score;
+    /// above 0 the probabilities are a softmax of `score / temperature`.
+    temperature: f32,
+    /// Modes and transitions (`modes = ...`); empty for a brain without.
+    modes: Modes,
+    /// Declared ranges and source lines (text brains only; see
+    /// [`Annotations`]).
+    annotations: Annotations,
 }
 
 impl Brain {
@@ -508,6 +798,10 @@ impl Brain {
             event_names: Vec::new(),
             remembers: Vec::new(),
             variety: 1,
+            scoring: Scoring::Utility,
+            temperature: 0.0,
+            modes: Modes::default(),
+            annotations: Annotations::default(),
         })
     }
 
@@ -574,6 +868,11 @@ impl Brain {
         let ok = |w: &f32| w.is_finite() && w.abs() <= MAX_UTILITY_WEIGHT;
         if !weights.iter().all(ok) || !style_weights.iter().all(ok) {
             return Err(CoreError::InvalidBrain("new weights out of range"));
+        }
+        if self.scoring == Scoring::Considerations {
+            return Err(CoreError::InvalidBrain(
+                "a 'scoring = considerations' brain has no feature weights to train",
+            ));
         }
         self.weights = weights;
         self.style_weights = style_weights;
@@ -835,6 +1134,209 @@ impl Brain {
     /// `variety = N` (1 = always the best verb).
     pub fn variety(&self) -> u32 {
         self.variety
+    }
+
+    /// Declared ranges and source lines of a text brain (empty for one
+    /// loaded from bytes).
+    pub fn annotations(&self) -> &Annotations {
+        &self.annotations
+    }
+
+    /// `range <feature> <lo> <hi>` of feature `f`, if declared.
+    pub fn feature_range(&self, f: usize) -> Option<(f32, f32)> {
+        self.annotations.ranges.get(f).copied().flatten()
+    }
+
+    /// `target_range <name> <lo> <hi>` of target feature `k`, if declared.
+    pub fn target_feature_range(&self, k: usize) -> Option<(f32, f32)> {
+        self.annotations.target_ranges.get(k).copied().flatten()
+    }
+
+    /// How the brain scores its verbs (`scoring = ...`).
+    pub fn scoring(&self) -> Scoring {
+        self.scoring
+    }
+
+    /// `temperature = ...` (`0` = pick the best; considerations only).
+    pub fn temperature(&self) -> f32 {
+        self.temperature
+    }
+
+    /// Under [`Scoring::Considerations`], `action`'s `weight` (priority) in
+    /// `style`; `None` for a utility brain or an unknown style.
+    pub fn action_weight(&self, style: u32, action: usize) -> Option<f32> {
+        if self.scoring != Scoring::Considerations {
+            return None;
+        }
+        self.layer_bias_styled(style, 0)?.get(action).copied()
+    }
+
+    /// The number of considerations of `action` under
+    /// [`Scoring::Considerations`]: its `consider` lines plus its target
+    /// lines (the `n` of the compensation factor).
+    pub fn consideration_count(&self, action: usize) -> usize {
+        let tf = self.target_feature_names.len();
+        self.considers
+            .iter()
+            .filter(|c| c.action as usize == action)
+            .count()
+            + (0..tf)
+                .filter(|&k| self.target_weight(action, k) != 0.0)
+                .count()
+    }
+
+    /// The brain with `scoring` and `temperature` (used by the text parser
+    /// and the binary reader; checked here). A considerations brain is one
+    /// layer with every feature weight 0 (its actions are scored by their
+    /// `consider` and target lines), each action `weight` (the layer bias)
+    /// in `0..=1000000`, every target line a curve with weight 1 and styles
+    /// that change only `weight`. `temperature` is `0..=1000000`, and `0`
+    /// for a utility brain.
+    pub fn with_scoring(mut self, scoring: Scoring, temperature: f32) -> Result<Self> {
+        if !temperature.is_finite() || !(0.0..=MAX_TEMPERATURE).contains(&temperature) {
+            return Err(CoreError::InvalidBrain(
+                "temperature must be between 0 and 1000000",
+            ));
+        }
+        if scoring == Scoring::Utility {
+            if temperature != 0.0 {
+                return Err(CoreError::InvalidBrain(
+                    "temperature needs 'scoring = considerations'",
+                ));
+            }
+        } else {
+            if self.num_layers() != 1 {
+                return Err(CoreError::InvalidBrain(
+                    "'scoring = considerations' needs a one-layer (text) brain",
+                ));
+            }
+            for st in 0..self.style_count {
+                let w = self.layer_weights_styled(st, 0).unwrap_or(&[]);
+                let b = self.layer_bias_styled(st, 0).unwrap_or(&[]);
+                if w.iter().any(|&x| x != 0.0) {
+                    return Err(CoreError::InvalidBrain(
+                        "a 'scoring = considerations' brain has no feature weights",
+                    ));
+                }
+                if b.iter()
+                    .any(|&x| !x.is_finite() || !(0.0..=MAX_UTILITY_WEIGHT).contains(&x))
+                {
+                    return Err(CoreError::InvalidBrain(
+                        "an action weight must be between 0 and 1000000",
+                    ));
+                }
+                let tw = self.target_weights_styled(st).unwrap_or(&[]);
+                if tw != self.target_weights.as_slice() {
+                    return Err(CoreError::InvalidBrain(
+                        "under 'scoring = considerations' a style changes only action weights",
+                    ));
+                }
+            }
+            let tf = self.target_feature_names.len();
+            for (i, &x) in self.target_weights.iter().enumerate() {
+                let has_curve = tf > 0
+                    && self
+                        .target_curve((i / tf) as u32, (i % tf) as u32)
+                        .is_some();
+                if (x != 0.0 && x != 1.0) || (x != 0.0) != has_curve {
+                    return Err(CoreError::InvalidBrain(
+                        "under 'scoring = considerations' a target line is 'target <name> curve <kind> ...'",
+                    ));
+                }
+            }
+        }
+        self.scoring = scoring;
+        self.temperature = temperature;
+        Ok(self)
+    }
+
+    /// The brain's modes (empty without `modes = ...`).
+    pub fn modes(&self) -> &Modes {
+        &self.modes
+    }
+
+    /// Does the brain declare modes?
+    pub fn has_modes(&self) -> bool {
+        !self.modes.is_empty()
+    }
+
+    /// Mode id by name.
+    pub fn mode_id(&self, name: &str) -> Option<u32> {
+        self.modes.id(name)
+    }
+
+    /// Mode names, by id (empty without modes).
+    pub fn mode_names(&self) -> Vec<String> {
+        self.modes.modes.iter().map(|m| m.name.clone()).collect()
+    }
+
+    /// The style a row is scored with in mode `mode`: the brain's
+    /// `interrupt_style` while the interrupt flag is up, else the mode's
+    /// `style`, else the row's own `style_id`.
+    pub fn row_style(&self, style_id: u32, interrupt: bool, mode: u32) -> u32 {
+        if interrupt && self.interrupt_style != NO_ID {
+            return self.interrupt_style;
+        }
+        match self.modes.modes.get(mode as usize) {
+            Some(m) if m.style != NO_ID => m.style,
+            _ => style_id,
+        }
+    }
+
+    /// The brain with `modes` (used by the text parser and the binary
+    /// reader; checked here: names, ids, verb and style references, limits).
+    pub fn with_modes(mut self, modes: Modes) -> Result<Self> {
+        let bad = CoreError::InvalidBrain;
+        if modes.modes.len() > MAX_MODES || modes.transitions.len() > MAX_TRANSITIONS {
+            return Err(bad("too many modes or transitions"));
+        }
+        if modes.modes.is_empty() && !modes.transitions.is_empty() {
+            return Err(bad("transitions need modes"));
+        }
+        let n = modes.modes.len() as u32;
+        let a = self.action_count() as usize;
+        for (i, m) in modes.modes.iter().enumerate() {
+            if !plain_name(&m.name) || modes.modes[..i].iter().any(|o| o.name == m.name) {
+                return Err(bad("invalid or repeated mode name"));
+            }
+            if m.legal
+                .as_ref()
+                .is_some_and(|l| l.len() != a || !l.contains(&true))
+            {
+                return Err(bad("a mode's legal list does not fit the brain"));
+            }
+            if m.style != NO_ID && m.style >= self.style_count {
+                return Err(bad("a mode's style is not a style"));
+            }
+            if m.min_stay > MAX_TIMING_PULSES {
+                return Err(bad("min_stay out of range"));
+            }
+            for (j, &(v, b)) in m.bias.iter().enumerate() {
+                if v as usize >= a || !b.is_finite() || b.abs() > MAX_UTILITY_WEIGHT {
+                    return Err(bad("a mode's bias line is out of range"));
+                }
+                if m.bias[..j].iter().any(|&(u, _)| u == v) {
+                    return Err(bad("a mode biases one verb twice"));
+                }
+            }
+        }
+        for t in &modes.transitions {
+            if t.to >= n || (t.from != NO_ID && t.from >= n) || t.from == t.to {
+                return Err(bad("a transition names a mode the brain lacks"));
+            }
+            if t.when.len() > MAX_CONDITIONS || t.after > MAX_TIMING_PULSES {
+                return Err(bad("a transition has too many conditions"));
+            }
+            for c in &t.when {
+                if let Condition::Feature { feature, value, .. } = *c {
+                    if feature >= self.feature_count() || !value.is_finite() {
+                        return Err(bad("a transition condition is out of range"));
+                    }
+                }
+            }
+        }
+        self.modes = modes;
+        Ok(self)
     }
 
     /// The brain with `variety = n` (`1..=MAX_VARIETY`).
@@ -1184,6 +1686,11 @@ impl Brain {
         if self.variety > 1 {
             s.push_str(&format!("variety = {}\n", self.variety));
         }
+        let cons = self.scoring == Scoring::Considerations;
+        if cons {
+            s.push_str("scoring = considerations\n");
+            s.push_str(&format!("temperature = {:?}\n", self.temperature));
+        }
         if !self.goals.is_empty() {
             s.push_str(&format!("goal_weight = {:?}\n", self.goal_weight));
             s.push_str(&format!("plan_bonus = {:?}\n", self.plan_bonus));
@@ -1206,6 +1713,11 @@ impl Brain {
             self.action_names[self.survive_action_id as usize]
         ));
         s.push_str(&format!("features = {}\n", self.feature_names.join(", ")));
+        for (f, name) in self.feature_names.iter().enumerate() {
+            if let Some((lo, hi)) = self.feature_range(f) {
+                s.push_str(&format!("range {name} {lo:?} {hi:?}\n"));
+            }
+        }
         if self.style_count > 1 || self.style_names[0] != "default" {
             s.push_str(&format!("styles = {}\n", self.style_names.join(", ")));
             if self.interrupt_style != NO_ID {
@@ -1220,9 +1732,18 @@ impl Brain {
                 "target_features = {}\n",
                 self.target_feature_names.join(", ")
             ));
+            for (k, name) in self.target_feature_names.iter().enumerate() {
+                if let Some((lo, hi)) = self.target_feature_range(k) {
+                    s.push_str(&format!("target_range {name} {lo:?} {hi:?}\n"));
+                }
+            }
         }
         if !self.event_names.is_empty() {
             s.push_str(&format!("events = {}\n", self.event_names.join(", ")));
+        }
+        let mode_names = self.mode_names();
+        if self.has_modes() {
+            s.push_str(&format!("modes = {}\n", mode_names.join(", ")));
         }
         let a = self.action_count() as usize;
         let e = self.input_count() as usize;
@@ -1230,7 +1751,11 @@ impl Brain {
         let b = self.layer_bias(0).unwrap();
         for (o, name) in self.action_names.iter().enumerate() {
             s.push_str(&format!("\naction {name}\n"));
-            if b[o] != 0.0 {
+            if cons {
+                if b[o] != 1.0 {
+                    s.push_str(&format!("  weight {:?}\n", b[o]));
+                }
+            } else if b[o] != 0.0 {
                 s.push_str(&format!("  bias {:?}\n", b[o]));
             }
             for k in 0..e {
@@ -1243,6 +1768,9 @@ impl Brain {
                 let tw = self.target_weight(o, k);
                 if tw != 0.0 {
                     match self.target_curve(o as u32, k as u32) {
+                        Some(kind) if cons => {
+                            s.push_str(&format!("  target {tname} curve {}\n", kind.to_text()))
+                        }
                         Some(kind) => s.push_str(&format!(
                             "  target {tname} {tw:?} curve {}\n",
                             kind.to_text()
@@ -1286,7 +1814,8 @@ impl Brain {
             s.push_str(&format!("\nstyle {}\n", self.style_names[st as usize]));
             for (o, name) in self.action_names.iter().enumerate() {
                 if sb[o] != b[o] {
-                    s.push_str(&format!("  {name} bias {:?}\n", sb[o]));
+                    let word = if cons { "weight" } else { "bias" };
+                    s.push_str(&format!("  {name} {word} {:?}\n", sb[o]));
                 }
                 for k in 0..e {
                     if sw[k * a + o] != w[k * a + o] {
@@ -1341,6 +1870,35 @@ impl Brain {
                 s.push_str(&format!("  deadline {}\n", g.deadline));
             }
         }
+        if !self.modes.transitions.is_empty() {
+            s.push('\n');
+        }
+        for t in &self.modes.transitions {
+            s.push_str(&transition_text(t, &mode_names, &self.feature_names));
+            s.push('\n');
+        }
+        for m in &self.modes.modes {
+            if m.legal.is_none() && m.style == NO_ID && m.bias.is_empty() && m.min_stay == 0 {
+                continue;
+            }
+            s.push_str(&format!("\nmode {}\n", m.name));
+            if let Some(l) = &m.legal {
+                let names: Vec<&str> = (0..a)
+                    .filter(|&v| l[v])
+                    .map(|v| self.action_names[v].as_str())
+                    .collect();
+                s.push_str(&format!("  legal {}\n", names.join(" ")));
+            }
+            if m.style != NO_ID {
+                s.push_str(&format!("  style {}\n", self.style_names[m.style as usize]));
+            }
+            for &(v, b) in &m.bias {
+                s.push_str(&format!("  bias {} {b:?}\n", self.action_names[v as usize]));
+            }
+            if m.min_stay != 0 {
+                s.push_str(&format!("  min_stay {}\n", m.min_stay));
+            }
+        }
         Ok(s)
     }
 
@@ -1376,17 +1934,29 @@ impl Brain {
             .map(|l| l.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        Self::parse_text(&text).map_err(|e| match e {
-            CoreError::FileSyntax { line, msg, .. } => match lines.get(line.wrapping_sub(1)) {
-                Some(l) => crate::compose::err_at(l, msg),
-                None => CoreError::FileSyntax {
-                    file: "brain",
-                    line,
-                    msg,
+        let labels: Vec<String> = lines
+            .iter()
+            .map(|l| match &l.file {
+                None => format!("line {}", l.line),
+                Some(f) => format!("line {} ({f} line {})", l.top_line, l.line),
+            })
+            .collect();
+        Self::parse_text(&text)
+            .map(|mut b| {
+                b.annotations.labels = labels;
+                b
+            })
+            .map_err(|e| match e {
+                CoreError::FileSyntax { line, msg, .. } => match lines.get(line.wrapping_sub(1)) {
+                    Some(l) => crate::compose::err_at(l, msg),
+                    None => CoreError::FileSyntax {
+                        file: "brain",
+                        line,
+                        msg,
+                    },
                 },
-            },
-            other => other,
-        })
+                other => other,
+            })
     }
 
     fn parse_text(text: &str) -> Result<Self> {
@@ -1423,6 +1993,9 @@ impl Brain {
         let mut target_curve_lines: Vec<TargetCurve> = Vec::new();
         let mut event_names: Vec<String> = Vec::new();
         let mut remember_lines: Vec<Remember> = Vec::new();
+        // Where things are, and `range` / `target_range` lines, for lint.
+        let mut src = SourceLines::default();
+        let mut range_lines: Vec<(usize, bool, String, f32, f32)> = Vec::new();
         // Resolve `<name> <weight> [curve <kind> <params>] [times <name>]` to
         // (input column, weight).
         fn feature_term<'a>(
@@ -1497,6 +2070,10 @@ impl Brain {
         let mut waypoint_slots: (usize, u32) = (0, MAX_WAYPOINTS as u32);
         let mut confidence_threshold: Option<(usize, f32)> = None;
         let mut variety: u32 = 1;
+        // `scoring = considerations` changes what an action block may say.
+        let mut scoring = Scoring::Utility;
+        let mut temperature: Option<(usize, f32)> = None;
+        const CONS_FEATURE: &str = "under 'scoring = considerations' an action is scored by its 'consider <feature> curve ...' lines (and 'weight <n>'), not by feature weights";
         let mut switch_cost: f32 = 0.0;
         let mut safe_action_name: Option<(usize, String)> = None;
         let mut survive_action_name: Option<(usize, String)> = None;
@@ -1523,6 +2100,14 @@ impl Brain {
         let mut style_over: Vec<Vec<(usize, u8, usize, f32)>> = Vec::new();
         let mut style_seen: Vec<usize> = Vec::new();
         let mut in_style: Option<usize> = None;
+        // Modes: `modes = a, b` names them (the first is the initial mode);
+        // `mode <name>` blocks come after every action, style and goal.
+        let mut mode_names: Option<(usize, Vec<String>)> = None;
+        let mut mode_defs: Vec<ModeDef> = Vec::new();
+        let mut in_mode: Option<usize> = None;
+        let mut mode_legal_seen: Vec<bool> = Vec::new();
+        let mut mode_stay_seen: Vec<bool> = Vec::new();
+        let mut transitions: Vec<Transition> = Vec::new();
         // Editors on Windows may save a UTF-8 byte-order mark.
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
@@ -1540,7 +2125,7 @@ impl Brain {
                 // with a head that is not an action.
                 h if in_style.is_some()
                     && (actions.iter().any(|(n, _, _)| n == h)
-                        || !matches!(h, "action" | "goal" | "style")) =>
+                        || !matches!(h, "action" | "goal" | "style" | "mode" | "transition")) =>
                 {
                     let si = in_style.expect("in_style");
                     let ai = actions.iter().position(|(n, _, _)| n == h).ok_or_else(|| {
@@ -1552,11 +2137,29 @@ impl Brain {
                         )
                     })?;
                     let what = words.next().unwrap_or("");
+                    let cons = scoring == Scoring::Considerations;
+                    if cons && what != "weight" {
+                        return Err(err(
+                            ln,
+                            "under 'scoring = considerations' a style line is '<action> weight <number>'",
+                        ));
+                    }
                     let (kind, idx, val) = match what {
+                        "weight" if cons => {
+                            let (Some(t), None) = (words.next(), words.next()) else {
+                                return Err(err(ln, "expected '<action> weight <number>'"));
+                            };
+                            let v = utility(ln, "weight", num(ln, "weight", t)?)?;
+                            if v < 0.0 {
+                                return Err(err(ln, "an action weight must be 0 or more"));
+                            }
+                            (1u8, 0, v)
+                        }
                         "feature" => {
                             let feats = feature_names.as_ref().ok_or_else(|| {
                                 err(ln, "put 'features = ...' before the first action")
                             })?;
+                            let had = curves.len();
                             let (col, wv) = feature_term(
                                 ln,
                                 feats,
@@ -1564,6 +2167,9 @@ impl Brain {
                                 words.by_ref(),
                                 "<action> feature <name> <weight>",
                             )?;
+                            if curves.len() > had {
+                                src.curves.push(ln);
+                            }
                             (0u8, col, wv)
                         }
                         "bias" => {
@@ -1604,6 +2210,218 @@ impl Brain {
                         ));
                     }
                     over.push((ai, kind, idx, val));
+                    src.style_lines
+                        .push((si as u32, ai as u32, kind, idx as u32, ln));
+                    continue;
+                }
+                "transition" => {
+                    let Some((_, names)) = mode_names.as_ref() else {
+                        return Err(err(
+                            ln,
+                            "put 'modes = a, b, ...' before the first transition",
+                        ));
+                    };
+                    if transitions.len() >= MAX_TRANSITIONS {
+                        return Err(err(ln, format!("more than {MAX_TRANSITIONS} transitions")));
+                    }
+                    let feats: &[String] = feature_names.as_deref().unwrap_or(&[]);
+                    let rest = line[head.len()..].trim();
+                    let t = parse_transition(rest, names, feats).map_err(|m| err(ln, m))?;
+                    if transitions.contains(&t) {
+                        return Err(err(ln, "the same transition is listed twice"));
+                    }
+                    transitions.push(t);
+                    src.transitions.push(ln);
+                    continue;
+                }
+                "mode" => {
+                    let name = words.next().ok_or_else(|| err(ln, "'mode' needs a name"))?;
+                    if words.next().is_some() {
+                        return Err(err(ln, "a mode name cannot contain spaces"));
+                    }
+                    let Some((_, names)) = mode_names.as_ref() else {
+                        return Err(err(
+                            ln,
+                            "put 'modes = a, b, ...' before the first 'mode' block",
+                        ));
+                    };
+                    if actions.is_empty() {
+                        return Err(err(ln, "declare the actions before the first 'mode'"));
+                    }
+                    let mi = names.iter().position(|n| n == name).ok_or_else(|| {
+                        err(
+                            ln,
+                            format!("unknown mode '{name}' (list it in 'modes = ...')"),
+                        )
+                    })?;
+                    if src.mode_blocks[mi] != 0 {
+                        return Err(err(ln, format!("mode '{name}' has two blocks")));
+                    }
+                    src.mode_blocks[mi] = ln;
+                    in_mode = Some(mi);
+                    in_style = None;
+                    in_goal = false;
+                    continue;
+                }
+                "legal" | "style" | "bias" | "min_stay" if in_mode.is_some() => {
+                    let mi = in_mode.expect("in_mode");
+                    let mname = mode_defs[mi].name.clone();
+                    let find_action = |n: &str| {
+                        actions
+                            .iter()
+                            .position(|(a, _, _)| a == n)
+                            .ok_or_else(|| err(ln, format!("unknown action '{n}'")))
+                    };
+                    match head {
+                        "legal" => {
+                            if mode_legal_seen[mi] {
+                                return Err(err(ln, format!("mode '{mname}' has two legal lines")));
+                            }
+                            let mut allowed = vec![false; actions.len()];
+                            let mut any = false;
+                            for v in line[head.len()..]
+                                .split(|c: char| c == ',' || c.is_whitespace())
+                                .filter(|w| !w.is_empty())
+                            {
+                                let ai = find_action(v)?;
+                                if allowed[ai] {
+                                    return Err(err(ln, format!("action '{v}' is listed twice")));
+                                }
+                                allowed[ai] = true;
+                                any = true;
+                            }
+                            if !any {
+                                return Err(err(ln, "expected 'legal <action> <action> ...'"));
+                            }
+                            mode_defs[mi].legal = Some(allowed);
+                            mode_legal_seen[mi] = true;
+                        }
+                        "style" => {
+                            let (Some(sname), None) = (words.next(), words.next()) else {
+                                return Err(err(ln, "expected 'style <name>' (in a mode block)"));
+                            };
+                            let Some((_, snames)) = style_names.as_ref() else {
+                                return Err(err(
+                                    ln,
+                                    "a mode's style needs 'styles = ...' in the header",
+                                ));
+                            };
+                            let si = snames.iter().position(|n| n == sname).ok_or_else(|| {
+                                err(
+                                    ln,
+                                    format!("unknown style '{sname}' (list it in 'styles = ...')"),
+                                )
+                            })?;
+                            if mode_defs[mi].style != NO_ID {
+                                return Err(err(ln, format!("mode '{mname}' has two style lines")));
+                            }
+                            mode_defs[mi].style = si as u32;
+                        }
+                        "bias" => {
+                            let (Some(an), Some(v), None) =
+                                (words.next(), words.next(), words.next())
+                            else {
+                                return Err(err(
+                                    ln,
+                                    "expected 'bias <action> <number>' (in a mode block)",
+                                ));
+                            };
+                            let ai = find_action(an)? as u32;
+                            let bv = utility(ln, "bias", num(ln, "bias", v)?)?;
+                            if mode_defs[mi].bias.iter().any(|&(u, _)| u == ai) {
+                                return Err(err(
+                                    ln,
+                                    format!("mode '{mname}' biases action '{an}' twice"),
+                                ));
+                            }
+                            mode_defs[mi].bias.push((ai, bv));
+                        }
+                        _ => {
+                            let (Some(t), None) = (words.next(), words.next()) else {
+                                return Err(err(ln, "expected 'min_stay <pulses>'"));
+                            };
+                            let p: u32 = t
+                                .parse()
+                                .ok()
+                                .filter(|&p| p <= MAX_TIMING_PULSES)
+                                .ok_or_else(|| {
+                                    err(ln, format!("min_stay must be a whole number of pulses, 0 to {MAX_TIMING_PULSES}"))
+                                })?;
+                            if mode_stay_seen[mi] {
+                                return Err(err(
+                                    ln,
+                                    format!("mode '{mname}' has two min_stay lines"),
+                                ));
+                            }
+                            mode_defs[mi].min_stay = p;
+                            mode_stay_seen[mi] = true;
+                        }
+                    }
+                    continue;
+                }
+                "action" | "goal" if in_mode.is_some() => {
+                    return Err(err(
+                        ln,
+                        format!(
+                            "'mode' blocks come last: put every '{head}' before the first 'mode'"
+                        ),
+                    ));
+                }
+                h if in_mode.is_some() && !line.contains('=') => {
+                    return Err(err(
+                        ln,
+                        format!("a mode block holds 'legal', 'style', 'bias', 'min_stay' (and 'transition') lines, not '{h}'"),
+                    ));
+                }
+                "min_stay" => {
+                    return Err(err(ln, "'min_stay <pulses>' belongs in a 'mode' block"));
+                }
+                "range" | "target_range" if !line.contains('=') => {
+                    let target = head == "target_range";
+                    let form = format!("expected '{head} <name> <lo> <hi>'");
+                    let (Some(name), Some(lo), Some(hi), None) =
+                        (words.next(), words.next(), words.next(), words.next())
+                    else {
+                        return Err(err(ln, form));
+                    };
+                    if !actions.is_empty() {
+                        return Err(err(
+                            ln,
+                            format!("'{head}' lines go in the header, before the first action"),
+                        ));
+                    }
+                    let known = if target {
+                        target_names.iter().any(|t| t == name)
+                    } else {
+                        feature_names
+                            .as_ref()
+                            .is_some_and(|f| f.iter().any(|n| n == name))
+                    };
+                    if !known {
+                        let list = if target {
+                            "target_features"
+                        } else {
+                            "features"
+                        };
+                        return Err(err(
+                            ln,
+                            format!(
+                                "unknown {} '{name}' (declare it in '{list} = ...' first)",
+                                if target { "target feature" } else { "feature" }
+                            ),
+                        ));
+                    }
+                    let (lo, hi): (f32, f32) = (num(ln, head, lo)?, num(ln, head, hi)?);
+                    if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                        return Err(err(ln, format!("{head} needs finite numbers with lo < hi")));
+                    }
+                    if range_lines
+                        .iter()
+                        .any(|(_, t, n, _, _)| *t == target && n == name)
+                    {
+                        return Err(err(ln, format!("'{name}' has two {head} lines")));
+                    }
+                    range_lines.push((ln, target, name.to_owned(), lo, hi));
                     continue;
                 }
                 "style" => {
@@ -1640,6 +2458,10 @@ impl Brain {
                         return Err(err(ln, format!("style '{name}' has two blocks")));
                     }
                     style_seen.push(si);
+                    if src.styles.len() <= si {
+                        src.styles.resize(si + 1, 0);
+                    }
+                    src.styles[si] = ln;
                     in_style = Some(si);
                     in_goal = false;
                     continue;
@@ -1668,7 +2490,15 @@ impl Brain {
                     if in_goal {
                         return Err(err(ln, "declare every 'action' before the first 'goal'"));
                     }
-                    actions.push((name.to_owned(), 0.0, Vec::new()));
+                    // Under considerations the bias slot holds the action's
+                    // weight (priority), 1 unless a 'weight' line says otherwise.
+                    let start = if scoring == Scoring::Considerations {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    actions.push((name.to_owned(), start, Vec::new()));
+                    src.actions.push(ln);
                     bias_seen = false;
                     continue;
                 }
@@ -1691,6 +2521,7 @@ impl Brain {
                     if goals.len() >= MAX_GOALS {
                         return Err(err(ln, format!("more than {MAX_GOALS} goals")));
                     }
+                    src.goals.push(ln);
                     goals.push(GoalBlock {
                         name: name.to_owned(),
                         line: ln,
@@ -1796,10 +2627,85 @@ impl Brain {
                         format!("'{head}' line must be inside a 'goal' block"),
                     ));
                 }
+                "feature" if !in_goal && scoring == Scoring::Considerations => {
+                    return Err(err(ln, CONS_FEATURE));
+                }
+                "bias" if !in_goal && scoring == Scoring::Considerations => {
+                    return Err(err(
+                        ln,
+                        "under 'scoring = considerations' an action has a 'weight <n>' (its priority, default 1), not a bias",
+                    ));
+                }
+                "weight" => {
+                    let Some(ai) = actions
+                        .len()
+                        .checked_sub(1)
+                        .filter(|_| !in_goal && in_style.is_none())
+                    else {
+                        return Err(err(ln, "'weight <n>' belongs in an 'action' block"));
+                    };
+                    if scoring != Scoring::Considerations {
+                        return Err(err(
+                            ln,
+                            "'weight <n>' is an action's priority under 'scoring = considerations'; a utility action uses 'bias <n>'",
+                        ));
+                    }
+                    let (Some(t), None) = (words.next(), words.next()) else {
+                        return Err(err(ln, "expected 'weight <number>'"));
+                    };
+                    let v = utility(ln, "weight", num(ln, "weight", t)?)?;
+                    if v < 0.0 {
+                        return Err(err(ln, "an action weight must be 0 or more"));
+                    }
+                    if bias_seen {
+                        return Err(err(
+                            ln,
+                            format!("action '{}' has two weight lines", actions[ai].0),
+                        ));
+                    }
+                    actions[ai].1 = v;
+                    bias_seen = true;
+                    continue;
+                }
+                "target" if !in_goal && scoring == Scoring::Considerations => {
+                    if actions.is_empty() {
+                        return Err(err(ln, "'target' line must be inside an 'action' block"));
+                    }
+                    const CFORM: &str = "under 'scoring = considerations' a target line is 'target <target feature> curve <kind> ...'";
+                    let (Some(tname), Some("curve")) = (words.next(), words.next()) else {
+                        return Err(err(ln, CFORM));
+                    };
+                    let kind = CurveKind::parse_words(words.by_ref()).map_err(|m| err(ln, m))?;
+                    let k = target_names.iter().position(|t| t == tname).ok_or_else(|| {
+                        err(
+                            ln,
+                            format!("unknown target feature '{tname}' (declare it in 'target_features = ...')"),
+                        )
+                    })?;
+                    let ai = actions.len() - 1;
+                    if target_terms.iter().any(|&(a, kk, _)| a == ai && kk == k) {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "target feature '{tname}' is listed twice in action '{}'",
+                                actions[ai].0
+                            ),
+                        ));
+                    }
+                    target_terms.push((ai, k, 1.0));
+                    target_curve_lines.push(TargetCurve {
+                        action: ai as u32,
+                        target_feature: k as u32,
+                        kind,
+                    });
+                    src.target_curves.push(ln);
+                    continue;
+                }
                 "feature" => {
                     let feats = feature_names
                         .as_ref()
                         .ok_or_else(|| err(ln, "put 'features = ...' before the first action"))?;
+                    let had = curves.len();
                     let (fi, wv) = feature_term(
                         ln,
                         feats,
@@ -1807,6 +2713,9 @@ impl Brain {
                         words.by_ref(),
                         "feature <name> <weight>",
                     )?;
+                    if curves.len() > had {
+                        src.curves.push(ln);
+                    }
                     let fname = &feats[fi.min(feats.len() - 1)];
                     if in_goal {
                         let g = goals.last_mut().expect("in_goal implies a goal");
@@ -1874,6 +2783,7 @@ impl Brain {
                             target_feature: k as u32,
                             kind,
                         });
+                        src.target_curves.push(ln);
                     }
                     continue;
                 }
@@ -1903,6 +2813,7 @@ impl Brain {
                         feature: fi as u32,
                         kind,
                     });
+                    src.considers.push(ln);
                     continue;
                 }
                 "remember" => {
@@ -1937,6 +2848,7 @@ impl Brain {
                     if remember_lines.len() >= MAX_REMEMBERS {
                         return Err(err(ln, format!("more than {MAX_REMEMBERS} remember lines")));
                     }
+                    src.remembers.push(ln);
                     remember_lines.push(Remember {
                         action: ai as u32,
                         event: ev as u32,
@@ -2105,6 +3017,29 @@ impl Brain {
                         ));
                     }
                     variety = n;
+                    src.variety = ln;
+                }
+                "scoring" => {
+                    scoring = match val {
+                        "utility" => Scoring::Utility,
+                        "considerations" => Scoring::Considerations,
+                        _ => {
+                            return Err(err(
+                                ln,
+                                format!("scoring is 'utility' or 'considerations', got '{val}'"),
+                            ))
+                        }
+                    };
+                }
+                "temperature" => {
+                    let t: f32 = num(ln, key, val)?;
+                    if !t.is_finite() || !(0.0..=MAX_TEMPERATURE).contains(&t) {
+                        return Err(err(
+                            ln,
+                            "temperature must be a number between 0 and 1000000",
+                        ));
+                    }
+                    temperature = Some((ln, t));
                 }
                 "confidence_threshold" => {
                     let c: f32 = num(ln, key, val)?;
@@ -2206,6 +3141,7 @@ impl Brain {
                         }
                     }
                     target_names = list;
+                    src.target_features = ln;
                 }
                 "features" => {
                     let list: Vec<String> = val
@@ -2230,6 +3166,7 @@ impl Brain {
                         }
                     }
                     feature_names = Some(list);
+                    src.features = ln;
                 }
                 "style_count" => {
                     return Err(err(
@@ -2263,6 +3200,35 @@ impl Brain {
                     style_names = Some((ln, list));
                 }
                 "interrupt_style" => interrupt_style_name = Some((ln, val.to_owned())),
+                "modes" => {
+                    let list: Vec<String> = val
+                        .split(',')
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if list.is_empty() || list.len() > MAX_MODES {
+                        return Err(err(ln, format!("'modes =' lists 1 to {MAX_MODES} names")));
+                    }
+                    if let Some(bad) = list.iter().find(|f| !plain_name(f)) {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "mode name '{bad}' may only use letters, digits, '_', '-' and '.'"
+                            ),
+                        ));
+                    }
+                    for (i, f) in list.iter().enumerate() {
+                        if list[..i].contains(f) {
+                            return Err(err(ln, format!("mode '{f}' is listed twice")));
+                        }
+                    }
+                    mode_defs = list.iter().map(|n| ModeDef::plain(n)).collect();
+                    mode_legal_seen = vec![false; list.len()];
+                    mode_stay_seen = vec![false; list.len()];
+                    src.mode_blocks = vec![0; list.len()];
+                    src.modes = ln;
+                    mode_names = Some((ln, list));
+                }
                 "actions" => {
                     return Err(err(
                         ln,
@@ -2451,6 +3417,40 @@ impl Brain {
         } else if let Some((ln, _)) = interrupt_style_name {
             return Err(err(ln, "interrupt_style needs 'styles = ...'"));
         }
+        if let (Scoring::Utility, Some((ln, _))) = (scoring, temperature) {
+            return Err(err(ln, "temperature needs 'scoring = considerations'"));
+        }
+        let brain = brain
+            .with_scoring(scoring, temperature.map_or(0.0, |t| t.1))
+            .map_err(|e| err(last, format!("{e}")))?;
+        let mut brain = if mode_names.is_some() {
+            brain
+                .with_modes(Modes {
+                    modes: mode_defs,
+                    transitions,
+                })
+                .map_err(|e| err(last, format!("{e}")))?
+        } else {
+            brain
+        };
+        let mut ranges = vec![None; brain.feature_names.len()];
+        let mut target_ranges = vec![None; brain.target_feature_names.len()];
+        for (_, target, name, lo, hi) in range_lines {
+            let (names, out) = if target {
+                (&brain.target_feature_names, &mut target_ranges)
+            } else {
+                (&brain.feature_names, &mut ranges)
+            };
+            if let Some(i) = names.iter().position(|n| *n == name) {
+                out[i] = Some((lo, hi));
+            }
+        }
+        brain.annotations = Annotations {
+            ranges,
+            target_ranges,
+            lines: src,
+            labels: Vec::new(),
+        };
         Ok(brain)
     }
 
@@ -2466,7 +3466,8 @@ impl Brain {
     /// through [`Brain::from_bytes`] (for example the output of an offline job
     /// that is installed later through hot-swap).
     pub fn load_path(path: &std::path::Path) -> Result<Self> {
-        let bytes = std::fs::read(path)
+        // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
+        let bytes = crate::compose::read_text_file(path)
             .map_err(|_| CoreError::InvalidBrain("failed to read brain file from path"))?;
         if bytes.len() >= 8 && u64::from_le_bytes(bytes[..8].try_into().unwrap()) == BRAIN_MAGIC {
             return Err(CoreError::InvalidBrain(
@@ -2597,6 +3598,50 @@ impl Brain {
             out.extend_from_slice(&u32::from(m.fade).to_le_bytes());
         }
         out.extend_from_slice(&self.variety.to_le_bytes());
+        let scoring_tag: u32 = match self.scoring {
+            Scoring::Utility => 0,
+            Scoring::Considerations => 1,
+        };
+        out.extend_from_slice(&scoring_tag.to_le_bytes());
+        out.extend_from_slice(&self.temperature.to_bits().to_le_bytes());
+        // Format 15: modes and transitions.
+        out.extend_from_slice(&(self.modes.modes.len() as u32).to_le_bytes());
+        for m in &self.modes.modes {
+            let b = m.name.as_bytes();
+            out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            out.extend_from_slice(b);
+            out.extend_from_slice(&m.min_stay.to_le_bytes());
+            out.extend_from_slice(&m.style.to_le_bytes());
+            out.extend_from_slice(&u32::from(m.legal.is_some()).to_le_bytes());
+            if let Some(l) = &m.legal {
+                for &x in l {
+                    out.extend_from_slice(&u32::from(x).to_le_bytes());
+                }
+            }
+            out.extend_from_slice(&(m.bias.len() as u32).to_le_bytes());
+            for &(v, w) in &m.bias {
+                out.extend_from_slice(&v.to_le_bytes());
+                out.extend_from_slice(&w.to_bits().to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&(self.modes.transitions.len() as u32).to_le_bytes());
+        for t in &self.modes.transitions {
+            out.extend_from_slice(&t.from.to_le_bytes());
+            out.extend_from_slice(&t.to.to_le_bytes());
+            out.extend_from_slice(&t.after.to_le_bytes());
+            out.extend_from_slice(&(t.when.len() as u32).to_le_bytes());
+            for c in &t.when {
+                let (kind, feature, op, value) = match *c {
+                    Condition::Feature { feature, op, value } => (0u32, feature, op.tag(), value),
+                    Condition::Interrupt(true) => (1, 0, 0, 0.0),
+                    Condition::Interrupt(false) => (2, 0, 0, 0.0),
+                };
+                out.extend_from_slice(&kind.to_le_bytes());
+                out.extend_from_slice(&feature.to_le_bytes());
+                out.extend_from_slice(&op.to_le_bytes());
+                out.extend_from_slice(&value.to_bits().to_le_bytes());
+            }
+        }
         for name in &self.style_names {
             let b = name.as_bytes();
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
@@ -2896,6 +3941,98 @@ impl Brain {
             }
         }
         let variety = if fmt_ver >= 12 { r.read_u32()? } else { 1 };
+        // Format 14: the scoring mode and temperature (older: utility).
+        let (scoring, temperature) = if fmt_ver >= 14 {
+            let s = match r.read_u32()? {
+                0 => Scoring::Utility,
+                1 => Scoring::Considerations,
+                _ => return Err(CoreError::InvalidBrain("unknown scoring mode")),
+            };
+            (s, f32::from_bits(r.read_u32()?))
+        } else {
+            (Scoring::Utility, 0.0)
+        };
+        // Format 15: modes (older: none).
+        let mut modes = Modes::default();
+        if fmt_ver >= 15 {
+            let bad = CoreError::InvalidBrain;
+            let n = r.read_u32()? as usize;
+            if n > MAX_MODES {
+                return Err(bad("too many modes"));
+            }
+            for _ in 0..n {
+                let name = r.read_name()?;
+                let min_stay = r.read_u32()?;
+                let style = r.read_u32()?;
+                let legal = match r.read_u32()? {
+                    0 => None,
+                    1 => {
+                        let mut l = Vec::with_capacity(n_actions);
+                        for _ in 0..n_actions {
+                            l.push(match r.read_u32()? {
+                                0 => false,
+                                1 => true,
+                                _ => return Err(bad("bad mode legal flag")),
+                            });
+                        }
+                        Some(l)
+                    }
+                    _ => return Err(bad("bad mode legal flag")),
+                };
+                let nb = r.read_u32()? as usize;
+                if nb > n_actions {
+                    return Err(bad("too many mode bias lines"));
+                }
+                let mut bias = Vec::with_capacity(nb);
+                for _ in 0..nb {
+                    let v = r.read_u32()?;
+                    bias.push((v, f32::from_bits(r.read_u32()?)));
+                }
+                modes.modes.push(ModeDef {
+                    name,
+                    legal,
+                    style,
+                    bias,
+                    min_stay,
+                });
+            }
+            let nt = r.read_u32()? as usize;
+            if nt > MAX_TRANSITIONS {
+                return Err(bad("too many transitions"));
+            }
+            for _ in 0..nt {
+                let from = r.read_u32()?;
+                let to = r.read_u32()?;
+                let after = r.read_u32()?;
+                let nc = r.read_u32()? as usize;
+                if nc > MAX_CONDITIONS {
+                    return Err(bad("too many transition conditions"));
+                }
+                let mut when = Vec::with_capacity(nc);
+                for _ in 0..nc {
+                    let kind = r.read_u32()?;
+                    let feature = r.read_u32()?;
+                    let op = r.read_u32()?;
+                    let value = f32::from_bits(r.read_u32()?);
+                    when.push(match kind {
+                        0 => Condition::Feature {
+                            feature,
+                            op: CmpOp::from_tag(op).ok_or(bad("bad transition operator"))?,
+                            value,
+                        },
+                        1 => Condition::Interrupt(true),
+                        2 => Condition::Interrupt(false),
+                        _ => return Err(bad("bad transition condition")),
+                    });
+                }
+                modes.transitions.push(Transition {
+                    from,
+                    to,
+                    when,
+                    after,
+                });
+            }
+        }
         if style_count == 0 || style_count as usize > MAX_STYLES {
             return Err(CoreError::InvalidBrain("style_count out of range"));
         }
@@ -2960,12 +4097,15 @@ impl Brain {
             .with_verb_timing(min_commit, cooldown, target_curves)?
             .with_memory(event_names, remembers)?
             .with_variety(variety)?;
-        let brain = brain.with_styles(
-            style_names,
-            interrupt_style,
-            style_weights,
-            style_target_weights,
-        )?;
+        let brain = brain
+            .with_styles(
+                style_names,
+                interrupt_style,
+                style_weights,
+                style_target_weights,
+            )?
+            .with_scoring(scoring, temperature)?
+            .with_modes(modes)?;
         Ok(brain)
     }
 

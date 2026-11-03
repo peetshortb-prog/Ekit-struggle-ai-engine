@@ -209,6 +209,7 @@ pub fn core_code(e: &CoreError) -> u32 {
         | CoreError::LengthMismatch { .. } => code::SHAPE,
         CoreError::CapacityExceeded(_) => code::CAPACITY,
         CoreError::InvalidId(_)
+        | CoreError::InvalidInput(_)
         | CoreError::InvalidBrain(_)
         | CoreError::InvalidAdapter(_)
         | CoreError::FileSyntax { .. }
@@ -566,7 +567,8 @@ pub const CAND_WORDS: usize = 6
     + 4;
 /// `u32` words of one [`Decision`].
 pub const DECISION_WORDS: usize = 5;
-/// `u32` words of one [`TraceEntry`].
+/// `u32` words of one [`TraceEntry`] (its fields before the mode fields,
+/// which the protocol does not carry yet).
 pub const TRACE_WORDS: usize = 11;
 /// Bytes of an encoded [`ThinkReport`] (the `THINK` response payload).
 pub const REPORT_BYTES: usize = 6 * 4 + 2 * 8;
@@ -602,6 +604,8 @@ pub fn cand_to_words(c: &NpcCandidates, out: &mut [u32]) {
     put(c.verb_age_pulses);
     put(c.prev_verb_id);
     put(c.variety_seed);
+    put(c.mode_id);
+    put(c.mode_age_pulses);
     c.reserved.iter().for_each(|&v| put(v));
 }
 
@@ -652,7 +656,9 @@ pub fn cand_from_words(w: &[u32]) -> NpcCandidates {
     c.verb_age_pulses = w[i];
     c.prev_verb_id = w[i + 1];
     c.variety_seed = w[i + 2];
-    c.reserved.copy_from_slice(&w[i + 3..i + 6]);
+    c.mode_id = w[i + 3];
+    c.mode_age_pulses = w[i + 4];
+    c.reserved.copy_from_slice(&w[i + 5..i + 6]);
     c
 }
 
@@ -708,6 +714,10 @@ pub fn trace_from_words(w: &[u32]) -> TraceEntry {
         reason: w[8],
         goal_age_pulses: w[9],
         style_id: w[10],
+        // Not carried by the protocol yet (protocol 6): 0.
+        mode_id: 0,
+        mode_from_id: 0,
+        mode_transition: 0,
     }
 }
 
@@ -1092,10 +1102,7 @@ mod tests {
         assert_eq!(d.target_features, c.target_features);
         assert_eq!((d.verb_age_pulses, d.prev_verb_id), (12, 2));
         assert_eq!(CAND_WORDS * 4, std::mem::size_of::<NpcCandidates>());
-        assert_eq!(
-            TRACE_WORDS * 4,
-            std::mem::offset_of!(TraceEntry, reserved_tail)
-        );
+        assert_eq!(TRACE_WORDS * 4, std::mem::offset_of!(TraceEntry, mode_id));
         assert_eq!(DECISION_WORDS * 4, std::mem::size_of::<Decision>());
 
         let rep = ThinkReport {

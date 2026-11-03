@@ -19,6 +19,7 @@
 #![warn(missing_docs)]
 
 pub mod brain;
+mod clock;
 pub mod compact;
 pub mod compose;
 pub mod cpu;
@@ -32,19 +33,22 @@ pub mod gpu;
 pub mod graph;
 pub mod life;
 pub mod lint;
+pub mod modes;
+pub mod perception;
 mod pool;
 pub mod replay;
 pub mod shares;
 pub mod squad;
+pub mod statehash;
 pub mod swap;
 pub mod tensor;
 pub mod thinker;
 pub mod train;
 
 pub use brain::{
-    Brain, Consider, GoalDef, Remember, TargetCurve, DEFAULT_PLAN_LEN, MAX_CONSIDERS, MAX_EVENTS,
-    MAX_LEGAL_VERBS, MAX_REMEMBERS, MAX_TARGETS, MAX_TARGET_FEATURES, MAX_TIMING_PULSES,
-    MAX_WAYPOINTS, NO_ID, PLAN_LEN,
+    Brain, Consider, GoalDef, Remember, Scoring, TargetCurve, DEFAULT_PLAN_LEN, MAX_CONSIDERS,
+    MAX_EVENTS, MAX_LEGAL_VERBS, MAX_REMEMBERS, MAX_TARGETS, MAX_TARGET_FEATURES,
+    MAX_TIMING_PULSES, MAX_WAYPOINTS, NO_ID, PLAN_LEN,
 };
 pub use crowd::{
     apply_budget, apply_budget_rows, BudgetReport, CrowdCursor, DEFAULT_STARVATION_BOOST,
@@ -54,9 +58,22 @@ pub use curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
-pub use replay::{replay_file, ReplayFile, ReplayLog, ReplayRecord, ReplayReport};
+pub use modes::{
+    CmpOp, Condition, ModeDef, ModeState, Modes, Transition, MAX_CONDITIONS, MAX_MODES,
+    MAX_TRANSITIONS,
+};
+pub use perception::{
+    KnownTarget, MemoryConfig, MemoryTable, MemoryView, NoiseEvent, PerceiveInput, PerceiveTarget,
+    PerceptionBinding, SearchWaypoint, SearchedSpot, Stimulus, MAX_KNOWN_TARGETS,
+    MAX_PERCEIVE_TARGETS, MAX_SEARCHED, MAX_STIMULI, PERCEPTION_OUTPUTS,
+};
+pub use replay::{
+    decisions_digest, replay_file, replay_file_with_digest, PerceptionRecord, ReplayFile,
+    ReplayLog, ReplayRecord, ReplayReport,
+};
 pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};
+pub use statehash::decisions_hash;
 pub use swap::{BrainSlots, StageReport};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{

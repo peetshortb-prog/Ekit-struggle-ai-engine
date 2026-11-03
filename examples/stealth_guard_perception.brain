@@ -1,0 +1,144 @@
+# Ekit Brain - a stealth guard whose features come from the engine's
+# perception and memory helpers (see "Perception and memory" in README.md).
+#
+# The game never computes suspicion or "how long since I saw the player"
+# itself. Each pulse it hands the memory table raw world facts, per guard:
+# position, facing, the player's position, the light on the player, the
+# player's cover, and whether its own line-of-sight raycast was blocked;
+# plus the pulse's noises (footsteps, a thrown bottle) and any damage.
+# ekt_memory_perceive turns them into the features below and
+# ekt_memory_write_features copies them into each guard's raw row, in the
+# columns the adapter names perceive.<output>
+# (examples/stealth_guard_perception.adapter):
+#
+#   suspicion        0..1 meter: rises with what the guard sees, hears and
+#                    suffers, decays by a constant factor every pulse
+#   seen             how clearly the guard sees the player this pulse, 0..1
+#   seen_player      1 if that is a real sighting (seen >= seen_threshold)
+#   last_seen_age    pulses since the last-known position was updated
+#   last_seen_dist   distance from the guard to the last-known position
+#   heard_noise      loudest noise this pulse, 0..1
+#   searched_nearby  how much of the area around the last-known position
+#                    the guard has already searched, 0..1
+#
+# The game sends hp_ratio and alarm itself. Per target, the memory writes
+# threat (it rises while a hostile character is seen and when it deals
+# damage) into the target feature of that name.
+#
+# The modes below are the alert levels of examples/stealth_guard_modes.brain
+# with thresholds on suspicion instead of raw noise: the meter's decay is
+# the hysteresis, so the transitions need fewer 'after' clauses.
+
+brain_version = 1
+schema_version = 1
+min_format = 15
+waypoint_slots = 4
+confidence_threshold = 0.20
+switch_cost = 0.3
+safe_action = idle_look
+survive_action = flee
+features = suspicion, seen, seen_player, last_seen_age, last_seen_dist, heard_noise, searched_nearby, hp_ratio, alarm
+range suspicion 0 1
+range seen 0 1
+range seen_player 0 1
+range last_seen_age 0 600
+range last_seen_dist 0 100
+range heard_noise 0 1
+range searched_nearby 0 1
+range hp_ratio 0 1
+range alarm 0 1
+target_features = distance, threat
+target_range distance 0 50
+target_range threat 0 1
+styles = calm, wary, aggressive
+modes = unaware, suspicious, searching, alert, giving_up
+
+action patrol
+  bias 1.0
+  feature suspicion -2.0
+
+action idle_look
+  bias 0.5
+  feature heard_noise 1.0
+
+action investigate
+  feature suspicion 2.0
+  feature heard_noise 1.0
+  feature last_seen_dist -0.05
+
+action search
+  bias 0.8
+  feature searched_nearby -1.5
+  feature alarm 1.0
+  min_commit 2
+
+action call_out
+  feature alarm 1.5
+  feature seen_player 0.5
+  cooldown 8
+
+action chase
+  feature seen 2.0
+  feature hp_ratio 1.0
+  target distance -0.05
+  target threat 1.0
+
+action shoot
+  feature seen 3.0 curve step at=0.6
+  feature hp_ratio 0.5
+  target distance -0.1
+  target threat 1.5
+
+action take_cover
+  feature hp_ratio -1.0
+  bias 1.0
+
+action return_post
+  bias 0.5
+  feature searched_nearby 1.5
+
+action flee
+  feature hp_ratio -3.0
+  bias 0.5
+
+style wary
+  search bias 1.0
+  investigate feature suspicion 2.5
+
+style aggressive
+  chase bias 0.5
+  shoot bias 0.5
+
+# Alert levels. Order matters: the first transition that applies fires.
+transition * -> alert when interrupt
+transition unaware -> alert when seen_player >= 1 and suspicion >= 0.5
+transition unaware -> suspicious when suspicion >= 0.3
+transition suspicious -> alert when seen_player >= 1 and suspicion >= 0.6
+transition suspicious -> searching when suspicion >= 0.6
+transition suspicious -> unaware when suspicion < 0.1 after 4 pulses
+transition searching -> alert when seen_player >= 1
+transition searching -> giving_up when searched_nearby >= 0.75 and last_seen_age >= 20
+transition searching -> giving_up when last_seen_age >= 120
+transition alert -> searching when seen_player < 1 and last_seen_age >= 6 and not interrupt
+transition giving_up -> suspicious when suspicion >= 0.5
+transition giving_up -> unaware after 5 pulses
+
+mode unaware
+  legal patrol idle_look
+
+mode suspicious
+  legal idle_look investigate call_out
+  bias investigate 0.5
+
+mode searching
+  legal investigate search call_out
+  style wary
+
+mode alert
+  legal chase shoot take_cover call_out flee
+  style aggressive
+  bias call_out 0.5
+  min_stay 6
+
+mode giving_up
+  legal return_post idle_look

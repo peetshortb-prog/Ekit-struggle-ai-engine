@@ -2,10 +2,10 @@
 //! 3-ID decision (`verb_id`, `target_id`, `waypoint_id`), and feature-attribution
 //! decision trace (Build Order Step 2).
 
-use std::time::Instant;
+use crate::clock::Instant;
 
 use crate::brain::{
-    Brain, MAX_LEGAL_VERBS, MAX_NAME_BYTES, MAX_STYLES, MAX_TARGETS, MAX_TARGET_FEATURES,
+    Brain, Scoring, MAX_LEGAL_VERBS, MAX_NAME_BYTES, MAX_STYLES, MAX_TARGETS, MAX_TARGET_FEATURES,
     MAX_WAYPOINTS, NO_ID,
 };
 use crate::curve::MAX_CURVES;
@@ -14,8 +14,10 @@ use crate::curve::MAX_CURVES;
 pub const TARGET_FEATURE_SLOTS: usize = MAX_TARGETS * MAX_TARGET_FEATURES;
 use crate::cpu;
 use crate::crowd::{BudgetReport, CrowdCursor};
+use crate::dmath;
 use crate::error::{CoreError, Result};
 use crate::life::LifeTable;
+use crate::modes::ModeState;
 
 /// One game-field to brain-feature mapping inside an [`ObservationAdapter`].
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +90,17 @@ impl ObservationAdapter {
                 }
                 if field_names.iter().any(|f| f == field_name) {
                     return Err(err(ln, format!("field '{field_name}' is mapped twice")));
+                }
+                if let Some(out) = field_name.strip_prefix(crate::perception::FIELD_PREFIX) {
+                    if crate::perception::output_id(out).is_none() {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "unknown perception output '{out}' (one of: {})",
+                                crate::perception::OUTPUT_NAMES.join(", ")
+                            ),
+                        ));
+                    }
                 }
                 let mut tokens = right.split_whitespace();
                 let feat_name = tokens
@@ -193,7 +206,10 @@ impl ObservationAdapter {
 
     /// Load and validate a plain-text observation adapter from `path`.
     pub fn load_path(path: &std::path::Path, brain: &Brain) -> Result<Self> {
-        let text = std::fs::read_to_string(path)
+        // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
+        let bytes = crate::compose::read_text_file(path)
+            .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
+        let text = String::from_utf8(bytes)
             .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
         Self::from_text(&text, brain)
     }
@@ -359,11 +375,21 @@ pub struct TraceEntry {
     pub reason: u32,
     /// Number of pulses the current goal has been active.
     pub goal_age_pulses: u32,
-    /// The playstyle that scored this row: the row's `style_id`, or the
-    /// brain's `interrupt_style` while the row's interrupt flag was up.
+    /// The playstyle that scored this row: the row's `style_id`, the mode's
+    /// `style`, or the brain's `interrupt_style` while the row's interrupt
+    /// flag was up.
     pub style_id: u32,
+    /// The mode the row was decided in (after any transition); 0 for a
+    /// brain without modes.
+    pub mode_id: u32,
+    /// The mode the row was in before this pulse (`mode_id` when no
+    /// transition fired).
+    pub mode_from_id: u32,
+    /// The transition that fired this pulse, counted from 1 in file order;
+    /// 0 = none.
+    pub mode_transition: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 4],
+    pub reserved_tail: [u32; 1],
 }
 
 /// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
@@ -430,10 +456,19 @@ pub struct NpcCandidates {
     /// that changes per NPC and pulse (for example a hash of the match seed,
     /// the NPC and the pulse) to vary, or a constant to replay.
     pub variety_seed: u32,
+    /// The NPC's mode (a brain with `modes = ...`): `0` is the initial
+    /// mode. Send back the last call's [`crate::ModeState::mode_id`] for
+    /// this NPC. Must be 0 for a brain without modes; a mode the brain
+    /// lacks fails the row (it keeps its last decision).
+    pub mode_id: u32,
+    /// Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC).
+    /// Send back the last call's [`crate::ModeState::mode_age_pulses`].
+    /// Read by `min_stay` and `after`; must be 0 for a brain without modes.
+    pub mode_age_pulses: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
     /// for a later version is never silently misread.
-    pub reserved: [u32; 3],
+    pub reserved: [u32; 1],
 }
 
 impl Default for NpcCandidates {
@@ -459,7 +494,9 @@ impl Default for NpcCandidates {
             verb_age_pulses: 0,
             prev_verb_id: NO_ID,
             variety_seed: 0,
-            reserved: [0; 3],
+            mode_id: 0,
+            mode_age_pulses: 0,
+            reserved: [0; 1],
         }
     }
 }
@@ -563,6 +600,9 @@ pub struct CpuThinker {
     raw_top: Vec<u32>,
     /// `[max_batch * action_count]` `consider` factors of the last call.
     gate: Vec<f32>,
+    /// Per action, `1 - 1/n` for its `n` considerations
+    /// (`scoring = considerations`), rebuilt every call.
+    cons_mod: Vec<f32>,
     /// Pre-allocated single-row hidden activations `[MAX_BRAIN_LAYERS * max_dim]` for trace attribution.
     attr_acts: Vec<f32>,
     /// Pre-allocated single-row backward sensitivity ping-pong `[2 * max_dim]` for trace attribution.
@@ -578,6 +618,10 @@ pub struct CpuThinker {
     /// Rows of the last call whose legal verbs had a non-finite score (see
     /// [`CpuThinker::nonfinite_rows`]).
     nonfinite_rows: u32,
+    /// Per row of the last call: its mode after the call (`[max_batch]`).
+    modes_out: Vec<ModeState>,
+    /// Rows of `modes_out` the last call filled.
+    mode_rows: u32,
     /// Worker threads (none for a single-threaded thinker).
     pool: Option<crate::pool::ThinkPool>,
 }
@@ -660,6 +704,7 @@ impl CpuThinker {
             scored_rows: 0,
             raw_top: try_filled(b, 0u32)?,
             gate: try_filled(mul(b, a)?, 1.0f32)?,
+            cons_mod: try_filled(a, 0.0f32)?,
             attr_acts: try_filled(mul(crate::brain::MAX_BRAIN_LAYERS, max_dim)?, 0.0f32)?,
             attr_grad: try_filled(mul(2, max_dim)?, 0.0f32)?,
             max_dim,
@@ -668,6 +713,8 @@ impl CpuThinker {
             traces,
             trace_acc,
             nonfinite_rows: 0,
+            modes_out: try_filled(b, ModeState::default())?,
+            mode_rows: 0,
             pool: None,
         })
     }
@@ -756,6 +803,18 @@ impl CpuThinker {
         &self.traces
     }
 
+    /// Every row's mode after the most recent [`Self::think_batch`],
+    /// [`Self::think_batch_life`] or [`Self::think_batch_with_logits`] call
+    /// (threads included), one [`ModeState`] per row in batch order: store
+    /// each and send its `mode_id` and `mode_age_pulses` back in the NPC's
+    /// next candidates row. A failed row keeps what it sent. All zero for a
+    /// brain without modes. Empty after a [`Self::think_budget`] frame
+    /// (its rows span several calls: decide a mode brain's rows with plain
+    /// calls) or a call that returned an error.
+    pub fn row_modes(&self) -> &[ModeState] {
+        &self.modes_out[..self.mode_rows as usize]
+    }
+
     /// Every verb's score for `row` of the most recent call: the softmax
     /// probability of each brain action (`action_count()` values, by action
     /// id); a verb outside the legal list scores 0. The decision's `score` is
@@ -784,7 +843,8 @@ impl CpuThinker {
     ///   row that fails (bad observation or no legal verb) keeps it unchanged.
     /// * `state_version` is the game's world version for this batch; it is echoed in
     ///   [`ThinkReport::state_version`] for [`apply_decisions`].
-    /// * Returns a [`ThinkReport`] with `measured_cpu_ns` measured via [`Instant::now`].
+    /// * Returns a [`ThinkReport`] with `measured_cpu_ns` measured via
+    ///   [`std::time::Instant::now`] (0 on `wasm32-unknown-unknown`, which has no clock).
     #[allow(clippy::too_many_arguments)]
     pub fn think_batch(
         &mut self,
@@ -1052,6 +1112,8 @@ impl CpuThinker {
         }
         std::mem::swap(&mut self.traces, &mut self.trace_acc);
         self.nonfinite_rows = nonfinite;
+        // A frame's rows span several calls: no per-row modes to read.
+        self.mode_rows = 0;
         let spent = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         rep.overrun = u32::from(cursor.finish(done as u32, planned as u32, budget_ns, spent));
         rep.rows_decided = done as u32;
@@ -1060,6 +1122,138 @@ impl CpuThinker {
         rep.next_row_cap = cursor.row_cap();
         rep.spent_ns = spent;
         Ok(rep)
+    }
+
+    /// Step 2 under `scoring = considerations`: each valid row's verb
+    /// scores into `self.logits`, their best targets into `self.best_t`, and
+    /// the same scores into `self.gate` (a score of 0 is a veto).
+    ///
+    /// A verb's score is `weight * product`, the product taken in a fixed
+    /// order: start at 1, multiply by each of its `consider` lines in file
+    /// order, then (for each legal target, lowest slot first) by each of its
+    /// target lines in target-feature order; the target with the highest
+    /// product wins (the first on ties). Every factor is
+    /// [`crate::brain::consideration_factor`] of its curve output. A verb
+    /// without target lines aims at the best game-scored target and its
+    /// score is not changed by it; a verb with target lines but no legal
+    /// target keeps the product of its other considerations.
+    fn consideration_scores(&mut self, brain: &Brain, candidates: &[NpcCandidates], b: usize) {
+        let a = brain.action_count() as usize;
+        let f = brain.input_count() as usize;
+        for (v, m) in self.cons_mod.iter_mut().enumerate().take(a) {
+            *m = crate::brain::consideration_mod_factor(brain.consideration_count(v));
+        }
+        let considers = brain.considers();
+        let tcurves = brain.target_curves();
+        for (r, cand) in candidates.iter().enumerate().take(b) {
+            let row = &mut self.logits[r * a..(r + 1) * a];
+            let bt = &mut self.best_t[r * a..(r + 1) * a];
+            if !self.row_valid[r] {
+                row.fill(0.0);
+                bt.fill(u8::MAX);
+                self.gate[r * a..(r + 1) * a].fill(0.0);
+                continue;
+            }
+            row.fill(1.0);
+            let feats = &self.feat_buf[r * f..(r + 1) * f];
+            for c in considers {
+                let v = c.action as usize;
+                row[v] *= crate::brain::consideration_factor(
+                    c.kind.apply(feats[c.feature as usize]),
+                    self.cons_mod[v],
+                );
+            }
+            let st = u32::from(self.row_style[r]);
+            let sbase = st as usize * a;
+            let weight = brain.layer_bias_styled(st, 0).unwrap_or(&[]);
+            let legal_slots = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
+            // Verbs without target lines: best game score, first slot on
+            // ties, a non-finite score ranking last (as under utility).
+            let mut plain_slot = u8::MAX;
+            let mut plain_best = f32::NEG_INFINITY;
+            let mut bits = legal_slots;
+            while bits != 0 {
+                let t = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let term = cand.target_scores[t];
+                let term = if term.is_finite() {
+                    term
+                } else {
+                    f32::NEG_INFINITY
+                };
+                if plain_slot == u8::MAX || term > plain_best {
+                    plain_best = term;
+                    plain_slot = t as u8;
+                }
+            }
+            for v in 0..a {
+                let n = self.tw_len[sbase + v] as usize;
+                if n == 0 {
+                    bt[v] = plain_slot;
+                } else {
+                    let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                    let pcurves = &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                    let base = row[v];
+                    let mut slot = u8::MAX;
+                    let mut best = 0.0f32;
+                    let mut bits = legal_slots;
+                    while bits != 0 {
+                        let t = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        let tfs =
+                            &cand.target_features[t * MAX_TARGET_FEATURES..][..MAX_TARGET_FEATURES];
+                        let mut p = base;
+                        for (&(k, _), &ci) in pairs.iter().zip(pcurves) {
+                            let x = tfs[k as usize];
+                            let y = tcurves.get(ci as usize).map_or(x, |c| c.kind.apply(x));
+                            p *= crate::brain::consideration_factor(y, self.cons_mod[v]);
+                        }
+                        if slot == u8::MAX || p > best {
+                            best = p;
+                            slot = t as u8;
+                        }
+                    }
+                    bt[v] = slot;
+                    if slot != u8::MAX {
+                        row[v] = best;
+                    }
+                }
+                row[v] *= weight.get(v).copied().unwrap_or(1.0);
+            }
+            self.gate[r * a..(r + 1) * a].copy_from_slice(row);
+        }
+    }
+
+    /// The probabilities under `scoring = considerations`, from the masked
+    /// scores in `self.logits` (masked verbs are `-inf`): with `temperature
+    /// > 0` a softmax of `score / temperature` (through the engine's own
+    /// `exp`); with `temperature = 0` all of it on the best legal score (the
+    /// lowest action id on ties). `self.gate` is the scratch row.
+    fn consideration_probs(&mut self, brain: &Brain, b: usize) -> Result<()> {
+        let a = brain.action_count() as usize;
+        let t = brain.temperature();
+        let n = b * a;
+        if t > 0.0 {
+            for (g, &l) in self.gate[..n].iter_mut().zip(&self.logits[..n]) {
+                *g = l / t;
+            }
+            return cpu::softmax_rows(&self.gate[..n], &mut self.probs[..n], a);
+        }
+        for r in 0..b {
+            let row = &self.logits[r * a..(r + 1) * a];
+            let p = &mut self.probs[r * a..(r + 1) * a];
+            p.fill(0.0);
+            let mut best: Option<usize> = None;
+            for (v, &x) in row.iter().enumerate() {
+                if x > f32::NEG_INFINITY && best.is_none_or(|i| x > row[i]) {
+                    best = Some(v);
+                }
+            }
+            if let Some(i) = best {
+                p[i] = 1.0;
+            }
+        }
+        Ok(())
     }
 
     /// Step 2 of a call: the forward MLP pass over `self.feat_buf[..b * f]`
@@ -1237,9 +1431,15 @@ impl CpuThinker {
         let max_trace = self.max_trace as usize;
         let traces = &mut self.traces;
         let nonfinite = &mut self.nonfinite_rows;
-        job.wait(|_, w| {
+        let modes_out = &mut self.modes_out;
+        job.wait(|i, w| {
             match w.result.take() {
                 Some(Ok(r)) => {
+                    // Worker `i` decided the rows after the head chunk.
+                    let start = chunk * (i + 1);
+                    if let Some(dst) = modes_out.get_mut(start..start + w.modes.len()) {
+                        dst.copy_from_slice(w.modes);
+                    }
                     *nonfinite += w.nonfinite_rows;
                     rep.rows_processed += r.rows_processed;
                     rep.rows_failed += r.rows_failed;
@@ -1261,6 +1461,7 @@ impl CpuThinker {
         rep.trace_count = self.traces.len() as u32;
         rep.measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         rep.state_version = state_version;
+        self.mode_rows = batch_rows;
         Ok(rep)
     }
 
@@ -1341,6 +1542,7 @@ impl CpuThinker {
     ) -> Result<ThinkReport> {
         let t0 = Instant::now();
         self.scored_rows = 0;
+        self.mode_rows = 0;
         if batch_rows == 0 {
             return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
         }
@@ -1412,6 +1614,7 @@ impl CpuThinker {
         let style_count = brain.style_count();
         let interrupt_style = brain.interrupt_style();
         let mut any_bad_style = false;
+        let has_modes = brain.has_modes();
         for (r, cand) in candidates.iter().enumerate() {
             let st = if cand.interrupt != 0 && interrupt_style != NO_ID {
                 interrupt_style
@@ -1457,7 +1660,14 @@ impl CpuThinker {
                 brain.expand_inputs(dst);
             }
             let lc = candidates[r].legal_count as usize;
-            let ok = ok && lc <= MAX_LEGAL_VERBS && candidates[r].reserved == [0; 3];
+            let c = &candidates[r];
+            // A mode brain needs a mode it has; any other brain, zeros.
+            let mode_ok = if has_modes {
+                c.mode_id < brain.modes().count()
+            } else {
+                c.mode_id == 0 && c.mode_age_pulses == 0
+            };
+            let ok = ok && lc <= MAX_LEGAL_VERBS && c.reserved == [0; 1] && mode_ok;
             // Build the dense mask from the legal list (ids outside the brain are ignored).
             let mrow = &mut self.mask_buf[r * a..(r + 1) * a];
             mrow.fill(0.0);
@@ -1477,10 +1687,73 @@ impl CpuThinker {
             }
         }
         let _ = any_bad_style;
+        // Modes: one step of each valid row's mode machine, before scoring
+        // (see `crate::modes`). The new mode narrows the legal verbs and
+        // may choose the row's style; failed rows keep the state they sent.
+        for (r, cand) in candidates.iter().enumerate().take(b) {
+            if !self.row_valid[r] {
+                self.modes_out[r] = ModeState::kept(cand.mode_id, cand.mode_age_pulses);
+                continue;
+            }
+            if !has_modes {
+                self.modes_out[r] = ModeState::default();
+                continue;
+            }
+            let st = brain.modes().step(
+                &self.feat_buf[r * f..r * f + fc],
+                cand.interrupt != 0,
+                cand.mode_id,
+                cand.mode_age_pulses,
+            );
+            self.modes_out[r] = st;
+            let md = &brain.modes().modes[st.mode_id as usize];
+            if md.legal.is_some() {
+                for (v, m) in self.mask_buf[r * a..(r + 1) * a].iter_mut().enumerate() {
+                    if !md.allows(v) {
+                        *m = 0.0;
+                    }
+                }
+            }
+            self.row_style[r] =
+                brain.row_style(cand.style_id, cand.interrupt != 0, st.mode_id) as u8;
+        }
 
         let num_layers = brain.num_layers();
         let out_len = b * a;
-        if let Some(l) = given_logits {
+        let cons = brain.scoring() == Scoring::Considerations;
+        // Each verb's non-zero target weights, per style, listed once per call.
+        let tf = brain.target_feature_names().len().min(MAX_TARGET_FEATURES);
+        for st in 0..style_count as usize {
+            let all_tw = brain.target_weights_styled(st as u32).unwrap_or(&[]);
+            for v in 0..a {
+                let sv = st * a + v;
+                let mut n = 0u8;
+                for (k, &wk) in all_tw
+                    .get(v * tf..(v + 1) * tf)
+                    .unwrap_or(&[])
+                    .iter()
+                    .enumerate()
+                {
+                    if wk != 0.0 {
+                        let i = sv * MAX_TARGET_FEATURES + n as usize;
+                        self.tw_pairs[i] = (k as u8, wk);
+                        self.tw_curve[i] = brain
+                            .target_curves()
+                            .iter()
+                            .position(|c| c.action as usize == v && c.target_feature as usize == k)
+                            .map_or(u16::MAX, |p| p as u16);
+                        n += 1;
+                    }
+                }
+                self.tw_len[sv] = n;
+            }
+        }
+        if cons {
+            // Bounded scoring: weight x product of considerations, targets
+            // included; no matrix multiply (a considerations brain has no
+            // feature weights), so logits computed elsewhere are not needed.
+            self.consideration_scores(brain, candidates, b);
+        } else if let Some(l) = given_logits {
             // The MLP ran elsewhere (GPU profile): take its logits.
             self.logits[..out_len].copy_from_slice(l);
         } else {
@@ -1523,6 +1796,18 @@ impl CpuThinker {
                 }
             }
         }
+        // The mode's `bias` lines.
+        if has_modes {
+            for r in 0..b {
+                if !self.row_valid[r] {
+                    continue;
+                }
+                let md = &brain.modes().modes[self.modes_out[r].mode_id as usize];
+                for &(v, bv) in &md.bias {
+                    self.logits[r * a + v as usize] += bv;
+                }
+            }
+        }
         // Switch cost: every verb except the one the NPC is doing pays what
         // switching to it costs (its own `switch_cost` line, else the global
         // one); the current verb gets its `keep_bonus`.
@@ -1560,105 +1845,82 @@ impl CpuThinker {
         //   alone, which is the same for every such verb, so that choice is
         //   made once per row;
         // * only the legal slots (set bits of `target_mask`) are visited.
-        let tf = brain.target_feature_names().len().min(MAX_TARGET_FEATURES);
-        for st in 0..style_count as usize {
-            let all_tw = brain.target_weights_styled(st as u32).unwrap_or(&[]);
-            for v in 0..a {
-                let sv = st * a + v;
-                let mut n = 0u8;
-                for (k, &wk) in all_tw
-                    .get(v * tf..(v + 1) * tf)
-                    .unwrap_or(&[])
-                    .iter()
-                    .enumerate()
-                {
-                    if wk != 0.0 {
-                        let i = sv * MAX_TARGET_FEATURES + n as usize;
-                        self.tw_pairs[i] = (k as u8, wk);
-                        self.tw_curve[i] = brain
-                            .target_curves()
-                            .iter()
-                            .position(|c| c.action as usize == v && c.target_feature as usize == k)
-                            .map_or(u16::MAX, |p| p as u16);
-                        n += 1;
-                    }
-                }
-                self.tw_len[sv] = n;
-            }
-        }
-        for (r, cand) in candidates.iter().enumerate() {
-            let sbase = self.row_style[r] as usize * a;
-            let row = &mut self.logits[r * a..(r + 1) * a];
-            let bt = &mut self.best_t[r * a..(r + 1) * a];
-            let legal_slots = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
-            // The choice of a verb without target weights: best game score,
-            // first slot on ties, a non-finite score ranking last.
-            let mut plain_slot = u8::MAX;
-            let mut plain_best = f32::NEG_INFINITY;
-            let mut bits = legal_slots;
-            while bits != 0 {
-                let t = bits.trailing_zeros() as usize;
-                bits &= bits - 1;
-                let term = cand.target_scores[t];
-                let term = if term.is_finite() {
-                    term
-                } else {
-                    f32::NEG_INFINITY
-                };
-                if plain_slot == u8::MAX || term > plain_best {
-                    plain_best = term;
-                    plain_slot = t as u8;
-                }
-            }
-            for (v, (l, slot)) in row.iter_mut().zip(bt.iter_mut()).enumerate() {
-                let n = self.tw_len[sbase + v] as usize;
-                if n == 0 {
-                    *slot = plain_slot;
-                    if plain_best.is_finite() {
-                        *l += plain_best;
-                    }
-                    continue;
-                }
-                let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
-                let pcurves = &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..n];
-                let tcurves = brain.target_curves();
-                *slot = u8::MAX;
-                let mut best = f32::NEG_INFINITY;
+        // Under considerations the targets were scored with the verbs.
+        if !cons {
+            for (r, cand) in candidates.iter().enumerate() {
+                let sbase = self.row_style[r] as usize * a;
+                let row = &mut self.logits[r * a..(r + 1) * a];
+                let bt = &mut self.best_t[r * a..(r + 1) * a];
+                let legal_slots = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
+                // The choice of a verb without target weights: best game score,
+                // first slot on ties, a non-finite score ranking last.
+                let mut plain_slot = u8::MAX;
+                let mut plain_best = f32::NEG_INFINITY;
                 let mut bits = legal_slots;
                 while bits != 0 {
                     let t = bits.trailing_zeros() as usize;
                     bits &= bits - 1;
-                    let mut term = cand.target_scores[t];
-                    let tfs =
-                        &cand.target_features[t * MAX_TARGET_FEATURES..][..MAX_TARGET_FEATURES];
-                    if tcurves.is_empty() {
-                        for &(k, wk) in pairs {
-                            term += wk * tfs[k as usize];
-                        }
-                    } else {
-                        for (&(k, wk), &ci) in pairs.iter().zip(pcurves) {
-                            let x = tfs[k as usize];
-                            let x = match tcurves.get(ci as usize) {
-                                Some(c) => c.kind.apply(x),
-                                None => x,
-                            };
-                            term += wk * x;
-                        }
-                    }
-                    // A non-finite term ranks last but the slot stays selectable.
+                    let term = cand.target_scores[t];
                     let term = if term.is_finite() {
                         term
                     } else {
                         f32::NEG_INFINITY
                     };
-                    if *slot == u8::MAX || term > best {
-                        best = term;
-                        *slot = t as u8;
+                    if plain_slot == u8::MAX || term > plain_best {
+                        plain_best = term;
+                        plain_slot = t as u8;
                     }
                 }
-                // Only a finite best term moves the verb's logit.
-                if best.is_finite() {
-                    *l += best;
+                for (v, (l, slot)) in row.iter_mut().zip(bt.iter_mut()).enumerate() {
+                    let n = self.tw_len[sbase + v] as usize;
+                    if n == 0 {
+                        *slot = plain_slot;
+                        if plain_best.is_finite() {
+                            *l += plain_best;
+                        }
+                        continue;
+                    }
+                    let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                    let pcurves = &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                    let tcurves = brain.target_curves();
+                    *slot = u8::MAX;
+                    let mut best = f32::NEG_INFINITY;
+                    let mut bits = legal_slots;
+                    while bits != 0 {
+                        let t = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        let mut term = cand.target_scores[t];
+                        let tfs =
+                            &cand.target_features[t * MAX_TARGET_FEATURES..][..MAX_TARGET_FEATURES];
+                        if tcurves.is_empty() {
+                            for &(k, wk) in pairs {
+                                term += wk * tfs[k as usize];
+                            }
+                        } else {
+                            for (&(k, wk), &ci) in pairs.iter().zip(pcurves) {
+                                let x = tfs[k as usize];
+                                let x = match tcurves.get(ci as usize) {
+                                    Some(c) => c.kind.apply(x),
+                                    None => x,
+                                };
+                                term += wk * x;
+                            }
+                        }
+                        // A non-finite term ranks last but the slot stays selectable.
+                        let term = if term.is_finite() {
+                            term
+                        } else {
+                            f32::NEG_INFINITY
+                        };
+                        if *slot == u8::MAX || term > best {
+                            best = term;
+                            *slot = t as u8;
+                        }
+                    }
+                    // Only a finite best term moves the verb's logit.
+                    if best.is_finite() {
+                        *l += best;
+                    }
                 }
             }
         }
@@ -1666,7 +1928,22 @@ impl CpuThinker {
         // curve of a feature, clamped to [0, 1]. A factor of 0 is a veto: the
         // verb is treated as not legal for that row, like a masked verb.
         let considers = brain.considers();
-        let gated = !considers.is_empty();
+        let gated = !cons && !considers.is_empty();
+        if cons {
+            // Under considerations a verb scored exactly 0 (a factor of 0,
+            // or weight 0) is vetoed the same way.
+            for r in 0..b {
+                if !self.row_valid[r] {
+                    continue;
+                }
+                let g = &self.gate[r * a..(r + 1) * a];
+                for (m, &gv) in self.mask_buf[r * a..(r + 1) * a].iter_mut().zip(g) {
+                    if gv <= 0.0 {
+                        *m = 0.0;
+                    }
+                }
+            }
+        }
         if gated {
             for r in 0..b {
                 let g = &mut self.gate[r * a..(r + 1) * a];
@@ -1747,7 +2024,11 @@ impl CpuThinker {
                 }
             }
         }
-        cpu::softmax_rows(&self.logits[..out_len], &mut self.probs[..out_len], a)?;
+        if cons {
+            self.consideration_probs(brain, b)?;
+        } else {
+            cpu::softmax_rows(&self.logits[..out_len], &mut self.probs[..out_len], a)?;
+        }
         if gated {
             // Apply the factors and renormalise (sum in f64, as softmax does).
             for r in 0..b {
@@ -1768,6 +2049,14 @@ impl CpuThinker {
                 }
             }
         }
+        // A row whose scores overflowed (a weighted sum reached infinity) is
+        // NaN throughout. Which NaN bits the hardware made is not fixed (x86,
+        // ARM and WebAssembly differ), and `row_scores` hands these out, so
+        // write the one canonical NaN: the same bits on every platform. No
+        // finite value changes.
+        for p in &mut self.probs[..out_len] {
+            *p = dmath::canonical_nan(*p);
+        }
         self.scored_rows = batch_rows;
 
         // 3. Supervisor veto, target/waypoint selection, and sampled trace recording.
@@ -1787,6 +2076,14 @@ impl CpuThinker {
             }
             let row_mask = &self.mask_buf[r * a..(r + 1) * a];
             let row_probs = &self.probs[r * a..(r + 1) * a];
+            // What the supervisor ranks and reports: the probability, or
+            // under considerations the score itself (bounded, so
+            // `confidence_threshold` reads as "no verb scores this well").
+            let row_rank = if cons {
+                &self.logits[r * a..(r + 1) * a]
+            } else {
+                row_probs
+            };
             let cand = &candidates[r];
 
             // Raw highest verb (before mask) to detect when mask-0 vetoed the raw top verb.
@@ -1797,14 +2094,14 @@ impl CpuThinker {
             let mut nonfinite = false;
 
             for col in 0..a {
-                let p = if row_probs[col].is_finite() {
-                    row_probs[col]
+                let p = if row_rank[col].is_finite() {
+                    row_rank[col]
                 } else {
                     0.0
                 };
                 let m = row_mask[col];
                 if m.is_finite() && m > 0.0 {
-                    nonfinite |= !row_probs[col].is_finite();
+                    nonfinite |= !row_rank[col].is_finite();
                     legal_sum += p;
                     if legal_best_verb.is_none() || p > legal_best_prob {
                         legal_best_prob = p;
@@ -1817,7 +2114,15 @@ impl CpuThinker {
             }
             // Confidence is measured among the legal verbs only, so masking the
             // brain's favourite does not make every legal choice look weak.
-            let conf = |p: f32| if legal_sum > 0.0 { p / legal_sum } else { 0.0 };
+            let conf = |p: f32| {
+                if cons {
+                    p
+                } else if legal_sum > 0.0 {
+                    p / legal_sum
+                } else {
+                    0.0
+                }
+            };
             let legal_best_prob = conf(legal_best_prob);
 
             let waypoint_id = select_waypoint(cand, wp_slots);
@@ -1830,7 +2135,7 @@ impl CpuThinker {
                 if surv_legal {
                     Some((
                         survive_id as u32,
-                        conf(row_probs[survive_id]),
+                        conf(row_rank[survive_id]),
                         TraceReason::Interrupt,
                     ))
                 } else if safe_legal {
@@ -1838,7 +2143,7 @@ impl CpuThinker {
                     // utility winner (which may be a charge).
                     Some((
                         safe_id as u32,
-                        conf(row_probs[safe_id]),
+                        conf(row_rank[safe_id]),
                         TraceReason::Interrupt,
                     ))
                 } else {
@@ -1854,11 +2159,11 @@ impl CpuThinker {
                         } else {
                             TraceReason::LowConfidence
                         };
-                        (safe_id as u32, conf(row_probs[safe_id]), why)
+                        (safe_id as u32, conf(row_rank[safe_id]), why)
                     } else if variety > 1 && cand.variety_seed != 0 {
                         let pick = pick_varied(row_probs, row_mask, variety, cand);
                         if pick < a && pick != v {
-                            (pick as u32, conf(row_probs[pick]), TraceReason::Varied)
+                            (pick as u32, conf(row_rank[pick]), TraceReason::Varied)
                         } else if v != raw_best_verb {
                             (v as u32, legal_best_prob, TraceReason::Masked)
                         } else {
@@ -1884,6 +2189,9 @@ impl CpuThinker {
                 continue;
             };
             rows_processed += 1;
+            // Never NaN by construction (a NaN row's confidence is 0); kept
+            // canonical anyway, since replays compare the score's bits.
+            let chosen_score = dmath::canonical_nan(chosen_score);
             // The chosen verb's own best target, and its index in the legal list.
             let target_id = match self.best_t[r * a + chosen_verb as usize] {
                 u8::MAX => NO_ID,
@@ -1932,7 +2240,9 @@ impl CpuThinker {
             if cand.trace_sample != 0 && (self.traces.len() as u32) < self.max_trace {
                 let row_feats = &self.feat_buf[r * f..(r + 1) * f];
                 let style = u32::from(self.row_style[r]);
-                let top_col = if num_layers == 1 {
+                let top_col = if cons {
+                    top_consideration(brain, row_feats, chosen_verb as usize)
+                } else if num_layers == 1 {
                     top_feature_utility(brain, style, row_feats, row_mask, chosen_verb as usize)
                 } else {
                     compute_top_feature(
@@ -1951,8 +2261,12 @@ impl CpuThinker {
                 } else {
                     brain.input_feature(top_col)
                 };
+                let ms = self.modes_out[r];
                 self.traces.push(TraceEntry {
                     reserved_tail: Default::default(),
+                    mode_id: ms.mode_id,
+                    mode_from_id: ms.from_mode_id,
+                    mode_transition: ms.transition,
                     npc_id: cand.npc_id,
                     goal_id,
                     plan_step,
@@ -1969,6 +2283,7 @@ impl CpuThinker {
         }
 
         let measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        self.mode_rows = batch_rows;
         Ok(ThinkReport {
             reserved_tail: Default::default(),
             rows_processed,
@@ -2098,6 +2413,25 @@ fn shape_sig(brain: &Brain) -> [(u32, u32); crate::brain::MAX_BRAIN_LAYERS] {
         };
     }
     sig
+}
+
+/// Under `scoring = considerations`: the feature of the chosen verb's
+/// `consider` line with the lowest response (what held its score down
+/// most); [`NO_ID`] for a verb without `consider` lines.
+fn top_consideration(brain: &Brain, row_feats: &[f32], verb: usize) -> u32 {
+    let mut best: Option<(u32, f32)> = None;
+    for c in brain
+        .considers()
+        .iter()
+        .filter(|c| c.action as usize == verb)
+    {
+        let s =
+            crate::brain::consideration_factor(c.kind.apply(row_feats[c.feature as usize]), 0.0);
+        if best.is_none_or(|(_, b)| s < b) {
+            best = Some((c.feature, s));
+        }
+    }
+    best.map_or(NO_ID, |(f, _)| f)
 }
 
 fn top_feature_utility(
@@ -2544,6 +2878,50 @@ mod tests {
     }
 
     #[test]
+    fn an_overflowing_row_hands_out_the_canonical_nan_and_a_plain_score() {
+        // Finite features whose weighted sum overflows: advance's logit is
+        // +inf and flee's -inf, so the softmax is NaN throughout. The NaN
+        // the hardware makes differs (x86 0xffc00000, ARM 0x7fc00000,
+        // WebAssembly either sign); what the thinker hands out must not.
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let big = 3.0e38f32;
+        let feats = [big, big, 0.0, 0.0, 0.0, big, big, 0.0, 0.0, 0.0];
+        let mut interrupted = cand(2);
+        interrupted.interrupt = 1;
+        let mut th = CpuThinker::new(&brain, 2, 2).unwrap();
+        let mut d = [Decision::default(); 2];
+        let rep = th
+            .think_batch(
+                &brain,
+                1,
+                None,
+                &feats,
+                5,
+                &[cand(1), interrupted],
+                &mut d,
+                2,
+            )
+            .unwrap();
+        assert_eq!(rep.rows_processed, 2);
+        assert_eq!(th.nonfinite_rows(), 2);
+        for row in 0..2 {
+            let p = th.row_scores(row).unwrap();
+            assert!(
+                p.iter().all(|x| x.to_bits() == dmath::CANONICAL_NAN_BITS),
+                "{:x?}",
+                p.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+            );
+        }
+        // The supervisor's fallback (safe action, then survive under the
+        // interrupt), each with confidence 0.0: not a NaN at all.
+        assert_eq!((d[0].action_id, d[0].score.to_bits()), (HOLD, 0));
+        assert_eq!((d[1].action_id, d[1].score.to_bits()), (FLEE, 0));
+        for t in th.traces() {
+            assert_eq!(t.score.to_bits(), 0);
+        }
+    }
+
+    #[test]
     fn a_row_with_no_legal_verb_has_no_scores() {
         // Found by fuzzing: with every verb masked the softmax had nothing to
         // share out and `row_scores` returned NaN for each verb.
@@ -2975,7 +3353,7 @@ mod tests {
         let brain = Brain::from_text(BRAIN).unwrap();
         let raw = [100.0, 10.0, 5.0, 0.0, 0.5, 100.0, 10.0, 5.0, 0.0, 0.5];
         let mut future = cand(2);
-        future.reserved[2] = 1;
+        future.reserved[0] = 1;
         let kept = Decision {
             verb_id: 9,
             action_id: 9,

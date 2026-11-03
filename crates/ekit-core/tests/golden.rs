@@ -25,9 +25,43 @@ const FIELDS: usize = 5;
 const ROWS: usize = 48;
 const PULSES: u64 = 12;
 
+/// The committed digests, one per golden replay: the same file the
+/// desync-check kit reads, so the test and the kit can not drift.
+const DIGESTS: &str = include_str!("golden/digests.txt");
+
+/// `(file name, digest)` for every line of `golden/digests.txt`.
+fn golden_digests() -> Vec<(&'static str, u64)> {
+    DIGESTS
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let mut it = l.split_whitespace();
+            let name = it.next().unwrap();
+            let hex = it
+                .next()
+                .expect("digests.txt: a file name without a digest");
+            let d = u64::from_str_radix(hex.trim_start_matches("0x"), 16)
+                .expect("digests.txt: digest is not hex");
+            (name, d)
+        })
+        .collect()
+}
+
+/// The committed digest of one golden replay.
+fn golden_digest(name: &str) -> u64 {
+    golden_digests()
+        .into_iter()
+        .find(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("tests/golden/digests.txt has no line for {name}"))
+        .1
+}
+
 /// FNV-1a over every recorded decision's bits, oldest first: one number that
-/// any platform can compare.
-const GOLDEN_DIGEST: u64 = 0x3a9c_c16f_7c64_bc96;
+/// any platform can compare (the digest of `battle.uaereplay`).
+fn golden() -> u64 {
+    golden_digest("battle.uaereplay")
+}
 
 fn golden_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/battle.uaereplay")
@@ -85,7 +119,13 @@ fn curved_brain() -> Brain {
 /// A seeded battle: the same rows on every machine (integer LCG, values
 /// built with exact f32 operations).
 fn record_battle() -> (Vec<u8>, Vec<Decision>) {
-    let brain = curved_brain();
+    record_battle_with(&curved_brain(), false)
+}
+
+/// The battle with any brain of the sample role's features and styles;
+/// `seeded` gives every other NPC a `variety_seed`.
+fn record_battle_with(brain: &Brain, seeded: bool) -> (Vec<u8>, Vec<Decision>) {
+    let brain = brain.clone();
     let ad = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
     let mut th = CpuThinker::new(&brain, ROWS as u32, 0).unwrap();
     let mut log = ReplayLog::new(&brain, &ad, 4 << 20, ROWS as u32).unwrap();
@@ -132,6 +172,11 @@ fn record_battle() -> (Vec<u8>, Vec<Decision>) {
                 last_verb_id: live[i].action_id,
                 verb_age_pulses: age[i],
                 prev_verb_id: prev[i],
+                variety_seed: if seeded && i % 2 == 1 {
+                    pulse as u32 + 1
+                } else {
+                    0
+                },
                 target_mask: 0b111,
                 waypoint_mask: 0b11,
                 ..NpcCandidates::default()
@@ -186,21 +231,7 @@ fn record_battle() -> (Vec<u8>, Vec<Decision>) {
 }
 
 fn digest<'a>(decisions: impl IntoIterator<Item = &'a Decision>) -> u64 {
-    let mut h = 0xcbf2_9ce4_8422_2325_u64;
-    let mut eat = |w: u32| {
-        for b in w.to_le_bytes() {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
-    for d in decisions {
-        eat(d.verb_id);
-        eat(d.action_id);
-        eat(d.target_id);
-        eat(d.waypoint_id);
-        eat(d.score.to_bits());
-    }
-    h
+    ekit_core::decisions_digest(decisions)
 }
 
 #[test]
@@ -213,14 +244,15 @@ fn the_golden_battle_decides_the_same_bits_on_every_platform() {
         std::fs::create_dir_all(golden_path().parent().unwrap()).unwrap();
         std::fs::write(golden_path(), &bytes).unwrap();
         println!(
-            "wrote {} ({} bytes); set GOLDEN_DIGEST = {got:#018x}",
+            "wrote {} ({} bytes); set its line in tests/golden/digests.txt to {got:#018x}",
             golden_path().display(),
             bytes.len()
         );
         return;
     }
     assert_eq!(
-        got, GOLDEN_DIGEST,
+        got,
+        golden(),
         "this machine decides the golden battle differently ({got:#018x}): the cross-platform promise is broken"
     );
 }
@@ -242,7 +274,7 @@ fn a_replay_from_the_previous_format_still_re_decides_bit_for_bit() {
     assert_eq!(rep.mismatched_records, 0);
     assert_eq!(
         digest(file.records.iter().flat_map(|r| &r.after)),
-        0x2085_7905_d62f_95c1
+        golden_digest("battle-format2.uaereplay")
     );
 }
 
@@ -265,7 +297,7 @@ fn a_replay_from_abi_10_is_widened_and_re_decides_bit_for_bit() {
     assert_eq!(rep.mismatched_records, 0);
     assert_eq!(
         digest(file.records.iter().flat_map(|r| &r.after)),
-        GOLDEN_DIGEST
+        golden_digest("battle-format3.uaereplay")
     );
 }
 
@@ -285,9 +317,104 @@ fn the_committed_golden_replay_re_decides_bit_for_bit_here() {
         rep.first_mismatch_record, rep.first_mismatch_row
     );
     assert_eq!(rep.rows as usize, ROWS * PULSES as usize);
+    assert_eq!(digest(file.records.iter().flat_map(|r| &r.after)), golden());
+}
+
+/// `tests/golden/digests.txt` lists exactly the committed replays, and each
+/// re-decides to its digest (the check the desync-check kit runs).
+#[test]
+fn every_golden_replay_has_a_digest_and_re_decides_to_it() {
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        return;
+    }
+    let dir = golden_path().parent().unwrap().to_path_buf();
+    let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".uaereplay") || n.ends_with(".ekreplay"))
+        .collect();
+    on_disk.sort();
+    let mut listed: Vec<String> = golden_digests()
+        .iter()
+        .map(|(n, _)| n.to_string())
+        .collect();
+    listed.sort();
+    assert_eq!(
+        on_disk, listed,
+        "tests/golden/digests.txt and the replays differ"
+    );
+    for (name, want) in golden_digests() {
+        let (rep, got) = ekit_core::replay_file_with_digest(&dir.join(name)).unwrap();
+        assert_eq!(rep.mismatched_records, 0, "{name}");
+        assert_eq!(got, want, "{name}: {got:#018x}");
+    }
+}
+
+/// `scoring = considerations` (brain format 14): the bounded mode has its own
+/// golden battle, recorded once on Linux x86_64 and re-decided on every CI
+/// platform. Half the NPCs carry a `variety_seed`, so the softmax of
+/// `score / temperature` (through the engine's own `exp`) picks their verbs.
+const CONSIDERATIONS: &str = include_str!("../../../examples/considerations_soldier.brain");
+
+/// The committed digest of `battle-considerations.ekreplay`.
+fn considerations_digest() -> u64 {
+    golden_digest("battle-considerations.ekreplay")
+}
+
+fn considerations_path() -> PathBuf {
+    golden_path().with_file_name("battle-considerations.ekreplay")
+}
+
+#[test]
+fn the_considerations_battle_decides_the_same_bits_on_every_platform() {
+    let brain = Brain::from_text(CONSIDERATIONS).unwrap();
+    assert_eq!(brain.scoring(), ekit_core::Scoring::Considerations);
+    let (bytes, decisions) = record_battle_with(&brain, true);
+    let got = digest(&decisions);
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        std::fs::write(considerations_path(), &bytes).unwrap();
+        println!(
+            "wrote {} ({} bytes); set its line in tests/golden/digests.txt to {got:#018x}",
+            considerations_path().display(),
+            bytes.len()
+        );
+        return;
+    }
+    // Every verb is chosen somewhere and the variety rows differ from the
+    // plain ones, so the battle exercises the whole mode.
+    for v in 0..brain.action_count() {
+        assert!(
+            decisions.iter().any(|d| d.action_id == v),
+            "verb {v} never chosen"
+        );
+    }
+    assert_eq!(
+        got,
+        considerations_digest(),
+        "this machine decides the considerations battle differently ({got:#018x})"
+    );
+}
+
+#[test]
+fn the_committed_considerations_replay_re_decides_bit_for_bit_here() {
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        return;
+    }
+    let bytes =
+        std::fs::read(considerations_path()).expect("tests/golden/battle-considerations.ekreplay");
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    assert_eq!(file.math_version, DECISION_MATH_VERSION);
+    assert_eq!(file.brain.scoring(), ekit_core::Scoring::Considerations);
+    assert_eq!(file.records.len() as u64, PULSES);
+    let rep = file.replay().unwrap();
+    assert_eq!(
+        rep.mismatched_records, 0,
+        "record {} row {} re-decided differently on this machine",
+        rep.first_mismatch_record, rep.first_mismatch_row
+    );
     assert_eq!(
         digest(file.records.iter().flat_map(|r| &r.after)),
-        GOLDEN_DIGEST
+        considerations_digest()
     );
 }
 
@@ -303,7 +430,481 @@ fn the_golden_battle_decides_the_same_bits_when_the_host_flushes_subnormals() {
     ekit_core::fpenv::restore_modes(saved);
     assert_eq!(
         digest(&decisions),
-        GOLDEN_DIGEST,
+        golden(),
         "with the host's flush-to-zero modes on, this machine decides the golden battle differently"
     );
+}
+
+/// Modes (brain format 15, replay format 6): a squad of stealth guards
+/// walks its alert levels for 24 pulses, recorded once on Linux x86_64 with
+/// every row's mode, and re-decided on every CI platform: decisions and
+/// modes, bit for bit.
+const GUARD: &str = include_str!("../../../examples/stealth_guard_modes.brain");
+const GUARD_ADAPTER: &str = "schema_version = 1\n\
+map noise -> noise scale=1 bias=0 default=0\n\
+map seen -> seen scale=1 bias=0 default=0\n\
+map health -> hp_ratio scale=0.01 bias=0 default=1\n\
+map cover_m -> cover scale=1 bias=0 default=5\n\
+map alarm -> alarm scale=1 bias=0 default=0\n";
+const MODES_PULSES: u64 = 24;
+const MODES_DIGEST: u64 = 0xdc97_389a_3330_c094;
+
+fn modes_path() -> PathBuf {
+    golden_path().with_file_name("battle-modes.ekreplay")
+}
+
+/// FNV-1a over the decisions, then every row's mode words.
+fn modes_digest(decisions: &[Decision], modes: &[ekit_core::ModeState]) -> u64 {
+    let mut h = digest(decisions);
+    for m in modes {
+        for w in [m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition] {
+            for b in w.to_le_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    h
+}
+
+fn record_guards() -> (Vec<u8>, Vec<Decision>, Vec<ekit_core::ModeState>) {
+    let brain = Brain::from_text(GUARD).unwrap();
+    let ad = ObservationAdapter::from_text(GUARD_ADAPTER, &brain).unwrap();
+    let mut th = CpuThinker::new(&brain, ROWS as u32, 0).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 4 << 20, ROWS as u32).unwrap();
+    let mut live = vec![
+        Decision {
+            verb_id: NO_ID,
+            action_id: NO_ID,
+            target_id: NO_ID,
+            waypoint_id: NO_ID,
+            score: 0.0,
+        };
+        ROWS
+    ];
+    let mut seed = 0x9a7d_u64;
+    let mut rnd = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 40) as u32) as f32 / (1u32 << 24) as f32
+    };
+    let mut modes = vec![ekit_core::ModeState::default(); ROWS];
+    let mut age = [0u32; ROWS];
+    let mut prev = [NO_ID; ROWS];
+    let (mut all, mut all_modes) = (Vec::new(), Vec::new());
+    let a = brain.action_count();
+    for pulse in 0..MODES_PULSES {
+        // The player sneaks past: noise rises mid-battle, then fades.
+        let loud = if (6..14).contains(&pulse) { 0.6 } else { 0.15 };
+        let mut raw = Vec::with_capacity(ROWS * 5);
+        let mut cands = Vec::with_capacity(ROWS);
+        #[allow(clippy::needless_range_loop)] // i also numbers the NPC
+        for i in 0..ROWS {
+            let near = (i % 8) as f32 / 8.0;
+            raw.extend_from_slice(&[
+                (rnd() * loud * 1.6 * (1.0 - near)).min(1.0),
+                if rnd() < 0.15 { rnd() } else { 0.0 },
+                100.0 - pulse as f32 * rnd() * 3.0,
+                rnd() * 10.0,
+                if pulse >= 10 && i % 4 == 0 { 1.0 } else { 0.0 },
+            ]);
+            let mut c = NpcCandidates {
+                npc_id: 900 + i as u32,
+                interrupt: u32::from(rnd() < 0.03),
+                style_id: u32::from(i % 5 == 2),
+                last_verb_id: live[i].action_id,
+                verb_age_pulses: age[i],
+                prev_verb_id: prev[i],
+                target_mask: 0b11,
+                mode_id: modes[i].mode_id,
+                mode_age_pulses: modes[i].mode_age_pulses,
+                ..NpcCandidates::default()
+            };
+            c.target_ids[..2].copy_from_slice(&[31, 32]);
+            for t in 0..2 {
+                c.target_scores[t] = rnd();
+                c.target_features[t * 4] = rnd() * 40.0;
+            }
+            c.waypoint_ids[0] = 5;
+            c.waypoint_mask = 1;
+            // Most guards may do anything; some never shoot.
+            let n = if i % 6 == 0 { a - 1 } else { a };
+            c.legal_count = n;
+            for (v, slot) in c.legal_verbs[..n as usize].iter_mut().enumerate() {
+                *slot = if i % 6 == 0 && v as u32 >= brain.verb_id("shoot").unwrap() {
+                    v as u32 + 1
+                } else {
+                    v as u32
+                };
+            }
+            cands.push(c);
+        }
+        let mut fresh = live.clone();
+        let rep = th
+            .think_batch(
+                &brain,
+                2000 + pulse,
+                Some(&ad),
+                &raw,
+                5,
+                &cands,
+                &mut fresh,
+                ROWS as u32,
+            )
+            .unwrap();
+        log.record_modes(
+            2000 + pulse,
+            &raw,
+            5,
+            &cands,
+            &live,
+            &fresh,
+            &rep,
+            th.row_modes(),
+        )
+        .unwrap();
+        modes.copy_from_slice(th.row_modes());
+        for i in 0..ROWS {
+            if fresh[i].action_id != live[i].action_id {
+                prev[i] = live[i].action_id;
+                age[i] = 0;
+            } else {
+                age[i] += 1;
+            }
+        }
+        all.extend_from_slice(&fresh);
+        all_modes.extend_from_slice(&modes);
+        live = fresh;
+    }
+    (log.to_bytes(), all, all_modes)
+}
+
+#[test]
+fn the_modes_battle_decides_the_same_bits_on_every_platform() {
+    let (bytes, decisions, modes) = record_guards();
+    let got = modes_digest(&decisions, &modes);
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        std::fs::write(modes_path(), &bytes).unwrap();
+        println!(
+            "wrote {} ({} bytes); set MODES_DIGEST = {got:#018x}",
+            modes_path().display(),
+            bytes.len()
+        );
+        return;
+    }
+    // Every mode is entered and left somewhere.
+    let brain = Brain::from_text(GUARD).unwrap();
+    for m in 0..brain.modes().count() {
+        assert!(
+            modes.iter().any(|s| s.mode_id == m),
+            "mode {m} never entered"
+        );
+    }
+    assert!(modes.iter().filter(|s| s.transition != 0).count() > 50);
+    assert_eq!(
+        got, MODES_DIGEST,
+        "this machine decides the modes battle differently ({got:#018x})"
+    );
+}
+
+#[test]
+fn the_committed_modes_replay_re_decides_bit_for_bit_here() {
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        return;
+    }
+    let bytes = std::fs::read(modes_path()).expect("tests/golden/battle-modes.ekreplay");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 6);
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    assert_eq!(file.math_version, DECISION_MATH_VERSION);
+    assert!(file.brain.has_modes());
+    assert_eq!(file.records.len() as u64, MODES_PULSES);
+    let rep = file.replay().unwrap();
+    assert_eq!(
+        rep.mismatched_records, 0,
+        "record {} row {} re-decided differently on this machine",
+        rep.first_mismatch_record, rep.first_mismatch_row
+    );
+    let decisions: Vec<Decision> = file.records.iter().flat_map(|r| r.after.clone()).collect();
+    let modes: Vec<ekit_core::ModeState> = file
+        .records
+        .iter()
+        .flat_map(|r| r.modes.clone().expect("modes recorded"))
+        .collect();
+    assert_eq!(modes_digest(&decisions, &modes), MODES_DIGEST);
+}
+
+/// Perception and memory (replay format 7): a squad of stealth guards whose
+/// features all come from the memory table (suspicion, sightings, the
+/// last-known position, searched spots, per-target threat, search
+/// waypoints), recorded once on Linux x86_64 with every perceive call and
+/// every row's mode, and re-decided on every CI platform: the perception
+/// is re-run from the recorded world facts, its outputs must equal the
+/// recorded rows, and the decisions and modes must match, bit for bit.
+const PGUARD: &str = include_str!("../../../examples/stealth_guard_perception.brain");
+const PGUARD_ADAPTER: &str = include_str!("../../../examples/stealth_guard_perception.adapter");
+const PROWS: usize = 16;
+const PPULSES: u64 = 56;
+const PERCEPTION_DIGEST: u64 = 0x6424_71df_cfeb_30a7;
+
+fn perception_path() -> PathBuf {
+    golden_path().with_file_name("battle-perception.ekreplay")
+}
+
+fn record_perception() -> (Vec<u8>, u64, Vec<ekit_core::ModeState>) {
+    use ekit_core::perception::PERCEIVE_SEARCHING;
+    use ekit_core::{
+        MemoryConfig, MemoryTable, ModeState, NoiseEvent, PerceiveInput, PerceiveTarget,
+        PerceptionBinding, SearchWaypoint,
+    };
+    let brain = Brain::from_text(PGUARD).unwrap();
+    let ad = ObservationAdapter::from_text(PGUARD_ADAPTER, &brain).unwrap();
+    let bind = PerceptionBinding::from_adapter(&brain, &ad);
+    let stride = ad.num_fields() as usize;
+    let (health, alarm) = (
+        ad.field_id("health").unwrap() as usize,
+        ad.field_id("alarm").unwrap() as usize,
+    );
+    let searching = brain.mode_id("searching").unwrap();
+    let mut mem = MemoryTable::new(&MemoryConfig::default(), PROWS as u32).unwrap();
+    let mut th = CpuThinker::new(&brain, PROWS as u32, 0).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 8 << 20, PROWS as u32).unwrap();
+    let mut live = vec![Decision::default(); PROWS];
+    let mut modes = vec![ModeState::default(); PROWS];
+    let mut age = [0u32; PROWS];
+    let mut prev = [NO_ID; PROWS];
+    let mut seed = 0x5ee_u64;
+    let mut rnd = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 40) as u32) as f32 / (1u32 << 24) as f32
+    };
+    // Search spots on a 4 m grid around the yard.
+    let spots: Vec<SearchWaypoint> = (0..48)
+        .map(|i| SearchWaypoint {
+            id: 500 + i,
+            pos: [
+                (i % 12) as f32 * 4.0 - 22.0,
+                0.0,
+                (i / 12) as f32 * 4.0 - 6.0,
+            ],
+            ..SearchWaypoint::default()
+        })
+        .collect();
+    let a = brain.action_count();
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    let mut all_modes = Vec::new();
+    for pulse in 0..PPULSES {
+        // The player sneaks along the yard, stops in the dark, then runs.
+        let t = pulse as f32;
+        let pl = [t * 1.1 - 22.0, 0.0, if pulse < 20 { 2.0 } else { -2.0 }];
+        let running = (28..34).contains(&pulse);
+        // After pulse 38 the player is gone: no sightings, no footsteps.
+        let gone = pulse > 38;
+        let inputs: Vec<PerceiveInput> = (0..PROWS)
+            .map(|i| {
+                let post = [
+                    (i % 8) as f32 * 6.0 - 21.0,
+                    0.0,
+                    if i < 8 { 6.0 } else { -6.0 },
+                ];
+                let toward = [pl[0] - post[0], 0.0, pl[2] - post[2]];
+                let mut inp = PerceiveInput {
+                    row: i as u32,
+                    pos: post,
+                    // Half the guards look at the yard, the others along it.
+                    facing: if i % 2 == 0 {
+                        [rnd() - 0.5, 0.0, if i < 8 { -1.0 } else { 1.0 }]
+                    } else {
+                        [1.0, 0.0, toward[2] * 0.1]
+                    },
+                    hearing: 0.6 + 0.4 * rnd(),
+                    target_count: 1,
+                    ..PerceiveInput::default()
+                };
+                if modes[i].mode_id == searching {
+                    // A searching guard walks around the last-known spot.
+                    let v = mem.view(i as u32).unwrap();
+                    inp.flags = PERCEIVE_SEARCHING;
+                    inp.pos = [
+                        v.last_known[0] + rnd() * 6.0 - 3.0,
+                        0.0,
+                        v.last_known[2] + rnd() * 6.0 - 3.0,
+                    ];
+                }
+                inp.targets[0] = PerceiveTarget {
+                    target_id: 7,
+                    hostile: 1,
+                    occluded: u32::from(gone || rnd() < 0.25),
+                    pos: pl,
+                    light: if (12..20).contains(&pulse) { 0.05 } else { 0.8 },
+                    cover: if rnd() < 0.3 { 0.7 } else { 0.0 },
+                    ..PerceiveTarget::default()
+                };
+                if pulse == 31 && i % 5 == 0 {
+                    inp.damage = 0.4;
+                    inp.damage_from = 7;
+                }
+                inp
+            })
+            .collect();
+        let noises = [
+            NoiseEvent {
+                pos: pl,
+                loudness: if gone {
+                    0.0
+                } else if running {
+                    0.9
+                } else {
+                    0.25
+                },
+                radius: if running { 18.0 } else { 6.0 },
+                source_id: 7,
+                ..NoiseEvent::default()
+            },
+            NoiseEvent {
+                pos: [rnd() * 40.0 - 20.0, 0.0, rnd() * 8.0 - 4.0],
+                loudness: 0.3 * rnd(),
+                radius: 8.0,
+                source_id: NO_ID,
+                ..NoiseEvent::default()
+            },
+        ];
+        mem.perceive_recorded(&mut log, &bind, 0, &inputs, &noises)
+            .unwrap();
+        let rows: Vec<u32> = (0..PROWS as u32).collect();
+        let mut raw = vec![0.0f32; PROWS * stride];
+        for i in 0..PROWS {
+            raw[i * stride + health] = 100.0 - if pulse > 31 && i % 5 == 0 { 40.0 } else { 0.0 };
+            raw[i * stride + alarm] = if pulse >= 33 && i % 3 == 0 { 1.0 } else { 0.0 };
+        }
+        mem.write_features(&bind, &rows, &mut raw, stride).unwrap();
+        let mut cands: Vec<NpcCandidates> = (0..PROWS)
+            .map(|i| {
+                let mut c = NpcCandidates {
+                    npc_id: 700 + i as u32,
+                    interrupt: u32::from(pulse == 31 && i % 5 == 0),
+                    last_verb_id: live[i].action_id,
+                    verb_age_pulses: age[i],
+                    prev_verb_id: prev[i],
+                    mode_id: modes[i].mode_id,
+                    mode_age_pulses: modes[i].mode_age_pulses,
+                    target_mask: 1,
+                    legal_count: a,
+                    ..NpcCandidates::default()
+                };
+                c.target_ids[0] = 7;
+                let d = [pl[0] - inputs[i].pos[0], pl[2] - inputs[i].pos[2]];
+                c.target_features[0] = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                for v in 0..a {
+                    c.legal_verbs[v as usize] = v;
+                }
+                c
+            })
+            .collect();
+        mem.write_target_features(&bind, &rows, &mut cands).unwrap();
+        for (i, c) in cands.iter_mut().enumerate() {
+            mem.fill_search(i as u32, &spots, c).unwrap();
+        }
+        let mut fresh = live.clone();
+        let rep = th
+            .think_batch(
+                &brain,
+                5000 + pulse,
+                Some(&ad),
+                &raw,
+                stride,
+                &cands,
+                &mut fresh,
+                PROWS as u32,
+            )
+            .unwrap();
+        assert_eq!(rep.rows_failed, 0);
+        log.record_modes(
+            5000 + pulse,
+            &raw,
+            stride,
+            &cands,
+            &live,
+            &fresh,
+            &rep,
+            th.row_modes(),
+        )
+        .unwrap();
+        modes.copy_from_slice(th.row_modes());
+        for i in 0..PROWS {
+            if fresh[i].action_id != live[i].action_id {
+                prev[i] = live[i].action_id;
+                age[i] = 0;
+            } else {
+                age[i] += 1;
+            }
+        }
+        // Digest: decisions, modes, the raw rows the memory wrote.
+        h ^= modes_digest(&fresh, &modes);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        for &f in &raw {
+            h ^= u64::from(f.to_bits());
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        h ^= mem.digest();
+        all_modes.extend_from_slice(&modes);
+        live = fresh;
+    }
+    (log.to_bytes(), h, all_modes)
+}
+
+#[test]
+fn the_perception_battle_decides_the_same_bits_on_every_platform() {
+    let (bytes, got, modes) = record_perception();
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        std::fs::write(perception_path(), &bytes).unwrap();
+        println!(
+            "wrote {} ({} bytes); set PERCEPTION_DIGEST = {got:#018x}",
+            perception_path().display(),
+            bytes.len()
+        );
+        return;
+    }
+    let brain = Brain::from_text(PGUARD).unwrap();
+    let hist: Vec<usize> = (0..brain.modes().count())
+        .map(|m| modes.iter().filter(|s| s.mode_id == m).count())
+        .collect();
+    println!("mode histogram {hist:?}");
+    for m in 0..brain.modes().count() {
+        assert!(
+            modes.iter().any(|s| s.mode_id == m),
+            "mode {} never entered",
+            brain.mode_names()[m as usize]
+        );
+    }
+    assert_eq!(
+        got, PERCEPTION_DIGEST,
+        "this machine perceives or decides the perception battle differently ({got:#018x})"
+    );
+}
+
+#[test]
+fn the_committed_perception_replay_re_decides_bit_for_bit_here() {
+    if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
+        return;
+    }
+    let bytes = std::fs::read(perception_path()).expect("tests/golden/battle-perception.ekreplay");
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 7);
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    assert_eq!(file.math_version, DECISION_MATH_VERSION);
+    assert_eq!(file.records.len() as u64, PPULSES);
+    assert!(file.records.iter().all(|r| r.perception.len() == 1));
+    let rep = file.replay().unwrap();
+    assert_eq!(
+        rep.mismatched_records, 0,
+        "record {} row {} re-perceived or re-decided differently on this machine",
+        rep.first_mismatch_record, rep.first_mismatch_row
+    );
+    // Every recorded call fed its perception into the decided rows.
+    assert!(file
+        .records
+        .iter()
+        .all(|r| r.perception[0].first_row == 0 && r.perception[0].inputs.len() == PROWS));
 }

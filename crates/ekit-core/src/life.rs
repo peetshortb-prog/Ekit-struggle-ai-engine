@@ -241,6 +241,88 @@ impl LifeTable {
         })
     }
 
+    /// Make this table a copy of `src` without allocating: the rollback
+    /// snapshot / restore. Both must have the same
+    /// [`Self::max_residents`], else [`CoreError::ShapeMismatch`] and this
+    /// table is unchanged. (`clone` gives a new table; this reuses one.)
+    pub fn copy_from(&mut self, src: &LifeTable) -> Result<()> {
+        if src.goal.len() != self.goal.len() {
+            return Err(CoreError::ShapeMismatch(
+                "life tables have different max_residents",
+            ));
+        }
+        self.goal.copy_from_slice(&src.goal);
+        self.target.copy_from_slice(&src.target);
+        self.plan.copy_from_slice(&src.plan);
+        self.step.copy_from_slice(&src.step);
+        self.progress.copy_from_slice(&src.progress);
+        self.pulses.copy_from_slice(&src.pulses);
+        self.deadline.copy_from_slice(&src.deadline);
+        self.interrupted.copy_from_slice(&src.interrupted);
+        self.saved.copy_from_slice(&src.saved);
+        self.memory.copy_from_slice(&src.memory);
+        self.mem_len.copy_from_slice(&src.mem_len);
+        self.mem_head.copy_from_slice(&src.mem_head);
+        self.change.copy_from_slice(&src.change);
+        Ok(())
+    }
+
+    /// EKIT-AIHASH v1 of every resident's state from `seed`, for a lockstep
+    /// or rollback checksum next to [`crate::decisions_hash`]: everything
+    /// in the table that later decisions depend on. The lanes of
+    /// [`crate::statehash`] are fed, resident by resident in index order,
+    /// these 17 words each (`a | b << 32` packs two `u32`s, floats by their
+    /// bits), and `rows` is the number of residents:
+    ///
+    /// ```text
+    /// goal | goal_target << 32,  plan[0] | plan[1] << 32,  plan[2] | plan[3] << 32,
+    /// plan[4] | plan[5] << 32,   plan[6] | plan[7] << 32,  plan_step | progress << 32,
+    /// pulses_on_goal | interrupted << 32,  deadline_pulse,
+    /// saved goal | saved target << 32,  saved step | saved progress << 32,
+    /// saved pulses,  saved pulses left,  memory_len,
+    /// memory[0] | memory[1] << 32, .. memory[6] | memory[7] << 32
+    /// ```
+    ///
+    /// with `memory` oldest first as [`Self::info`] gives it (`NO_ID` past
+    /// `memory_len`). The last goal pass's change, which only feeds the trace,
+    /// is not part of it. Allocates nothing.
+    pub fn state_hash(&self, seed: u64) -> u64 {
+        const _: () = assert!(PLAN_LEN == 8 && MEMORY_LEN == 8, "EKIT-AIHASH v1 life rows");
+        let pair = |a: u32, b: u32| u64::from(a) | u64::from(b) << 32;
+        let mut h = crate::statehash::Lanes::new(seed);
+        for i in 0..self.goal.len() {
+            let p = &self.plan[i];
+            let s = &self.saved[i];
+            let n = self.mem_len[i] as usize;
+            let start = (self.mem_head[i] as usize + MEMORY_LEN - n) % MEMORY_LEN;
+            let mut m = self.memory[i];
+            m.rotate_left(start);
+            m[n..].fill(NO_ID);
+            for w in [
+                pair(self.goal[i], self.target[i]),
+                pair(p[0], p[1]),
+                pair(p[2], p[3]),
+                pair(p[4], p[5]),
+                pair(p[6], p[7]),
+                pair(self.step[i], self.progress[i].to_bits()),
+                pair(self.pulses[i], u32::from(self.interrupted[i])),
+                self.deadline[i],
+                pair(s.goal, s.target),
+                pair(s.step, s.progress.to_bits()),
+                u64::from(s.pulses),
+                s.left,
+                n as u64,
+                pair(m[0], m[1]),
+                pair(m[2], m[3]),
+                pair(m[4], m[5]),
+                pair(m[6], m[7]),
+            ] {
+                h.word(w);
+            }
+        }
+        h.finish(self.goal.len() as u64)
+    }
+
     /// Active goal of a resident (`NO_ID` if none). Panics never; out of range gives `NO_ID`.
     pub(crate) fn goal_of(&self, i: usize) -> u32 {
         self.goal.get(i).copied().unwrap_or(NO_ID)

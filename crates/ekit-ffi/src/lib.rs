@@ -136,6 +136,9 @@ pub const EKT_NAME_GOAL: u32 = 5;
 /// `ekt_brain_name` kinds: input columns as a brain file writes them: the
 /// features, then each curve or `times` column (`threat_level curve step at=0.5`).
 pub const EKT_NAME_INPUT: u32 = 6;
+/// `ekt_brain_name` kinds: modes (`modes = ...`), by mode id; 0 names for a
+/// brain without modes.
+pub const EKT_NAME_MODE: u32 = 7;
 
 /// `EktResidentInfo::deadline_pulse` value meaning "no deadline".
 pub const EKT_NO_DEADLINE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -162,6 +165,55 @@ pub const EKT_REMOTE_GPU_REQUIRED: u32 = 0;
 pub const EKT_REMOTE_GPU_OPTIONAL: u32 = 1;
 /// `EktRemoteOptions::gpu_mode`: the host never touches the GPU.
 pub const EKT_REMOTE_GPU_OFF: u32 = 2;
+
+/// Most targets one `EktPerceiveInput` carries.
+pub const EKT_PERCEIVE_MAX_TARGETS: usize = 4;
+/// Recent stimuli each memory row keeps (the oldest is replaced).
+pub const EKT_MEMORY_MAX_STIMULI: usize = 8;
+/// Searched spots each memory row keeps (the weakest is replaced).
+pub const EKT_MEMORY_MAX_SEARCHED: usize = 16;
+/// Characters each memory row knows (the weakest is replaced).
+pub const EKT_MEMORY_MAX_KNOWN: usize = 8;
+/// Number of perception outputs (`EktMemoryView::outputs`,
+/// `EktPerceptionBinding::columns`).
+pub const EKT_PERCEPTION_OUTPUTS: usize = 10;
+/// Perception output: suspicion meter, 0 to 1 (adapter field
+/// `perceive.suspicion`).
+pub const EKT_PERCEPTION_SUSPICION: u32 = 0;
+/// Perception output: how clearly the best-seen hostile target is seen
+/// this pulse, 0 to 1 (`perceive.seen`).
+pub const EKT_PERCEPTION_SEEN: u32 = 1;
+/// Perception output: 1 if `seen >= seen_threshold` (`perceive.seen_player`).
+pub const EKT_PERCEPTION_SEEN_PLAYER: u32 = 2;
+/// Perception output: pulses since the last-known position was updated,
+/// capped at `max_age` (`perceive.last_seen_age`).
+pub const EKT_PERCEPTION_LAST_SEEN_AGE: u32 = 3;
+/// Perception output: distance to the last-known position, `vision_range`
+/// without one (`perceive.last_seen_dist`).
+pub const EKT_PERCEPTION_LAST_SEEN_DIST: u32 = 4;
+/// Perception output: loudest noise heard this pulse, 0 to 1
+/// (`perceive.heard_noise`).
+pub const EKT_PERCEPTION_HEARD_NOISE: u32 = 5;
+/// Perception output: damage taken this pulse, 0 to 1 (`perceive.hurt`).
+pub const EKT_PERCEPTION_HURT: u32 = 6;
+/// Perception output: how searched the area around the last-known
+/// position is, 0 to 1 (`perceive.searched_nearby`).
+pub const EKT_PERCEPTION_SEARCHED_NEARBY: u32 = 7;
+/// Perception output: 1 if there is a last-known position
+/// (`perceive.has_last_known`).
+pub const EKT_PERCEPTION_HAS_LAST_KNOWN: u32 = 8;
+/// Perception output: highest threat among the characters known
+/// (`perceive.max_threat`).
+pub const EKT_PERCEPTION_MAX_THREAT: u32 = 9;
+/// `EktPerceiveInput::flags`: the NPC is searching; its grid cell is marked
+/// searched.
+pub const EKT_PERCEIVE_SEARCHING: u32 = 1;
+/// `EktStimulus::kind`: a sighting.
+pub const EKT_STIMULUS_SIGHT: u32 = 1;
+/// `EktStimulus::kind`: a noise.
+pub const EKT_STIMULUS_SOUND: u32 = 2;
+/// `EktStimulus::kind`: damage taken.
+pub const EKT_STIMULUS_DAMAGE: u32 = 3;
 
 /// Result code of every C entry point.
 #[repr(C)]
@@ -469,6 +521,13 @@ pub struct EktLife {
     inner: LifeTable,
 }
 
+/// Opaque perception memory table: per-NPC suspicion, last-known position,
+/// recent stimuli, searched spots and known characters, for a fixed number
+/// of rows (`ekt_memory_create`).
+pub struct EktMemory {
+    inner: ekit_core::MemoryTable,
+}
+
 /// Snapshot of one resident's long-term life.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -768,11 +827,21 @@ pub struct EktTraceEntry {
     pub reason: u32,
     /// Number of pulses the current goal has been active.
     pub goal_age_pulses: u32,
-    /// The playstyle that scored this row: the row's `style_id`, or the
-    /// brain's `interrupt_style` while the row's interrupt flag was up.
+    /// The playstyle that scored this row: the row's `style_id`, the mode's
+    /// `style`, or the brain's `interrupt_style` while the row's interrupt
+    /// flag was up.
     pub style_id: u32,
+    /// The mode the row was decided in (after any transition); 0 for a
+    /// brain without modes. (Was a reserved word.)
+    pub mode_id: u32,
+    /// The mode the row was in before this pulse (`mode_id` when no
+    /// transition fired). (Was a reserved word.)
+    pub mode_from_id: u32,
+    /// The transition that fired this pulse, counted from 1 in file order;
+    /// 0 = none. (Was a reserved word.)
+    pub mode_transition: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 4],
+    pub reserved_tail: [u32; 1],
 }
 
 /// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
@@ -838,10 +907,20 @@ pub struct EktNpcCandidates {
     /// that changes per NPC and pulse (for example a hash of the match seed,
     /// the NPC and the pulse) to vary, or a constant to replay.
     pub variety_seed: u32,
+    /// The NPC's mode, for a brain with `modes = ...` (`0` = the initial
+    /// mode): send back the `mode_id` the last call returned for this NPC
+    /// (`ekt_thinker_modes`). Must be 0 for a brain without modes; a mode
+    /// the brain lacks fails the row. (Was a reserved word: 0 keeps the old
+    /// behaviour.)
+    pub mode_id: u32,
+    /// Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
+    /// send back the last call's `mode_age_pulses`. Must be 0 for a brain
+    /// without modes. (Was a reserved word.)
+    pub mode_age_pulses: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
     /// for a later version is never silently misread.
-    pub reserved: [u32; 3],
+    pub reserved: [u32; 1],
 }
 
 /// One NPC of a compact batch (`ekt_thinker_think_compact`): the scalar
@@ -884,8 +963,12 @@ pub struct EktCompactRow {
     pub first_legal: u32,
     /// Number of legal verbs (`0..=EKT_MAX_LEGAL_VERBS`; 0 keeps the last decision).
     pub legal_count: u32,
+    /// The NPC's mode (`EktNpcCandidates::mode_id`).
+    pub mode_id: u32,
+    /// Pulses in that mode (`EktNpcCandidates::mode_age_pulses`).
+    pub mode_age_pulses: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0.
-    pub reserved: [u32; 7],
+    pub reserved: [u32; 5],
 }
 
 /// One nominated target of a compact row. 24 bytes.
@@ -936,6 +1019,13 @@ pub struct EktThinkReport {
 }
 
 /// One input column times its weight, for one verb (`ekt_explain_row`).
+///
+/// Under `scoring = considerations` a verb has no weighted columns: each
+/// term is one of its considerations, in the order the engine multiplies
+/// them. `input` is the feature id of a `consider` line, or `EKT_NO_ID` for
+/// a target line (then `feature` is the target feature id and `value` the
+/// chosen target's); `weight` is the curve's response clamped to 0..1 and
+/// `contribution` the compensated factor that multiplies the score.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EktExplainTerm {
@@ -966,7 +1056,8 @@ pub struct EktExplainVerb {
     pub target_id: u32,
     /// 1 if `min_commit` or `cooldown` removed the verb this pulse.
     pub timing_veto: u32,
-    /// The verb's bias, in the row's style.
+    /// The verb's bias, in the row's style (under `scoring =
+    /// considerations`, its `weight`).
     pub bias: f32,
     /// The best target's term (game score plus target-feature weights).
     pub target_term: f32,
@@ -977,6 +1068,9 @@ pub struct EktExplainVerb {
     /// `- switch_cost` or `+ keep_bonus`.
     pub switch_term: f32,
     /// Product of the verb's `consider` factors (1 without any; 0 vetoes).
+    /// Under `scoring = considerations`, the product of all its factors,
+    /// and `logit` is `bias * consider` plus the goal, memory and switch
+    /// terms: the verb's score.
     pub consider: f32,
     /// The score the terms add up to (before the mask and the softmax).
     pub logit: f32,
@@ -986,8 +1080,11 @@ pub struct EktExplainVerb {
     pub first_term: u32,
     /// Number of the verb's terms there.
     pub term_count: u32,
+    /// The row's mode's `bias` line for this verb, included in `logit` (0
+    /// without one). (Was a reserved word.)
+    pub mode_term: f32,
     /// Written as 0.
-    pub reserved_tail: [u32; 4],
+    pub reserved_tail: [u32; 3],
 }
 
 /// Summary of `ekt_explain_row`.
@@ -1004,8 +1101,38 @@ pub struct EktExplainReport {
     pub verb_count: u32,
     /// Terms written in all.
     pub term_count: u32,
+    /// The mode the row was decided in (0 without modes). Its legal list
+    /// narrows each verb's `legal`. (Was a reserved word.)
+    pub mode_id: u32,
+    /// The mode before this pulse (`mode_id` when no transition fired).
+    pub mode_from_id: u32,
+    /// The transition that fired, from 1 in file order; 0 = none.
+    /// `ekt_explain_mode` says why.
+    pub mode_transition: u32,
+    /// Pulses in `mode_id`, this one included.
+    pub mode_age_pulses: u32,
     /// Written as 0.
-    pub reserved_tail: [u32; 8],
+    pub reserved_tail: [u32; 4],
+}
+
+/// One NPC row's mode after a think call (`ekt_thinker_modes`). Store it
+/// and send `mode_id` and `mode_age_pulses` back in the NPC's next
+/// `EktNpcCandidates`. A failed row keeps what it sent; all zero for a
+/// brain without modes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EktModeState {
+    /// The mode the row was decided in (after any transition).
+    pub mode_id: u32,
+    /// Pulses decided in `mode_id`, this one included (1 on the pulse a
+    /// transition entered it).
+    pub mode_age_pulses: u32,
+    /// The mode before this pulse (`mode_id` when no transition fired).
+    pub from_mode_id: u32,
+    /// The transition that fired, counted from 1 in file order; 0 = none.
+    pub transition: u32,
+    /// Written as 0.
+    pub reserved_tail: [u32; 4],
 }
 
 thread_local! {
@@ -1028,6 +1155,7 @@ fn map_err(e: CoreError) -> EktStatus {
         | CoreError::LengthMismatch { .. } => EktStatus::ShapeMismatch,
         CoreError::CapacityExceeded(_) => EktStatus::CapacityExceeded,
         CoreError::InvalidId(_)
+        | CoreError::InvalidInput(_)
         | CoreError::InvalidBrain(_)
         | CoreError::InvalidAdapter(_)
         | CoreError::FileSyntax { .. }
@@ -2968,15 +3096,20 @@ fn brain_names(b: &Brain, kind: u32) -> Result<std::borrow::Cow<'_, [String]>, E
         EKT_NAME_EVENT => Cow::Borrowed(b.event_names()),
         EKT_NAME_GOAL => Cow::Owned(b.goals().iter().map(|g| g.name.clone()).collect()),
         EKT_NAME_INPUT => Cow::Owned((0..b.input_count()).map(|c| b.input_label(c)).collect()),
+        EKT_NAME_MODE => Cow::Owned(b.mode_names()),
         _ => return Err(fail(EktStatus::InvalidArgument, "unknown name kind")),
     })
 }
 
 /// Lint `brain`: lines that load fine but may not do what they look like
 /// (`remember` and `goal` lines a plain think call ignores, features and
-/// target features nothing weighs, events no `remember` line uses). Writes
-/// one `code: message` line per finding, each ending in `\n`, into `buf`
-/// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
+/// target features nothing weighs, events no `remember` line uses, verbs
+/// that can never be legal or never win under the declared `range` lines,
+/// curves outside those ranges, styles that change nothing, weights that
+/// saturate the softmax, twin verbs, idle `variety`; see
+/// `ekit_core::lint`). A message about a line starts with it (`line 12:`).
+/// Writes one `code: message` line per finding, each ending in `\n`, into
+/// `buf` (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
 /// `*out_len` (may be NULL) is the full text length in bytes (excluding
 /// NUL); `*out_count` (may be NULL) the number of findings, 0 for a clean
 /// brain. Call with `buf_len == 0` to size the buffer.
@@ -3375,7 +3508,41 @@ pub unsafe extern "C" fn ekt_explain_row(
         // SAFETY: as above.
         let p: Decision = unsafe { std::mem::transmute::<EktDecision, Decision>(prev) };
         let x = ekit_core::explain::explain_row(&b.inner, ad, raw, c, p, lf).map_err(map_err)?;
-        let n_terms: usize = x.verbs.iter().map(|v| v.terms.len()).sum();
+        // Under `scoring = considerations` a verb's terms are its
+        // considerations (see `EktExplainTerm`).
+        let cons = b.inner.scoring() == ekit_core::Scoring::Considerations;
+        let verb_terms: Vec<Vec<EktExplainTerm>> = x
+            .verbs
+            .iter()
+            .map(|v| {
+                if cons {
+                    v.factors
+                        .iter()
+                        .map(|f| EktExplainTerm {
+                            input: if f.target { EKT_NO_ID } else { f.feature },
+                            feature: f.feature,
+                            value: f.value,
+                            weight: f.response,
+                            contribution: f.factor,
+                            reserved: 0,
+                        })
+                        .collect()
+                } else {
+                    v.terms
+                        .iter()
+                        .map(|term| EktExplainTerm {
+                            input: term.input,
+                            feature: term.feature,
+                            value: term.value,
+                            weight: term.weight,
+                            contribution: term.contribution,
+                            reserved: 0,
+                        })
+                        .collect()
+                }
+            })
+            .collect();
+        let n_terms: usize = verb_terms.iter().map(Vec::len).sum();
         let report = EktExplainReport {
             // SAFETY: identical layouts (asserted below).
             decision: unsafe { std::mem::transmute::<Decision, EktDecision>(x.decision) },
@@ -3383,7 +3550,11 @@ pub unsafe extern "C" fn ekt_explain_row(
             style_id: x.style,
             verb_count: x.verbs.len() as u32,
             term_count: n_terms as u32,
-            reserved_tail: [0; 8],
+            mode_id: x.mode.mode_id,
+            mode_from_id: x.mode.from_mode_id,
+            mode_transition: x.mode.transition,
+            mode_age_pulses: x.mode.mode_age_pulses,
+            reserved_tail: [0; 4],
         };
         // SAFETY: non-null, valid for a write by contract.
         unsafe { out_report.write(report) };
@@ -3394,7 +3565,7 @@ pub unsafe extern "C" fn ekt_explain_row(
             ));
         }
         let mut t = 0usize;
-        for (i, v) in x.verbs.iter().enumerate() {
+        for (i, (v, vt)) in x.verbs.iter().zip(&verb_terms).enumerate() {
             let ev = EktExplainVerb {
                 action_id: v.action,
                 legal: u32::from(v.legal),
@@ -3409,25 +3580,168 @@ pub unsafe extern "C" fn ekt_explain_row(
                 logit: v.logit,
                 probability: v.probability,
                 first_term: t as u32,
-                term_count: v.terms.len() as u32,
-                reserved_tail: [0; 4],
+                term_count: vt.len() as u32,
+                mode_term: v.mode_term,
+                reserved_tail: [0; 3],
             };
             // SAFETY: `i < max_verbs` checked above; valid by contract.
             unsafe { verbs.add(i).write(ev) };
-            for term in &v.terms {
-                let et = EktExplainTerm {
-                    input: term.input,
-                    feature: term.feature,
-                    value: term.value,
-                    weight: term.weight,
-                    contribution: term.contribution,
-                    reserved: 0,
-                };
+            for &et in vt {
                 // SAFETY: `t < n_terms <= max_terms` checked above.
                 unsafe { terms.add(t).write(et) };
                 t += 1;
             }
         }
+        Ok(())
+    })
+}
+
+/// Why a row is in its mode: the mode part of `ekt_explain_row` as plain
+/// lines (`mode searching: entered from suspicious by transition 5 ...`,
+/// then one line per transition out of the row's mode: fired, held by
+/// `min_stay`, waiting for its `after`, or which condition failed, with the
+/// values it read). Same arguments as `ekt_explain_row` (`prev` the row's
+/// live decision; no life table: modes do not read it). Writes the text
+/// into `buf` (up to `buf_len` bytes, always NUL-terminated when
+/// `buf_len > 0`); `*out_len` (may be NULL) is its full length. Empty for a
+/// brain without modes. Tools use: it allocates.
+///
+/// # Safety
+/// As `ekt_explain_row`; `buf` valid for `buf_len` writes (NULL allowed
+/// when `buf_len == 0`); `out_len` NULL or valid for a write.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_explain_mode(
+    brain: *const EktBrain,
+    adapter: *const EktAdapter,
+    raw: *const f32,
+    raw_len: usize,
+    cand: *const EktNpcCandidates,
+    prev: EktDecision,
+    buf: *mut c_char,
+    buf_len: usize,
+    out_len: *mut usize,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: NULL or live by contract.
+        let ad = unsafe { adapter.as_ref() }.map(|a| &a.inner);
+        if raw.is_null() || cand.is_null() {
+            return Err(fail(EktStatus::NullPointer, "raw or cand is NULL"));
+        }
+        // SAFETY: valid for `raw_len` reads by contract.
+        let raw = unsafe { std::slice::from_raw_parts(raw, raw_len) };
+        // SAFETY: identical `#[repr(C)]` layouts (asserted below).
+        let c = unsafe { &*cand.cast::<NpcCandidates>() };
+        // SAFETY: as above.
+        let p: Decision = unsafe { std::mem::transmute::<EktDecision, Decision>(prev) };
+        let x = ekit_core::explain::explain_row(&b.inner, ad, raw, c, p, None).map_err(map_err)?;
+        let text = ekit_core::explain::mode_text(&b.inner, c, &x);
+        let bytes = text.as_bytes();
+        if !out_len.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_len.write(bytes.len()) };
+        }
+        if buf_len > 0 {
+            if buf.is_null() {
+                return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+            }
+            let n = bytes.len().min(buf_len - 1);
+            // SAFETY: `buf` is non-null and valid for `buf_len` writes.
+            unsafe {
+                ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
+                buf.add(n).write(0);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Every row's mode after the thinker's last decision call
+/// (`ekt_thinker_think_cpu`, `_life`, `_compact` or `_gpu`; threads
+/// included), in batch order: one `EktModeState` per row. Store each and
+/// send its `mode_id` and `mode_age_pulses` back in the NPC's next
+/// `EktNpcCandidates`, the way `last_verb_id` comes from the last decision.
+/// `*out_count` (may be NULL) is the number of rows; it is 0 after an
+/// `ekt_thinker_think_budget` frame (whose rows span several calls: decide
+/// a mode brain's rows with plain calls) or a call that failed. With
+/// `max_rows` smaller than that count nothing is copied and
+/// `EKT_STATUS_CAPACITY_EXCEEDED` is returned. All zero for a brain
+/// without modes. Allocates nothing.
+///
+/// # Safety
+/// `thinker` must be a live handle; `out` valid for `max_rows` writes (NULL
+/// allowed when `max_rows == 0`); `out_count` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_modes(
+    thinker: *const EktThinker,
+    out: *mut EktModeState,
+    max_rows: u32,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        let m = t.inner.row_modes();
+        if !out_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_count.write(m.len() as u32) };
+        }
+        if m.len() > max_rows as usize {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "max_rows is smaller than the last call's rows",
+            ));
+        }
+        if m.is_empty() {
+            return Ok(());
+        }
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: `out` is valid for `max_rows >= m.len()` writes; the C and
+        // core structs share their `#[repr(C)]` layout (asserted below).
+        unsafe { ptr::copy_nonoverlapping(m.as_ptr().cast::<EktModeState>(), out, m.len()) };
+        Ok(())
+    })
+}
+
+/// Look up a mode id by its NUL-terminated `name` (`modes = ...` order; 0 is
+/// the initial mode). `EKT_STATUS_INVALID_ARGUMENT` if `brain` has no such
+/// mode.
+///
+/// # Safety
+/// `brain` must be a live handle; `name` a valid NUL-terminated string;
+/// `out_mode_id` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_brain_mode_id(
+    brain: *const EktBrain,
+    name: *const c_char,
+    out_mode_id: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        if out_mode_id.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_mode_id is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        if name.is_null() {
+            return Err(fail(EktStatus::NullPointer, "name is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(EktStatus::InvalidArgument, "name is not valid UTF-8"))?;
+        let id = b
+            .inner
+            .mode_id(s)
+            .ok_or_else(|| fail(EktStatus::InvalidArgument, "unknown mode name"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_mode_id.write(id) };
         Ok(())
     })
 }
@@ -4000,6 +4314,56 @@ pub unsafe extern "C" fn ekt_decisions_apply(
     })
 }
 
+/// Per-tick AI state hash for lockstep and rollback games (EKIT-AIHASH v1):
+/// one `uint64_t` over `rows` decisions, from `seed`. Every field of every
+/// row counts, in row order, the score by its exact bits; a single differing
+/// row always changes the hash. Pure integer arithmetic on the field values
+/// (the same on every OS, CPU, endianness and float mode), no allocation,
+/// well under a nanosecond a row. Pass the tick number as `seed` to key the
+/// hash by tick, or the previous hash to chain ticks; `ekt_life_hash` adds
+/// the long-term life state. The algorithm is written out in
+/// `docs/lockstep.md` and never changes. `rows == 0` is valid (`decisions`
+/// may then be NULL). `*out_hash` is written 0 on failure.
+///
+/// # Safety
+/// `decisions` valid for `rows` reads (or NULL when `rows == 0`);
+/// `out_hash` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_decisions_hash(
+    decisions: *const EktDecision,
+    rows: u32,
+    seed: u64,
+    out_hash: *mut u64,
+) -> EktStatus {
+    guard(|| {
+        if out_hash.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_hash is NULL"));
+        }
+        if !out_hash.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out_hash is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out_hash.write(0) };
+        let d: &[Decision] = if rows == 0 {
+            &[]
+        } else {
+            if decisions.is_null() {
+                return Err(fail(EktStatus::NullPointer, "decisions is NULL"));
+            }
+            if !decisions.is_aligned() {
+                return Err(fail(EktStatus::InvalidArgument, "decisions is misaligned"));
+            }
+            // SAFETY: non-null, aligned and valid for `rows` reads by contract;
+            // `EktDecision` and `Decision` have identical `#[repr(C)]` layout.
+            unsafe { std::slice::from_raw_parts(decisions.cast::<Decision>(), rows as usize) }
+        };
+        let h = ekit_core::decisions_hash(d, seed);
+        // SAFETY: as above.
+        unsafe { out_hash.write(h) };
+        Ok(())
+    })
+}
+
 /// Steps a goal's plan may have in this brain: the file's `plan_len`
 /// (`1..=EKT_PLAN_LEN`, 4 when the file does not say). `EktResidentInfo.plan`
 /// is `EKT_NO_ID` past it.
@@ -4167,6 +4531,69 @@ pub unsafe extern "C" fn ekt_life_info(
         // SAFETY: non-null, aligned and writable by contract.
         unsafe { out.write(o) };
         Ok(())
+    })
+}
+
+/// EKIT-AIHASH v1 of every resident's long-term life (goal, target, plan,
+/// step, progress, pulses, deadline, interrupt, the goal saved by an
+/// interrupt, and the memory oldest first), from `seed`: the part of the AI's
+/// state that the next decisions depend on, for a lockstep checksum next to
+/// `ekt_decisions_hash` (pass that hash as `seed` to get one number per
+/// tick). Allocates nothing. The word order is in `docs/lockstep.md`.
+/// `*out_hash` is written 0 on failure.
+///
+/// # Safety
+/// `life` must be a live handle; `out_hash` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_hash(
+    life: *const EktLife,
+    seed: u64,
+    out_hash: *mut u64,
+) -> EktStatus {
+    guard(|| {
+        if out_hash.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_hash is NULL"));
+        }
+        if !out_hash.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out_hash is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out_hash.write(0) };
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        let h = l.inner.state_hash(seed);
+        // SAFETY: as above.
+        unsafe { out_hash.write(h) };
+        Ok(())
+    })
+}
+
+/// Copy every resident of `src` into `dst`, which must have been created
+/// with the same `max_residents` (else `EKT_STATUS_SHAPE_MISMATCH` and `dst`
+/// is unchanged): the rollback snapshot and restore of the long-term life.
+/// Keep one spare table per saved tick, copy into it after the tick, and copy
+/// back from it to re-simulate. Allocates nothing.
+///
+/// # Safety
+/// `dst` and `src` must be live, distinct handles; `dst` not used by another
+/// thread during the call.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_copy(dst: *mut EktLife, src: *const EktLife) -> EktStatus {
+    guard(|| {
+        if ptr::eq(dst.cast_const(), src) && !src.is_null() {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "dst and src are the same table",
+            ));
+        }
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let d =
+            unsafe { dst.as_mut() }.ok_or_else(|| fail(EktStatus::NullPointer, "dst is NULL"))?;
+        // SAFETY: as above; distinct from `dst` (checked).
+        let s =
+            unsafe { src.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "src is NULL"))?;
+        d.inner.copy_from(&s.inner).map_err(map_err)
     })
 }
 
@@ -5807,6 +6234,77 @@ pub unsafe extern "C" fn ekt_replay_record(
     })
 }
 
+/// `ekt_replay_record` plus each row's mode after the call (`modes`,
+/// `batch_rows` long, from `ekt_thinker_modes`), so `ekt_replay_check_file`
+/// checks the modes bit for bit too (replay format 6). Use it for a brain
+/// with modes.
+///
+/// # Safety
+/// As `ekt_replay_record`; `modes` valid for `batch_rows` reads.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_replay_record_modes(
+    replay: *mut EktReplay,
+    state_version: u64,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    candidates: *const EktNpcCandidates,
+    batch_rows: u32,
+    before: *const EktDecision,
+    after: *const EktDecision,
+    report: *const EktThinkReport,
+    modes: *const EktModeState,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        if candidates.is_null()
+            || before.is_null()
+            || after.is_null()
+            || report.is_null()
+            || modes.is_null()
+        {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "candidates, before, after, report or modes is NULL",
+            ));
+        }
+        if !candidates.is_aligned()
+            || !before.is_aligned()
+            || !after.is_aligned()
+            || !report.is_aligned()
+            || !modes.is_aligned()
+        {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "a row array is misaligned",
+            ));
+        }
+        if batch_rows == 0 {
+            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let n = batch_rows as usize;
+        // SAFETY: non-null, aligned, valid for `n` reads by contract; the C and
+        // core structs share their `#[repr(C)]` layout.
+        let (cands, bef, aft, rep, ms) = unsafe {
+            (
+                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
+                std::slice::from_raw_parts(before.cast::<Decision>(), n),
+                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                ptr::read(report.cast::<ekit_core::ThinkReport>()),
+                std::slice::from_raw_parts(modes.cast::<ekit_core::ModeState>(), n),
+            )
+        };
+        r.inner
+            .record_modes(state_version, ins[0], row_stride, cands, bef, aft, &rep, ms)
+            .map_err(map_err)
+    })
+}
+
 /// Records held, and records dropped because the ring was full. Either
 /// output may be NULL.
 ///
@@ -5894,6 +6392,55 @@ pub unsafe extern "C" fn ekt_replay_check_file(
         let rep = ekit_core::replay_file(Path::new(s)).map_err(map_err)?;
         // SAFETY: as above; same `#[repr(C)]` layout.
         unsafe { out_report.cast::<ekit_core::ReplayReport>().write(rep) };
+        Ok(())
+    })
+}
+
+/// `ekt_replay_check_file`, and the digest of every decision it re-decided:
+/// FNV-1a 64 over each decision's `verb_id`, `action_id`, `target_id`,
+/// `waypoint_id` and the score's bits (4 little-endian bytes each), oldest
+/// record first. Two machines that re-decide a replay to the same digest
+/// decided every row to the same bits; the desync-check kit
+/// (`examples/c/desync_check.c`) compares it with the committed golden
+/// digests. `*out_digest` is written 0 on failure.
+///
+/// # Safety
+/// `path` a valid NUL-terminated string; `out_report` and `out_digest`
+/// valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_replay_digest_file(
+    path: *const c_char,
+    out_report: *mut EktReplayReport,
+    out_digest: *mut u64,
+) -> EktStatus {
+    guard(|| {
+        if out_report.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_report is NULL"));
+        }
+        if out_digest.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_digest is NULL"));
+        }
+        if !out_report.is_aligned() || !out_digest.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "an output is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe {
+            out_report.write(EktReplayReport::default());
+            out_digest.write(0);
+        }
+        if path.is_null() {
+            return Err(fail(EktStatus::NullPointer, "path is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(path) }
+            .to_str()
+            .map_err(|_| fail(EktStatus::InvalidArgument, "path is not valid UTF-8"))?;
+        let (rep, digest) = ekit_core::replay_file_with_digest(Path::new(s)).map_err(map_err)?;
+        // SAFETY: as above; same `#[repr(C)]` layout.
+        unsafe {
+            out_report.cast::<ekit_core::ReplayReport>().write(rep);
+            out_digest.write(digest);
+        }
         Ok(())
     })
 }
@@ -6133,6 +6680,875 @@ pub unsafe extern "C" fn ekt_train_file(
     })
 }
 
+// ------------------------------------------------- perception and memory
+
+/// Tuning of a memory table (`ekt_memory_create`), fixed at creation. Fill
+/// it with `ekt_memory_config_default` and change what you need. Distances
+/// are in the game's units; cosines are of half-angles from the facing
+/// direction. Every value must be finite.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EktMemoryConfig {
+    /// Farthest a target can be seen (`> 0`).
+    pub vision_range: f32,
+    /// Within this distance a target is seen whatever the facing (`>= 0`).
+    pub vision_near: f32,
+    /// Cosine of the full-sight cone's half-angle (`-1..=1`).
+    pub vision_cos_fov: f32,
+    /// Cosine of the peripheral cone's half-angle (`<= vision_cos_fov`);
+    /// between the cones sight falls from `peripheral_weight` to 0.
+    pub vision_cos_peripheral: f32,
+    /// Sight at the inner edge of the peripheral band, `0..=1`.
+    pub peripheral_weight: f32,
+    /// Sight multiplier in total darkness, `0..=1`.
+    pub light_floor: f32,
+    /// `seen` at or above this is a sighting (`seen_player = 1`, the
+    /// last-known position moves), `0..=1`.
+    pub seen_threshold: f32,
+    /// How much a noise counts towards suspicion (`>= 0`).
+    pub hearing_weight: f32,
+    /// A noise at or above this is a stimulus and, without a sighting,
+    /// moves the last-known position, `0..=1`.
+    pub hearing_threshold: f32,
+    /// Suspicion added per pulse at stimulus 1 (`>= 0`).
+    pub suspicion_rise: f32,
+    /// Suspicion is multiplied by this every pulse (`0..=1`; see
+    /// `ekt_memory_half_life_decay`).
+    pub suspicion_decay: f32,
+    /// Familiarity added per pulse a character is seen, times how clearly.
+    pub familiarity_rise: f32,
+    /// Familiarity is multiplied by this every pulse (`0..=1`).
+    pub familiarity_decay: f32,
+    /// Threat added per pulse a hostile character is seen, times how
+    /// clearly.
+    pub threat_sight: f32,
+    /// Threat added to the character that dealt damage, times the damage.
+    pub threat_damage: f32,
+    /// Threat is multiplied by this every pulse (`0..=1`).
+    pub threat_decay: f32,
+    /// Side of a searched-spot grid cell (`> 0`).
+    pub search_cell: f32,
+    /// A searched spot's weight is multiplied by this every pulse (`0..=1`).
+    pub search_decay: f32,
+    /// Radius around the last-known position that `searched_nearby` counts
+    /// and `ekt_memory_propose_search` proposes in (`>= 0`).
+    pub search_radius: f32,
+    /// Summed spot weight within `search_radius` that reads as
+    /// `searched_nearby = 1` (`> 0`).
+    pub search_full: f32,
+    /// Waypoints in a cell searched at least this much are skipped (`0..=1`).
+    pub search_skip: f32,
+    /// Cap of `last_seen_age`, and its value without a last-known position
+    /// (`>= 1`).
+    pub max_age: u32,
+    /// Reserved; must be 0.
+    pub reserved: [u32; 10],
+}
+
+/// One character an NPC may perceive this pulse.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EktPerceiveTarget {
+    /// The character's id (`EKT_NO_ID` = empty), as in `target_ids`.
+    pub target_id: u32,
+    /// 1 if it counts for suspicion and the last-known position (the
+    /// player); 0 for a friend or bystander, who only gains familiarity.
+    pub hostile: u32,
+    /// 1 if the game's line-of-sight test to it was blocked.
+    pub occluded: u32,
+    /// Its position.
+    pub pos: [f32; 3],
+    /// Light on it, 0 (dark) to 1 (lit).
+    pub light: f32,
+    /// How hidden it is by cover or crouching, 0 to 1.
+    pub cover: f32,
+    /// Reserved; must be 0.
+    pub reserved: [u32; 2],
+}
+
+/// A noise made this pulse; every NPC of the call may hear it.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EktNoiseEvent {
+    /// Where it was made.
+    pub pos: [f32; 3],
+    /// How loud at the source, 0 to 1.
+    pub loudness: f32,
+    /// Distance at which it fades to nothing (`> 0`).
+    pub radius: f32,
+    /// Who made it (`EKT_NO_ID` if no one in particular).
+    pub source_id: u32,
+    /// Reserved; must be 0.
+    pub reserved: [u32; 2],
+}
+
+/// What one NPC perceives this pulse: the raw world facts.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EktPerceiveInput {
+    /// The NPC's memory row (`0..rows`), at most once per call.
+    pub row: u32,
+    /// `EKT_PERCEIVE_SEARCHING` or 0.
+    pub flags: u32,
+    /// The NPC's eye position.
+    pub pos: [f32; 3],
+    /// The way it looks (any length; zero sees only within `vision_near`).
+    pub facing: [f32; 3],
+    /// How well it hears, 0 (deaf) to 1.
+    pub hearing: f32,
+    /// Damage taken this pulse, 0 to 1.
+    pub damage: f32,
+    /// The character that dealt it (`EKT_NO_ID` if unknown).
+    pub damage_from: u32,
+    /// Used entries of `targets` (`0..=EKT_PERCEIVE_MAX_TARGETS`).
+    pub target_count: u32,
+    /// The characters it may perceive.
+    pub targets: [EktPerceiveTarget; EKT_PERCEIVE_MAX_TARGETS],
+    /// Reserved; must be 0.
+    pub reserved: [u32; 4],
+}
+
+/// Which raw column each perception output is written to, and which target
+/// features get familiarity and threat (`ekt_memory_bind`; plain data, may
+/// be filled by hand).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EktPerceptionBinding {
+    /// Per output (`EKT_PERCEPTION_*`): its raw column, or `EKT_NO_ID`.
+    pub columns: [u32; EKT_PERCEPTION_OUTPUTS],
+    /// Target feature slot for familiarity, or `EKT_NO_ID`.
+    pub familiarity_slot: u32,
+    /// Target feature slot for threat, or `EKT_NO_ID`.
+    pub threat_slot: u32,
+    /// Reserved; must be 0.
+    pub reserved: [u32; 4],
+}
+
+/// A candidate search waypoint (a navmesh point or cover spot).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EktSearchWaypoint {
+    /// The game's waypoint id (`EKT_NO_ID` = skip).
+    pub id: u32,
+    /// Its position.
+    pub pos: [f32; 3],
+    /// Reserved; must be 0.
+    pub reserved: [u32; 4],
+}
+
+/// A summary of one memory row (`ekt_memory_view`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EktMemoryView {
+    /// The outputs of the row's last perceive, by `EKT_PERCEPTION_*` index.
+    pub outputs: [f32; EKT_PERCEPTION_OUTPUTS],
+    /// The last-known position (zeros without one).
+    pub last_known: [f32; 3],
+    /// 1 if there is a last-known position.
+    pub has_last_known: u32,
+    /// The character it belongs to, or `EKT_NO_ID`.
+    pub last_target_id: u32,
+    /// The stimulus that set it (`EKT_STIMULUS_*`; 0 = none).
+    pub last_kind: u32,
+    /// Perceive calls the row has had since creation or reset.
+    pub pulses: u32,
+    /// Stimuli held.
+    pub stimulus_count: u32,
+    /// Searched spots held.
+    pub searched_count: u32,
+    /// Characters known.
+    pub known_count: u32,
+    /// Written as 0.
+    pub reserved: [u32; 4],
+}
+
+/// One remembered stimulus (`ekt_memory_stimulus`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EktStimulus {
+    /// `EKT_STIMULUS_SIGHT`, `_SOUND` or `_DAMAGE`.
+    pub kind: u32,
+    /// The character or noise source behind it, or `EKT_NO_ID`.
+    pub source_id: u32,
+    /// Where it came from.
+    pub pos: [f32; 3],
+    /// How strong, 0 to 1.
+    pub strength: f32,
+    /// Pulses since (0 = this pulse).
+    pub age_pulses: u32,
+    /// Written as 0.
+    pub reserved: [u32; 1],
+}
+
+/// Read a `*const T` as `&[U]` of `n` items where `T` and `U` share their
+/// `#[repr(C)]` layout; NULL is allowed for `n == 0`.
+///
+/// # Safety
+/// `p` valid for `n` reads of `T`, and `T`, `U` layout-identical.
+unsafe fn ffi_slice<'a, T, U>(p: *const T, n: usize, what: &str) -> Result<&'a [U], EktStatus> {
+    if n == 0 {
+        return Ok(&[]);
+    }
+    if p.is_null() {
+        return Err(fail(EktStatus::NullPointer, what));
+    }
+    if !p.is_aligned() {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "a row array is misaligned",
+        ));
+    }
+    // SAFETY: non-null, aligned, valid for `n` reads by contract; same layout.
+    Ok(unsafe { std::slice::from_raw_parts(p.cast::<U>(), n) })
+}
+
+/// Fill `*out` with the default memory tuning (a human-sized guard in
+/// metres: 20 m sight, an 80-degree full cone, suspicion decaying by 0.95
+/// a pulse).
+///
+/// # Safety
+/// `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_config_default(out: *mut EktMemoryConfig) -> EktStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        let c = ekit_core::MemoryConfig::default();
+        // SAFETY: non-null by check; same `#[repr(C)]` layout (asserted below).
+        unsafe { out.cast::<ekit_core::MemoryConfig>().write(c) };
+        Ok(())
+    })
+}
+
+/// The per-pulse decay factor that halves a value in about `pulses` pulses
+/// (`e^(-ln 2 / pulses)`, the same bits on every machine; 0 for 0), for the
+/// `*_decay` fields of `EktMemoryConfig`.
+#[no_mangle]
+pub extern "C" fn ekt_memory_half_life_decay(pulses: u32) -> f32 {
+    ekit_core::perception::half_life_decay(pulses)
+}
+
+/// Create a memory table of `rows` NPC rows (`>= 1`), every row fresh.
+/// The only allocation the table makes; nothing allocates per pulse.
+///
+/// # Safety
+/// `config` valid for a read; `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_create(
+    config: *const EktMemoryConfig,
+    rows: u32,
+    out: *mut *mut EktMemory,
+) -> EktStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        if config.is_null() {
+            return Err(fail(EktStatus::NullPointer, "config is NULL"));
+        }
+        // SAFETY: non-null; same `#[repr(C)]` layout.
+        let c = unsafe { ptr::read_unaligned(config.cast::<ekit_core::MemoryConfig>()) };
+        let inner = ekit_core::MemoryTable::new(&c, rows).map_err(map_err)?;
+        let h = Box::into_raw(Box::new(EktMemory { inner }));
+        // SAFETY: as above.
+        unsafe { out.write(h) };
+        Ok(())
+    })
+}
+
+/// Destroy a memory table. NULL is a no-op.
+///
+/// # Safety
+/// `memory` must be NULL or a live handle from `ekt_memory_create`.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_destroy(memory: *mut EktMemory) {
+    if memory.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw; ownership returned once.
+        drop(unsafe { Box::from_raw(memory) });
+    }));
+}
+
+/// Forget everything about `row` (an NPC that respawned or was replaced).
+///
+/// # Safety
+/// `memory` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_reset_row(memory: *mut EktMemory, row: u32) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let m = unsafe { memory.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        m.inner.reset_row(row).map_err(map_err)
+    })
+}
+
+/// How clearly an NPC at `npc_pos` (3 floats) looking along `facing` (3
+/// floats, any length) sees `target`, 0 to 1, into `*out`: 0 if empty,
+/// occluded or out of `vision_range`; else `(1 - dist / range) * angle *
+/// light * (1 - cover)` (see "Perception and memory" in the README). The
+/// same bits on every machine. What `ekt_memory_perceive` computes per
+/// target; no table needed.
+///
+/// # Safety
+/// `config` and `target` valid for a read; `npc_pos` and `facing` for 3
+/// reads; `out` for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_perceive_vision(
+    config: *const EktMemoryConfig,
+    npc_pos: *const f32,
+    facing: *const f32,
+    target: *const EktPerceiveTarget,
+    out: *mut f32,
+) -> EktStatus {
+    guard(|| {
+        if config.is_null()
+            || npc_pos.is_null()
+            || facing.is_null()
+            || target.is_null()
+            || out.is_null()
+        {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "config, npc_pos, facing, target or out is NULL",
+            ));
+        }
+        // SAFETY: non-null; valid by contract; same `#[repr(C)]` layouts.
+        let (c, p, f, t) = unsafe {
+            (
+                ptr::read_unaligned(config.cast::<ekit_core::MemoryConfig>()),
+                ptr::read_unaligned(npc_pos.cast::<[f32; 3]>()),
+                ptr::read_unaligned(facing.cast::<[f32; 3]>()),
+                ptr::read_unaligned(target.cast::<ekit_core::PerceiveTarget>()),
+            )
+        };
+        let v = ekit_core::perception::vision(&c, p, f, &t);
+        // SAFETY: non-null, writable by contract.
+        unsafe { out.write(v) };
+        Ok(())
+    })
+}
+
+/// How loud `noise` is to a listener at `pos` (3 floats) with `hearing` (0
+/// to 1), 0 to 1, into `*out`: `loudness * hearing * (1 - d^2 / radius^2)`
+/// inside `radius`, else 0. The same bits on every machine.
+///
+/// # Safety
+/// `pos` valid for 3 reads; `noise` for a read; `out` for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_perceive_hearing(
+    pos: *const f32,
+    hearing: f32,
+    noise: *const EktNoiseEvent,
+    out: *mut f32,
+) -> EktStatus {
+    guard(|| {
+        if pos.is_null() || noise.is_null() || out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "pos, noise or out is NULL"));
+        }
+        // SAFETY: non-null; valid by contract; same `#[repr(C)]` layout.
+        let (p, n) = unsafe {
+            (
+                ptr::read_unaligned(pos.cast::<[f32; 3]>()),
+                ptr::read_unaligned(noise.cast::<ekit_core::NoiseEvent>()),
+            )
+        };
+        let v = ekit_core::perception::hearing(p, hearing, &n);
+        // SAFETY: non-null, writable by contract.
+        unsafe { out.write(v) };
+        Ok(())
+    })
+}
+
+/// One pulse of perception, before the think call: for each of the
+/// `input_count` inputs, decay that row's meters and rings, then take in
+/// what the NPC sees (its targets), hears (all `noise_count` noises) and
+/// suffers (damage), and compute the row's outputs. Rows not named keep
+/// their state. Call `ekt_memory_write_features` next. A bad input
+/// (row out of range or named twice, a non-finite value, a reserved word
+/// set) fails the whole call and changes nothing. Allocates nothing.
+///
+/// # Safety
+/// `memory` live; `inputs` valid for `input_count` reads and `noises` for
+/// `noise_count` (either NULL when its count is 0).
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_perceive(
+    memory: *mut EktMemory,
+    inputs: *const EktPerceiveInput,
+    input_count: u32,
+    noises: *const EktNoiseEvent,
+    noise_count: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let m = unsafe { memory.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        // SAFETY: valid by contract; same `#[repr(C)]` layouts.
+        let ins = unsafe {
+            ffi_slice::<_, ekit_core::PerceiveInput>(inputs, input_count as usize, "inputs is NULL")
+        }?;
+        // SAFETY: as above.
+        let ns = unsafe {
+            ffi_slice::<_, ekit_core::NoiseEvent>(noises, noise_count as usize, "noises is NULL")
+        }?;
+        m.inner.perceive(ins, ns).map_err(map_err)
+    })
+}
+
+/// Resolve where each perception output goes, into `*out`: with an
+/// `adapter`, each field named `perceive.<output>` (`map
+/// perceive.suspicion -> suspicion ...`) gets that output in the raw row;
+/// with `adapter` NULL (think calls on feature rows), each output goes to
+/// the brain feature of the same name. Target features named `familiarity`
+/// and `threat` get those. Unmatched outputs are `EKT_NO_ID`. Call it once,
+/// at load.
+///
+/// # Safety
+/// `brain` live; `adapter` NULL or live; `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_bind(
+    brain: *const EktBrain,
+    adapter: *const EktAdapter,
+    out: *mut EktPerceptionBinding,
+) -> EktStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: NULL or live by contract.
+        let bind = match unsafe { adapter.as_ref() } {
+            Some(a) => ekit_core::PerceptionBinding::from_adapter(&b.inner, &a.inner),
+            None => ekit_core::PerceptionBinding::from_features(&b.inner),
+        };
+        // SAFETY: non-null; same `#[repr(C)]` layout.
+        unsafe {
+            out.cast::<ekit_core::PerceptionBinding>()
+                .write_unaligned(bind)
+        };
+        Ok(())
+    })
+}
+
+/// `ekt_memory_perceive`, recorded: the call's inputs, each named row's
+/// memory before it, `binding` and `first_row` go into `replay` first (a
+/// perception record; the file becomes replay format 7), so
+/// `ekt_replay_check_file` re-runs the perception bit for bit and checks
+/// the features it wrote. `first_row`: the think call's row that
+/// `inputs[0]` feeds (`inputs[i]` feeds `first_row + i`: write the features
+/// for those rows, in input order), or `EKT_NO_ID` if the outputs feed no
+/// recorded row. Record the think call after it as usual
+/// (`ekt_replay_record` or `_modes`). On error nothing is recorded or
+/// changed. Allocates nothing.
+///
+/// # Safety
+/// As `ekt_memory_perceive`; `replay` live; `binding` valid for a read.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_memory_perceive_recorded(
+    memory: *mut EktMemory,
+    replay: *mut EktReplay,
+    binding: *const EktPerceptionBinding,
+    first_row: u32,
+    inputs: *const EktPerceiveInput,
+    input_count: u32,
+    noises: *const EktNoiseEvent,
+    noise_count: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let m = unsafe { memory.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        // SAFETY: as above.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        if binding.is_null() {
+            return Err(fail(EktStatus::NullPointer, "binding is NULL"));
+        }
+        // SAFETY: non-null; same `#[repr(C)]` layout.
+        let b = unsafe { ptr::read_unaligned(binding.cast::<ekit_core::PerceptionBinding>()) };
+        // SAFETY: valid by contract; same `#[repr(C)]` layouts.
+        let ins = unsafe {
+            ffi_slice::<_, ekit_core::PerceiveInput>(inputs, input_count as usize, "inputs is NULL")
+        }?;
+        // SAFETY: as above.
+        let ns = unsafe {
+            ffi_slice::<_, ekit_core::NoiseEvent>(noises, noise_count as usize, "noises is NULL")
+        }?;
+        m.inner
+            .perceive_recorded(&mut r.inner, &b, first_row, ins, ns)
+            .map_err(map_err)
+    })
+}
+
+/// Copy the outputs of the `row_count` memory rows in `memory_rows` into
+/// `raw` (`row_count` rows of `row_stride` floats, `raw_len` floats in
+/// all): raw row `i` gets memory row `memory_rows[i]`'s outputs in the
+/// binding's columns; other columns are left as the game wrote them.
+/// Allocates nothing.
+///
+/// # Safety
+/// `memory` live; `binding` valid for a read; `memory_rows` for
+/// `row_count` reads; `raw` for `raw_len` writes.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_write_features(
+    memory: *const EktMemory,
+    binding: *const EktPerceptionBinding,
+    memory_rows: *const u32,
+    row_count: u32,
+    raw: *mut f32,
+    raw_len: usize,
+    row_stride: usize,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let m = unsafe { memory.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        if binding.is_null() {
+            return Err(fail(EktStatus::NullPointer, "binding is NULL"));
+        }
+        // SAFETY: non-null; same `#[repr(C)]` layout.
+        let b = unsafe { ptr::read_unaligned(binding.cast::<ekit_core::PerceptionBinding>()) };
+        // SAFETY: valid by contract.
+        let rows = unsafe {
+            ffi_slice::<u32, u32>(memory_rows, row_count as usize, "memory_rows is NULL")
+        }?;
+        if raw_len == 0 {
+            return m
+                .inner
+                .write_features(&b, rows, &mut [], row_stride)
+                .map_err(map_err);
+        }
+        if raw.is_null() {
+            return Err(fail(EktStatus::NullPointer, "raw is NULL"));
+        }
+        // SAFETY: non-null, valid for `raw_len` writes by contract.
+        let dst = unsafe { std::slice::from_raw_parts_mut(raw, raw_len) };
+        m.inner
+            .write_features(&b, rows, dst, row_stride)
+            .map_err(map_err)
+    })
+}
+
+/// Write familiarity and threat into `cands` (`row_count` rows; `cands[i]`
+/// belongs to memory row `memory_rows[i]`): for every legal target slot
+/// (`target_mask`), what the row knows of that `target_ids` character (0
+/// for a stranger) goes to the binding's target feature slots. Allocates
+/// nothing.
+///
+/// # Safety
+/// `memory` live; `binding` valid for a read; `memory_rows` and `cands`
+/// valid for `row_count` reads (and `cands` for writes).
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_write_target_features(
+    memory: *const EktMemory,
+    binding: *const EktPerceptionBinding,
+    memory_rows: *const u32,
+    row_count: u32,
+    cands: *mut EktNpcCandidates,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let m = unsafe { memory.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        if binding.is_null() {
+            return Err(fail(EktStatus::NullPointer, "binding is NULL"));
+        }
+        // SAFETY: non-null; same `#[repr(C)]` layout.
+        let b = unsafe { ptr::read_unaligned(binding.cast::<ekit_core::PerceptionBinding>()) };
+        let n = row_count as usize;
+        // SAFETY: valid by contract.
+        let rows = unsafe { ffi_slice::<u32, u32>(memory_rows, n, "memory_rows is NULL") }?;
+        if n == 0 {
+            return Ok(());
+        }
+        if cands.is_null() {
+            return Err(fail(EktStatus::NullPointer, "cands is NULL"));
+        }
+        if !cands.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "cands is misaligned"));
+        }
+        // SAFETY: non-null, aligned, valid for `n` reads and writes; same layout.
+        let cs = unsafe { std::slice::from_raw_parts_mut(cands.cast::<NpcCandidates>(), n) };
+        m.inner.write_target_features(&b, rows, cs).map_err(map_err)
+    })
+}
+
+/// Mark the grid cell of `pos` (3 floats) searched for `row`, as an
+/// `EKT_PERCEIVE_SEARCHING` pulse does for the NPC's own cell (a locker the
+/// guard opened).
+///
+/// # Safety
+/// `memory` live; `pos` valid for 3 reads.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_mark_searched(
+    memory: *mut EktMemory,
+    row: u32,
+    pos: *const f32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let m = unsafe { memory.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        if pos.is_null() {
+            return Err(fail(EktStatus::NullPointer, "pos is NULL"));
+        }
+        // SAFETY: non-null, valid for 3 reads by contract.
+        let p = unsafe { ptr::read_unaligned(pos.cast::<[f32; 3]>()) };
+        m.inner.mark_searched(row, p).map_err(map_err)
+    })
+}
+
+/// Search waypoints for `row`: of the `waypoint_count` `waypoints`, those
+/// within `search_radius` of its last-known position (its own position
+/// without one) whose cell is not searched, nearest first (ties to the
+/// lower id). Writes up to `max_ids` (at most `EKT_MAX_WAYPOINTS`) ids to
+/// `out_ids` and their number to `*out_count`. Allocates nothing.
+///
+/// # Safety
+/// `memory` live; `waypoints` valid for `waypoint_count` reads; `out_ids`
+/// for `max_ids` writes; `out_count` for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_propose_search(
+    memory: *const EktMemory,
+    row: u32,
+    waypoints: *const EktSearchWaypoint,
+    waypoint_count: u32,
+    out_ids: *mut u32,
+    max_ids: u32,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let m = unsafe { memory.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        if out_count.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_count is NULL"));
+        }
+        // SAFETY: valid by contract; same `#[repr(C)]` layout.
+        let wps = unsafe {
+            ffi_slice::<_, ekit_core::SearchWaypoint>(
+                waypoints,
+                waypoint_count as usize,
+                "waypoints is NULL",
+            )
+        }?;
+        let mut ids = [EKT_NO_ID; EKT_MAX_WAYPOINTS];
+        let cap = (max_ids as usize).min(EKT_MAX_WAYPOINTS);
+        let n = m
+            .inner
+            .propose_search(row, wps, &mut ids[..cap])
+            .map_err(map_err)?;
+        if n > 0 {
+            if out_ids.is_null() {
+                return Err(fail(EktStatus::NullPointer, "out_ids is NULL"));
+            }
+            // SAFETY: non-null, valid for `max_ids >= n` writes by contract.
+            unsafe { ptr::copy_nonoverlapping(ids.as_ptr(), out_ids, n) };
+        }
+        // SAFETY: non-null by check.
+        unsafe { out_count.write(n as u32) };
+        Ok(())
+    })
+}
+
+/// `ekt_memory_propose_search` straight into `cand`'s waypoint slots:
+/// `waypoint_ids` get the proposals, `waypoint_costs` their distance from
+/// the search centre, `waypoint_mask` one bit per proposal (the rest
+/// cleared). `*out_count` (may be NULL) is how many.
+///
+/// # Safety
+/// `memory` live; `waypoints` valid for `waypoint_count` reads; `cand` for
+/// a read and a write; `out_count` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_fill_search(
+    memory: *const EktMemory,
+    row: u32,
+    waypoints: *const EktSearchWaypoint,
+    waypoint_count: u32,
+    cand: *mut EktNpcCandidates,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let m = unsafe { memory.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        if cand.is_null() {
+            return Err(fail(EktStatus::NullPointer, "cand is NULL"));
+        }
+        if !cand.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "cand is misaligned"));
+        }
+        // SAFETY: valid by contract; same `#[repr(C)]` layout.
+        let wps = unsafe {
+            ffi_slice::<_, ekit_core::SearchWaypoint>(
+                waypoints,
+                waypoint_count as usize,
+                "waypoints is NULL",
+            )
+        }?;
+        // SAFETY: non-null, aligned, valid by contract; same layout.
+        let c = unsafe { &mut *cand.cast::<NpcCandidates>() };
+        let n = m.inner.fill_search(row, wps, c).map_err(map_err)?;
+        if !out_count.is_null() {
+            // SAFETY: non-null, writable by contract.
+            unsafe { out_count.write(n as u32) };
+        }
+        Ok(())
+    })
+}
+
+/// A summary of `row` into `*out`: its outputs, last-known position and
+/// ring sizes.
+///
+/// # Safety
+/// `memory` live; `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_view(
+    memory: *const EktMemory,
+    row: u32,
+    out: *mut EktMemoryView,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let m = unsafe { memory.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        let v = m.inner.view(row).map_err(map_err)?;
+        // SAFETY: non-null; same `#[repr(C)]` layout.
+        unsafe { out.cast::<ekit_core::MemoryView>().write_unaligned(v) };
+        Ok(())
+    })
+}
+
+/// `row`'s `index`-th most recent stimulus (0 = newest) into `*out`;
+/// `*out_found` is 1, or 0 (and `*out` untouched) when the row holds fewer.
+///
+/// # Safety
+/// `memory` live; `out` and `out_found` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_stimulus(
+    memory: *const EktMemory,
+    row: u32,
+    index: u32,
+    out: *mut EktStimulus,
+    out_found: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let m = unsafe { memory.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        if out.is_null() || out_found.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out or out_found is NULL"));
+        }
+        let s = m.inner.stimulus(row, index).map_err(map_err)?;
+        if let Some(s) = s {
+            // SAFETY: non-null; same `#[repr(C)]` layout.
+            unsafe { out.cast::<ekit_core::Stimulus>().write_unaligned(s) };
+        }
+        // SAFETY: non-null by check.
+        unsafe { out_found.write(u32::from(s.is_some())) };
+        Ok(())
+    })
+}
+
+/// What `row` knows of character `target_id`: its familiarity and threat,
+/// each 0 to 1, into `*out_familiarity` and `*out_threat`, and 1 into
+/// `*out_known`; for a stranger both values are 0 and `*out_known` is 0.
+/// Any output may be NULL.
+///
+/// # Safety
+/// `memory` live; the outputs NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_known_target(
+    memory: *const EktMemory,
+    row: u32,
+    target_id: u32,
+    out_familiarity: *mut f32,
+    out_threat: *mut f32,
+    out_known: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let m = unsafe { memory.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        let k = m.inner.known_target(row, target_id).map_err(map_err)?;
+        let (f, t) = k.map_or((0.0, 0.0), |k| (k.familiarity, k.threat));
+        // SAFETY: each non-null output is writable by contract.
+        unsafe {
+            if !out_familiarity.is_null() {
+                out_familiarity.write(f);
+            }
+            if !out_threat.is_null() {
+                out_threat.write(t);
+            }
+            if !out_known.is_null() {
+                out_known.write(u32::from(k.is_some()));
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Static, NUL-terminated name of perception output `output`
+/// (`EKT_PERCEPTION_*`: `"suspicion"`, ...), the part after `perceive.` in
+/// an adapter field; NULL for an unknown index.
+#[no_mangle]
+pub extern "C" fn ekt_perception_output_name(output: u32) -> *const c_char {
+    let s: &'static [u8] = match output {
+        0 => b"suspicion\0",
+        1 => b"seen\0",
+        2 => b"seen_player\0",
+        3 => b"last_seen_age\0",
+        4 => b"last_seen_dist\0",
+        5 => b"heard_noise\0",
+        6 => b"hurt\0",
+        7 => b"searched_nearby\0",
+        8 => b"has_last_known\0",
+        9 => b"max_threat\0",
+        _ => return ptr::null(),
+    };
+    s.as_ptr().cast()
+}
+
+const _: () = assert!(
+    std::mem::size_of::<EktMemoryConfig>() == std::mem::size_of::<ekit_core::MemoryConfig>()
+        && std::mem::size_of::<EktPerceiveTarget>()
+            == std::mem::size_of::<ekit_core::PerceiveTarget>()
+        && std::mem::size_of::<EktPerceiveInput>()
+            == std::mem::size_of::<ekit_core::PerceiveInput>()
+        && std::mem::size_of::<EktNoiseEvent>() == std::mem::size_of::<ekit_core::NoiseEvent>()
+        && std::mem::size_of::<EktPerceptionBinding>()
+            == std::mem::size_of::<ekit_core::PerceptionBinding>()
+        && std::mem::size_of::<EktSearchWaypoint>()
+            == std::mem::size_of::<ekit_core::SearchWaypoint>()
+        && std::mem::size_of::<EktMemoryView>() == std::mem::size_of::<ekit_core::MemoryView>()
+        && std::mem::size_of::<EktStimulus>() == std::mem::size_of::<ekit_core::Stimulus>()
+        && std::mem::offset_of!(EktPerceiveInput, targets)
+            == std::mem::offset_of!(ekit_core::PerceiveInput, targets)
+        && std::mem::offset_of!(EktMemoryConfig, max_age)
+            == std::mem::offset_of!(ekit_core::MemoryConfig, max_age)
+        && std::mem::offset_of!(EktMemoryView, pulses)
+            == std::mem::offset_of!(ekit_core::MemoryView, pulses)
+        && EKT_PERCEIVE_MAX_TARGETS == ekit_core::MAX_PERCEIVE_TARGETS
+        && EKT_MEMORY_MAX_STIMULI == ekit_core::MAX_STIMULI
+        && EKT_MEMORY_MAX_SEARCHED == ekit_core::MAX_SEARCHED
+        && EKT_MEMORY_MAX_KNOWN == ekit_core::MAX_KNOWN_TARGETS
+        && EKT_PERCEPTION_OUTPUTS == ekit_core::PERCEPTION_OUTPUTS
+        && EKT_PERCEIVE_SEARCHING == ekit_core::perception::PERCEIVE_SEARCHING
+        && EKT_STIMULUS_DAMAGE == ekit_core::perception::STIMULUS_DAMAGE
+        && EKT_PERCEPTION_MAX_THREAT as usize == ekit_core::perception::OUT_MAX_THREAT
+);
+
 const _: () = assert!(std::mem::size_of::<EktDecision>() == std::mem::size_of::<Decision>());
 const _: () =
     assert!(std::mem::size_of::<EktTrainReport>() == std::mem::size_of::<ekit_core::TrainReport>());
@@ -6162,6 +7578,14 @@ const _: () =
     assert!(std::mem::size_of::<EktNpcCandidates>() == std::mem::size_of::<NpcCandidates>());
 const _: () =
     assert!(std::mem::size_of::<EktTraceEntry>() == std::mem::size_of::<ekit_core::TraceEntry>());
+const _: () = assert!(
+    std::mem::size_of::<EktModeState>() == std::mem::size_of::<ekit_core::ModeState>()
+        && std::mem::size_of::<EktModeState>() == 32
+        && std::mem::offset_of!(EktNpcCandidates, mode_id)
+            == std::mem::offset_of!(NpcCandidates, mode_id)
+        && std::mem::offset_of!(EktTraceEntry, mode_id)
+            == std::mem::offset_of!(ekit_core::TraceEntry, mode_id)
+);
 const _: () = assert!(
     std::mem::size_of::<EktCompactRow>() == std::mem::size_of::<ekit_core::compact::CompactRow>()
         && std::mem::size_of::<EktCompactTarget>()
