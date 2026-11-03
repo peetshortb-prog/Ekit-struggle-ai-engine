@@ -353,7 +353,8 @@ results are discarded):
    `c = own_switch_cost[a] or else switch_cost`: if `c > 0`, `l[a] = l[a] -
    c`; and for `a == last_verb_id` with `k = keep_bonus[a]`: if `k > 0`,
    `l[a] = l[a] + k`.
-3. **Targets** (section 7).
+4. **Targets** (section 7; utility scoring only: under considerations the
+   targets were scored in section 5.2).
 
 ## 7. Targets (utility scoring)
 
@@ -460,9 +461,15 @@ if s > 0: for c: p[c] = (f32) ((f64) p[c] / s)
 
 * `T > 0`: the softmax above of `q[c] = l[c] / T` (f32 division; a masked
   `-inf` stays `-inf`).
-* `T == 0`: `p[c] = 0` for every `c`, then `p[best] = 1.0` for the first `c`
-  (lowest id) with `l[c] > -inf` and `l[c]` greater than every earlier such
-  `l` (strictly); no `p` is 1 when every verb is masked.
+* `T == 0`: `p[c] = 0` for every `c`, then `p[best] = 1.0`, where
+
+  ```text
+  best = none
+  for c in 0..A: if l[c] > -inf and (best is none or l[c] > l[best]): best = c
+  ```
+
+  (the lowest id among the largest scores; NaN is never chosen); no `p` is 1
+  when every verb is masked.
 
 There is no gate renormalisation under considerations.
 
