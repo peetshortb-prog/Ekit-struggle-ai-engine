@@ -1,0 +1,134 @@
+# Ekit Brain - a stealth game's guard, with alert levels as modes.
+#
+#   modes = unaware, suspicious, searching, alert, giving_up
+#
+# names the guard's alert levels; the first is where every guard starts.
+# The game keeps each guard's mode in its candidates row (mode_id,
+# mode_age_pulses) and sends back what the last call returned, the way it
+# keeps the verb clock. Each pulse, before scoring:
+#
+#   1. the transitions are tried top to bottom and the first that applies
+#      fires (one per pulse): its 'from' is the guard's mode ('*' = any
+#      other), every 'when' condition holds, the guard has been in the
+#      mode at least 'after' pulses, and the mode's 'min_stay' has run out
+#      (an 'interrupt' transition ignores min_stay);
+#   2. the guard is scored in the new mode: only the mode's 'legal' verbs
+#      (and only those the game allows), with the mode's 'style', and the
+#      mode's 'bias' lines added.
+#
+# Hysteresis: a guard turns suspicious above noise 0.3 but calms down only
+# below 0.1, and only after 6 quiet pulses, so a guard on the edge does not
+# flicker between the two.
+#
+# Features the game sends each pulse:
+#   noise     loudest noise heard this pulse, 0 (silence) to 1
+#   seen      how clearly the guard sees the player, 0 to 1
+#   hp_ratio  health, 0 to 1
+#   cover     distance to the nearest cover in metres, 0 to 10
+#   alarm     1 while the base alarm rings, else 0
+
+brain_version = 1
+schema_version = 1
+min_format = 15
+waypoint_slots = 4
+confidence_threshold = 0.20
+switch_cost = 0.3
+safe_action = idle_look
+survive_action = flee
+features = noise, seen, hp_ratio, cover, alarm
+range noise 0 1
+range seen 0 1
+range hp_ratio 0 1
+range cover 0 10
+range alarm 0 1
+target_features = distance
+target_range distance 0 50
+styles = calm, wary, aggressive
+modes = unaware, suspicious, searching, alert, giving_up
+
+action patrol
+  bias 1.0
+  feature noise -1.0
+
+action idle_look
+  bias 0.5
+  feature noise 1.0
+
+action investigate
+  feature noise 2.0
+  feature seen 1.0
+  target distance -0.05
+
+action search
+  bias 0.5
+  feature noise 1.0
+  feature alarm 1.0
+  min_commit 2
+
+action call_out
+  feature alarm 1.5
+  feature seen 0.5
+  cooldown 8
+
+action chase
+  feature seen 2.0
+  feature hp_ratio 1.0
+  target distance -0.05
+
+action shoot
+  feature seen 3.0 curve step at=0.6
+  feature hp_ratio 0.5
+  target distance -0.1
+
+action take_cover
+  feature cover -0.3
+  feature hp_ratio -1.0
+  bias 1.0
+
+action return_post
+  bias 1.0
+
+action flee
+  feature hp_ratio -3.0
+  bias 0.5
+
+style wary
+  search bias 1.0
+  investigate feature noise 2.5
+
+style aggressive
+  chase bias 0.5
+  shoot bias 0.5
+
+# Alert levels. Order matters: the first transition that applies fires.
+transition * -> alert when interrupt
+transition unaware -> alert when seen > 0.7
+transition unaware -> suspicious when noise > 0.3
+transition suspicious -> alert when seen > 0.5
+transition suspicious -> searching when noise > 0.6 after 3 pulses
+transition suspicious -> unaware when noise < 0.1 after 6 pulses
+transition searching -> alert when seen > 0.4
+transition searching -> giving_up when noise < 0.1 and seen < 0.1 after 12 pulses
+transition alert -> searching when seen < 0.1 and not interrupt after 8 pulses
+transition giving_up -> suspicious when noise > 0.5
+transition giving_up -> unaware after 5 pulses
+
+mode unaware
+  legal patrol idle_look
+
+mode suspicious
+  legal idle_look investigate call_out
+  bias investigate 0.5
+
+mode searching
+  legal investigate search call_out
+  style wary
+
+mode alert
+  legal chase shoot take_cover call_out flee
+  style aggressive
+  bias call_out 0.5
+  min_stay 6
+
+mode giving_up
+  legal return_post idle_look

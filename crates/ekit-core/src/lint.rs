@@ -50,6 +50,22 @@
 //! * `idle-variety`: `variety` under `scoring = considerations` with
 //!   `temperature = 0`: all the probability is on the best verb, so there
 //!   is nothing to vary.
+//! * `unreachable-mode`: a mode no chain of transitions from the initial
+//!   mode leads to (a game may still send it as `mode_id`, but the brain
+//!   never enters it).
+//! * `mode-no-legal`: a mode whose `legal` verbs are all vetoed in every
+//!   situation (`never-legal`): a row in it has nothing legal and keeps its
+//!   last decision.
+//! * `mode-no-exit`: a reachable mode no transition leaves: once in it, an
+//!   NPC stays.
+//! * `min-stay-exit`: a `min_stay` that holds nothing back (every way out
+//!   is an `interrupt` transition, which ignores it) or that is longer than
+//!   an exit's own `after`, so that `after` never matters.
+//! * `mode-condition-range`: a transition condition that is never true (the
+//!   transition never fires) or always true (the condition changes nothing)
+//!   over the feature's declared range.
+//! * `idle-mode-bias`: a mode's `bias` line for a verb its `legal` line
+//!   leaves out.
 //!
 //! The score checks use the declared ranges (`range <feature> <lo> <hi>`,
 //! `target_range <name> <lo> <hi>` in the header); a feature without one may
@@ -64,6 +80,7 @@ use crate::brain::{
     consideration_factor, consideration_mod_factor, Brain, Scoring, MAX_TARGET_FEATURES,
 };
 use crate::curve::CurveKind;
+use crate::modes::{CmpOp, Condition};
 
 /// One lint finding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -292,7 +309,16 @@ impl Ctx<'_> {
             let w = f64::from(m.weight);
             mem = Iv::new(mem.lo + w.min(0.0), mem.hi + w.max(0.0));
         }
-        iv.add(mem)
+        // A mode's bias line, in whichever mode the NPC is.
+        let mut mode = Iv::pt(0.0);
+        for m in &b.modes().modes {
+            for &(u, w) in &m.bias {
+                if u as usize == v {
+                    mode = mode.hull(Iv::pt(f64::from(w)));
+                }
+            }
+        }
+        iv.add(mem).add(mode)
     }
 
     /// Utility: verb `v`'s feature terms (bias + weighted columns) in
@@ -471,12 +497,21 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
                 read[fi as usize] = true;
             }
         }
+        for t in &brain.modes().transitions {
+            for c in &t.when {
+                if let Condition::Feature { feature, .. } = *c {
+                    if (feature as usize) < fc {
+                        read[feature as usize] = true;
+                    }
+                }
+            }
+        }
         for (f, name) in brain.feature_names().iter().enumerate() {
             if !read[f] {
                 warn(
                     "unread-feature",
                     format!(
-                        "{}feature '{name}' is never read (no action, style, goal, consider or times line weighs it); the game still has to send it",
+                        "{}feature '{name}' is never read (no action, style, goal, consider, times or transition line reads it); the game still has to send it",
                         cx.at(lines.features)
                     ),
                 );
@@ -591,6 +626,9 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
                 );
             }
         }
+    }
+    if brain.has_modes() {
+        mode_checks(&cx, &mut warn);
     }
 
     for (e, name) in brain.event_names().iter().enumerate() {
@@ -828,6 +866,15 @@ fn semantic(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
             && b.min_commit(v) == b.min_commit(u)
             && b.cooldown(v) == b.cooldown(u)
             && b.goals().iter().all(|g| g.advance[v] == g.advance[u])
+            && b.modes().modes.iter().all(|m| {
+                let bias = |x: usize| {
+                    m.bias
+                        .iter()
+                        .find(|&&(y, _)| y as usize == x)
+                        .map(|&(_, w)| w.to_bits())
+                };
+                m.allows(v) == m.allows(u) && bias(v) == bias(u)
+            })
     };
     for u in 0..a {
         if let Some(v) = (0..u).find(|&v| same_lines(v, u)) {
@@ -941,6 +988,160 @@ fn curve_ranges(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
             b.target_feature_range(k),
             &c.kind,
         );
+    }
+}
+
+/// The mode checks (`unreachable-mode`, `mode-no-legal`, `mode-no-exit`,
+/// `min-stay-exit`, `mode-condition-range`, `idle-mode-bias`).
+fn mode_checks(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
+    let b = cx.brain;
+    let ms = b.modes();
+    let lines = &b.annotations().lines;
+    let names = b.mode_names();
+    let mode_at = |m: usize| {
+        let l = lines.mode_blocks.get(m).copied().unwrap_or(0);
+        cx.at(if l == 0 { lines.modes } else { l })
+    };
+    let tr_at = |i: usize| cx.at(lines.transitions.get(i).copied().unwrap_or(0));
+    let reach = ms.reachable();
+    for (m, &r) in reach.iter().enumerate() {
+        if !r {
+            warn(
+                "unreachable-mode",
+                format!(
+                    "{}mode '{}' can never be entered: no transition from the initial mode '{}' (or a mode it can reach) leads to it",
+                    mode_at(m),
+                    names[m],
+                    names[0]
+                ),
+            );
+        }
+    }
+    // Verbs vetoed in every situation (as `never-legal` finds them).
+    let cons = b.scoring() == Scoring::Considerations;
+    let dead: Vec<bool> = (0..cx.a)
+        .map(|v| {
+            b.considers().iter().any(|c| {
+                c.action as usize == v
+                    && clamp01(curve_iv(
+                        &c.kind,
+                        range_iv(b.feature_range(c.feature as usize)),
+                    ))
+                    .hi <= 0.0
+            }) || (cons
+                && (0..b.style_count()).all(|st| b.action_weight(st, v).unwrap_or(1.0) <= 0.0))
+        })
+        .collect();
+    for (m, md) in ms.modes.iter().enumerate() {
+        if let Some(l) = &md.legal {
+            if (0..cx.a).filter(|&v| l[v]).all(|v| dead[v]) {
+                warn(
+                    "mode-no-legal",
+                    format!(
+                        "{}every verb mode '{}' allows is vetoed in every situation, so a row in it has no legal verb and keeps its last decision",
+                        mode_at(m),
+                        md.name
+                    ),
+                );
+            }
+            for &(v, _) in &md.bias {
+                if !l[v as usize] {
+                    warn(
+                        "idle-mode-bias",
+                        format!(
+                            "{}mode '{}' biases '{}', which its legal line leaves out; the bias changes nothing",
+                            mode_at(m),
+                            md.name,
+                            cx.name(v as usize)
+                        ),
+                    );
+                }
+            }
+        }
+        let exits: Vec<(usize, &crate::modes::Transition)> = ms
+            .transitions
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| (t.from == m as u32 || t.from == crate::NO_ID) && t.to != m as u32)
+            .collect();
+        if exits.is_empty() && reach[m] && ms.modes.len() > 1 {
+            warn(
+                "mode-no-exit",
+                format!(
+                    "{}no transition leaves mode '{}': once an NPC enters it, it stays",
+                    mode_at(m),
+                    md.name
+                ),
+            );
+        }
+        if md.min_stay > 0 {
+            if exits.iter().all(|(_, t)| t.urgent()) {
+                warn(
+                    "min-stay-exit",
+                    format!(
+                        "{}min_stay {} of mode '{}' holds nothing back: {}",
+                        mode_at(m),
+                        md.min_stay,
+                        md.name,
+                        if exits.is_empty() {
+                            "no transition leaves the mode"
+                        } else {
+                            "every way out is an 'interrupt' transition, which ignores min_stay"
+                        }
+                    ),
+                );
+            } else {
+                for &(i, t) in &exits {
+                    if !t.urgent() && t.after > 0 && t.after < md.min_stay {
+                        warn(
+                            "min-stay-exit",
+                            format!(
+                                "{}transition {} waits 'after {} pulses' but min_stay {} of mode '{}' is longer, so the after never matters",
+                                tr_at(i),
+                                i + 1,
+                                t.after,
+                                md.min_stay,
+                                md.name
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for (i, t) in ms.transitions.iter().enumerate() {
+        for c in &t.when {
+            let Condition::Feature { feature, op, value } = *c else {
+                continue;
+            };
+            let Some((lo, hi)) = b.feature_range(feature as usize) else {
+                continue;
+            };
+            let (never, always) = match op {
+                CmpOp::Gt => (hi <= value, lo > value),
+                CmpOp::Ge => (hi < value, lo >= value),
+                CmpOp::Lt => (lo >= value, hi < value),
+                CmpOp::Le => (lo > value, hi <= value),
+            };
+            if never || always {
+                let fname = &b.feature_names()[feature as usize];
+                warn(
+                    "mode-condition-range",
+                    format!(
+                        "{}transition {}: '{fname} {} {value}' is {} over '{fname}''s declared range {lo}..{hi}, so {}",
+                        tr_at(i),
+                        i + 1,
+                        op.as_str(),
+                        if never { "never true" } else { "always true" },
+                        if never {
+                            "the transition never fires"
+                        } else {
+                            "the condition changes nothing"
+                        }
+                    ),
+                );
+            }
+        }
     }
 }
 

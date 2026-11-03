@@ -1,6 +1,6 @@
 # Ekit Brain - a squad of six where at most two attack the player at once.
 #
-# Squad lines (brain format 15) coordinate the NPCs of one batch. They take
+# Squad lines (brain format 16) coordinate the NPCs of one batch. They take
 # effect in ekt_thinker_think_squad (Rust: CpuThinker::think_squad), which
 # carries one EktSquadRow per NPC beside its candidates and decision; every
 # other think call decides each NPC alone and ignores them.
@@ -27,7 +27,7 @@
 
 brain_version = 1
 schema_version = 1
-min_format = 15
+min_format = 16
 confidence_threshold = 0.05
 switch_cost = 0.25
 safe_action = take_cover

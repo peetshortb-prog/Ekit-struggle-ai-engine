@@ -1,4 +1,4 @@
-//! Squad coordination (brain format 15): tokens, roles and target
+//! Squad coordination (brain format 16): tokens, roles and target
 //! hysteresis through `CpuThinker::think_squad`.
 
 use ekit_core::{

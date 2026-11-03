@@ -1,4 +1,4 @@
-//! Squad coordination: tokens, roles and target hysteresis (brain format 15).
+//! Squad coordination: tokens, roles and target hysteresis (brain format 16).
 //!
 //! These brain lines decide something *between* the NPCs of one batch, so
 //! they take effect only in [`crate::CpuThinker::think_squad`] (C
@@ -215,7 +215,7 @@ impl Coordination {
         Ok(())
     }
 
-    /// Append the binary form (brain format 15) to `out`.
+    /// Append the binary form (brain format 16) to `out`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         let put = |out: &mut Vec<u8>, v: u32| out.extend_from_slice(&v.to_le_bytes());
         let name = |out: &mut Vec<u8>, s: &str| {

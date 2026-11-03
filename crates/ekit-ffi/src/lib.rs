@@ -136,8 +136,11 @@ pub const EKT_NAME_GOAL: u32 = 5;
 /// `ekt_brain_name` kinds: input columns as a brain file writes them: the
 /// features, then each curve or `times` column (`threat_level curve step at=0.5`).
 pub const EKT_NAME_INPUT: u32 = 6;
+/// `ekt_brain_name` kinds: modes (`modes = ...`), by mode id; 0 names for a
+/// brain without modes.
+pub const EKT_NAME_MODE: u32 = 7;
 /// `ekt_brain_name` kinds: token pools (`token <name> max <n>` lines), by
-/// the id `EktSquadRow::token_id` carries. (7 is kept for brain modes.)
+/// the id `EktSquadRow::token_id` carries.
 pub const EKT_NAME_TOKEN: u32 = 8;
 /// `ekt_brain_name` kinds: squad roles (`role <name>` lines), by the id
 /// `EktSquadRow::role_id` carries.
@@ -805,11 +808,21 @@ pub struct EktTraceEntry {
     pub reason: u32,
     /// Number of pulses the current goal has been active.
     pub goal_age_pulses: u32,
-    /// The playstyle that scored this row: the row's `style_id`, or the
-    /// brain's `interrupt_style` while the row's interrupt flag was up.
+    /// The playstyle that scored this row: the row's `style_id`, the mode's
+    /// `style`, or the brain's `interrupt_style` while the row's interrupt
+    /// flag was up.
     pub style_id: u32,
+    /// The mode the row was decided in (after any transition); 0 for a
+    /// brain without modes. (Was a reserved word.)
+    pub mode_id: u32,
+    /// The mode the row was in before this pulse (`mode_id` when no
+    /// transition fired). (Was a reserved word.)
+    pub mode_from_id: u32,
+    /// The transition that fired this pulse, counted from 1 in file order;
+    /// 0 = none. (Was a reserved word.)
+    pub mode_transition: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 4],
+    pub reserved_tail: [u32; 1],
 }
 
 /// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
@@ -875,10 +888,20 @@ pub struct EktNpcCandidates {
     /// that changes per NPC and pulse (for example a hash of the match seed,
     /// the NPC and the pulse) to vary, or a constant to replay.
     pub variety_seed: u32,
+    /// The NPC's mode, for a brain with `modes = ...` (`0` = the initial
+    /// mode): send back the `mode_id` the last call returned for this NPC
+    /// (`ekt_thinker_modes`). Must be 0 for a brain without modes; a mode
+    /// the brain lacks fails the row. (Was a reserved word: 0 keeps the old
+    /// behaviour.)
+    pub mode_id: u32,
+    /// Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
+    /// send back the last call's `mode_age_pulses`. Must be 0 for a brain
+    /// without modes. (Was a reserved word.)
+    pub mode_age_pulses: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
     /// for a later version is never silently misread.
-    pub reserved: [u32; 3],
+    pub reserved: [u32; 1],
 }
 
 /// One NPC of a compact batch (`ekt_thinker_think_compact`): the scalar
@@ -921,8 +944,12 @@ pub struct EktCompactRow {
     pub first_legal: u32,
     /// Number of legal verbs (`0..=EKT_MAX_LEGAL_VERBS`; 0 keeps the last decision).
     pub legal_count: u32,
+    /// The NPC's mode (`EktNpcCandidates::mode_id`).
+    pub mode_id: u32,
+    /// Pulses in that mode (`EktNpcCandidates::mode_age_pulses`).
+    pub mode_age_pulses: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0.
-    pub reserved: [u32; 7],
+    pub reserved: [u32; 5],
 }
 
 /// One nominated target of a compact row. 24 bytes.
@@ -1034,8 +1061,11 @@ pub struct EktExplainVerb {
     pub first_term: u32,
     /// Number of the verb's terms there.
     pub term_count: u32,
+    /// The row's mode's `bias` line for this verb, included in `logit` (0
+    /// without one). (Was a reserved word.)
+    pub mode_term: f32,
     /// Written as 0.
-    pub reserved_tail: [u32; 4],
+    pub reserved_tail: [u32; 3],
 }
 
 /// Summary of `ekt_explain_row`.
@@ -1052,8 +1082,38 @@ pub struct EktExplainReport {
     pub verb_count: u32,
     /// Terms written in all.
     pub term_count: u32,
+    /// The mode the row was decided in (0 without modes). Its legal list
+    /// narrows each verb's `legal`. (Was a reserved word.)
+    pub mode_id: u32,
+    /// The mode before this pulse (`mode_id` when no transition fired).
+    pub mode_from_id: u32,
+    /// The transition that fired, from 1 in file order; 0 = none.
+    /// `ekt_explain_mode` says why.
+    pub mode_transition: u32,
+    /// Pulses in `mode_id`, this one included.
+    pub mode_age_pulses: u32,
     /// Written as 0.
-    pub reserved_tail: [u32; 8],
+    pub reserved_tail: [u32; 4],
+}
+
+/// One NPC row's mode after a think call (`ekt_thinker_modes`). Store it
+/// and send `mode_id` and `mode_age_pulses` back in the NPC's next
+/// `EktNpcCandidates`. A failed row keeps what it sent; all zero for a
+/// brain without modes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EktModeState {
+    /// The mode the row was decided in (after any transition).
+    pub mode_id: u32,
+    /// Pulses decided in `mode_id`, this one included (1 on the pulse a
+    /// transition entered it).
+    pub mode_age_pulses: u32,
+    /// The mode before this pulse (`mode_id` when no transition fired).
+    pub from_mode_id: u32,
+    /// The transition that fired, counted from 1 in file order; 0 = none.
+    pub transition: u32,
+    /// Written as 0.
+    pub reserved_tail: [u32; 4],
 }
 
 thread_local! {
@@ -3016,6 +3076,7 @@ fn brain_names(b: &Brain, kind: u32) -> Result<std::borrow::Cow<'_, [String]>, E
         EKT_NAME_EVENT => Cow::Borrowed(b.event_names()),
         EKT_NAME_GOAL => Cow::Owned(b.goals().iter().map(|g| g.name.clone()).collect()),
         EKT_NAME_INPUT => Cow::Owned((0..b.input_count()).map(|c| b.input_label(c)).collect()),
+        EKT_NAME_MODE => Cow::Owned(b.mode_names()),
         EKT_NAME_TOKEN => Cow::Owned(
             b.coordination()
                 .tokens
@@ -3483,7 +3544,11 @@ pub unsafe extern "C" fn ekt_explain_row(
             style_id: x.style,
             verb_count: x.verbs.len() as u32,
             term_count: n_terms as u32,
-            reserved_tail: [0; 8],
+            mode_id: x.mode.mode_id,
+            mode_from_id: x.mode.from_mode_id,
+            mode_transition: x.mode.transition,
+            mode_age_pulses: x.mode.mode_age_pulses,
+            reserved_tail: [0; 4],
         };
         // SAFETY: non-null, valid for a write by contract.
         unsafe { out_report.write(report) };
@@ -3510,7 +3575,8 @@ pub unsafe extern "C" fn ekt_explain_row(
                 probability: v.probability,
                 first_term: t as u32,
                 term_count: vt.len() as u32,
-                reserved_tail: [0; 4],
+                mode_term: v.mode_term,
+                reserved_tail: [0; 3],
             };
             // SAFETY: `i < max_verbs` checked above; valid by contract.
             unsafe { verbs.add(i).write(ev) };
@@ -3520,6 +3586,156 @@ pub unsafe extern "C" fn ekt_explain_row(
                 t += 1;
             }
         }
+        Ok(())
+    })
+}
+
+/// Why a row is in its mode: the mode part of `ekt_explain_row` as plain
+/// lines (`mode searching: entered from suspicious by transition 5 ...`,
+/// then one line per transition out of the row's mode: fired, held by
+/// `min_stay`, waiting for its `after`, or which condition failed, with the
+/// values it read). Same arguments as `ekt_explain_row` (`prev` the row's
+/// live decision; no life table: modes do not read it). Writes the text
+/// into `buf` (up to `buf_len` bytes, always NUL-terminated when
+/// `buf_len > 0`); `*out_len` (may be NULL) is its full length. Empty for a
+/// brain without modes. Tools use: it allocates.
+///
+/// # Safety
+/// As `ekt_explain_row`; `buf` valid for `buf_len` writes (NULL allowed
+/// when `buf_len == 0`); `out_len` NULL or valid for a write.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_explain_mode(
+    brain: *const EktBrain,
+    adapter: *const EktAdapter,
+    raw: *const f32,
+    raw_len: usize,
+    cand: *const EktNpcCandidates,
+    prev: EktDecision,
+    buf: *mut c_char,
+    buf_len: usize,
+    out_len: *mut usize,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: NULL or live by contract.
+        let ad = unsafe { adapter.as_ref() }.map(|a| &a.inner);
+        if raw.is_null() || cand.is_null() {
+            return Err(fail(EktStatus::NullPointer, "raw or cand is NULL"));
+        }
+        // SAFETY: valid for `raw_len` reads by contract.
+        let raw = unsafe { std::slice::from_raw_parts(raw, raw_len) };
+        // SAFETY: identical `#[repr(C)]` layouts (asserted below).
+        let c = unsafe { &*cand.cast::<NpcCandidates>() };
+        // SAFETY: as above.
+        let p: Decision = unsafe { std::mem::transmute::<EktDecision, Decision>(prev) };
+        let x = ekit_core::explain::explain_row(&b.inner, ad, raw, c, p, None).map_err(map_err)?;
+        let text = ekit_core::explain::mode_text(&b.inner, c, &x);
+        let bytes = text.as_bytes();
+        if !out_len.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_len.write(bytes.len()) };
+        }
+        if buf_len > 0 {
+            if buf.is_null() {
+                return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+            }
+            let n = bytes.len().min(buf_len - 1);
+            // SAFETY: `buf` is non-null and valid for `buf_len` writes.
+            unsafe {
+                ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
+                buf.add(n).write(0);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Every row's mode after the thinker's last decision call
+/// (`ekt_thinker_think_cpu`, `_life`, `_compact` or `_gpu`; threads
+/// included), in batch order: one `EktModeState` per row. Store each and
+/// send its `mode_id` and `mode_age_pulses` back in the NPC's next
+/// `EktNpcCandidates`, the way `last_verb_id` comes from the last decision.
+/// `*out_count` (may be NULL) is the number of rows; it is 0 after an
+/// `ekt_thinker_think_budget` frame (whose rows span several calls: decide
+/// a mode brain's rows with plain calls) or a call that failed. With
+/// `max_rows` smaller than that count nothing is copied and
+/// `EKT_STATUS_CAPACITY_EXCEEDED` is returned. All zero for a brain
+/// without modes. Allocates nothing.
+///
+/// # Safety
+/// `thinker` must be a live handle; `out` valid for `max_rows` writes (NULL
+/// allowed when `max_rows == 0`); `out_count` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_modes(
+    thinker: *const EktThinker,
+    out: *mut EktModeState,
+    max_rows: u32,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        let m = t.inner.row_modes();
+        if !out_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_count.write(m.len() as u32) };
+        }
+        if m.len() > max_rows as usize {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "max_rows is smaller than the last call's rows",
+            ));
+        }
+        if m.is_empty() {
+            return Ok(());
+        }
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: `out` is valid for `max_rows >= m.len()` writes; the C and
+        // core structs share their `#[repr(C)]` layout (asserted below).
+        unsafe { ptr::copy_nonoverlapping(m.as_ptr().cast::<EktModeState>(), out, m.len()) };
+        Ok(())
+    })
+}
+
+/// Look up a mode id by its NUL-terminated `name` (`modes = ...` order; 0 is
+/// the initial mode). `EKT_STATUS_INVALID_ARGUMENT` if `brain` has no such
+/// mode.
+///
+/// # Safety
+/// `brain` must be a live handle; `name` a valid NUL-terminated string;
+/// `out_mode_id` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_brain_mode_id(
+    brain: *const EktBrain,
+    name: *const c_char,
+    out_mode_id: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        if out_mode_id.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_mode_id is NULL"));
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        if name.is_null() {
+            return Err(fail(EktStatus::NullPointer, "name is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(EktStatus::InvalidArgument, "name is not valid UTF-8"))?;
+        let id = b
+            .inner
+            .mode_id(s)
+            .ok_or_else(|| fail(EktStatus::InvalidArgument, "unknown mode name"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_mode_id.write(id) };
         Ok(())
     })
 }
@@ -3600,7 +3816,7 @@ pub unsafe extern "C" fn ekt_thinker_think_cpu(
     })
 }
 
-/// `ekt_thinker_think_cpu` for a squad (brain format 15): the brain's
+/// `ekt_thinker_think_cpu` for a squad (brain format 16): the brain's
 /// `token`, `role` and target hysteresis lines coordinate the rows of this
 /// batch. `squad_rows` (`batch_rows` entries, in/out) is each row's
 /// `EktSquadRow`, kept by the game beside its decision.
@@ -6019,11 +6235,82 @@ pub unsafe extern "C" fn ekt_replay_record(
     })
 }
 
+/// `ekt_replay_record` plus each row's mode after the call (`modes`,
+/// `batch_rows` long, from `ekt_thinker_modes`), so `ekt_replay_check_file`
+/// checks the modes bit for bit too (replay format 6). Use it for a brain
+/// with modes.
+///
+/// # Safety
+/// As `ekt_replay_record`; `modes` valid for `batch_rows` reads.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_replay_record_modes(
+    replay: *mut EktReplay,
+    state_version: u64,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    candidates: *const EktNpcCandidates,
+    batch_rows: u32,
+    before: *const EktDecision,
+    after: *const EktDecision,
+    report: *const EktThinkReport,
+    modes: *const EktModeState,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        if candidates.is_null()
+            || before.is_null()
+            || after.is_null()
+            || report.is_null()
+            || modes.is_null()
+        {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "candidates, before, after, report or modes is NULL",
+            ));
+        }
+        if !candidates.is_aligned()
+            || !before.is_aligned()
+            || !after.is_aligned()
+            || !report.is_aligned()
+            || !modes.is_aligned()
+        {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "a row array is misaligned",
+            ));
+        }
+        if batch_rows == 0 {
+            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let n = batch_rows as usize;
+        // SAFETY: non-null, aligned, valid for `n` reads by contract; the C and
+        // core structs share their `#[repr(C)]` layout.
+        let (cands, bef, aft, rep, ms) = unsafe {
+            (
+                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
+                std::slice::from_raw_parts(before.cast::<Decision>(), n),
+                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                ptr::read(report.cast::<ekit_core::ThinkReport>()),
+                std::slice::from_raw_parts(modes.cast::<ekit_core::ModeState>(), n),
+            )
+        };
+        r.inner
+            .record_modes(state_version, ins[0], row_stride, cands, bef, aft, &rep, ms)
+            .map_err(map_err)
+    })
+}
+
 /// Record one `ekt_thinker_think_squad` call: as `ekt_replay_record`, plus
 /// each row's `EktSquadRow` before the call (`squad_before`, what was
 /// passed in) and after it (`squad_after`, what it wrote), so
 /// `ekt_replay_check_file` re-decides the tokens, roles and target
-/// hysteresis bit for bit (replay format 6). Allocates nothing.
+/// hysteresis bit for bit (replay format 7). Allocates nothing.
 ///
 /// # Safety
 /// As `ekt_replay_record`; `squad_before` and `squad_after` valid for
@@ -6515,6 +6802,14 @@ const _: () =
     assert!(std::mem::size_of::<EktNpcCandidates>() == std::mem::size_of::<NpcCandidates>());
 const _: () =
     assert!(std::mem::size_of::<EktTraceEntry>() == std::mem::size_of::<ekit_core::TraceEntry>());
+const _: () = assert!(
+    std::mem::size_of::<EktModeState>() == std::mem::size_of::<ekit_core::ModeState>()
+        && std::mem::size_of::<EktModeState>() == 32
+        && std::mem::offset_of!(EktNpcCandidates, mode_id)
+            == std::mem::offset_of!(NpcCandidates, mode_id)
+        && std::mem::offset_of!(EktTraceEntry, mode_id)
+            == std::mem::offset_of!(ekit_core::TraceEntry, mode_id)
+);
 const _: () = assert!(
     std::mem::size_of::<EktCompactRow>() == std::mem::size_of::<ekit_core::compact::CompactRow>()
         && std::mem::size_of::<EktCompactTarget>()

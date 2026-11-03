@@ -16,4 +16,5 @@ battle.uaereplay             0x3a9cc16f7c64bc96
 battle-format3.uaereplay     0x3a9cc16f7c64bc96
 battle-format2.uaereplay     0x20857905d62f95c1
 battle-considerations.ekreplay 0xf89aa2f52136984f
+battle-modes.ekreplay        0x6afcccb3b43af60e
 battle-squad.ekreplay        0x22f6bcc2c50a6d60

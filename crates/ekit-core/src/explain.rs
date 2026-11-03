@@ -27,6 +27,7 @@ use crate::brain::{
 };
 use crate::error::{CoreError, Result};
 use crate::life::LifeTable;
+use crate::modes::{Condition, ModeState, TransitionCheck};
 use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter};
 
 /// One input column times its weight, for one verb.
@@ -85,6 +86,8 @@ pub struct VerbExplanation {
     pub memory_term: f32,
     /// `- switch_cost` (another verb than the current one) or `+ keep_bonus`.
     pub switch_term: f32,
+    /// The row's mode's `bias` line for this verb (0 without one).
+    pub mode_term: f32,
     /// Product of the verb's `consider` factors (1 without any); 0 vetoes.
     /// Under considerations, the product of every factor, target lines
     /// included.
@@ -112,6 +115,11 @@ pub struct RowExplanation {
     pub decision: Decision,
     /// The supervisor's reason (`TraceReason` code).
     pub reason: u32,
+    /// The row's mode after the step (all zero for a brain without modes).
+    pub mode: ModeState,
+    /// Every transition, checked for this row: why the one that fired did,
+    /// and why the others did not. Empty without modes.
+    pub transitions: Vec<TransitionCheck>,
 }
 
 /// Explain one row. `raw` is the row's raw fields (with `adapter`) or its
@@ -169,6 +177,7 @@ pub fn explain_row(
         ))?
         .to_vec();
     let reason = thinker.traces().first().map_or(0, |t| t.reason);
+    let mode = thinker.row_modes().first().copied().unwrap_or_default();
 
     // The inputs, as the thinker builds them.
     let mut inputs = vec![0.0f32; f];
@@ -181,17 +190,34 @@ pub fn explain_row(
     }
     brain.expand_inputs(&mut inputs);
 
-    let style = if cand.interrupt != 0 && brain.interrupt_style() != NO_ID {
-        brain.interrupt_style()
+    let style = brain.row_style(cand.style_id, cand.interrupt != 0, mode.mode_id);
+    let mode_def = brain.modes().modes.get(mode.mode_id as usize);
+    let transitions = if brain.has_modes() {
+        brain.modes().check(
+            &inputs[..fc],
+            cand.interrupt != 0,
+            cand.mode_id,
+            cand.mode_age_pulses,
+        )
     } else {
-        cand.style_id
+        Vec::new()
+    };
+    let mode_term = |v: usize| {
+        mode_def.map_or(0.0, |m| {
+            m.bias
+                .iter()
+                .find(|&&(u, _)| u as usize == v)
+                .map_or(0.0, |&(_, b)| b)
+        })
     };
     let w = brain.layer_weights_styled(style, 0).unwrap_or(&[]);
     let bias = brain.layer_bias_styled(style, 0).unwrap_or(&[]);
     let tw_all = brain.target_weights_styled(style).unwrap_or(&[]);
     let tf = brain.target_feature_names().len().min(MAX_TARGET_FEATURES);
     let lc = (cand.legal_count as usize).min(MAX_LEGAL_VERBS);
-    let legal = |v: usize| cand.legal_verbs[..lc].contains(&(v as u32));
+    let legal = |v: usize| {
+        cand.legal_verbs[..lc].contains(&(v as u32)) && mode_def.is_none_or(|m| m.allows(v))
+    };
 
     // Goal and memory terms, on a copy of the table taken before the call.
     let mut goal = vec![0.0f32; a];
@@ -214,7 +240,16 @@ pub fn explain_row(
     let mut verbs = Vec::with_capacity(a);
     for v in 0..a {
         if cons {
-            let x = explain_considerations(brain, style, &inputs, cand, v, goal[v], memory[v]);
+            let x = explain_considerations(
+                brain,
+                style,
+                &inputs,
+                cand,
+                v,
+                goal[v],
+                memory[v],
+                mode_term(v),
+            );
             let age = cand.verb_age_pulses;
             let timing_veto = timing_vetoed(brain, cand, v, age, &legal);
             verbs.push(VerbExplanation {
@@ -248,6 +283,7 @@ pub fn explain_row(
             }
         }
         logit += goal[v] + memory[v];
+        logit += mode_term(v);
         // Switch cost / keep bonus.
         let last = cand.last_verb_id;
         let mut switch_term = 0.0f32;
@@ -329,6 +365,7 @@ pub fn explain_row(
             goal_term: goal[v],
             memory_term: memory[v],
             switch_term,
+            mode_term: mode_term(v),
             consider,
             factors,
             timing_veto,
@@ -341,6 +378,8 @@ pub fn explain_row(
         verbs,
         decision: d[0],
         reason,
+        mode,
+        transitions,
     })
 }
 
@@ -389,6 +428,7 @@ fn switch_term_of(brain: &Brain, cand: &NpcCandidates, v: usize) -> f32 {
 
 /// One verb under `scoring = considerations`, in the thinker's order
 /// (`legal`, `timing_veto` and `probability` are filled by the caller).
+#[allow(clippy::too_many_arguments)]
 fn explain_considerations(
     brain: &Brain,
     style: u32,
@@ -397,6 +437,7 @@ fn explain_considerations(
     v: usize,
     goal: f32,
     memory: f32,
+    mode_term: f32,
 ) -> VerbExplanation {
     let m = consideration_mod_factor(brain.consideration_count(v));
     let mut factors = Vec::new();
@@ -474,10 +515,11 @@ fn explain_considerations(
     let weight = brain.action_weight(style, v).unwrap_or(1.0);
     let switch_term = switch_term_of(brain, cand, v);
     // The thinker: weight * product, then the goal and memory terms (life
-    // path), then the switch term.
+    // path), the mode's bias, then the switch term.
     let mut logit = product * weight;
     logit += goal;
     logit += memory;
+    logit += mode_term;
     logit += switch_term;
     VerbExplanation {
         action: v as u32,
@@ -489,10 +531,93 @@ fn explain_considerations(
         goal_term: 0.0,
         memory_term: 0.0,
         switch_term,
+        mode_term,
         consider: product,
         factors,
         timing_veto: false,
         logit,
         probability: 0.0,
     }
+}
+
+/// The mode part of an explanation as plain lines: the mode the row was
+/// decided in, the transition that fired and why, and why each other
+/// transition out of the row's mode did not. Empty for a brain without
+/// modes.
+pub fn mode_text(brain: &Brain, cand: &NpcCandidates, x: &RowExplanation) -> String {
+    if !brain.has_modes() {
+        return String::new();
+    }
+    let names = brain.mode_names();
+    let name = |m: u32| names.get(m as usize).map_or("?", String::as_str);
+    let mut s = String::new();
+    let m = x.mode;
+    if m.transition != 0 {
+        s.push_str(&format!(
+            "mode {}: entered from {} by transition {} (after {} pulses there)\n",
+            name(m.mode_id),
+            name(m.from_mode_id),
+            m.transition,
+            cand.mode_age_pulses
+        ));
+    } else {
+        s.push_str(&format!(
+            "mode {}: stays ({} pulses in it, this one included)\n",
+            name(m.mode_id),
+            m.mode_age_pulses
+        ));
+    }
+    let lines = &brain.annotations().lines.transitions;
+    for c in &x.transitions {
+        if !c.from_matches {
+            continue;
+        }
+        let t = &brain.modes().transitions[c.transition as usize - 1];
+        let at = lines
+            .get(c.transition as usize - 1)
+            .and_then(|&l| brain.annotations().label(l))
+            .map_or(String::new(), |l| format!(" ({l})"));
+        let conds: Vec<String> = c
+            .conditions
+            .iter()
+            .map(|k| match k.condition {
+                Condition::Feature { feature, op, value } => format!(
+                    "{} = {} {} {} {}",
+                    brain.feature_names()[feature as usize],
+                    k.value,
+                    op.as_str(),
+                    value,
+                    if k.holds { "yes" } else { "no" }
+                ),
+                Condition::Interrupt(want) => format!(
+                    "{}interrupt {}",
+                    if want { "" } else { "not " },
+                    if k.holds { "yes" } else { "no" }
+                ),
+            })
+            .collect();
+        let state = if c.fired {
+            "fired".to_owned()
+        } else if c.held_by_min_stay {
+            format!(
+                "held: min_stay {} of {}",
+                brain.modes().modes[cand.mode_id as usize].min_stay,
+                name(cand.mode_id)
+            )
+        } else if c.waiting_after {
+            format!("waiting: after {} pulses", t.after)
+        } else if c.conditions.iter().all(|k| k.holds) {
+            "not tried: an earlier transition fired".to_owned()
+        } else {
+            "conditions not met".to_owned()
+        };
+        s.push_str(&format!(
+            "transition {}{at} -> {}: {state}{}{}\n",
+            c.transition,
+            name(t.to),
+            if conds.is_empty() { "" } else { "; " },
+            conds.join(", ")
+        ));
+    }
+    s
 }

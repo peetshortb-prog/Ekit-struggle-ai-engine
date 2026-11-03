@@ -34,6 +34,7 @@ pub mod gpu;
 pub mod graph;
 pub mod life;
 pub mod lint;
+pub mod modes;
 mod pool;
 pub mod replay;
 pub mod shares;
@@ -59,6 +60,10 @@ pub use curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
+pub use modes::{
+    CmpOp, Condition, ModeDef, ModeState, Modes, Transition, MAX_CONDITIONS, MAX_MODES,
+    MAX_TRANSITIONS,
+};
 pub use replay::{
     decisions_digest, replay_file, replay_file_with_digest, ReplayFile, ReplayLog, ReplayRecord,
     ReplayReport,

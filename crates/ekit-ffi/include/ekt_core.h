@@ -252,10 +252,20 @@ typedef struct EktNpcCandidates {
   // that changes per NPC and pulse (for example a hash of the match seed,
   // the NPC and the pulse) to vary, or a constant to replay.
   uint32_t variety_seed;
+  // The NPC's mode, for a brain with `modes = ...` (`0` = the initial
+  // mode): send back the `mode_id` the last call returned for this NPC
+  // (`ekt_thinker_modes`). Must be 0 for a brain without modes; a mode
+  // the brain lacks fails the row. (Was a reserved word: 0 keeps the old
+  // behaviour.)
+  uint32_t mode_id;
+  // Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
+  // send back the last call's `mode_age_pulses`. Must be 0 for a brain
+  // without modes. (Was a reserved word.)
+  uint32_t mode_age_pulses;
   // Reserved for fields added after the ABI freeze. Must be 0: a row with
   // a non-zero word fails (it keeps its last decision), so a game built
   // for a later version is never silently misread.
-  uint32_t reserved[3];
+  uint32_t reserved[1];
 } EktNpcCandidates;
 
 // Three-ID decision output for one NPC row.
@@ -305,11 +315,21 @@ typedef struct EktTraceEntry {
   uint32_t reason;
   // Number of pulses the current goal has been active.
   uint32_t goal_age_pulses;
-  // The playstyle that scored this row: the row's `style_id`, or the
-  // brain's `interrupt_style` while the row's interrupt flag was up.
+  // The playstyle that scored this row: the row's `style_id`, the mode's
+  // `style`, or the brain's `interrupt_style` while the row's interrupt
+  // flag was up.
   uint32_t style_id;
+  // The mode the row was decided in (after any transition); 0 for a
+  // brain without modes. (Was a reserved word.)
+  uint32_t mode_id;
+  // The mode the row was in before this pulse (`mode_id` when no
+  // transition fired). (Was a reserved word.)
+  uint32_t mode_from_id;
+  // The transition that fired this pulse, counted from 1 in file order;
+  // 0 = none. (Was a reserved word.)
+  uint32_t mode_transition;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[4];
+  uint32_t reserved_tail[1];
 } EktTraceEntry;
 
 // Summary of one `ekt_thinker_think_cpu` call, including self-timed CPU nanoseconds.

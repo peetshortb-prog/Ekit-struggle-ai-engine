@@ -68,6 +68,7 @@ action advance
 | `confidence_threshold`, `safe_action`, `survive_action`, `switch_cost` | the supervisor (section 4). |
 | `styles = ...`, `interrupt_style = ...` | playstyles (section 6). |
 | `events = ...` | memory (section 8). |
+| `modes = ...`, `transition ...`, `mode <name>` | modes: alert levels and other states (section 9). |
 | `goal_weight`, `plan_bonus`, `plan_len`, `interrupt_goal` | goals and plans (section 7). |
 | `variety = 3` | pick among the 3 most likely verbs (section 4). |
 
@@ -102,7 +103,7 @@ action flee
 
 An `action <name>` block is one verb. `bias` is its score when every feature
 is 0; each `feature <name> <weight>` line adds `value * weight`. A feature
-the header does not declare is an error that names the line (section 10).
+the header does not declare is an error that names the line (section 12).
 
 ### Response curves
 
@@ -477,7 +478,112 @@ line (`ekt_brain_event_id` looks one up for the game). Read by
 `ekt_thinker_think_cpu` call ignores these lines. Up to 64 events and 256
 `remember` lines. Brain format 11.
 
-## 9. Squads: tokens, roles and target hysteresis
+## 9. Modes: alert levels and other states
+
+Brain format 15. A stealth guard is not one utility function: unaware it patrols, suspicious it
+looks around, searching it sweeps the area, alert it fights, and when it
+gives up it walks back to its post. `modes = ...` in the header names
+such states (the first is where every NPC starts), `transition` lines
+say when an NPC moves between them, and a `mode <name>` block says what
+changes while it is in one. `examples/stealth_guard_modes.brain`:
+
+```text
+modes = unaware, suspicious, searching, alert, giving_up
+
+transition * -> alert when interrupt
+transition unaware -> alert when seen > 0.7
+transition unaware -> suspicious when noise > 0.3
+transition suspicious -> alert when seen > 0.5
+transition suspicious -> searching when noise > 0.6 after 3 pulses
+transition suspicious -> unaware when noise < 0.1 after 6 pulses
+transition searching -> alert when seen > 0.4
+transition searching -> giving_up when noise < 0.1 and seen < 0.1 after 12 pulses
+transition alert -> searching when seen < 0.1 and not interrupt after 8 pulses
+transition giving_up -> suspicious when noise > 0.5
+transition giving_up -> unaware after 5 pulses
+
+mode unaware
+  legal patrol idle_look
+mode suspicious
+  legal idle_look investigate call_out
+  bias investigate 0.5
+mode alert
+  legal chase shoot take_cover call_out flee
+  style aggressive
+  bias call_out 0.5
+  min_stay 6
+```
+
+*Per mode* (all optional; a mode without a block changes nothing):
+`legal <verbs...>` narrows the game's legal list (a verb must be in
+both), `style <name>` scores the row with that style (the brain's
+`interrupt_style` still wins while the interrupt flag is up), `bias
+<verb> <n>` adds `n` to that verb's score (under `scoring =
+considerations` it is added to the bounded score, like `keep_bonus`), and
+`min_stay <pulses>` keeps the NPC in the mode that long.
+
+*Transitions*: `transition <from|*> -> <to> [when <cond> [and <cond>]...]
+[after <n> pulses]`. A condition is `<feature> <op> <number>` (`<`,
+`<=`, `>`, `>=` on one of the game's features after the adapter; a
+missing or NaN value is never true), `interrupt` or `not interrupt`.
+`*` means any other mode. Once per pulse, before scoring, the
+transitions are tried **in file order** and the **first** that applies
+fires (never two in one pulse): its `from` is the NPC's mode (or `*`),
+every condition holds, the NPC has been in the mode at least `after`
+pulses, and the mode's `min_stay` has run out. A transition with an
+`interrupt` condition ignores `min_stay`, so an emergency always gets
+through. Hysteresis comes from different thresholds (suspicious above
+0.3, calm again only below 0.1) and from `after` on the way back down,
+so a guard on the edge does not flicker; `min_stay` holds every
+non-interrupt way out, escalation included, so prefer `after` on the
+calming transitions and keep `min_stay` for "once alert, stay alert".
+Mode age counts pulses in the mode, so "not seen for 8 pulses" is
+`after 8 pulses` only when nothing else moved the NPC; send a
+`time_since_seen` feature when it must be exact. Then the row is scored
+in its new mode, with either scoring.
+
+*Where the state lives.* The game keeps each NPC's mode, the way it keeps
+the verb clock: two `EktNpcCandidates` words that were reserved,
+`mode_id` (0 = the initial mode) and `mode_age_pulses` (pulses decided in
+that mode). After every think call, `ekt_thinker_modes(thinker, out,
+max_rows, &n)` (Rust: `CpuThinker::row_modes`) gives one `EktModeState`
+per row: the new `mode_id` and `mode_age_pulses` (send both back next
+pulse), the mode it came from and the transition that fired (counted
+from 1 in file order, 0 = none). One mechanism for every call: plain
+(`ekt_thinker_think_cpu`, what the engine plugins use, no resident table
+needed), life, compact (`EktCompactRow.mode_id` / `mode_age_pulses`),
+threads and the GPU profile (a mode with a `style` line is CPU-only
+there). A zeroed row is a fresh NPC in the initial mode, so a game that
+never heard of modes sends zeros and nothing changes; a brain without
+modes needs both words 0, and a mode the brain lacks fails that row
+(it keeps its decision and its mode). Rows whose features fail keep
+their state; a row with nothing legal still takes its transition.
+Not yet: per-row modes after `ekt_thinker_think_budget` (its frame spans
+several calls: `ekt_thinker_modes` reports 0 rows, so decide a mode
+brain with plain calls) and through `ekit-remote` (the host reads the
+mode words, but neither returns the new mode nor the trace's mode
+fields).
+
+*Seeing it.* Each `EktTraceEntry` carries `mode_id`, `mode_from_id` and
+`mode_transition`; `EktExplainReport` the same plus `mode_age_pulses`,
+each verb's `mode_term` (its bias in the mode) and `legal` narrowed by the
+mode; `ekt_explain_mode` writes why, one line per transition out of the
+row's mode (`transition 5 (line 108) -> searching: fired; noise = 0.8 >
+0.6 yes`, `held: min_stay 6 of alert`, `waiting: after 6 pulses`,
+`conditions not met`). `EKT_NAME_MODE` names modes,
+`ekt_brain_mode_id` looks one up. `ekt_replay_record_modes` records each
+row's mode too (replay format 6; files without them, and format 5 and
+older, still load), so `ekt_replay_check_file` re-decides modes bit for
+bit; CI re-decides a recorded squad of guards
+(`tests/golden/battle-modes.ekreplay`) on every platform. A hot-swap
+keeps mode names and order (rows hold mode ids); transitions and mode
+blocks may change. Up to 32 modes, 256 transitions, 8 conditions each.
+Lint: `unreachable-mode`, `mode-no-legal`, `mode-no-exit`,
+`min-stay-exit`, `mode-condition-range` (with declared ranges) and
+`idle-mode-bias`. A wrong name in a transition (mode, feature) is a
+load error with its line, not a lint.
+
+## 10. Squads: tokens, roles and target hysteresis
 
 Everything above decides one NPC at a time. Squad lines decide something
 *between* the NPCs of one batch: who may attack now, who leads, and whether
@@ -486,7 +592,7 @@ an NPC stays on its target. They take effect in `ekt_thinker_think_squad`
 beside its candidates and decision: the game stores it per NPC and passes it
 back every pulse, and the engine writes the role, the token and the target
 memory into it. Every other think call ignores these lines (lint says
-`squad-only`). Brain format 15.
+`squad-only`). Brain format 16.
 
 Nothing in a squad decision depends on the order of the rows: ties go by
 value and then `npc_id`, so the same NPCs in a shuffled batch decide the
@@ -598,12 +704,12 @@ simply dropped.
 
 A squad call is recorded with `ekt_replay_record_squad` (the squad rows
 before and after the call go into the record) and re-decides bit for bit
-like any other replay (replay format 6).
+like any other replay (replay format 7).
 `crates/ekit-core/tests/golden/battle-squad.ekreplay` is a three-squad
 battle with shuffled rows that every CI platform re-decides to the same
 digest.
 
-## 10. Composition: 30 roles, not 30 copies
+## 11. Composition: 30 roles, not 30 copies
 
 ```text
 include ../sample_role.brain
@@ -627,7 +733,7 @@ the sample rifleman with three actions changed. Errors inside an included
 file name that file and line. Includes need a file on disk (loading by
 path); `const` and `override` also work on text.
 
-## 11. Errors, lint and "why did it do that?"
+## 12. Errors, lint and "why did it do that?"
 
 **Errors name the line.** A file that does not load says why, in plain
 words: `brain line 29: unknown feature 'mana'`,
@@ -653,6 +759,11 @@ at load and logs what it says:
 | `idle-style` | a style, or a line of it, that sets the default's value |
 | `twin-actions` | two verbs with identical lines: they split one verb's probability, or under considerations the later never wins |
 | `idle-variety` | `variety` under considerations with `temperature = 0` |
+| `unreachable-mode` | a mode no transition from the initial mode (or a mode it can reach) leads to |
+| `mode-no-legal` | every verb a mode allows is `never-legal` |
+| `mode-no-exit` | a mode no transition leaves: once an NPC enters it, it stays |
+| `min-stay-exit` | a `min_stay` only interrupt transitions leave, or longer than an exit's `after` |
+| `idle-mode-bias` | a mode biases a verb its `legal` line leaves out, so the bias changes nothing |
 
 A message about a line starts with it, like a load error (`line 12: ...`,
 or `line 3 (base.brain line 12): ...` for an included file).
@@ -675,6 +786,7 @@ has none). With them lint also reports:
 | `never-wins` | a verb whose best score over the ranges is below another verb's worst in every style, so it loses whenever both are legal (with `variety = N`, below N others). Goal, memory and switch terms are counted at their extremes; `safe_action` and `survive_action` are exempt |
 | `curve-range` | a curve set outside its feature's range: `step` always 0 or 1, a `logistic` midpoint outside, a `clamp` that clamps nothing, `points` breakpoints the feature never reaches, a constant curve |
 | `saturating-weights` | (utility) a verb whose score spans more than 20 over the ranges; past a gap of about 10 the softmax gives one verb ~100%, so `confidence_threshold`, `variety` and the score bars stop telling verbs apart |
+| `mode-condition-range` | a transition condition that is always or never true over its feature's declared range |
 
 A feature without a range may take any value, except where a curve bounds
 it, so the checks only conclude what is certain.
@@ -699,7 +811,7 @@ differing row. The separate, commercial Ekit Workbench is a decision viewer
 over these files, and runs designers' rules (`.checks`) as pass/fail tests
 in CI.
 
-## 12. Limits at a glance
+## 13. Limits at a glance
 
 | what | limit |
 |---|---|
@@ -712,6 +824,7 @@ in CI.
 | plan steps | `plan_len`, 1 to 8 (default 4) |
 | memory per resident | last 8 events |
 | `min_commit` / `cooldown` | 0 to 1,000,000 pulses |
+| modes / transitions / conditions per transition | 32 / 256 / 8 |
 | token pools / roles | 16 / 16 (a pool's or role's `max`: 1 to 1,000,000) |
 
 A text brain compiles to one linear layer. The experimental GPU path uses

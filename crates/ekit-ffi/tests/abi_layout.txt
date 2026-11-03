@@ -154,7 +154,10 @@ struct EktTraceEntry size=60 align=4
   EktTraceEntry.reason @32
   EktTraceEntry.goal_age_pulses @36
   EktTraceEntry.style_id @40
-  EktTraceEntry.reserved_tail @44
+  EktTraceEntry.mode_id @44
+  EktTraceEntry.mode_from_id @48
+  EktTraceEntry.mode_transition @52
+  EktTraceEntry.reserved_tail @56
 struct EktNpcCandidates size=1156 align=4
   EktNpcCandidates.npc_id @0
   EktNpcCandidates.interrupt @4
@@ -176,7 +179,9 @@ struct EktNpcCandidates size=1156 align=4
   EktNpcCandidates.verb_age_pulses @1132
   EktNpcCandidates.prev_verb_id @1136
   EktNpcCandidates.variety_seed @1140
-  EktNpcCandidates.reserved @1144
+  EktNpcCandidates.mode_id @1144
+  EktNpcCandidates.mode_age_pulses @1148
+  EktNpcCandidates.reserved @1152
 struct EktCompactRow size=96 align=4
   EktCompactRow.npc_id @0
   EktCompactRow.interrupt @4
@@ -195,7 +200,9 @@ struct EktCompactRow size=96 align=4
   EktCompactRow.waypoint_count @56
   EktCompactRow.first_legal @60
   EktCompactRow.legal_count @64
-  EktCompactRow.reserved @68
+  EktCompactRow.mode_id @68
+  EktCompactRow.mode_age_pulses @72
+  EktCompactRow.reserved @76
 struct EktCompactTarget size=24 align=4
   EktCompactTarget.id @0
   EktCompactTarget.score @4
@@ -235,14 +242,25 @@ struct EktExplainVerb size=72 align=4
   EktExplainVerb.probability @44
   EktExplainVerb.first_term @48
   EktExplainVerb.term_count @52
-  EktExplainVerb.reserved_tail @56
+  EktExplainVerb.mode_term @56
+  EktExplainVerb.reserved_tail @60
 struct EktExplainReport size=68 align=4
   EktExplainReport.decision @0
   EktExplainReport.reason @20
   EktExplainReport.style_id @24
   EktExplainReport.verb_count @28
   EktExplainReport.term_count @32
-  EktExplainReport.reserved_tail @36
+  EktExplainReport.mode_id @36
+  EktExplainReport.mode_from_id @40
+  EktExplainReport.mode_transition @44
+  EktExplainReport.mode_age_pulses @48
+  EktExplainReport.reserved_tail @52
+struct EktModeState size=32 align=4
+  EktModeState.mode_id @0
+  EktModeState.mode_age_pulses @4
+  EktModeState.from_mode_id @8
+  EktModeState.transition @12
+  EktModeState.reserved_tail @16
 struct EktRemoteOptions size=200 align=8
   EktRemoteOptions.ring @0
   EktRemoteOptions.engine @64
