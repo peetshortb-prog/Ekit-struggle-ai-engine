@@ -23,8 +23,10 @@ a minor release. Exits 0 when compatible, 1 when not, 2 on usage errors.
 """
 
 import argparse
+import atexit
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -123,10 +125,12 @@ def parse(path):
 
 def layout(header, structs, cc):
     """Compile a probe against `header`; return {struct: (size, align, {field: offset})}."""
+    with open(header, encoding="utf-8") as f:
+        header_text = f.read()
     lines = [
         "#include <stddef.h>",
         "#include <stdio.h>",
-        f'#include "{os.path.abspath(header)}"',
+        '#include "header.h"',
         "int main(void) {",
     ]
     for s, fields in structs.items():
@@ -135,6 +139,9 @@ def layout(header, structs, cc):
             lines.append(f'  printf("O {s} {fld} %zu\\n", offsetof(struct {s}, {fld}));')
     lines += ["  return 0;", "}"]
     with tempfile.TemporaryDirectory() as d:
+        # A copy beside the probe: the header may be a pipe (<(git show ...)).
+        with open(os.path.join(d, "header.h"), "w", encoding="utf-8") as f:
+            f.write(header_text)
         src = os.path.join(d, "probe.c")
         exe = os.path.join(d, "probe")
         with open(src, "w", encoding="utf-8") as f:
@@ -157,6 +164,19 @@ def main():
     ap.add_argument("new")
     ap.add_argument("--cc", default=os.environ.get("CC", "cc"))
     a = ap.parse_args()
+
+    # Read each header once (either may be a pipe, e.g. <(git show ...)) and
+    # work on copies from then on.
+    tmp = tempfile.mkdtemp()
+    atexit.register(shutil.rmtree, tmp, True)
+    shown = {"old": a.old, "new": a.new}
+    for which in ("old", "new"):
+        with open(getattr(a, which), encoding="utf-8") as f:
+            text = f.read()
+        copy = os.path.join(tmp, f"{which}.h")
+        with open(copy, "w", encoding="utf-8") as f:
+            f.write(text)
+        setattr(a, which, copy)
 
     old, new = parse(a.old), parse(a.new)
     breaks, adds = [], []
@@ -207,10 +227,10 @@ def main():
                 adds.append(f"struct {s}: field(s) renamed or removed: {', '.join(renamed)} (layout unchanged)")
 
     print(
-        f"old: {a.old} (EKT_ABI_VERSION {old['abi']}, {len(old['funcs'])} functions, {len(old['structs'])} structs)"
+        f"old: {shown['old']} (EKT_ABI_VERSION {old['abi']}, {len(old['funcs'])} functions, {len(old['structs'])} structs)"
     )
     print(
-        f"new: {a.new} (EKT_ABI_VERSION {new['abi']}, {len(new['funcs'])} functions, {len(new['structs'])} structs)"
+        f"new: {shown['new']} (EKT_ABI_VERSION {new['abi']}, {len(new['funcs'])} functions, {len(new['structs'])} structs)"
     )
     for x in adds:
         print(f"  + {x}")
