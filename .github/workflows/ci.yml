@@ -192,7 +192,7 @@ jobs:
         run: cargo test -p ekit-ffi --no-default-features
       - name: Build the CPU-only ekit-ffi (release)
         run: |
-          cargo build -p ekit-ffi --release --no-default-features
+          cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks
           ls -la target/release/libekt.so target/release/libekt.a
           n=$(nm -D target/release/libekt.so | grep -c ' T ekt_')
           echo "exported ekt_* symbols: $n"
@@ -298,8 +298,8 @@ jobs:
           grep -q 'the_considerations_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
       - name: Build the CPU-only C library for wasm32-wasip1 and wasm32-unknown-unknown
         run: |
-          cargo build -p ekit-ffi --release --no-default-features --target wasm32-wasip1
-          cargo build -p ekit-ffi --release --no-default-features --target wasm32-unknown-unknown
+          cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks --target wasm32-wasip1
+          cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks --target wasm32-unknown-unknown
           cargo build -p ekit-core --release --target wasm32-unknown-unknown
           ls -l target/wasm32-wasip1/release/libekt.a target/wasm32-wasip1/release/ekt.wasm \
             target/wasm32-unknown-unknown/release/libekt.a target/wasm32-unknown-unknown/release/ekt.wasm
@@ -339,7 +339,7 @@ jobs:
         run: cargo test -p ekit-ffi --no-default-features
       - name: Build the CPU-only C library and run the C examples against it
         run: |
-          cargo build -p ekit-ffi --release --no-default-features
+          cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks
           for ex in think_cpu replay_check; do
             cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
               "crates/ekit-ffi/examples/c/$ex.c" target/release/libekt.a \
@@ -378,7 +378,7 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Build the CPU-only library (libekt.so, libekt.a)
         run: |
-          cargo build -p ekit-ffi --release --no-default-features --target aarch64-linux-android
+          cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks --target aarch64-linux-android
           ls -l target/aarch64-linux-android/release/libekt.so target/aarch64-linux-android/release/libekt.a
           n=$("$NDK_BIN/llvm-nm" -D --defined-only target/aarch64-linux-android/release/libekt.so | grep -c ' T ekt_')
           echo "exported ekt_* symbols: $n"
@@ -411,7 +411,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the CPU-only library (libekt.a)
         run: |
-          cargo build -p ekit-ffi --release --no-default-features --target aarch64-apple-ios
+          cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks --target aarch64-apple-ios
           ls -l target/aarch64-apple-ios/release/libekt.a
           lipo -info target/aarch64-apple-ios/release/libekt.a
       - name: Build the golden tests and the C replay checker
@@ -644,9 +644,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the CPU-only library and query its native libs
         run: |
-          cargo build -p ekit-ffi --release --no-default-features
+          cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks
           touch crates/ekit-ffi/src/lib.rs
-          cargo rustc --color never -p ekit-ffi --release --no-default-features --lib -- --print native-static-libs 2>&1 | tee native.log
+          cargo rustc --color never -p ekit-ffi --release --no-default-features --features alloc-hooks --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1 | tr -d '\r')
           echo "native-static-libs: $libs"
           echo "EKT_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"

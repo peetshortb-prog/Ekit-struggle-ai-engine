@@ -72,7 +72,9 @@ pub use remote::*;
 
 /// Every heap allocation of the library goes through here: the game's
 /// allocator once `ekt_set_allocator` installed it, the system's otherwise
-/// (see the `console` module).
+/// (see the `console` module). Only with the `alloc-hooks` feature (the C
+/// libraries), so a Rust program linking the crate keeps its own.
+#[cfg(feature = "alloc-hooks")]
 #[global_allocator]
 static EKT_GLOBAL_ALLOC: console::EktGlobalAlloc = console::EktGlobalAlloc;
 

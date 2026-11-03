@@ -84,7 +84,7 @@ jobs:
       - name: Build the CPU-only library
         run: |
           # A separate target dir: the same artifact names, other features.
-          cargo build -p ekit-ffi --release --no-default-features --target-dir target-cpu
+          cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks --target-dir target-cpu
       - name: Package the CPU-only archive
         run: |
           d="ekit-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"
@@ -146,7 +146,7 @@ jobs:
             echo "AR_aarch64_linux_android=$bin/llvm-ar"
           } >> "$GITHUB_ENV"
       - name: Build the CPU-only library
-        run: cargo build -p ekit-ffi --release --no-default-features --target ${{ matrix.target }}
+        run: cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks --target ${{ matrix.target }}
       - name: Package the CPU-only archive
         run: |
           d="ekit-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"

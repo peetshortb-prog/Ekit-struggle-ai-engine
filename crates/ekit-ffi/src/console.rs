@@ -15,11 +15,13 @@
 //! * `ekt_set_clock`: the monotonic nanosecond clock behind
 //!   `measured_cpu_ns` and time budgets. Decisions never read it.
 //!
-//! The `#[global_allocator]` lives in this crate's library and so applies to
-//! the C libraries (`libekt.a`, `libekt.so`, `ekt.dll`) and to Rust programs
-//! linking the `ekt` crate. Until `ekt_set_allocator` it forwards to the
-//! system allocator (it only counts), so a test that never sets an allocator
-//! sees the system's.
+//! The `#[global_allocator]` is behind the `alloc-hooks` cargo feature, on
+//! for the C libraries (`libekt.a`, `libekt.so`, `ekt.dll`: the default
+//! features and `console`). A Rust program depending on the `ekt` crate
+//! turns it off, or its own global allocator would collide with it; without
+//! it `ekt_set_allocator` refuses and `ekt_memory_stats` reads 0. Until
+//! `ekt_set_allocator` it forwards to the system allocator (it only
+//! counts), so a test that never sets an allocator sees the system's.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -309,7 +311,9 @@ unsafe impl GlobalAlloc for EktGlobalAlloc {
 ///
 /// A Rust program linking the `ekt` crate allocates in its runtime before
 /// `main`, so there this always returns `EKT_STATUS_ALLOCATOR_LOCKED`; from a
-/// C or C++ game that links the library, the first call succeeds.
+/// C or C++ game that links the library, the first call succeeds. A library
+/// built without the `alloc-hooks` feature always returns
+/// `EKT_STATUS_ALLOCATOR_LOCKED`.
 ///
 /// # Safety
 /// `allocator` must be NULL or valid for a read; its callbacks must behave
@@ -334,6 +338,12 @@ pub unsafe extern "C" fn ekt_set_allocator(allocator: *const EktAllocator) -> Ek
         return crate::fail_static(
             EktStatus::InvalidArgument,
             "EktAllocator.reserved_tail must be 0",
+        );
+    }
+    if cfg!(not(feature = "alloc-hooks")) {
+        return crate::fail_static(
+            EktStatus::AllocatorLocked,
+            "this ekt was built without the `alloc-hooks` feature: it uses the program's allocator",
         );
     }
     if MODE
@@ -366,7 +376,8 @@ pub unsafe extern "C" fn ekt_set_allocator(allocator: *const EktAllocator) -> Ek
 
 /// The library's heap use so far into `*out` (see `EktMemoryStats`). Reads
 /// counters only: allocates nothing, and may be called at any time, from any
-/// thread, before `ekt_set_allocator` too.
+/// thread, before `ekt_set_allocator` too. All 0 in a library built without
+/// the `alloc-hooks` feature.
 ///
 /// # Safety
 /// `out` must be NULL or valid for a write.

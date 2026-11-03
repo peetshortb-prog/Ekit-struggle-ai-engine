@@ -3266,7 +3266,9 @@ enum EktStatus ekt_train_memory(const uint8_t *log,
 //
 // A Rust program linking the `ekt` crate allocates in its runtime before
 // `main`, so there this always returns `EKT_STATUS_ALLOCATOR_LOCKED`; from a
-// C or C++ game that links the library, the first call succeeds.
+// C or C++ game that links the library, the first call succeeds. A library
+// built without the `alloc-hooks` feature always returns
+// `EKT_STATUS_ALLOCATOR_LOCKED`.
 //
 // # Safety
 // `allocator` must be NULL or valid for a read; its callbacks must behave
@@ -3275,7 +3277,8 @@ enum EktStatus ekt_set_allocator(const struct EktAllocator *allocator);
 
 // The library's heap use so far into `*out` (see `EktMemoryStats`). Reads
 // counters only: allocates nothing, and may be called at any time, from any
-// thread, before `ekt_set_allocator` too.
+// thread, before `ekt_set_allocator` too. All 0 in a library built without
+// the `alloc-hooks` feature.
 //
 // # Safety
 // `out` must be NULL or valid for a write.

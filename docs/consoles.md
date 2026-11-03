@@ -84,9 +84,14 @@ A refused call (NULL, a missing callback, a reserved word set) allocates
 nothing (its message is static), so the right call after it still
 succeeds.
 
-A Rust program that links the `ekt` crate cannot install an allocator this
-way (its runtime allocates before `main`); it should use its own
-`#[global_allocator]` and not link the C ABI crate.
+The hook is the `alloc-hooks` cargo feature, on in the default features and
+in `console`; add `--features alloc-hooks` to any other
+`--no-default-features` C library build. A Rust program that depends on the
+`ekt` crate cannot install an allocator this way (its runtime allocates
+before `main`): it sets `default-features = false` (leaving `alloc-hooks`
+out) and keeps its own `#[global_allocator]`, which a crate's would
+otherwise collide with. Without the feature `ekt_set_allocator` returns
+`EKT_STATUS_ALLOCATOR_LOCKED` and `ekt_memory_stats` reads 0.
 
 ## Logging
 
