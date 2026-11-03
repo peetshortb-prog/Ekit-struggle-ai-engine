@@ -137,7 +137,7 @@ const SPOT_FORGET: f32 = 1.0 / 64.0;
 /// 90-degree cone has `cos 45deg`). Every field must be finite.
 /// [`MemoryConfig::default`] is a human-sized guard in metres.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct MemoryConfig {
     /// Farthest a target can be seen (`> 0`).
     pub vision_range: f32,
@@ -325,7 +325,7 @@ pub fn half_life_decay(pulses: u32) -> f32 {
 
 /// One character an NPC may perceive this pulse.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PerceiveTarget {
     /// The game's id of the character ([`NO_ID`] = empty slot). The same id
     /// as in the candidates' `target_ids`, for target features.
@@ -364,7 +364,7 @@ impl Default for PerceiveTarget {
 
 /// What one NPC perceives this pulse: the raw world facts the game knows.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PerceiveInput {
     /// The NPC's memory row (`0..rows`), at most once per call.
     pub row: u32,
@@ -410,7 +410,7 @@ impl Default for PerceiveInput {
 
 /// A noise made this pulse; every NPC in the call may hear it.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct NoiseEvent {
     /// Where it was made.
     pub pos: [f32; 3],
@@ -426,7 +426,7 @@ pub struct NoiseEvent {
 
 /// One remembered stimulus ([`MemoryTable::stimulus`]).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Stimulus {
     /// [`STIMULUS_SIGHT`], [`STIMULUS_SOUND`] or [`STIMULUS_DAMAGE`].
     pub kind: u32,
@@ -446,7 +446,7 @@ pub struct Stimulus {
 /// One searched spot: a grid cell (`floor(pos / search_cell)` per axis)
 /// and how recently it was searched (1 = this pulse, decaying).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SearchedSpot {
     /// The cell.
     pub cell: [i32; 3],
@@ -456,7 +456,7 @@ pub struct SearchedSpot {
 
 /// What a row knows of one character.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct KnownTarget {
     /// The character's id.
     pub target_id: u32,
@@ -524,7 +524,7 @@ pub struct MemoryView {
 /// once ([`PerceptionBinding::from_adapter`]). Plain data: a game may also
 /// fill it by hand.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PerceptionBinding {
     /// Per output (`OUT_*`): the raw column it is written to, or [`NO_ID`].
     pub columns: [u32; PERCEPTION_OUTPUTS],
@@ -602,7 +602,7 @@ impl PerceptionBinding {
 /// One row's whole memory: plain words (`#[repr(C)]`, every field 4 bytes),
 /// so a replay can store it. Zeroed = a fresh NPC.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct MemoryRow {
     pulses: u32,
     suspicion: f32,
@@ -648,42 +648,17 @@ const _: () = assert!(
 
 /// Words of a plain `#[repr(C)]` value whose fields are all 4-byte `u32`,
 /// `i32` or `f32` (or arrays of them), with no padding.
-pub(crate) fn words_of<T: PlainWords>(v: &T) -> &[u32] {
-    // SAFETY: `T: PlainWords` is `#[repr(C)]` of 4-byte integer and float
-    // fields only (no padding, alignment 4), so its bytes are valid `u32`s.
-    unsafe {
-        std::slice::from_raw_parts((v as *const T).cast::<u32>(), std::mem::size_of::<T>() / 4)
-    }
+pub(crate) fn words_of<T: bytemuck::Pod>(v: &T) -> &[u32] {
+    bytemuck::cast_slice(std::slice::from_ref(v))
 }
 
 /// Rebuild a plain value from its words (`w.len() >= size / 4`).
-pub(crate) fn from_words<T: PlainWords + Default>(w: &[u32]) -> T {
-    let mut v = T::default();
+pub(crate) fn from_words<T: bytemuck::Pod>(w: &[u32]) -> T {
+    let mut v = T::zeroed();
     let n = std::mem::size_of::<T>() / 4;
-    // SAFETY: `T: PlainWords` accepts any bit pattern in every field (all
-    // `u32`/`i32`/`f32`); `w` has at least `n` words (callers slice it).
-    unsafe {
-        std::ptr::copy_nonoverlapping(w[..n].as_ptr(), (&mut v as *mut T).cast::<u32>(), n);
-    }
+    bytemuck::cast_slice_mut::<_, u32>(std::slice::from_mut(&mut v)).copy_from_slice(&w[..n]);
     v
 }
-
-/// Marker for the `#[repr(C)]` types above that are plain 4-byte words.
-///
-/// # Safety
-/// Implement only for `#[repr(C)]` types whose fields are all `u32`, `i32`
-/// or `f32` (or arrays or such structs of them).
-pub(crate) unsafe trait PlainWords {}
-// SAFETY: each is `#[repr(C)]` of `u32`/`i32`/`f32` fields and arrays only.
-unsafe impl PlainWords for MemoryRow {}
-// SAFETY: as above.
-unsafe impl PlainWords for PerceiveInput {}
-// SAFETY: as above.
-unsafe impl PlainWords for NoiseEvent {}
-// SAFETY: as above.
-unsafe impl PlainWords for MemoryConfig {}
-// SAFETY: as above.
-unsafe impl PlainWords for PerceptionBinding {}
 
 /// Per-NPC perception memory for `rows` NPCs, allocated once.
 #[derive(Clone, Debug)]

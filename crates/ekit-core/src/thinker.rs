@@ -299,7 +299,7 @@ impl ObservationAdapter {
 
 /// Three-ID decision output for one NPC row (`verb_id`, `target_id`, `waypoint_id`, `score`).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Decision {
     /// Index into this row's legal list (`0..legal_count`): the verb is
     /// `legal_verbs[verb_id]` of the candidates sent with this batch. A fresh
@@ -394,7 +394,7 @@ pub struct TraceEntry {
 
 /// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct NpcCandidates {
     /// Game-side NPC identifier.
     pub npc_id: u32,
@@ -444,11 +444,11 @@ pub struct NpcCandidates {
     pub target_features: [f32; TARGET_FEATURE_SLOTS],
     /// Pulses the NPC has been doing `last_verb_id` (`0` = it started this
     /// pulse). Read by the brain's `min_commit` and `cooldown` lines; a brain
-    /// without them ignores it. (ABI 10)
+    /// without them ignores it.
     pub verb_age_pulses: u32,
     /// The verb the NPC did before `last_verb_id`, as a brain action id, or
     /// [`NO_ID`]. It ended `verb_age_pulses` pulses ago; the brain's
-    /// `cooldown` lines read it. (ABI 10)
+    /// `cooldown` lines read it.
     pub prev_verb_id: u32,
     /// Per-row seed for the brain's `variety = N`: 0 always picks the best
     /// verb; any other value picks among the N most likely legal verbs,
@@ -503,7 +503,7 @@ impl Default for NpcCandidates {
 
 /// Summary of one [`CpuThinker::think_batch`] call, including self-timed CPU nanoseconds.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ThinkReport {
     /// Rows that received a new decision.
     pub rows_processed: u32,
@@ -934,7 +934,7 @@ impl CpuThinker {
     }
 
     /// Decide as many of a population's NPCs as fit in `budget_ns`, starting
-    /// where `cursor`'s last frame stopped, and return (build-order step 6).
+    /// where `cursor`'s last frame stopped, and return.
     ///
     /// `raw_or_features`, `candidates` and `decisions` hold the whole
     /// population (`cursor.population()` rows, laid out as for
@@ -1490,7 +1490,7 @@ impl CpuThinker {
         Ok(rep)
     }
 
-    /// [`Self::think_batch`] with long-term life (build-order step 3).
+    /// [`Self::think_batch`] with long-term life.
     ///
     /// `residents[r]` is row `r`'s index in `life`; each resident may appear
     /// at most once per batch (not checked: a repeated resident is not UB, but
