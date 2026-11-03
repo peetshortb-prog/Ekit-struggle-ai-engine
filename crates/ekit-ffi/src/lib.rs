@@ -49,6 +49,8 @@
 //!   under the action mask and confidence-threshold supervisor.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+// Library code reports errors instead of panicking; tests may unwrap.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 // A reduced build (no `gpu`, no `remote`) keeps every entry point and type
 // so the header stays one; the helpers that serve only the compiled-out
 // bodies then go unused, and the early `return` of each stub becomes the
@@ -2402,9 +2404,7 @@ pub unsafe extern "C" fn ekt_brain_load(
         }
         // SAFETY: `bytes` is non-null and valid for `len` reads by contract.
         let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
-        let brain = if slice.len() >= 8
-            && u64::from_le_bytes(slice[..8].try_into().unwrap()) == ekit_core::brain::BRAIN_MAGIC
-        {
+        let brain = if slice.starts_with(&ekit_core::brain::BRAIN_MAGIC.to_le_bytes()) {
             Brain::from_bytes(slice).map_err(map_err)?
         } else {
             let text = std::str::from_utf8(slice).map_err(|_| {

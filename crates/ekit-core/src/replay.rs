@@ -637,8 +637,11 @@ impl ReplayFile {
         if buf.len() < 32 {
             return Err(bad("too short"));
         }
-        let u32_at = |o: usize| u32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
-        if u64::from_le_bytes(buf[..8].try_into().unwrap()) != REPLAY_MAGIC {
+        let u32_at = |o: usize| {
+            let w = &buf[o..o + 4];
+            u32::from_le_bytes([w[0], w[1], w[2], w[3]])
+        };
+        if buf[..8] != REPLAY_MAGIC.to_le_bytes() {
             return Err(bad("bad magic"));
         }
         // Format 1 has no math version (it was the platform's exp); format 2

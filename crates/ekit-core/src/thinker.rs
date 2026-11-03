@@ -1266,7 +1266,9 @@ impl CpuThinker {
         self.act_a[..b * f].copy_from_slice(&self.feat_buf[..b * f]);
         let mut cur_in_a = true;
         for l in 0..num_layers - 1 {
-            let (in_d, out_d) = brain.layer_shape(l).unwrap();
+            let (in_d, out_d) = brain
+                .layer_shape(l)
+                .ok_or(CoreError::ShapeMismatch("brain layer missing"))?;
             let (in_d, out_d) = (in_d as usize, out_d as usize);
             let (src, dst) = if cur_in_a {
                 (&self.act_a, &mut self.act_b)
@@ -1280,8 +1282,12 @@ impl CpuThinker {
                 while end < b && self.row_style[end] == st {
                     end += 1;
                 }
-                let w = brain.layer_weights_styled(u32::from(st), l).unwrap();
-                let bias = brain.layer_bias_styled(u32::from(st), l).unwrap();
+                let w = brain
+                    .layer_weights_styled(u32::from(st), l)
+                    .ok_or(CoreError::ShapeMismatch("brain layer missing"))?;
+                let bias = brain
+                    .layer_bias_styled(u32::from(st), l)
+                    .ok_or(CoreError::ShapeMismatch("brain layer missing"))?;
                 cpu::matmul_bias_relu(
                     &src[start * in_d..end * in_d],
                     w,
@@ -1295,7 +1301,9 @@ impl CpuThinker {
             }
             cur_in_a = !cur_in_a;
         }
-        let (in_last, out_last) = brain.layer_shape(num_layers - 1).unwrap();
+        let (in_last, out_last) = brain
+            .layer_shape(num_layers - 1)
+            .ok_or(CoreError::ShapeMismatch("brain layer missing"))?;
         let (in_last, out_last) = (in_last as usize, out_last as usize);
         let out_len = b * out_last;
         let last_hidden = if cur_in_a {
@@ -1312,10 +1320,10 @@ impl CpuThinker {
             }
             let w_last = brain
                 .layer_weights_styled(u32::from(st), num_layers - 1)
-                .unwrap();
+                .ok_or(CoreError::ShapeMismatch("brain layer missing"))?;
             let b_last = brain
                 .layer_bias_styled(u32::from(st), num_layers - 1)
-                .unwrap();
+                .ok_or(CoreError::ShapeMismatch("brain layer missing"))?;
             cpu::matmul(
                 &last_hidden[start * in_last..end * in_last],
                 w_last,
@@ -1382,7 +1390,22 @@ impl CpuThinker {
     ) -> Result<ThinkReport> {
         let t0 = Instant::now();
         let b = batch_rows as usize;
-        let pool = self.pool.take().expect("checked by the caller");
+        // think_batch only comes here with a pool.
+        let Some(pool) = self.pool.take() else {
+            debug_assert!(false, "think_parallel without a pool");
+            return self.think_impl(
+                brain,
+                state_version,
+                adapter,
+                raw_or_features,
+                row_stride,
+                candidates,
+                out_decisions,
+                batch_rows,
+                None,
+                None,
+            );
+        };
         // Rows past the first chunk are scored in the workers' workspaces.
         self.scored_rows = 0;
         // At least MIN rows per chunk, so a chunk is never more than
@@ -2447,8 +2470,14 @@ fn top_feature_utility(
     verb: usize,
 ) -> u32 {
     let a = brain.action_count() as usize;
-    let w = brain.layer_weights_styled(style, 0).unwrap();
-    let b = brain.layer_bias_styled(style, 0).unwrap();
+    // The call checked the style and the brain's layers.
+    let (Some(w), Some(b)) = (
+        brain.layer_weights_styled(style, 0),
+        brain.layer_bias_styled(style, 0),
+    ) else {
+        debug_assert!(false, "row style without weights");
+        return NO_ID;
+    };
     // Runner-up: best other legal verb by raw utility.
     let mut runner: Option<usize> = None;
     let mut runner_u = f32::NEG_INFINITY;
@@ -2508,10 +2537,16 @@ fn compute_top_feature(
 
     // 1. Forward single row through hidden layers `0..num_layers - 1` into `attr_acts`.
     for l in 0..num_layers - 1 {
-        let (in_d, out_d) = brain.layer_shape(l).unwrap();
+        let (Some((in_d, out_d)), Some(w), Some(bias)) = (
+            brain.layer_shape(l),
+            brain.layer_weights_styled(style, l),
+            brain.layer_bias_styled(style, l),
+        ) else {
+            // The call checked the style and the brain's layers.
+            debug_assert!(false, "row style without weights");
+            return 0;
+        };
         let (in_u, out_u) = (in_d as usize, out_d as usize);
-        let w = brain.layer_weights_styled(style, l).unwrap();
-        let bias = brain.layer_bias_styled(style, l).unwrap();
         for o in 0..out_u {
             let mut z = bias[o];
             for k in 0..in_u {
@@ -2527,9 +2562,14 @@ fn compute_top_feature(
     }
 
     // 2. Seed backward sensitivity at the final linear layer `num_layers - 1` for output `v`.
-    let (in_last, out_last) = brain.layer_shape(num_layers - 1).unwrap();
+    let (Some((in_last, out_last)), Some(w_last)) = (
+        brain.layer_shape(num_layers - 1),
+        brain.layer_weights_styled(style, num_layers - 1),
+    ) else {
+        debug_assert!(false, "row style without weights");
+        return 0;
+    };
     let (in_last_u, out_last_u) = (in_last as usize, out_last as usize);
-    let w_last = brain.layer_weights_styled(style, num_layers - 1).unwrap();
     let (grad_a, grad_b) = attr_grad.split_at_mut(max_dim);
     for k in 0..in_last_u {
         grad_a[k] = w_last[k * out_last_u + v];
@@ -2538,9 +2578,13 @@ fn compute_top_feature(
     // 3. Propagate sensitivity backward through hidden layers `(num_layers - 2) ..= 0`.
     let mut cur_in_a = true;
     for l in (0..num_layers - 1).rev() {
-        let (in_d, out_d) = brain.layer_shape(l).unwrap();
+        let (Some((in_d, out_d)), Some(w)) =
+            (brain.layer_shape(l), brain.layer_weights_styled(style, l))
+        else {
+            debug_assert!(false, "row style without weights");
+            return 0;
+        };
         let (in_u, out_u) = (in_d as usize, out_d as usize);
-        let w = brain.layer_weights_styled(style, l).unwrap();
         let act_row = &attr_acts[l * max_dim..l * max_dim + out_u];
         let (src_g, dst_g) = if cur_in_a {
             (&grad_a[..out_u], &mut grad_b[..in_u])

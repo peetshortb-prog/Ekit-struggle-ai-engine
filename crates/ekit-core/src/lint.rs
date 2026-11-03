@@ -617,8 +617,8 @@ fn semantic(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
             }
             doms.len() >= need
         });
-        if dominated {
-            let (u, mine, theirs) = example.expect("dominated implies a dominator");
+        // A dominated verb always has an example (`need >= 1`).
+        if let (true, Some((u, mine, theirs))) = (dominated, example) {
             let others = if need > 1 {
                 format!(
                     " (and below {} other verbs, with variety = {need})",

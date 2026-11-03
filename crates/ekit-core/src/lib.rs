@@ -16,6 +16,8 @@
 //! counter that tests use to prove this.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+// Library code reports errors instead of panicking; tests may unwrap.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![warn(missing_docs)]
 
 pub mod brain;
