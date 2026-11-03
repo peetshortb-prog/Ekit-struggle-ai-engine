@@ -2863,7 +2863,8 @@ enum EktStatus ekt_replay_trim_file(const char *path, uint64_t keep_calls, const
 //
 // # Safety
 // `path` a valid NUL-terminated string; `out_report` valid for a write.
-enum EktStatus ekt_replay_check_file(const char *path, struct EktReplayReport *out_report);
+enum EktStatus ekt_replay_check_file(const char *path,
+                                     struct EktReplayReport *out_report);
 
 // Create a training log for `brain` (build-order step 8, on request): a ring
 // of `capacity_bytes` (at most 1 GiB) of decided rows with their rewards.
