@@ -1,12 +1,14 @@
 # Ekit decision math, version 3
 
-Status: normative. `DECISION_MATH_VERSION = 3`. Reference: `ekit-core`
-`thinker.rs` (`CpuThinker::think_impl`), `cpu.rs`, `dmath.rs`, `curve.rs`,
-`life.rs`. Conformance vectors: `think/*`, `life/*`, `math/*`.
+Status: normative. `DECISION_MATH_VERSION = 3`, document revision 2
+(revision history in section 16). Reference: `ekit-core` `thinker.rs`
+(`CpuThinker::think_impl`), `modes.rs`, `cpu.rs`, `dmath.rs`, `curve.rs`,
+`brain.rs` (`consideration_factor`), `life.rs`. Conformance vectors:
+`think/*`, `life/*`, `math/*`.
 
 A decision is a pure function of its inputs: the brain, the adapter, the raw
-rows, the candidate rows, the decisions the call starts from and, on the
-life path, the resident table and the pulse. The engine promises the **same
+rows, the candidate rows (each with the character's mode), the decisions the
+call starts from and, on the life path, the resident table and the pulse. The engine promises the **same
 output bits on every machine**. This document fixes every operation, its
 operands and its order; an implementation that follows it produces the
 reference engine's bits.
@@ -39,6 +41,15 @@ reference engine's bits.
 7. Threads: the result MUST NOT depend on how many threads decide a call or
    how its rows are split (rows are independent; sampled traces are kept in
    row order).
+8. **The canonical NaN.** IEEE 754 fixes every finite and infinite result,
+   but not the sign and payload of a NaN an operation creates (x86 makes
+   `0xffc00000`, Arm `0x7fc00000`, WebAssembly either). The engine never
+   branches on NaN bits (every test is `is_finite` or a comparison, false
+   for any NaN), but it hands some values out bit for bit: every probability
+   (`row_scores`) and every decision's `score` is passed through
+   `canonical(x)`: if `x` is a NaN (`bits & 0x7fffffff > 0x7f800000`) the
+   result is `0x7fc00000`, otherwise `x` unchanged. It is an integer
+   operation on the bits, so no compiler may fold it away.
 
 ## 2. The engine's `exp`
 
@@ -95,7 +106,7 @@ the result on return. Let `F` be the brain's feature count, `N` its input
 count (features plus derived columns), `A` its action count, `S` its style
 count, `TF` its target feature count.
 
-### 3.1 Candidate row (`EktNpcCandidates`, 1,156 bytes)
+### 3.1 Candidate row (`EktNpcCandidates`, 1,156 bytes, 289 words)
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -116,7 +127,13 @@ count, `TF` its target feature count.
 | `verb_age_pulses` | u32 | Pulses on `last_verb_id` (0 = started this pulse). |
 | `prev_verb_id` | u32 | The verb before `last_verb_id`, or `NO_ID`. |
 | `variety_seed` | u32 | 0: always the best verb; otherwise the `variety` draw seed. |
-| `reserved[3]` | u32 | MUST be 0 (a non-zero word fails the row). |
+| `mode_id` | u32 | The character's mode (a brain with modes; 0 = the initial mode). MUST be 0 for a brain without modes. |
+| `mode_age_pulses` | u32 | Pulses the character has been decided in `mode_id` (0 for a fresh one). MUST be 0 for a brain without modes. |
+| `reserved[1]` | u32 | MUST be 0 (a non-zero word fails the row). |
+
+`mode_id` and `mode_age_pulses` were the first two of three reserved words
+before brain format 15; the struct's size and every other offset are
+unchanged.
 
 ### 3.2 Decision (`EktDecision`, 20 bytes)
 
@@ -124,7 +141,19 @@ count, `TF` its target feature count.
 id of the verb), `target_id`, `waypoint_id` (or `NO_ID`), `score` (f32, the
 confidence of the chosen verb among the legal verbs).
 
-### 3.3 Call-level errors
+### 3.3 Mode state (`EktModeState`, 32 bytes)
+
+Every call also produces, for each row, the row's mode after the call (C
+`ekt_thinker_modes`, which copies the last call's states in row order):
+`mode_id` (the mode the row was decided in), `mode_age_pulses` (pulses in it,
+this one included), `from_mode_id` (the mode before this pulse), `transition`
+(the transition that fired, counted from 1 in file order; 0 = none) and four
+reserved words written as 0. The game sends `mode_id` and `mode_age_pulses`
+back in the character's next candidate row. Section 4.3 fixes the values. A
+call that fails as a whole (section 3.4) produces no mode states (the count
+is 0).
+
+### 3.4 Call-level errors
 
 A call that breaks one of these is refused as a whole: no decision changes,
 the report is zeroed, and the status is returned (C values):
@@ -157,14 +186,18 @@ For each row `r` (independently):
    * Without an adapter, the row is `raw[r*F .. (r+1)*F]` (`row_stride` is
      not used); a row that does not fit, or holds any NaN or infinity,
      fails.
-3. `legal_count > 64` fails the row; any non-zero `reserved` word fails the
-   row.
+3. `legal_count > 64` fails the row; a non-zero `reserved` word fails the
+   row. **Mode state**: for a brain with modes, `mode_id >= ` the mode count
+   fails the row (any `mode_age_pulses` is valid); for a brain without
+   modes, a non-zero `mode_id` or `mode_age_pulses` fails the row.
 4. **Mask.** `mask[0..A] = 0`; for `v` in `legal_verbs[0..legal_count]`: if
    `v < A` then `mask[v] = 1` (ids outside the brain, `NO_ID` included, are
    ignored).
 
 A failed row's input row is all zeros and its style 0 for the steps below;
-its decision is not changed except for the re-indexing of section 10.
+its decision is not changed except for the re-indexing of section 10, and
+its mode state is what it sent: `{mode_id, mode_age_pulses, from_mode_id =
+mode_id, transition = 0}`.
 
 ### 4.2 Derived columns
 
@@ -193,7 +226,51 @@ points(p0..pn):  if x <= p0.x: return p0.y
 
 Every operation is rounded to `f32` in the order of the parentheses.
 
-## 5. Logits
+### 4.4 Modes
+
+Only for a brain with modes, and only for valid rows (a valid row of a brain
+without modes gets the all-zero mode state). With `m = mode_id`, `age =
+mode_age_pulses`, `x[0..F]` the base features (section 4.1, before derived
+columns) and `irq = interrupt != 0`:
+
+```text
+min_stay = modes[m].min_stay
+for (i, t) in transitions (file order):
+    if not (t.from == m or (t.from is "*" and t.to != m)): continue
+    if t.to == m: continue
+    urgent = t.when contains the condition "interrupt"
+    if age < min_stay and not urgent: continue
+    if age < t.after: continue
+    if every condition of t holds:
+        state = {mode_id: t.to, mode_age_pulses: 1, from_mode_id: m, transition: i + 1}
+        stop
+otherwise:
+    state = {mode_id: m, mode_age_pulses: age + 1 (saturating at 2^32-1),
+             from_mode_id: m, transition: 0}
+```
+
+A condition `f op v` holds when `x[f] op v` is true as an `f32` comparison
+(false for NaN); `interrupt` holds when `irq`; `not interrupt` when `!irq`.
+At most one transition fires per pulse; the first in file order wins. Then,
+in the new mode `M = state.mode_id`:
+
+1. **Legal verbs.** If `M` has a `legal` line, `mask[v] = 0` for every verb
+   it does not list.
+2. **Style.** The row's style becomes `interrupt_style` if `irq` and the
+   brain has one, else `M`'s `style` if it has one, else `style_id`. (The
+   validity check of 4.1 step 1 used `style_id`, so a row with a bad
+   `style_id` fails even when its mode names a style.)
+
+`M`'s `bias` lines are added later, in section 6.
+
+## 5. Scores
+
+Under utility scoring the scores are the logits of section 5.1; under
+considerations scoring (`scoring = considerations`) they are the bounded
+scores of section 5.2. Either way `l[a]` is the row's score of verb `a` going
+into section 6.
+
+### 5.1 Utility logits
 
 For each row, `l[a]` for `a` in `0..A`, using the row's style `st` (style
 `st`'s copy of every layer's weights and biases).
@@ -219,13 +296,58 @@ for o in 0..out_h:
 
 The last layer is the single-layer rule applied to the last hidden output.
 
+### 5.2 Considerations scores
+
+A considerations brain has one layer and no feature weights; its layer bias
+`b_st[a]` is verb `a`'s `weight` in style `st`. Let `n[a]` be the number of
+`consider` lines of `a` plus the number of non-zero default-style target
+weights of `a` (its target lines), and
+
+```text
+mod(n)       = n <= 1 ? 0.0 : 1.0 - 1.0 / (f32) n        # f32 division
+factor(s, m) = let s' = (s is finite) ? clamp(s, 0.0, 1.0) : 0.0
+               in  s' + ((1.0 - s') * m) * s'            # each op rounded
+```
+
+`factor` is Dave Mark's compensation: without it a verb with many
+considerations would always lose to one with few. For a valid row:
+
+```text
+for a: sc[a] = 1.0
+for each consider line (a, f, curve), file order:
+    sc[a] = sc[a] * factor(curve(x[f]), mod(n[a]))
+plain = the row's plain target choice (section 7)
+for a in 0..A:
+    terms = a's target lines (non-zero target weights, increasing k, each with its curve)
+    if terms is empty:
+        target[a] = plain                     # sc[a] unchanged
+    else:
+        slot = none; best = 0.0
+        for t in legal_slots (lowest first):
+            p = sc[a]
+            for (k, curve) in terms:
+                p = p * factor(curve(target_features[t*4 + k]), mod(n[a]))
+            if slot is none or p > best: best = p; slot = t
+        target[a] = slot
+        if slot is not none: sc[a] = best
+    sc[a] = sc[a] * b_st[a]
+l[a] = sc[a];  g[a] = sc[a]
+```
+
+A failed row has `l = 0`, `g = 0` and no targets. `g` (the score before any
+additive term) is kept for the veto of section 8. A NaN target feature makes
+its factor 0 (a NaN curve output counts as 0).
+
 ## 6. Additive terms
 
 Applied to `l` in this order, for every row (failed rows included; their
 results are discarded):
 
 1. **Life terms** (section 12; life path only).
-2. **Switching.** If the global `switch_cost > 0` or any action has its own
+2. **Mode bias.** For a valid row of a brain with modes, each `bias v b`
+   line of the row's mode `M` (section 4.4), in file order: `l[v] = l[v] +
+   b`.
+3. **Switching.** If the global `switch_cost > 0` or any action has its own
    `switch_cost` or a non-zero `keep_bonus`, and `last_verb_id` is not
    `NO_ID` and `< A`: for every `a != last_verb_id` with
    `c = own_switch_cost[a] or else switch_cost`: if `c > 0`, `l[a] = l[a] -
@@ -233,7 +355,7 @@ results are discarded):
    `l[a] = l[a] + k`.
 3. **Targets** (section 7).
 
-## 7. Targets
+## 7. Targets (utility scoring)
 
 Let `legal_slots` be the set bits of `target_mask`, visited lowest first.
 For a verb `a` in style `st`, its **target terms** are its non-zero target
@@ -272,9 +394,13 @@ still be chosen.
 
 ## 8. Gates and timing
 
-**`consider` lines** (only if the brain has any). For a valid row, `g[a] =
-1.0` for every action, then for each `consider` line `(a, f, curve)` in file
-order:
+**Considerations veto** (considerations scoring). For a valid row, every
+action with `g[a] <= 0` (section 5.2: a factor of 0, `weight 0`, or a product
+that underflowed to 0) is masked (`mask[a] = 0`).
+
+**`consider` lines** (utility scoring, only if the brain has any). For a
+valid row, `g[a] = 1.0` for every action, then for each `consider` line `(a,
+f, curve)` in file order:
 
 ```text
 v = curve(x[f])
@@ -308,7 +434,7 @@ for c in 0..A: if l[c] > l[top] or (l[top] is NaN and l[c] is not NaN): top = c
 
 **Masking.** For every `a` with `mask[a] <= 0`: `l[a] = -inf`.
 
-**Softmax** of the row:
+**Softmax** of the row (utility scoring):
 
 ```text
 m = l[0]; for c in 0..A: m = max(m, l[c])        # section 1.5
@@ -321,8 +447,8 @@ A masked verb gets `exp(-inf) = 0`. If every logit is `-inf`, or any
 infinite logit meets another (`inf - inf`), the row's probabilities are NaN;
 the supervisor treats them as 0.
 
-**Gate renormalisation.** If the brain has `consider` lines and some `g[a]
-!= 1.0` in the row:
+**Gate renormalisation** (utility scoring). If the brain has `consider`
+lines and some `g[a] != 1.0` in the row:
 
 ```text
 for c: p[c] = p[c] * g[c]                         # f32
@@ -330,18 +456,38 @@ s = 0.0 (f64); for c: s = s + (f64) p[c]
 if s > 0: for c: p[c] = (f32) ((f64) p[c] / s)
 ```
 
+**Considerations probabilities.** With `T = temperature`:
+
+* `T > 0`: the softmax above of `q[c] = l[c] / T` (f32 division; a masked
+  `-inf` stays `-inf`).
+* `T == 0`: `p[c] = 0` for every `c`, then `p[best] = 1.0` for the first `c`
+  (lowest id) with `l[c] > -inf` and `l[c]` greater than every earlier such
+  `l` (strictly); no `p` is 1 when every verb is masked.
+
+There is no gate renormalisation under considerations.
+
+**Canonical NaN.** Finally every `p[c]` is replaced by `canonical(p[c])`
+(section 1.8). A row whose logits overflowed (`+inf` meets `+inf` in the
+softmax) is NaN throughout and hands out `0x7fc00000` on every platform.
+
 ## 10. The supervisor
 
-For each valid row, with `legal(c) = mask[c] > 0` and `q(c) = p[c]` if
-finite else `0`:
+For each valid row, with `legal(c) = mask[c] > 0`, the **rank** `r[c] =
+p[c]` (utility) or `r[c] = l[c]` (considerations: the score itself, after
+the additive terms, so `confidence_threshold` reads "no verb scores this
+well"), and `q(c) = r[c]` if finite else `0`:
 
 ```text
 best = none; best_p = -inf; sum = 0.0 (f32)
 for c in 0..A where legal(c):
     sum = sum + q(c)
     if best is none or q(c) > best_p: best_p = q(c); best = c
-conf(v) = (sum > 0) ? p[v] / sum : 0.0           # f32 division
+conf(v) = considerations ? r[v]
+        : (sum > 0) ? r[v] / sum : 0.0           # f32 division
 ```
+
+In the table below `conf(best)` is `conf(best_p)` (the finite value); the
+other cells read `r` of the named verb.
 
 Then the verb, its score and the trace reason:
 
@@ -361,7 +507,12 @@ it counts in `rows_no_legal` and keeps its decision like a failed row.
 
 **The decision** of a decided row: `action_id` = the verb; `verb_id` = the
 first position of the verb in `legal_verbs[0..legal_count]`; `target_id` =
-the verb's target (section 7); `waypoint_id` (section 10.1); `score`.
+the verb's target (section 7, or 5.2 under considerations); `waypoint_id`
+(section 10.1); `score` = `canonical(score)` (section 1.8; never NaN by
+construction, but written canonical anyway).
+
+A row that decides nothing still has the mode state of section 4.4 (the
+transition, if one fired, stands).
 
 **Kept decisions.** A failed row and a row that decided nothing keep
 `action_id`, `target_id`, `waypoint_id` and `score`; their `verb_id` becomes
@@ -381,7 +532,9 @@ waypoint_id = slot is none ? NO_ID : waypoint_ids[slot]
 
 ## 11. `variety`
 
-With `n = variety` and the row's probabilities `p` (after gating):
+With `n = variety` and the row's probabilities `p` (after gating; under
+considerations the probabilities of section 9, which with `temperature = 0`
+leave nothing to vary):
 
 ```text
 top = n empty entries (p, verb)
@@ -416,11 +569,11 @@ goal (goal, target, step, progress, pulses, pulses left), and a memory of
 the last 8 events. A new or cleared resident has no goal, `deadline =
 u64::MAX` and an empty memory.
 
-### 12.1 Per row, before section 6.2
+### 12.1 Per row (the life terms of section 6, step 1)
 
 Only for a valid row that has at least one legal verb in its mask from the
-legal list (section 4.1, before gates and timing), and only if the brain has
-goals or `remember` lines:
+legal list (section 4.1, narrowed by the mode in 4.4, before gates and
+timing), and only if the brain has goals or `remember` lines:
 
 1. **Goal pass** (if the brain has goals), with `ig = interrupt_goal`:
    * A stored goal or saved goal id `>= ` the goal count is dropped.
@@ -482,7 +635,15 @@ A decided row with `trace_sample != 0` writes one trace record, in row
 order, until the thinker's trace buffer (`max_trace`) is full: `npc_id`,
 `goal_id`, `plan_step`, `goal_age_pulses` (from the candidates, or section
 12.2), `action_id`, `target_id`, `waypoint_id`, `score`, `reason`,
-`style_id` (the style the row was scored with) and `top_feature_id`:
+`style_id` (the style the row was scored with, section 4.4), `mode_id`,
+`mode_from_id`, `mode_transition` (the row's mode state, section 4.4: its
+`mode_id`, `from_mode_id` and `transition`; zeros without modes) and
+`top_feature_id`:
+
+**Considerations.** Among the chosen verb's `consider` lines in file order,
+the first with the lowest `factor(curve(x[f]), 0.0)` (what held its score
+down most); `top_feature_id` is its feature, or `NO_ID` for a verb without
+`consider` lines.
 
 **Single-layer brain.** With the row's style weights `W`, `b` and input row
 `x`: the runner-up is the legal verb `o != verb` with the largest `u(o) =
@@ -500,7 +661,8 @@ hidden layer `h` (last first): `g'[i] = sum over o with act_h[o] > 0 of
 W_h[i][o] * g[o]` (from 0.0). The column with the largest `abs(x[c] *
 g[c])` (first on ties, starting from -1) gives the feature.
 
-Target terms, switching, gates and life terms are not attributed.
+Target terms, switching, gates, mode biases and life terms are not
+attributed.
 
 ## 14. The report
 
@@ -519,6 +681,17 @@ counts sum to `B`.
 | 3 | The supervisor falls back to `safe_action` when an interrupt's `survive_action` is not legal; forced verbs need only be legal (no target needed); `consider`, per-action `switch_cost` and `keep_bonus`. |
 
 Later language features that do not change earlier brains' bits (timing,
-target curves, memory, `variety`, `times`, 32 targets and 64 verbs) did not
-bump the version. Any change that could alter a decision's bits for the same
-inputs MUST bump it, and the conformance vectors with it.
+target curves, memory, `variety`, `times`, 32 targets and 64 verbs,
+considerations scoring, modes) did not bump the version: a brain that does
+not use them decides exactly as before. The canonical NaN (section 1.8)
+changed only which NaN bits a probability carries; no decision reads them
+and no decision's score is NaN, so it did not bump the version either. Any
+change that could alter a decision's bits for the same inputs MUST bump it,
+and the conformance vectors with it.
+
+## 16. Revision history
+
+| Revision | Suite | Changes |
+|---|---|---|
+| 1 | 1.0.0 | Decision math 3 for brain feature level 13. |
+| 2 | 2.0.0 | Feature level 15: the candidate row's `mode_id` and `mode_age_pulses` (3.1), the mode state output (3.3), the mode step (4.4), considerations scores (5.2), the mode bias term (6), the considerations veto and probabilities (8, 9), the supervisor's rank (10), the canonical NaN (1.8), the trace's mode fields and considerations attribution (13). Section 3.3 became 3.4. |

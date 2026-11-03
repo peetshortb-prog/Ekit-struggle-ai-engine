@@ -1428,7 +1428,7 @@ fn considerations_row(rng: &mut Rng, p: u64, i: usize) -> (Vec<f32>, NpcCandidat
     if i == 2 {
         c.target_features[4] = f32::NAN;
     }
-    if i % 2 == 0 {
+    if i.is_multiple_of(2) {
         c.variety_seed = (p as u32) * 31 + i as u32 + 1;
     }
     (raw, c)
@@ -1624,7 +1624,7 @@ fn hash_vectors(out: &mut Out) {
     let row = |i: u32| Decision {
         verb_id: i % 3,
         action_id: i % 5,
-        target_id: if i % 7 == 0 { NO_ID } else { 1000 + i },
+        target_id: if i.is_multiple_of(7) { NO_ID } else { 1000 + i },
         waypoint_id: i / 2,
         score: 0.25 + i as f32 / 1024.0,
     };
@@ -3704,7 +3704,11 @@ fn perception_world(p: u32) -> (Vec<PerceiveInput>, Vec<NoiseEvent>) {
             ..PerceiveInput::default()
         },
     ];
-    inputs[0].targets[0] = player(0.5 + 0.05 * p as f32, if p % 3 == 0 { 0.5 } else { 0.0 }, 0);
+    inputs[0].targets[0] = player(
+        0.5 + 0.05 * p as f32,
+        if p.is_multiple_of(3) { 0.5 } else { 0.0 },
+        0,
+    );
     inputs[0].targets[1] = friend;
     inputs[1].targets[0] = player(0.2, 0.0, u32::from(p % 4 == 1));
     inputs[2].targets[0] = player(1.0, 0.25, 0);
@@ -4361,7 +4365,16 @@ fn checks_vectors(out: &mut Out) {
     names.sort();
     for n in names {
         let bytes = std::fs::read(dir.join(&n)).unwrap();
-        let text = String::from_utf8(bytes).unwrap().replace("\r\n", "\n");
+        // The Workbench writes them (tools/checks_vectors.rs); they carry
+        // the suite version they are part of.
+        let text = String::from_utf8(bytes)
+            .unwrap()
+            .replace("\r\n", "\n")
+            .replacen(
+                "\"suite_version\": \"1.0.0\"",
+                &format!("\"suite_version\": \"{SUITE_VERSION}\""),
+                1,
+            );
         let v = Json::parse(&text).unwrap_or_else(|e| panic!("checks/{n}: {e}"));
         let id = v.get("id").and_then(Json::as_str).unwrap().to_owned();
         assert_eq!(format!("checks/{}", n.trim_end_matches(".json")), id);

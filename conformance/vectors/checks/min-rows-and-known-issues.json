@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
+  "suite_version": "2.0.0",
   "id": "checks/min-rows-and-known-issues",
   "kind": "checks",
   "description": "min_rows (a check nobody exercised fails), known_issue (KNOWN while failing, FIXED once passing), a '#' inside quotes.",

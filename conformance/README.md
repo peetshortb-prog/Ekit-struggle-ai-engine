@@ -6,19 +6,37 @@ from) and the exact outputs the reference engine produced (decision bits,
 report counts, traces, statuses). An implementation of Ekit, in any
 language, conforms to a suite version when it passes every vector of it.
 
-Suite 1.0.0: **165 vectors**.
+Suite 2.0.0: **233 vectors**, for brain feature level 15, decision math 3,
+replay format 7, perception 1 and AIHASH 1 (the
+[specifications](../spec/README.md) at revision 2).
 
 | Kind | Vectors | Checks | Reachable through the C ABI |
 |---|---|---|---|
-| `think` | 40 (55 calls, 1,155 rows) | Decisions, reports and traces of `ekt_thinker_think_cpu` | yes |
-| `life` | 4 | `ekt_thinker_think_life` sequences, events, and the resident table after each call (`ekt_life_info`) | yes |
-| `brain_reject` | 70 | Text, composed and binary brains that MUST be refused | yes |
-| `adapter_reject` | 10 | Adapters that MUST be refused | yes |
-| `replay` | 14 | Replay files of formats 1 to 5 and malformed files, through `ekt_replay_check_file` | yes |
+| `think` | 50 (105 calls, 1,499 rows) | Decisions, reports, traces and (brains with modes) each row's mode of `ekt_thinker_think_cpu` | yes |
+| `life` | 4 (25 life calls) | `ekt_thinker_think_life` sequences, events, the resident table after each call (`ekt_life_info`) and its EKIT-AIHASH (`ekt_life_hash`) | yes |
+| `brain_reject` | 108 | Text, composed and binary brains that MUST be refused | yes |
+| `adapter_reject` | 11 | Adapters that MUST be refused | yes |
+| `replay` | 21 | Replay files of formats 1 to 7 (plain, mode and perception records, mismatches) and malformed files, through `ekt_replay_check_file` | yes |
+| `hash` | 1 (38 cases) | `ekt_decisions_hash` (EKIT-AIHASH v1) | yes |
+| `perception` | 9 (249 steps) | The memory helpers: `ekt_memory_create`, `_perceive`, `_view`, `_known_target`, `_stimulus`, `_write_features`, `_write_target_features`, `_mark_searched`, `_reset_row`, `_propose_search` | yes |
 | `exp` | 1 (2,306 cases) | The engine's `exp`, bit for bit | no (reference-only) |
 | `curve` | 1 (12 curves x 24 inputs) | Every curve kind on edge inputs | no (reference-only) |
-| `brain_binary` | 3 | A text brain's binary form, byte for byte | no (reference-only) |
+| `brain_binary` | 5 | A text brain's binary form (format 15), byte for byte | no (reference-only) |
 | `checks` | 22 | The Workbench's `.checks` language | no (the Workbench) |
+
+What 2.0.0 added to 1.0.0: candidate rows carry `mode_id` and
+`mode_age_pulses`, traces carry `mode_id`, `mode_from_id` and
+`mode_transition`, think calls of a brain with modes expect each row's mode,
+life vectors check the life hash after every call, the kinds `hash` and
+`perception` are new; vectors for modes (`think/modes-*`), considerations
+scoring (`think/considerations-*`), declared ranges, perception adapter
+fields, overflowing rows (`think/overflow-canonical`), 38 new refusals of the
+level 14 and 15 grammar, binary brains of formats 14 and 15, and replay
+formats 6 and 7. Every 1.0.0 vector that still applies is kept with the same
+expected decisions; `brain_reject/min-format-too-new` and
+`binary-format-14` moved to level and format 16, the format-5 log vectors
+became format 6 (what the engine writes now), and `replay/malformed-format-6`
+(format 6 is valid now) became `malformed-unknown-format`.
 
 The reference-only kinds have no C entry point: an implementation checks
 them with its own unit tests (they pin the pieces the decision vectors
@@ -37,8 +55,8 @@ conformance/
 `manifest.json` lists the vectors in order with their `kind`, `file` and
 `covers` (the brain keywords and behaviours each one exercises), and the
 versions the suite was generated for: `decision_math_version` (3),
-`brain_format_version` (13), `brain_max_min_format` (13),
-`replay_format_version` (5), `c_abi_version` (1).
+`brain_format_version` (15), `brain_max_min_format` (15),
+`replay_format_version` (7), `aihash_version` (1), `c_abi_version` (1).
 
 ## Vector format
 
@@ -48,6 +66,8 @@ Every vector is a JSON object with `suite`, `suite_version`, `id`, `kind`,
 * **Every `f32` is a string of its bits**: `"0x3f800000"` is 1.0. NaN
   payloads, infinities and the sign of zero are exact. Compare outputs by
   bits, never by value.
+* **Every `u64` hash and seed is a string** `"0x0123456789abcdef"` (exact in
+  every JSON reader).
 * `NO_ID` is the number `4294967295`.
 * `brain` is `{"text": "..."}`, `{"binary_hex": "..."}` (a binary brain,
   load it from memory), or `{"files": {"name": "text", ...}, "main": "name"}`
@@ -74,12 +94,15 @@ Every vector is a JSON object with `suite`, `suite_version`, `id`, `kind`,
     "expect": {
       "status": 0,
       "decisions": [...],                 // all B rows, bit for bit
+      "modes": [{"mode_id": ..., "mode_age_pulses": ..., "from_mode_id": ...,
+                 "transition": ...}, ...], // brains with modes only
       "report": {"rows_processed": ..., "rows_failed": ..., "rows_no_legal": ...,
                  "trace_count": ..., "used_gpu": 0, "state_version": 3},
       "traces": [{"npc_id": ..., "goal_id": ..., "plan_step": ..., "action_id": ...,
                   "target_id": ..., "waypoint_id": ..., "score": "0x...",
                   "top_feature_id": ..., "reason": ..., "goal_age_pulses": ...,
-                  "style_id": ...}, ...]
+                  "style_id": ..., "mode_id": ..., "mode_from_id": ...,
+                  "mode_transition": ...}, ...]
     }
   }]
 }
@@ -90,10 +113,15 @@ thread) and make the calls in order, each starting from its own `before`.
 A candidate lists only the fields that differ from the defaults; arrays are
 prefixes (the rest keep their defaults). The defaults are those of
 `EktNpcCandidates` with every field 0 except `last_verb_id = NO_ID`,
-`prev_verb_id = NO_ID` and `legal_verbs[*] = NO_ID`. When `expect.status`
-is not 0 the call MUST return that status (`3` shape mismatch, `4` capacity
-exceeded, `2` invalid argument); `reference_error` is the reference
-engine's message.
+`prev_verb_id = NO_ID` and `legal_verbs[*] = NO_ID` (`mode_id` and
+`mode_age_pulses` are fields like the others; `reserved` is an array of one
+word). When `expect.status` is not 0 the call MUST return that status (`3`
+shape mismatch, `4` capacity exceeded, `2` invalid argument);
+`reference_error` is the reference engine's message. When `expect.modes` is
+present, `ekt_thinker_modes` after the call MUST return exactly those rows
+(the reserved tail is not listed). The vectors of a brain with modes already
+carry each row's mode from the previous call in its candidates, as a game
+would send it back.
 
 ### `life`
 
@@ -107,6 +135,10 @@ resident table (`ekt_life_create(max_residents)`), in order:
 * `{"op": "info", "resident": r, "expect": {...}}`: `ekt_life_info`; every
   field of `EktResidentInfo` but `reserved` (`progress` as bits; `memory`
   oldest first).
+* `{"op": "hash", "seed": "0x...", "expect": "0x..."}`:
+  `ekt_life_hash(life, seed)` MUST give `expect` ([aihash-v1](../spec/aihash-v1.md));
+  the seed is the `ekt_decisions_hash` of the call's decisions keyed by its
+  pulse.
 
 ### `brain_reject`, `adapter_reject`
 
@@ -121,17 +153,52 @@ SHOULD report the same line.
 return `expect.status`, and for 0 the report `expect.report` (`records`,
 `rows`, `mismatched_records`, `first_mismatch_record`,
 `first_mismatch_row`, `dropped_before`). `reference` adds the file's
-`format_version`, `math_version`, record count and an FNV-1a 64 digest of
-every stored `after` decision (each of the 5 words as 4 little-endian bytes)
-for implementations that decode replays themselves.
+`format_version`, `math_version`, record count, how many records carry
+modes and perception, and an FNV-1a 64 digest of every stored `after`
+decision (each of the 5 words as 4 little-endian bytes) for implementations
+that decode replays themselves.
+
+### `hash`
+
+`cases` is a list of `{"decisions": [...], "seed": "0x...", "expect":
+"0x..."}`: `ekt_decisions_hash(decisions, rows, seed)` MUST give `expect`.
+
+### `perception`
+
+`config` is an `EktMemoryConfig` (every field: floats as bits, `max_age`),
+`rows` the table's rows. `ekt_memory_create(config, rows)` MUST return
+`expect.status` when the vector has an `expect` (a refused tuning; then
+there are no steps), else 0. Then `steps` run in order against that one
+table; each has an `expect` with a `status` the call MUST return, and for
+status 0 the values it MUST produce:
+
+* `perceive`: `inputs` (each `EktPerceiveInput` field; `targets` lists the
+  first `target_count` slots in full, the others keep their defaults:
+  `target_id = NO_ID`, `light` 1.0, the rest 0) and `noises`.
+* `view` (`row`): `expect.view` is every `EktMemoryView` field but
+  `reserved`.
+* `known` (`row`, `target_id`): `expect.known` is `{known, familiarity,
+  threat}`.
+* `stimulus` (`row`, `index`): `expect.stimulus` is the stimulus (without
+  `reserved`), or `null` when the row holds fewer.
+* `write_features` (`binding`, `memory_rows`, `row_stride`, `raw`): the raw
+  buffer after the call is `expect.raw`.
+* `write_target_features` (`binding`, `memory_rows`, `candidates`): the
+  candidate rows after the call are `expect.candidates`.
+* `mark_searched` (`row`, `pos`), `reset_row` (`row`): status only.
+* `propose_search` (`row`, `waypoints` as `{id, pos}`, `max_ids`):
+  `expect.ids` are the ids written.
+
+A binding is `{"columns": [10 ids], "familiarity_slot": ...,
+"threat_slot": ...}`.
 
 ### `exp`, `curve`, `brain_binary`, `checks`
 
 * `exp`: `cases` is a list of `[x, exp(x)]` bit pairs.
 * `curve`: `cases` is a list of `{"curve": "<text after 'curve'>",
   "points": [[x, y], ...]}`.
-* `brain_binary`: `binary_hex` is `brain.text`'s binary form; loading it
-  gives the same brain.
+* `brain_binary`: `binary_hex` is `brain.text`'s binary form (format 15);
+  loading it gives the same brain.
 * `checks`: `brain`, `checks` (the file's text), `rows` (decided rows:
   `record`, `npc`, `style`, `interrupt`, `legal`, `verb`, `recorded`,
   `reason`, `kept`, `features` as bits) and `expect`: `{"status": "ok",
@@ -159,17 +226,23 @@ signatures of [`crates/ekit-ffi/include/ekt.h`](../crates/ekit-ffi/include/ekt.h
 `ekt_thinker_think_life`, `ekt_life_create`, `ekt_life_destroy`,
 `ekt_life_push_event`, `ekt_life_info`, `ekt_replay_create`,
 `ekt_replay_destroy`, `ekt_replay_record`, `ekt_replay_write`,
-`ekt_replay_check_file`.
+`ekt_replay_check_file` (suite 1), and since suite 2.0.0
+`ekt_thinker_modes`, `ekt_replay_record_modes`, `ekt_decisions_hash`,
+`ekt_life_hash`, `ekt_memory_create`, `ekt_memory_destroy`,
+`ekt_memory_perceive`, `ekt_memory_view`, `ekt_memory_write_features`,
+`ekt_memory_write_target_features`, `ekt_memory_known_target`,
+`ekt_memory_stimulus`, `ekt_memory_mark_searched`,
+`ekt_memory_propose_search`, `ekt_memory_reset_row` (34 in all).
 
 It runs every vector once, then the **desync checks**:
 
 | Check | What it proves |
 |---|---|
-| `threads` | The decision vectors on a thinker with 4 threads (a 520-row call is split across them) decide the same bits. |
+| `threads` | The decision vectors on a thinker with 4 threads (a 520-row call is split across them) decide the same bits and the same modes. |
 | `row-by-row` | Every think call decided one row per call gives the same bits as the batch (rows are independent). |
 | `host-float-modes` | With flush-to-zero and denormals-are-zero set on the calling thread (x86_64 MXCSR, AArch64 FPCR), the bits do not change: the library must restore IEEE defaults itself. |
 | `repeat` | The whole suite run again in the same process gives the same outcomes (no state leaks). |
-| `replay-round-trip` | Each `think` vector with an adapter is recorded with the library's own replay log, written, and re-decided by its own `ekt_replay_check_file` with no mismatch. |
+| `replay-round-trip` | Each `think` vector with an adapter is recorded with the library's own replay log (`ekt_replay_record_modes` for a brain with modes), written, and re-decided by its own `ekt_replay_check_file` with no mismatch. |
 
 Run it on every platform you claim (each OS, CPU and compiler
 configuration); each run is one report. The exit status is 0 only when
@@ -181,7 +254,7 @@ An implementation in another language, or one without the C ABI, runs the
 vectors with its own harness: read `manifest.json`, open each vector, and
 apply the rules of the section above. The reference harness is
 [`crates/ekit-ffi/tests/conformance/suite.rs`](../crates/ekit-ffi/tests/conformance/suite.rs)
-(about 1,200 lines of Rust; the JSON reader it uses is
+(about 1,900 lines of Rust; the JSON reader it uses is
 [`json.rs`](../crates/ekit-ffi/tests/conformance/json.rs)).
 
 ## The report
@@ -193,15 +266,15 @@ apply the rules of the section above. The reference harness is
   "platform": {"os": "linux", "arch": "x86_64", "family": "unix", "endian": "little"},
   "compiler": "...",
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
+  "suite_version": "2.0.0",
   "suite_manifest_sha256": "...",
   "generated_unix": 1793000000,
-  "summary": {"vectors": 165, "passed": 138, "failed": 0, "skipped": 27,
+  "summary": {"vectors": 233, "passed": 204, "failed": 0, "skipped": 29,
               "desync_checks": 5, "desync_failed": 0},
   "verdict": "pass",
   "results": [{"id": "think/targets", "kind": "think", "status": "pass"}, ...],
   "desync": [{"check": "threads", "what": "...", "status": "pass",
-              "vectors": 44, "failures": []}, ...],
+              "vectors": 54, "failures": []}, ...],
   "sha256": "..."
 }
 ```
@@ -241,7 +314,7 @@ with a retired key stay valid for the suite version they name.
 "**Ekit Verified**" (to become "Fatelock Verified") may be used for an
 implementation, on a named platform, for a named suite version, when Ekit
 has signed a report for it whose `verdict` is `pass`. The mark names what was
-verified: "Ekit Verified: suite 1.0.0, linux/x86_64, clang 18". It is not
+verified: "Ekit Verified: suite 2.0.0, linux/x86_64, clang 18". It is not
 transferable to other platforms, compilers or suite versions; a new suite
 version requires a new report. Ekit maintains the specifications and the
 suite, and decides what the mark means; implementing the specifications needs
@@ -262,5 +335,8 @@ EKT_WRITE_CONFORMANCE=1 cargo test -p ekit-ffi --test conformance
 The `checks` vectors come from the Workbench: copy
 [`tools/checks_vectors.rs`](tools/checks_vectors.rs) to its `examples/`
 folder and run it with `vectors/checks` as the output folder, then
-regenerate the manifest as above. Bump `SUITE_VERSION` (in `suite.rs`)
-whenever the vector set changes.
+regenerate the manifest as above (the generator stamps the current suite
+version into them). Bump `SUITE_VERSION` (in `suite.rs`) whenever the vector
+set changes. The `the_spec_replay_encoder_writes_what_the_engine_writes`
+test checks the generator's own encoder of `spec/replay-v7.md` against the
+engine's `ReplayLog::to_bytes` for plain, mode and perception records.

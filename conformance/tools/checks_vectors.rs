@@ -138,7 +138,7 @@ fn main() {
         let mut v = String::new();
         let _ = writeln!(v, "{{");
         let _ = writeln!(v, "  \"suite\": \"ekit-conformance\",");
-        let _ = writeln!(v, "  \"suite_version\": \"1.0.0\",");
+        let _ = writeln!(v, "  \"suite_version\": \"2.0.0\",");
         let _ = writeln!(v, "  \"id\": \"checks/{name}\",");
         let _ = writeln!(v, "  \"kind\": \"checks\",");
         let _ = writeln!(v, "  \"description\": {},", esc(desc));

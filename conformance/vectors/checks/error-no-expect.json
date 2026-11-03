@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
+  "suite_version": "2.0.0",
   "id": "checks/error-no-expect",
   "kind": "checks",
   "description": "A check needs an expect line.",

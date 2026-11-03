@@ -28,7 +28,7 @@ check this_change_stays_small
 ## 1. The rows a check sees
 
 A check runs over **decided rows**: every row of every record of one or more
-replay files ([replay-v5](replay-v5.md)), re-decided with a brain and
+replay files ([replay-v7](replay-v7.md)), re-decided with a brain and
 adapter (the one being checked, which need not be the recorded pair) on the
 CPU thinker with every row traced. Each row has:
 
