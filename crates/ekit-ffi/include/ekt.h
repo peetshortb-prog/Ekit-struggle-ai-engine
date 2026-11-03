@@ -288,6 +288,31 @@ typedef enum EktTraceReason {
   EKT_TRACE_REASON_VARIED = 6,
 } EktTraceReason;
 
+// What happened to one row of a thinker's last decision call
+// (`ekt_thinker_row_status`). Codes 1 to 5 fail the row: it keeps its last
+// decision and counts in `rows_failed`. New codes may be added; treat an
+// unknown one as a failure.
+typedef enum EktRowStatus {
+  // Decided.
+  EKT_ROW_STATUS_OK = 0,
+  // The observation row was short, long or not finite (or the adapter
+  // refused it).
+  EKT_ROW_STATUS_BAD_OBSERVATION = 1,
+  // A reserved word of the candidates was set.
+  EKT_ROW_STATUS_RESERVED_SET = 2,
+  // `legal_count` above `EKT_MAX_LEGAL_VERBS`.
+  EKT_ROW_STATUS_TOO_MANY_LEGAL = 3,
+  // A mode the brain lacks (or a mode on a brain without modes).
+  EKT_ROW_STATUS_BAD_MODE = 4,
+  // A style the brain lacks.
+  EKT_ROW_STATUS_BAD_STYLE = 5,
+  // Decided, but some legal verb ids were outside the brain and were
+  // ignored. A strict thinker refuses the batch instead.
+  EKT_ROW_STATUS_UNKNOWN_VERB = 6,
+  // Valid, but no legal verb was left: it kept its last decision.
+  EKT_ROW_STATUS_NO_LEGAL_VERB = 7,
+} EktRowStatus;
+
 // Opaque observation-adapter handle.
 typedef struct EktAdapter EktAdapter;
 
@@ -1945,6 +1970,47 @@ enum EktStatus ekt_thinker_modes(const struct EktThinker *thinker,
                                  struct EktModeState *out,
                                  uint32_t max_rows,
                                  uint32_t *out_count);
+
+// Every row's `EktRowStatus` code after the thinker's last decision call
+// (`ekt_thinker_think_cpu`, `_life`, `_compact` or `_gpu`; threads
+// included), in batch order: one `uint32_t` per row. `*out_count` (may be
+// NULL) is the number of rows; it is 0 after an `ekt_thinker_think_budget`
+// frame or a call that failed before looking at rows. After a strict
+// refusal it holds every row's checks. With `max_rows` smaller than that
+// count nothing is copied and `EKT_STATUS_CAPACITY_EXCEEDED` is returned.
+// Allocates nothing.
+//
+// # Safety
+// `thinker` must be a live handle; `out` valid for `max_rows` writes (NULL
+// allowed when `max_rows == 0`); `out_count` NULL or valid for a write.
+enum EktStatus ekt_thinker_row_status(const struct EktThinker *thinker,
+                                      uint32_t *out,
+                                      uint32_t max_rows,
+                                      uint32_t *out_count);
+
+// The first bad row of the thinker's last decision call: a row whose
+// status fails it (codes 1 to 5) or `EKT_ROW_STATUS_UNKNOWN_VERB`.
+// `*out_row` is `EKT_NO_ID` and `*out_status` `EKT_ROW_STATUS_OK` when
+// there is none. After a strict refusal this is the row that refused it.
+//
+// # Safety
+// `thinker` must be a live handle; `out_row` and `out_status` NULL or
+// valid for a write.
+enum EktStatus ekt_thinker_first_bad_row(const struct EktThinker *thinker,
+                                         uint32_t *out_row,
+                                         uint32_t *out_status);
+
+// Strict mode (`strict` 1; 0 is the default): a decision call with a bad
+// row (see `ekt_thinker_first_bad_row`) returns
+// `EKT_STATUS_INVALID_ARGUMENT` naming the first one, and decides nothing,
+// instead of failing just that row. Read the row and reason with
+// `ekt_thinker_first_bad_row`. An `ekt_thinker_think_budget` frame stops at
+// the chunk with the bad row; the chunks before it are decided. Any other
+// `strict` value is `EKT_STATUS_INVALID_ARGUMENT`.
+//
+// # Safety
+// `thinker` must be a live handle.
+enum EktStatus ekt_thinker_set_strict(struct EktThinker *thinker, uint32_t strict);
 
 // Look up a mode id by its NUL-terminated `name` (`modes = ...` order; 0 is
 // the initial mode). `EKT_STATUS_INVALID_ARGUMENT` if `brain` has no such

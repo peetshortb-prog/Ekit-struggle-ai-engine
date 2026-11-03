@@ -41,7 +41,7 @@ after_includes = """
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC."""
 
 [export]
-include = ["EktOp", "EktStatus", "EktTraceReason"]
+include = ["EktOp", "EktStatus", "EktTraceReason", "EktRowStatus"]
 
 [enum]
 prefix_with_name = true

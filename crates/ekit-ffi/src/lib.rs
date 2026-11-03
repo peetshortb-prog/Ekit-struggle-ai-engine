@@ -778,6 +778,33 @@ pub enum EktTraceReason {
     Varied = 6,
 }
 
+/// What happened to one row of a thinker's last decision call
+/// (`ekt_thinker_row_status`). Codes 1 to 5 fail the row: it keeps its last
+/// decision and counts in `rows_failed`. New codes may be added; treat an
+/// unknown one as a failure.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EktRowStatus {
+    /// Decided.
+    Ok = 0,
+    /// The observation row was short, long or not finite (or the adapter
+    /// refused it).
+    BadObservation = 1,
+    /// A reserved word of the candidates was set.
+    ReservedSet = 2,
+    /// `legal_count` above `EKT_MAX_LEGAL_VERBS`.
+    TooManyLegal = 3,
+    /// A mode the brain lacks (or a mode on a brain without modes).
+    BadMode = 4,
+    /// A style the brain lacks.
+    BadStyle = 5,
+    /// Decided, but some legal verb ids were outside the brain and were
+    /// ignored. A strict thinker refuses the batch instead.
+    UnknownVerb = 6,
+    /// Valid, but no legal verb was left: it kept its last decision.
+    NoLegalVerb = 7,
+}
+
 /// Three-ID decision output for one NPC row.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -1162,6 +1189,7 @@ fn map_err(e: CoreError) -> EktStatus {
         | CoreError::FileSyntax { .. }
         | CoreError::Replay(_) => EktStatus::InvalidArgument,
         CoreError::StaleState { .. } => EktStatus::StaleState,
+        CoreError::InvalidRow { .. } => EktStatus::InvalidArgument,
         CoreError::StaleTicket => EktStatus::InvalidTicket,
         CoreError::Busy => EktStatus::Busy,
         CoreError::NotReady => EktStatus::NotReady,
@@ -3704,6 +3732,116 @@ pub unsafe extern "C" fn ekt_thinker_modes(
         // SAFETY: `out` is valid for `max_rows >= m.len()` writes; the C and
         // core structs share their `#[repr(C)]` layout (asserted below).
         unsafe { ptr::copy_nonoverlapping(m.as_ptr().cast::<EktModeState>(), out, m.len()) };
+        Ok(())
+    })
+}
+
+/// Every row's `EktRowStatus` code after the thinker's last decision call
+/// (`ekt_thinker_think_cpu`, `_life`, `_compact` or `_gpu`; threads
+/// included), in batch order: one `uint32_t` per row. `*out_count` (may be
+/// NULL) is the number of rows; it is 0 after an `ekt_thinker_think_budget`
+/// frame or a call that failed before looking at rows. After a strict
+/// refusal it holds every row's checks. With `max_rows` smaller than that
+/// count nothing is copied and `EKT_STATUS_CAPACITY_EXCEEDED` is returned.
+/// Allocates nothing.
+///
+/// # Safety
+/// `thinker` must be a live handle; `out` valid for `max_rows` writes (NULL
+/// allowed when `max_rows == 0`); `out_count` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_row_status(
+    thinker: *const EktThinker,
+    out: *mut u32,
+    max_rows: u32,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        let st = t.inner.row_status();
+        if !out_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_count.write(st.len() as u32) };
+        }
+        if st.len() > max_rows as usize {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "max_rows is smaller than the last call's rows",
+            ));
+        }
+        if st.is_empty() {
+            return Ok(());
+        }
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        for (i, &s) in st.iter().enumerate() {
+            // SAFETY: `out` is valid for `max_rows >= st.len()` writes.
+            unsafe { out.add(i).write(s as u32) };
+        }
+        Ok(())
+    })
+}
+
+/// The first bad row of the thinker's last decision call: a row whose
+/// status fails it (codes 1 to 5) or `EKT_ROW_STATUS_UNKNOWN_VERB`.
+/// `*out_row` is `EKT_NO_ID` and `*out_status` `EKT_ROW_STATUS_OK` when
+/// there is none. After a strict refusal this is the row that refused it.
+///
+/// # Safety
+/// `thinker` must be a live handle; `out_row` and `out_status` NULL or
+/// valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_first_bad_row(
+    thinker: *const EktThinker,
+    out_row: *mut u32,
+    out_status: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        let (row, st) = t
+            .inner
+            .first_bad_row()
+            .map_or((EKT_NO_ID, 0), |(r, s)| (r, s as u32));
+        // SAFETY: each non-null output is writable by contract.
+        unsafe {
+            if !out_row.is_null() {
+                out_row.write(row);
+            }
+            if !out_status.is_null() {
+                out_status.write(st);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Strict mode (`strict` 1; 0 is the default): a decision call with a bad
+/// row (see `ekt_thinker_first_bad_row`) returns
+/// `EKT_STATUS_INVALID_ARGUMENT` naming the first one, and decides nothing,
+/// instead of failing just that row. Read the row and reason with
+/// `ekt_thinker_first_bad_row`. An `ekt_thinker_think_budget` frame stops at
+/// the chunk with the bad row; the chunks before it are decided. Any other
+/// `strict` value is `EKT_STATUS_INVALID_ARGUMENT`.
+///
+/// # Safety
+/// `thinker` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_set_strict(
+    thinker: *mut EktThinker,
+    strict: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let t = unsafe { thinker.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        if strict > 1 {
+            return Err(fail(EktStatus::InvalidArgument, "strict must be 0 or 1"));
+        }
+        t.inner.set_strict(strict == 1);
         Ok(())
     })
 }
@@ -7856,6 +7994,17 @@ mirror!(
 
 const _: () = assert!(
     std::mem::size_of::<EktModeState>() == 32 && std::mem::size_of::<EktCompactRow>() == 96
+);
+// Codes match the core enum.
+const _: () = assert!(
+    EktRowStatus::Ok as u32 == ekit_core::RowStatus::Ok as u32
+        && EktRowStatus::BadObservation as u32 == ekit_core::RowStatus::BadObservation as u32
+        && EktRowStatus::ReservedSet as u32 == ekit_core::RowStatus::ReservedSet as u32
+        && EktRowStatus::TooManyLegal as u32 == ekit_core::RowStatus::TooManyLegal as u32
+        && EktRowStatus::BadMode as u32 == ekit_core::RowStatus::BadMode as u32
+        && EktRowStatus::BadStyle as u32 == ekit_core::RowStatus::BadStyle as u32
+        && EktRowStatus::UnknownVerb as u32 == ekit_core::RowStatus::UnknownVerb as u32
+        && EktRowStatus::NoLegalVerb as u32 == ekit_core::RowStatus::NoLegalVerb as u32
 );
 const _: () = assert!(
     EKT_PERCEIVE_MAX_TARGETS == ekit_core::MAX_PERCEIVE_TARGETS

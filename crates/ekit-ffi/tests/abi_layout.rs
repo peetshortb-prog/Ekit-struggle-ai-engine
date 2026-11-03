@@ -77,6 +77,7 @@ fn items() -> Vec<Item> {
         struct EktReplayReport { records, rows, mismatched_records, first_mismatch_record, first_mismatch_row, dropped_before, wall_ns, reserved_tail }
         struct EktTrainReport { rows, rows_used, rows_skipped, passes, weights_changed, dropped_before, mean_reward, max_abs_change, reserved_tail }
         enum EktTraceReason;
+        enum EktRowStatus;
         struct EktDecision { verb_id, action_id, target_id, waypoint_id, score }
         struct EktTraceEntry { npc_id, goal_id, plan_step, action_id, target_id, waypoint_id, score, top_feature_id, reason, goal_age_pulses, style_id, mode_id, mode_from_id, mode_transition, reserved_tail }
         struct EktNpcCandidates { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, target_ids, target_scores, target_mask, waypoint_ids, waypoint_costs, waypoint_mask, legal_count, legal_verbs, target_features, verb_age_pulses, prev_verb_id, variety_seed, mode_id, mode_age_pulses, reserved }

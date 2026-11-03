@@ -165,6 +165,14 @@ as it is.
   (`rows_no_legal`). A target or waypoint slot with nothing legal returns
   `EKT_NO_ID`. A failed row (wrong length, infinite value, unknown style,
   NaN parameter) keeps its last decision (`rows_failed`).
+- **Why a row failed.** `ekt_thinker_row_status` gives every row of the
+  last call an `EktRowStatus` code: bad observation, reserved word set,
+  `legal_count` above 64, unknown mode or style (these fail the row), a
+  legal verb id outside the brain (decided; the id is ignored) or no legal
+  verb. `ekt_thinker_first_bad_row` names the first bad one. With
+  `ekt_thinker_set_strict(thinker, 1)` a batch with a bad row decides
+  nothing and returns `EKT_STATUS_INVALID_ARGUMENT` naming that row; use it
+  in development builds to catch mistakes early.
 - **Stale results.** The call takes the game's `state_version` and echoes it
   in the report. `ekt_decisions_apply` copies the result into the live
   decisions only while the versions still match; otherwise it returns

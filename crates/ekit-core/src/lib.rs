@@ -79,7 +79,7 @@ pub use swap::{BrainSlots, StageReport};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
     apply_decisions, legal_slot, CpuThinker, Decision, FieldMapping, NpcCandidates,
-    ObservationAdapter, ThinkReport, TraceEntry, TraceReason, MAX_THINKER_BATCH,
+    ObservationAdapter, RowStatus, ThinkReport, TraceEntry, TraceReason, MAX_THINKER_BATCH,
     MAX_THINKER_THREADS, MIN_ROWS_PER_THREAD, TARGET_FEATURE_SLOTS,
 };
 pub use train::{train, train_file, TrainFile, TrainLog, TrainOptions, TrainReport, TrainRow};

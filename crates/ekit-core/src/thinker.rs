@@ -622,8 +622,74 @@ pub struct CpuThinker {
     modes_out: Vec<ModeState>,
     /// Rows of `modes_out` the last call filled.
     mode_rows: u32,
+    /// Per row of the last call: what happened to it (`[max_batch]`).
+    row_status: Vec<RowStatus>,
+    /// Rows of `row_status` the last call filled.
+    status_rows: u32,
+    /// Refuse a batch with a bad row instead of failing just that row.
+    strict: bool,
     /// Worker threads (none for a single-threaded thinker).
     pool: Option<crate::pool::ThinkPool>,
+}
+
+/// What happened to one row of the last decision call
+/// ([`CpuThinker::row_status`]). Codes 1 to 5 fail the row: it keeps its
+/// last decision and counts in `rows_failed`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowStatus {
+    /// Decided.
+    #[default]
+    Ok = 0,
+    /// The observation row was short, long or not finite (or the adapter
+    /// refused it).
+    BadObservation = 1,
+    /// A reserved word was set.
+    ReservedSet = 2,
+    /// `legal_count` above [`MAX_LEGAL_VERBS`].
+    TooManyLegal = 3,
+    /// A mode the brain lacks (or a mode on a brain without modes).
+    BadMode = 4,
+    /// A style the brain lacks.
+    BadStyle = 5,
+    /// Decided, but some legal verb ids were outside the brain and were
+    /// ignored. A strict thinker refuses the batch instead.
+    UnknownVerb = 6,
+    /// Valid, but no legal verb was left: it kept its last decision.
+    NoLegalVerb = 7,
+}
+
+impl RowStatus {
+    /// Whether the row failed (kept its decision, counted in `rows_failed`).
+    pub fn fails_row(self) -> bool {
+        matches!(self as u32, 1..=5)
+    }
+
+    /// Whether a strict thinker refuses a batch with this row.
+    pub fn is_bad(self) -> bool {
+        self.fails_row() || self == Self::UnknownVerb
+    }
+
+    /// A decided row turned out to have no legal verb.
+    fn mark_no_legal(&mut self) {
+        if *self == Self::Ok {
+            *self = Self::NoLegalVerb;
+        }
+    }
+
+    /// A short plain description.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::BadObservation => "bad observation row",
+            Self::ReservedSet => "reserved word set",
+            Self::TooManyLegal => "legal_count above MAX_LEGAL_VERBS",
+            Self::BadMode => "mode the brain lacks",
+            Self::BadStyle => "style the brain lacks",
+            Self::UnknownVerb => "legal verb id outside the brain",
+            Self::NoLegalVerb => "no legal verb",
+        }
+    }
 }
 
 /// Most threads [`CpuThinker::with_threads`] uses.
@@ -715,6 +781,9 @@ impl CpuThinker {
             nonfinite_rows: 0,
             modes_out: try_filled(b, ModeState::default())?,
             mode_rows: 0,
+            row_status: try_filled(b, RowStatus::Ok)?,
+            status_rows: 0,
+            strict: false,
             pool: None,
         })
     }
@@ -815,6 +884,37 @@ impl CpuThinker {
         &self.modes_out[..self.mode_rows as usize]
     }
 
+    /// Every row's [`RowStatus`] after the most recent decision call, in
+    /// batch order (threads included). After a strict refusal it holds the
+    /// whole batch's checks. Empty after a [`Self::think_budget`] frame or a
+    /// call that failed before looking at rows.
+    pub fn row_status(&self) -> &[RowStatus] {
+        &self.row_status[..self.status_rows as usize]
+    }
+
+    /// The first row of the most recent call whose status
+    /// [`RowStatus::is_bad`], with that status.
+    pub fn first_bad_row(&self) -> Option<(u32, RowStatus)> {
+        self.row_status()
+            .iter()
+            .position(|s| s.is_bad())
+            .map(|r| (r as u32, self.row_status[r]))
+    }
+
+    /// Strict mode: a call with a bad row ([`RowStatus::is_bad`], unknown
+    /// verb ids included) returns [`CoreError::InvalidRow`] for the first
+    /// one and decides nothing, instead of failing just that row. Off by
+    /// default. A [`Self::think_budget`] frame stops at the chunk with the
+    /// bad row; the chunks before it are decided.
+    pub fn set_strict(&mut self, strict: bool) {
+        self.strict = strict;
+    }
+
+    /// Whether strict mode is on.
+    pub fn strict(&self) -> bool {
+        self.strict
+    }
+
     /// Every verb's score for `row` of the most recent call: the softmax
     /// probability of each brain action (`action_count()` values, by action
     /// id); a verb outside the legal list scores 0. The decision's `score` is
@@ -869,6 +969,11 @@ impl CpuThinker {
                 out_decisions,
                 batch_rows,
             );
+        if parallel && self.strict {
+            // Workers decide their chunks independently: check every row
+            // here first, so a refused batch decides nothing.
+            self.check_rows(brain, adapter, raw_or_features, row_stride, candidates)?;
+        }
         if parallel {
             return self.think_parallel(
                 brain,
@@ -1114,6 +1219,7 @@ impl CpuThinker {
         self.nonfinite_rows = nonfinite;
         // A frame's rows span several calls: no per-row modes to read.
         self.mode_rows = 0;
+        self.status_rows = 0;
         let spent = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         rep.overrun = u32::from(cursor.finish(done as u32, planned as u32, budget_ns, spent));
         rep.rows_decided = done as u32;
@@ -1344,6 +1450,32 @@ impl CpuThinker {
         Ok(())
     }
 
+    /// The strict pre-check of a threaded call: every row's status into
+    /// `row_status` (the features go to scratch), and the first bad row as
+    /// an error.
+    fn check_rows(
+        &mut self,
+        brain: &Brain,
+        adapter: Option<&ObservationAdapter>,
+        raw_or_features: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+    ) -> Result<()> {
+        let fc = brain.feature_count() as usize;
+        let a = brain.action_count() as usize;
+        let dst = &mut self.feat_buf[..fc];
+        for (r, cand) in candidates.iter().enumerate() {
+            let raw = row_slice(raw_or_features, adapter, row_stride, fc, r);
+            let style_ok = start_style(brain, cand).is_some();
+            self.row_status[r] = check_row(brain, adapter, raw, cand, style_ok, a, dst);
+        }
+        self.status_rows = candidates.len() as u32;
+        match self.first_bad_row() {
+            Some((row, status)) => Err(CoreError::InvalidRow { row, status }),
+            None => Ok(()),
+        }
+    }
+
     /// The call-level checks of [`Self::think_impl`]. A batch that fails one
     /// takes the single-threaded path, which returns the error.
     fn inputs_ok(
@@ -1457,6 +1589,7 @@ impl CpuThinker {
         let traces = &mut self.traces;
         let nonfinite = &mut self.nonfinite_rows;
         let modes_out = &mut self.modes_out;
+        let status_out = &mut self.row_status;
         job.wait(|i, w| {
             match w.result.take() {
                 Some(Ok(r)) => {
@@ -1464,6 +1597,9 @@ impl CpuThinker {
                     let start = chunk * (i + 1);
                     if let Some(dst) = modes_out.get_mut(start..start + w.modes.len()) {
                         dst.copy_from_slice(w.modes);
+                    }
+                    if let Some(dst) = status_out.get_mut(start..start + w.status.len()) {
+                        dst.copy_from_slice(w.status);
                     }
                     *nonfinite += w.nonfinite_rows;
                     rep.rows_processed += r.rows_processed;
@@ -1481,8 +1617,10 @@ impl CpuThinker {
         // Scores of a threaded call are spread over the workspaces: not inspectable.
         self.scored_rows = 0;
         if let Some(e) = first_err {
+            self.status_rows = 0;
             return Err(e);
         }
+        self.status_rows = batch_rows;
         rep.trace_count = self.traces.len() as u32;
         rep.measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         rep.state_version = state_version;
@@ -1571,6 +1709,7 @@ impl CpuThinker {
         let t0 = Instant::now();
         self.scored_rows = 0;
         self.mode_rows = 0;
+        self.status_rows = 0;
         if batch_rows == 0 {
             return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
         }
@@ -1640,73 +1779,31 @@ impl CpuThinker {
         // brain's `interrupt_style` applies; the row's own style returns when
         // the flag clears. A style the brain lacks fails the row.
         let style_count = brain.style_count();
-        let interrupt_style = brain.interrupt_style();
-        let mut any_bad_style = false;
         let has_modes = brain.has_modes();
         for (r, cand) in candidates.iter().enumerate() {
-            let st = if cand.interrupt != 0 && interrupt_style != NO_ID {
-                interrupt_style
-            } else {
-                cand.style_id
-            };
-            if st < style_count {
-                self.row_style[r] = st as u8;
-            } else {
-                self.row_style[r] = u8::MAX;
-                any_bad_style = true;
-            }
+            self.row_style[r] = start_style(brain, cand).unwrap_or(u8::MAX);
         }
 
         // 1. Adapt or validate input feature rows into `self.feat_buf[..b * f]`,
         //    then fill the curve columns from the feature columns.
-        #[allow(clippy::needless_range_loop)] // r also indexes raw rows, buffers and candidates
-        for r in 0..b {
+        for (r, cand) in candidates.iter().enumerate() {
+            let raw = row_slice(raw_or_features, adapter, row_stride, fc, r);
+            let style_ok = self.row_style[r] != u8::MAX;
             let dst = &mut self.feat_buf[r * f..(r + 1) * f];
-            let ok = match adapter {
-                Some(ad) => {
-                    if let Some(raw_row) = raw_or_features.get(r * row_stride..(r + 1) * row_stride)
-                    {
-                        ad.adapt_row(raw_row, &mut dst[..fc]).is_ok()
-                    } else {
-                        false
-                    }
-                }
-                None => {
-                    if let Some(src) = raw_or_features.get(r * fc..(r + 1) * fc) {
-                        if src.iter().all(|x| x.is_finite()) {
-                            dst[..fc].copy_from_slice(src);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                }
-            };
-            if ok {
-                brain.expand_inputs(dst);
-            }
-            let lc = candidates[r].legal_count as usize;
-            let c = &candidates[r];
-            // A mode brain needs a mode it has; any other brain, zeros.
-            let mode_ok = if has_modes {
-                c.mode_id < brain.modes().count()
-            } else {
-                c.mode_id == 0 && c.mode_age_pulses == 0
-            };
-            let ok = ok && lc <= MAX_LEGAL_VERBS && c.reserved == [0; 1] && mode_ok;
+            let status = check_row(brain, adapter, raw, cand, style_ok, a, &mut dst[..fc]);
+            let ok = !status.fails_row();
             // Build the dense mask from the legal list (ids outside the brain are ignored).
             let mrow = &mut self.mask_buf[r * a..(r + 1) * a];
             mrow.fill(0.0);
             if ok {
-                for &v in &candidates[r].legal_verbs[..lc] {
+                brain.expand_inputs(dst);
+                for &v in &cand.legal_verbs[..cand.legal_count as usize] {
                     if let Some(m) = mrow.get_mut(v as usize) {
                         *m = 1.0;
                     }
                 }
             }
-            let ok = ok && self.row_style[r] != u8::MAX;
+            self.row_status[r] = status;
             self.row_valid[r] = ok;
             if !ok {
                 rows_failed += 1;
@@ -1714,7 +1811,12 @@ impl CpuThinker {
                 self.row_style[r] = 0;
             }
         }
-        let _ = any_bad_style;
+        self.status_rows = batch_rows;
+        if self.strict {
+            if let Some((row, status)) = self.first_bad_row() {
+                return Err(CoreError::InvalidRow { row, status });
+            }
+        }
         // Modes: one step of each valid row's mode machine, before scoring
         // (see `crate::modes`). The new mode narrows the legal verbs and
         // may choose the row's style; failed rows keep the state they sent.
@@ -2210,6 +2312,7 @@ impl CpuThinker {
             // No legal verb: never return a masked one. The NPC keeps its last decision.
             let Some((chosen_verb, chosen_score, reason)) = decided else {
                 rows_no_legal += 1;
+                self.row_status[r].mark_no_legal();
                 remap_kept(&mut out_decisions[r], cand);
                 // Every verb was masked, so the softmax had nothing to share
                 // out: the row was not scored (`row_scores` answers `None`).
@@ -2233,6 +2336,7 @@ impl CpuThinker {
             else {
                 rows_processed -= 1;
                 rows_no_legal += 1;
+                self.row_status[r].mark_no_legal();
                 remap_kept(&mut out_decisions[r], cand);
                 self.row_valid[r] = false;
                 continue;
@@ -2324,6 +2428,85 @@ impl CpuThinker {
             state_version,
         })
     }
+}
+
+/// Row `r`'s observation: `row_stride` raw fields with an adapter, `fc`
+/// features without; `None` when the buffer is short.
+fn row_slice<'a>(
+    raw_or_features: &'a [f32],
+    adapter: Option<&ObservationAdapter>,
+    row_stride: usize,
+    fc: usize,
+    r: usize,
+) -> Option<&'a [f32]> {
+    let w = if adapter.is_some() { row_stride } else { fc };
+    raw_or_features.get(r * w..(r + 1) * w)
+}
+
+/// The style a row starts with (before its mode): the brain's
+/// `interrupt_style` under interrupt, else its own; `None` if the brain
+/// lacks it.
+fn start_style(brain: &Brain, cand: &NpcCandidates) -> Option<u8> {
+    let st = if cand.interrupt != 0 && brain.interrupt_style() != NO_ID {
+        brain.interrupt_style()
+    } else {
+        cand.style_id
+    };
+    (st < brain.style_count()).then_some(st as u8)
+}
+
+/// Every check that fails a row, in a fixed order, then the unknown-verb
+/// warning. Adapts the observation into `dst` (`feature_count` wide; only
+/// meaningful when the row does not fail).
+fn check_row(
+    brain: &Brain,
+    adapter: Option<&ObservationAdapter>,
+    raw: Option<&[f32]>,
+    cand: &NpcCandidates,
+    style_ok: bool,
+    action_count: usize,
+    dst: &mut [f32],
+) -> RowStatus {
+    let lc = cand.legal_count as usize;
+    if lc > MAX_LEGAL_VERBS {
+        return RowStatus::TooManyLegal;
+    }
+    if cand.reserved != [0; 1] {
+        return RowStatus::ReservedSet;
+    }
+    // A mode brain needs a mode it has; any other brain, zeros.
+    let mode_ok = if brain.has_modes() {
+        cand.mode_id < brain.modes().count()
+    } else {
+        cand.mode_id == 0 && cand.mode_age_pulses == 0
+    };
+    if !mode_ok {
+        return RowStatus::BadMode;
+    }
+    if !style_ok {
+        return RowStatus::BadStyle;
+    }
+    let obs_ok = match (adapter, raw) {
+        (_, None) => false,
+        (Some(ad), Some(row)) => ad.adapt_row(row, dst).is_ok(),
+        (None, Some(src)) => {
+            let ok = src.iter().all(|x| x.is_finite());
+            if ok {
+                dst.copy_from_slice(src);
+            }
+            ok
+        }
+    };
+    if !obs_ok {
+        return RowStatus::BadObservation;
+    }
+    if cand.legal_verbs[..lc]
+        .iter()
+        .any(|&v| v as usize >= action_count)
+    {
+        return RowStatus::UnknownVerb;
+    }
+    RowStatus::Ok
 }
 
 /// A kept decision's `verb_id` must index *this* pulse's legal list: the
@@ -3426,6 +3609,130 @@ mod tests {
             "the row keeps its last decision"
         );
         assert_eq!(r.report.reserved_tail, [0; 8]);
+    }
+
+    /// Eight rows, one per [`RowStatus`], in code order.
+    fn one_row_per_status(brain: &Brain) -> (Vec<f32>, Vec<NpcCandidates>) {
+        let good = [100.0, 10.0, 5.0, 0.0, 0.5];
+        let mut raw = good.repeat(8);
+        raw[good.len()] = f32::INFINITY;
+        let mut rows: Vec<NpcCandidates> = (0..8).map(cand).collect();
+        rows[2].reserved[0] = 1;
+        rows[3].legal_count = MAX_LEGAL_VERBS as u32 + 1;
+        rows[4].mode_id = 1;
+        rows[5].style_id = 7;
+        legal(&mut rows[6], &[HOLD, brain.action_count() + 3]);
+        legal(&mut rows[7], &[]);
+        (raw, rows)
+    }
+
+    const EACH_STATUS: [RowStatus; 8] = [
+        RowStatus::Ok,
+        RowStatus::BadObservation,
+        RowStatus::ReservedSet,
+        RowStatus::TooManyLegal,
+        RowStatus::BadMode,
+        RowStatus::BadStyle,
+        RowStatus::UnknownVerb,
+        RowStatus::NoLegalVerb,
+    ];
+
+    #[test]
+    fn row_status_names_each_reason_and_strict_refuses_the_batch() {
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let adapter = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
+        let stride = adapter.num_fields() as usize;
+        let (mut raw, mut rows) = one_row_per_status(&brain);
+        let mut th = CpuThinker::new(&brain, 8, 8).unwrap();
+        let kept = Decision {
+            action_id: 9,
+            ..Decision::default()
+        };
+        let mut dec = vec![kept; 8];
+        let think =
+            |th: &mut CpuThinker, raw: &[f32], rows: &[NpcCandidates], dec: &mut [Decision]| {
+                th.think_batch(&brain, 0, Some(&adapter), raw, stride, rows, dec, 8)
+            };
+
+        // Lenient: each bad row fails alone and says why.
+        let rep = think(&mut th, &raw, &rows, &mut dec).unwrap();
+        assert_eq!(th.row_status(), EACH_STATUS);
+        assert_eq!(rep.rows_failed, 5);
+        assert_eq!(rep.rows_no_legal, 1);
+        assert_eq!(rep.rows_processed, 2, "the unknown-verb row is decided");
+        assert_eq!(th.first_bad_row(), Some((1, RowStatus::BadObservation)));
+
+        // Strict: the first bad row refuses the whole batch.
+        th.set_strict(true);
+        for (row, want) in EACH_STATUS.iter().enumerate().skip(1).take(6) {
+            let before = dec.clone();
+            match think(&mut th, &raw, &rows, &mut dec) {
+                Err(CoreError::InvalidRow { row: r, status }) => {
+                    assert_eq!((r as usize, status), (row, *want));
+                }
+                other => panic!("row {row}: expected InvalidRow, got {other:?}"),
+            }
+            assert_eq!(dec, before, "a refused batch decides nothing");
+            // Fix this row; the next one is the first bad row.
+            match row {
+                1 => raw[stride] = 100.0,
+                _ => rows[row] = cand(row as u32),
+            }
+        }
+        // Only the no-legal row is left: valid, so strict decides.
+        think(&mut th, &raw, &rows, &mut dec).unwrap();
+        assert_eq!(th.row_status()[7], RowStatus::NoLegalVerb);
+        assert_eq!(th.first_bad_row(), None);
+    }
+
+    #[test]
+    fn strict_threads_refuse_before_any_worker_decides() {
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let adapter = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
+        let stride = adapter.num_fields() as usize;
+        let n = 1024usize;
+        let raw = [100.0, 10.0, 5.0, 0.0, 0.5].repeat(n);
+        let mut rows: Vec<NpcCandidates> = (0..n as u32).map(cand).collect();
+        rows[900].reserved[0] = 1;
+        let mut th = CpuThinker::with_threads(&brain, n as u32, 8, 4).unwrap();
+        assert!(th.threads() > 1);
+        let mut dec = vec![Decision::default(); n];
+        th.think_batch(
+            &brain,
+            0,
+            Some(&adapter),
+            &raw,
+            stride,
+            &rows,
+            &mut dec,
+            n as u32,
+        )
+        .unwrap();
+        assert_eq!(th.row_status().len(), n);
+        assert_eq!(th.first_bad_row(), Some((900, RowStatus::ReservedSet)));
+
+        th.set_strict(true);
+        let mut dec = vec![Decision::default(); n];
+        let err = th
+            .think_batch(
+                &brain,
+                0,
+                Some(&adapter),
+                &raw,
+                stride,
+                &rows,
+                &mut dec,
+                n as u32,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            CoreError::InvalidRow {
+                row: 900,
+                status: RowStatus::ReservedSet
+            }
+        ));
+        assert!(dec.iter().all(|d| *d == Decision::default()));
     }
 
     #[test]

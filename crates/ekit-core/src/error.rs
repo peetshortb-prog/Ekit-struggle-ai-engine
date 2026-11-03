@@ -87,6 +87,15 @@ pub enum CoreError {
         /// `state_version` the game reports now.
         current: u64,
     },
+    /// A strict thinker ([`crate::CpuThinker::set_strict`]) refused a batch
+    /// at its first bad row; nothing was decided.
+    #[error("row {row}: {}", status.as_str())]
+    InvalidRow {
+        /// The first bad row, in batch order.
+        row: u32,
+        /// Why it is bad.
+        status: crate::thinker::RowStatus,
+    },
 }
 
 /// Convenience alias.

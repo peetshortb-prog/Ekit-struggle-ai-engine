@@ -4103,3 +4103,150 @@ fn perception_and_memory_through_c_abi() {
     }
     let _ = std::fs::remove_dir_all(&out_dir);
 }
+
+/// One row with four legal verbs and nothing else set.
+fn plain_cand(npc_id: u32) -> EktNpcCandidates {
+    let mut legal_verbs = [EKT_NO_ID; EKT_MAX_LEGAL_VERBS];
+    legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+    EktNpcCandidates {
+        npc_id,
+        interrupt: 0,
+        trace_sample: 0,
+        goal_id: 0,
+        plan_step: 0,
+        goal_age_pulses: 0,
+        style_id: 0,
+        last_verb_id: EKT_NO_ID,
+        target_ids: [0; EKT_MAX_TARGETS],
+        target_scores: [0.0; EKT_MAX_TARGETS],
+        target_mask: 0,
+        waypoint_ids: [0; EKT_MAX_WAYPOINTS],
+        waypoint_costs: [0.0; EKT_MAX_WAYPOINTS],
+        waypoint_mask: 0,
+        legal_count: 4,
+        legal_verbs,
+        target_features: [0.0; EKT_TARGET_FEATURE_SLOTS],
+        verb_age_pulses: 0,
+        prev_verb_id: EKT_NO_ID,
+        variety_seed: 0,
+        mode_id: 0,
+        mode_age_pulses: 0,
+        reserved: [0],
+    }
+}
+
+#[test]
+fn row_status_and_strict_mode_through_c_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let text = std::fs::read_to_string(root.join("examples/sample_role.brain")).unwrap();
+    // SAFETY: valid local buffers and handles throughout.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(text.as_ptr(), text.len(), &mut br),
+            EktStatus::Ok
+        );
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(ekt_thinker_create(br, 8, 0, 1, &mut th), EktStatus::Ok);
+        // One row per status, in code order (5 features per row, no adapter).
+        let mut feats = [1.0f32, 0.5, 0.2, 0.0, 0.0].repeat(8);
+        feats[5] = f32::INFINITY;
+        let mut rows: Vec<EktNpcCandidates> = (0..8).map(plain_cand).collect();
+        rows[2].reserved[0] = 1;
+        rows[3].legal_count = EKT_MAX_LEGAL_VERBS as u32 + 1;
+        rows[4].mode_id = 1;
+        rows[5].style_id = 7;
+        rows[6].legal_verbs[1] = 99;
+        rows[7].legal_count = 0;
+        let want = [
+            EktRowStatus::Ok,
+            EktRowStatus::BadObservation,
+            EktRowStatus::ReservedSet,
+            EktRowStatus::TooManyLegal,
+            EktRowStatus::BadMode,
+            EktRowStatus::BadStyle,
+            EktRowStatus::UnknownVerb,
+            EktRowStatus::NoLegalVerb,
+        ]
+        .map(|s| s as u32);
+        let kept = EktDecision {
+            action_id: 42,
+            ..Default::default()
+        };
+        let mut d = [kept; 8];
+        let think = |rows: &[EktNpcCandidates], feats: &[f32], d: &mut [EktDecision]| {
+            ekt_thinker_think_cpu(
+                th,
+                br,
+                0,
+                ptr::null(),
+                view(feats),
+                5,
+                rows.as_ptr(),
+                8,
+                d.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+            )
+        };
+        let status = |th: *const EktThinker| {
+            let (mut s, mut n) = ([u32::MAX; 8], 0u32);
+            assert_eq!(
+                ekt_thinker_row_status(th, s.as_mut_ptr(), 8, &mut n),
+                EktStatus::Ok
+            );
+            assert_eq!(n, 8);
+            s
+        };
+        let first_bad = |th: *const EktThinker| {
+            let (mut r, mut s) = (0u32, 0u32);
+            assert_eq!(ekt_thinker_first_bad_row(th, &mut r, &mut s), EktStatus::Ok);
+            (r, s)
+        };
+
+        // Lenient (the default): each row says what happened to it.
+        assert_eq!(think(&rows, &feats, &mut d), EktStatus::Ok);
+        assert_eq!(status(th), want);
+        assert_eq!(first_bad(th), (1, want[1]));
+        assert_eq!(d[1].action_id, 42, "a failed row keeps its decision");
+        let mut n = 0u32;
+        assert_eq!(
+            ekt_thinker_row_status(th, ptr::null_mut(), 0, &mut n),
+            EktStatus::CapacityExceeded
+        );
+        assert_eq!(n, 8);
+
+        // Strict: each bad row in turn refuses the batch; nothing decided.
+        assert_eq!(ekt_thinker_set_strict(th, 2), EktStatus::InvalidArgument);
+        assert_eq!(ekt_thinker_set_strict(th, 1), EktStatus::Ok);
+        for row in 1..=6usize {
+            let mut fresh = [kept; 8];
+            assert_eq!(
+                think(&rows, &feats, &mut fresh),
+                EktStatus::InvalidArgument,
+                "row {row}"
+            );
+            assert!(
+                last_error().contains(&format!("row {row}")),
+                "{}",
+                last_error()
+            );
+            assert_eq!(first_bad(th), (row as u32, want[row]));
+            assert!(fresh.iter().all(|x| x.action_id == 42));
+            match row {
+                1 => feats[5] = 1.0,
+                _ => rows[row] = plain_cand(row as u32),
+            }
+        }
+        assert_eq!(think(&rows, &feats, &mut d), EktStatus::Ok);
+        assert_eq!(first_bad(th), (EKT_NO_ID, EktRowStatus::Ok as u32));
+        assert_eq!(status(th)[7], EktRowStatus::NoLegalVerb as u32);
+        assert_eq!(
+            ekt_thinker_set_strict(ptr::null_mut(), 1),
+            EktStatus::NullPointer
+        );
+        ekt_thinker_destroy(th);
+        ekt_brain_destroy(br);
+    }
+}
