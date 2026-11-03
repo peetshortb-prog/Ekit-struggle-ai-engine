@@ -615,6 +615,35 @@ typedef struct EktThinkReport {
   uint32_t reserved_tail[8];
 } EktThinkReport;
 
+// One NPC's squad state for `ekt_thinker_think_squad`: the game keeps one
+// per NPC beside its `EktDecision` and passes it back every pulse. Start
+// each with `ekt_squad_row_default` (every id `EKT_NO_ID`, every age 0)
+// and set `squad_id`; after that the engine writes every field but
+// `squad_id`. A zeroed row is not the default: it says role 0, token 0 and
+// target 0.
+typedef struct EktSquadRow {
+  // Input: the squad this NPC belongs to this pulse (any game number).
+  // Rows of one batch with the same `squad_id` share out the brain's
+  // roles. `EKT_NO_ID`: no squad, so no role.
+  uint32_t squad_id;
+  // In/out: the role held (`EKT_NAME_ROLE` id), or `EKT_NO_ID`.
+  uint32_t role_id;
+  // In/out: pulses `role_id` has been held (`0` = since this pulse).
+  uint32_t role_age_pulses;
+  // In/out: the token pool this NPC holds a token of (`EKT_NAME_TOKEN`
+  // id), or `EKT_NO_ID`. A holder keeps it next pulse first, while it
+  // still wants the pool (per target: at the same target).
+  uint32_t token_id;
+  // In/out: the target aimed at (the decision's `target_id`), or
+  // `EKT_NO_ID`; what the brain's target hysteresis keeps the NPC on.
+  uint32_t target_id;
+  // In/out: pulses `target_id` has been aimed at (`0` = since this pulse).
+  uint32_t target_age_pulses;
+  // Reserved, must be 0: a row with a non-zero word fails (it keeps its
+  // decision and squad state).
+  uint32_t reserved[2];
+} EktSquadRow;
+
 // One NPC of a compact batch (`ekt_thinker_think_compact`): the scalar
 // fields of `EktNpcCandidates`, and where the row's targets, waypoints and
 // legal verbs start in the batch's flat arrays. 96 bytes.
@@ -829,35 +858,6 @@ typedef struct EktFollowReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[8];
 } EktFollowReport;
-
-// One NPC's squad state for `ekt_thinker_think_squad`: the game keeps one
-// per NPC beside its `EktDecision` and passes it back every pulse. Start
-// each with `ekt_squad_row_default` (every id `EKT_NO_ID`, every age 0)
-// and set `squad_id`; after that the engine writes every field but
-// `squad_id`. A zeroed row is not the default: it says role 0, token 0 and
-// target 0.
-typedef struct EktSquadRow {
-  // Input: the squad this NPC belongs to this pulse (any game number).
-  // Rows of one batch with the same `squad_id` share out the brain's
-  // roles. `EKT_NO_ID`: no squad, so no role.
-  uint32_t squad_id;
-  // In/out: the role held (`EKT_NAME_ROLE` id), or `EKT_NO_ID`.
-  uint32_t role_id;
-  // In/out: pulses `role_id` has been held (`0` = since this pulse).
-  uint32_t role_age_pulses;
-  // In/out: the token pool this NPC holds a token of (`EKT_NAME_TOKEN`
-  // id), or `EKT_NO_ID`. A holder keeps it next pulse first, while it
-  // still wants the pool (per target: at the same target).
-  uint32_t token_id;
-  // In/out: the target aimed at (the decision's `target_id`), or
-  // `EKT_NO_ID`; what the brain's target hysteresis keeps the NPC on.
-  uint32_t target_id;
-  // In/out: pulses `target_id` has been aimed at (`0` = since this pulse).
-  uint32_t target_age_pulses;
-  // Reserved, must be 0: a row with a non-zero word fails (it keeps its
-  // decision and squad state).
-  uint32_t reserved[2];
-} EktSquadRow;
 
 // What `ekt_replay_check_file` found.
 typedef struct EktReplayReport {
@@ -1715,8 +1715,7 @@ enum EktStatus ekt_thinker_think_squad(struct EktThinker *thinker,
 //
 // # Safety
 // `out` must be valid for a write of `EktSquadRow` (NULL is refused).
-enum EktStatus ekt_squad_row_default(uint32_t squad_id,
-                                     struct EktSquadRow *out);
+enum EktStatus ekt_squad_row_default(uint32_t squad_id, struct EktSquadRow *out);
 
 // `ekt_thinker_think_cpu` with long-term life (build-order step 3).
 //
