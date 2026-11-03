@@ -22,6 +22,7 @@ pub mod brain;
 mod clock;
 pub mod compact;
 pub mod compose;
+pub mod coord;
 pub mod cpu;
 pub mod crowd;
 pub mod curve;
@@ -51,6 +52,9 @@ pub use brain::{
     MAX_EVENTS, MAX_LEGAL_VERBS, MAX_REMEMBERS, MAX_TARGETS, MAX_TARGET_FEATURES,
     MAX_TIMING_PULSES, MAX_WAYPOINTS, NO_ID, PLAN_LEN,
 };
+pub use coord::{
+    Coordination, RoleBias, RoleDef, SquadRow, TokenPool, MAX_ROLES, MAX_SEATS, MAX_TOKEN_POOLS,
+};
 pub use crowd::{
     apply_budget, apply_budget_rows, BudgetReport, CrowdCursor, DEFAULT_STARVATION_BOOST,
     FIRST_FRAME_ROWS,
@@ -58,7 +62,7 @@ pub use crowd::{
 pub use curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
-pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
+pub use life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS, MEMORY_LEN};
 pub use modes::{
     CmpOp, Condition, ModeDef, ModeState, Modes, Transition, MAX_CONDITIONS, MAX_MODES,
     MAX_TRANSITIONS,
@@ -69,8 +73,9 @@ pub use perception::{
     MAX_PERCEIVE_TARGETS, MAX_SEARCHED, MAX_STIMULI, PERCEPTION_OUTPUTS,
 };
 pub use replay::{
-    decisions_digest, replay_file, replay_file_with_digest, PerceptionRecord, ReplayFile,
-    ReplayLog, ReplayRecord, ReplayReport, RoutineRecord,
+    decisions_digest, replay_file, replay_file_with_digest, resident_info, trim_replay, LifeCall,
+    LifeOp, LifeRun, PerceptionRecord, ReplayFile, ReplayLog, ReplayRecord, ReplayReport,
+    RoutineRecord,
 };
 pub use routine::{
     order_code, OrderBoard, OrderSlot, Routine, RoutineRow, MAX_BLOCKS, MAX_NEEDS, NO_ORDER,

@@ -1,4 +1,4 @@
-//! Routines (brain format 16): schedules, needs and a command hierarchy.
+//! Routines (brain format 17): schedules, needs and a command hierarchy.
 
 use ekit_core::lint::{lint, lint_orders};
 use ekit_core::{
@@ -78,7 +78,10 @@ fn the_examples_parse_lint_clean_and_round_trip() {
         assert_eq!(again.to_text().unwrap(), t);
         let bytes = Brain::from_bytes(&b.to_bytes()).unwrap();
         assert_eq!(bytes, b, "{label}: binary round trip");
-        assert_eq!(&b.to_bytes()[8..12], &16u32.to_le_bytes());
+        assert_eq!(
+            &b.to_bytes()[8..12],
+            &ekit_core::brain::BRAIN_FORMAT_VERSION.to_le_bytes()
+        );
     }
     let v = villager();
     let r = v.routine();
@@ -619,7 +622,7 @@ fn routine_replays_re_decide_bit_for_bit() {
         live = fresh;
     }
     let bytes = log.to_bytes();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 9);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 10);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.records.len(), 12);
     assert!(file.records.iter().all(|r| r.routine.is_some()));

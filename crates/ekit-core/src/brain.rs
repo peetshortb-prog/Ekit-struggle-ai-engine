@@ -22,6 +22,7 @@
 //!   (and optional remote shared-data size) the exact maximum `B` that fits in
 //!   `arena_bytes`, `upload_bytes` and `readback_bytes`.
 
+use crate::coord::{Coordination, RoleBias, RoleDef, TokenPool};
 use crate::cpu;
 use crate::curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 use crate::modes::{CmpOp, Condition, ModeDef, Modes, Transition};
@@ -47,10 +48,18 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// `variety`. Version 13 added `times <feature>` on derived input columns
 /// (per-NPC parameters). Version 14 added `scoring = considerations` and
 /// `temperature`. Version 15 added modes (`modes = ...`, `mode` blocks and
-/// `transition` lines, see [`crate::modes`]). Version 16 added routines
-/// (`schedule` / `block`, `need`, `issue`, `when order` and `ignore_orders`
-/// lines, see [`crate::routine`]).
-pub const BRAIN_FORMAT_VERSION: u32 = 16;
+/// `transition` lines, see [`crate::modes`]). Version 16 added the squad
+/// lines (`token`, `needs_token`, `token_priority`, `role`, `role_bias`,
+/// `only_role`, `role_switch_cost` and the target hysteresis settings; see
+/// [`crate::coord`]). Version 17 added routines (`schedule` / `block`,
+/// `need`, `issue`, `when order` and `ignore_orders` lines, see
+/// [`crate::routine`]).
+pub const BRAIN_FORMAT_VERSION: u32 = 17;
+
+/// First brain format with the squad coordination section.
+const COORD_FORMAT: u32 = 16;
+/// First brain format with the routine section (schedule, needs, orders).
+const ROUTINE_FORMAT: u32 = 17;
 
 /// Binary curve tag of a derived column without a curve (`times` only).
 const NO_CURVE_TAG: u32 = u32::MAX;
@@ -61,7 +70,7 @@ pub const MAX_STYLES: usize = 8;
 /// Highest brain `min_abi` level this build reads. It continues the
 /// pre-release C ABI numbering and is not `EKT_ABI_VERSION` (1 since 1.0):
 /// it only says which brain-file features a brain needs.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 16;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 17;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside
@@ -302,7 +311,7 @@ fn transition_text(t: &Transition, modes: &[String], feats: &[String]) -> String
 }
 
 /// Feature and action names: letters, digits, `_`, `-`, `.`.
-fn plain_name(s: &str) -> bool {
+pub(crate) fn plain_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_NAME_BYTES
         && s.chars()
@@ -587,12 +596,14 @@ pub struct Brain {
     /// `temperature = ...` (considerations only): `0` picks the best score;
     /// above 0 the probabilities are a softmax of `score / temperature`.
     temperature: f32,
+    /// Squad lines: tokens, roles, target hysteresis (read by `think_squad`).
+    coord: Coordination,
     /// Modes and transitions (`modes = ...`); empty for a brain without.
     modes: Modes,
     /// Declared ranges and source lines (text brains only; see
     /// [`Annotations`]).
     annotations: Annotations,
-    /// Schedule, needs and orders (brain format 16, see [`crate::routine`]);
+    /// Schedule, needs and orders (brain format 17, see [`crate::routine`]);
     /// empty for a brain without them.
     routine: crate::routine::Routine,
 }
@@ -805,6 +816,7 @@ impl Brain {
             variety: 1,
             scoring: Scoring::Utility,
             temperature: 0.0,
+            coord: Coordination::empty(action_count as usize),
             modes: Modes::default(),
             annotations: Annotations::default(),
             routine: crate::routine::Routine::default(),
@@ -1059,6 +1071,38 @@ impl Brain {
     /// `true` if any action has a `min_commit` or `cooldown` line.
     pub fn has_verb_timing(&self) -> bool {
         self.min_commit.iter().any(|&p| p != 0) || self.cooldown.iter().any(|&p| p != 0)
+    }
+
+    /// The squad lines (tokens, roles, target hysteresis); see
+    /// [`crate::coord`]. Read only by [`crate::CpuThinker::think_squad`].
+    pub fn coordination(&self) -> &Coordination {
+        &self.coord
+    }
+
+    /// Id of token pool `name` (its `token` line), if declared.
+    pub fn token_id(&self, name: &str) -> Option<u32> {
+        self.coord
+            .tokens
+            .iter()
+            .position(|t| t.name == name)
+            .map(|i| i as u32)
+    }
+
+    /// Id of role `name` (its `role` line), if declared.
+    pub fn role_id(&self, name: &str) -> Option<u32> {
+        self.coord
+            .roles
+            .iter()
+            .position(|r| r.name == name)
+            .map(|i| i as u32)
+    }
+
+    /// The brain with squad lines `c` (used by the text parser and the
+    /// binary reader; checked here).
+    pub fn with_coordination(mut self, c: Coordination) -> Result<Self> {
+        c.validate(self.feature_count(), self.action_count() as usize)?;
+        self.coord = c;
+        Ok(self)
     }
 
     /// The curves on action `target` lines, in file order.
@@ -1345,7 +1389,7 @@ impl Brain {
         Ok(self)
     }
 
-    /// Schedule, needs and orders (brain format 16; empty without them).
+    /// Schedule, needs and orders (brain format 17; empty without them).
     pub fn routine(&self) -> &crate::routine::Routine {
         &self.routine
     }
@@ -1764,6 +1808,43 @@ impl Brain {
         if !self.event_names.is_empty() {
             s.push_str(&format!("events = {}\n", self.event_names.join(", ")));
         }
+        let co = &self.coord;
+        if co.role_switch_cost != 0.0 {
+            s.push_str(&format!("role_switch_cost = {:?}\n", co.role_switch_cost));
+        }
+        if co.target_switch_cost != 0.0 {
+            s.push_str(&format!(
+                "target_switch_cost = {:?}\n",
+                co.target_switch_cost
+            ));
+        }
+        if co.target_keep_bonus != 0.0 {
+            s.push_str(&format!("target_keep_bonus = {:?}\n", co.target_keep_bonus));
+        }
+        if co.target_min_commit != 0 {
+            s.push_str(&format!("target_min_commit = {}\n", co.target_min_commit));
+        }
+        for t in &co.tokens {
+            s.push_str(&format!(
+                "token {} max {}{}\n",
+                t.name,
+                t.max,
+                if t.per_target { " per_target" } else { "" }
+            ));
+        }
+        for r in &co.roles {
+            s.push_str(&format!("role {}", r.name));
+            if r.max != NO_ID {
+                s.push_str(&format!(" max {}", r.max));
+            }
+            if r.prefer != NO_ID {
+                s.push_str(&format!(
+                    " prefer {}",
+                    self.feature_names[r.prefer as usize]
+                ));
+            }
+            s.push('\n');
+        }
         let mode_names = self.mode_names();
         if self.has_modes() {
             s.push_str(&format!("modes = {}\n", mode_names.join(", ")));
@@ -1829,6 +1910,34 @@ impl Brain {
             }
             if self.keep_bonus[o] != 0.0 {
                 s.push_str(&format!("  keep_bonus {:?}\n", self.keep_bonus[o]));
+            }
+            if co.needs_token[o] != NO_ID {
+                s.push_str(&format!(
+                    "  needs_token {}\n",
+                    co.tokens[co.needs_token[o] as usize].name
+                ));
+            }
+            if co.token_priority[o] != NO_ID {
+                s.push_str(&format!(
+                    "  token_priority {}\n",
+                    self.feature_names[co.token_priority[o] as usize]
+                ));
+            }
+            for rb in co.role_biases.iter().filter(|rb| rb.action as usize == o) {
+                s.push_str(&format!(
+                    "  role_bias {} {:?}\n",
+                    co.roles[rb.role as usize].name, rb.bias
+                ));
+            }
+            if co.only_roles[o] != 0 {
+                let names: Vec<&str> = co
+                    .roles
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| co.only_roles[o] >> i & 1 == 1)
+                    .map(|(_, r)| r.name.as_str())
+                    .collect();
+                s.push_str(&format!("  only_role {}\n", names.join(" ")));
             }
             s.push_str(&self.routine.action_text(o as u32));
         }
@@ -2031,6 +2140,14 @@ impl Brain {
         let mut target_curve_lines: Vec<TargetCurve> = Vec::new();
         let mut event_names: Vec<String> = Vec::new();
         let mut remember_lines: Vec<Remember> = Vec::new();
+        // Squad lines (brain format 15). Roles' `prefer` features are
+        // resolved once `features =` is known: (line, feature name).
+        let mut coord = Coordination::empty(0);
+        let mut role_prefer: Vec<Option<(usize, String)>> = Vec::new();
+        // Per action: (action, pool), (action, feature), (action, role mask).
+        let mut verb_token: Vec<(usize, u32)> = Vec::new();
+        let mut verb_token_prio: Vec<(usize, u32)> = Vec::new();
+        let mut verb_only: Vec<(usize, u32)> = Vec::new();
         // Where things are, and `range` / `target_range` lines, for lint.
         let mut src = SourceLines::default();
         let mut range_lines: Vec<(usize, bool, String, f32, f32)> = Vec::new();
@@ -2959,6 +3076,219 @@ impl Brain {
                     list.push((ai, v));
                     continue;
                 }
+                "token" | "role" if !actions.is_empty() || in_goal => {
+                    let hint = if head == "role" {
+                        "; inside an action block use 'role_bias <role> <number>' or 'only_role <role> ...'"
+                    } else {
+                        "; inside an action block use 'needs_token <pool>'"
+                    };
+                    return Err(err(
+                        ln,
+                        format!("'{head}' lines come before the first 'action' block{hint}"),
+                    ));
+                }
+                "token" => {
+                    const TFORM: &str = "expected 'token <name> max <count> [per_target]'";
+                    let name = words.next().ok_or_else(|| err(ln, TFORM))?;
+                    if !plain_name(name) {
+                        return Err(err(
+                            ln,
+                            format!("token name '{name}' may only use letters, digits, '_', '-' and '.'"),
+                        ));
+                    }
+                    if coord.tokens.iter().any(|t| t.name == name) {
+                        return Err(err(ln, format!("token pool '{name}' is declared twice")));
+                    }
+                    if coord.tokens.len() >= crate::coord::MAX_TOKEN_POOLS {
+                        return Err(err(
+                            ln,
+                            format!("more than {} token pools", crate::coord::MAX_TOKEN_POOLS),
+                        ));
+                    }
+                    let mut max = None;
+                    let mut per_target = false;
+                    while let Some(w) = words.next() {
+                        match w {
+                            "max" if max.is_none() => {
+                                let t = words.next().ok_or_else(|| err(ln, TFORM))?;
+                                let m: u32 = t
+                                    .parse()
+                                    .ok()
+                                    .filter(|&m| (1..=crate::coord::MAX_SEATS).contains(&m))
+                                    .ok_or_else(|| {
+                                        err(ln, "a token pool's max must be a whole number from 1 to 1000000")
+                                    })?;
+                                max = Some(m);
+                            }
+                            "per_target" if !per_target => per_target = true,
+                            _ => return Err(err(ln, TFORM)),
+                        }
+                    }
+                    let max = max.ok_or_else(|| err(ln, TFORM))?;
+                    coord.tokens.push(TokenPool {
+                        name: name.to_owned(),
+                        max,
+                        per_target,
+                    });
+                    continue;
+                }
+                "role" => {
+                    const RFORM: &str = "expected 'role <name> [max <count>] [prefer <feature>]'";
+                    let name = words.next().ok_or_else(|| err(ln, RFORM))?;
+                    if !plain_name(name) {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "role name '{name}' may only use letters, digits, '_', '-' and '.'"
+                            ),
+                        ));
+                    }
+                    if coord.roles.iter().any(|r| r.name == name) {
+                        return Err(err(ln, format!("role '{name}' is declared twice")));
+                    }
+                    if coord.roles.len() >= crate::coord::MAX_ROLES {
+                        return Err(err(
+                            ln,
+                            format!("more than {} roles", crate::coord::MAX_ROLES),
+                        ));
+                    }
+                    let mut max = None;
+                    let mut prefer = None;
+                    while let Some(w) = words.next() {
+                        match w {
+                            "max" if max.is_none() => {
+                                let t = words.next().ok_or_else(|| err(ln, RFORM))?;
+                                let m: u32 = t
+                                    .parse()
+                                    .ok()
+                                    .filter(|&m| (1..=crate::coord::MAX_SEATS).contains(&m))
+                                    .ok_or_else(|| {
+                                        err(
+                                            ln,
+                                            "a role's max must be a whole number from 1 to 1000000",
+                                        )
+                                    })?;
+                                max = Some(m);
+                            }
+                            "prefer" if prefer.is_none() => {
+                                let f = words.next().ok_or_else(|| err(ln, RFORM))?;
+                                prefer = Some((ln, f.to_owned()));
+                            }
+                            _ => return Err(err(ln, RFORM)),
+                        }
+                    }
+                    coord.roles.push(RoleDef {
+                        name: name.to_owned(),
+                        max: max.unwrap_or(NO_ID),
+                        prefer: NO_ID,
+                    });
+                    role_prefer.push(prefer);
+                    continue;
+                }
+                "needs_token" | "token_priority" | "role_bias" | "only_role" => {
+                    let Some(ai) = actions
+                        .len()
+                        .checked_sub(1)
+                        .filter(|_| !in_goal && in_style.is_none())
+                    else {
+                        return Err(err(
+                            ln,
+                            format!("'{head}' line must be inside an 'action' block"),
+                        ));
+                    };
+                    let aname = actions[ai].0.clone();
+                    match head {
+                        "needs_token" => {
+                            let (Some(pn), None) = (words.next(), words.next()) else {
+                                return Err(err(ln, "expected 'needs_token <pool>'"));
+                            };
+                            let p = coord.tokens.iter().position(|t| t.name == pn).ok_or_else(|| {
+                                err(
+                                    ln,
+                                    format!("unknown token pool '{pn}' (declare it with 'token {pn} max <count>' before the actions)"),
+                                )
+                            })?;
+                            if verb_token.iter().any(|&(a2, _)| a2 == ai) {
+                                return Err(err(
+                                    ln,
+                                    format!("action '{aname}' has two needs_token lines (a verb needs one pool)"),
+                                ));
+                            }
+                            verb_token.push((ai, p as u32));
+                        }
+                        "token_priority" => {
+                            let feats = feature_names.as_ref().ok_or_else(|| {
+                                err(ln, "put 'features = ...' before the first action")
+                            })?;
+                            let (Some(fname), None) = (words.next(), words.next()) else {
+                                return Err(err(ln, "expected 'token_priority <feature>'"));
+                            };
+                            let fi = feats
+                                .iter()
+                                .position(|f| f == fname)
+                                .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
+                            if verb_token_prio.iter().any(|&(a2, _)| a2 == ai) {
+                                return Err(err(
+                                    ln,
+                                    format!("action '{aname}' has two token_priority lines"),
+                                ));
+                            }
+                            verb_token_prio.push((ai, fi as u32));
+                        }
+                        "role_bias" => {
+                            if scoring == Scoring::Considerations {
+                                return Err(err(
+                                    ln,
+                                    "under 'scoring = considerations' a score stays in 0..weight; use 'only_role' instead of 'role_bias'",
+                                ));
+                            }
+                            let (Some(rn), Some(t), None) =
+                                (words.next(), words.next(), words.next())
+                            else {
+                                return Err(err(ln, "expected 'role_bias <role> <number>'"));
+                            };
+                            let ri = coord.roles.iter().position(|r| r.name == rn).ok_or_else(|| {
+                                err(ln, format!("unknown role '{rn}' (declare it with 'role {rn}' before the actions)"))
+                            })?;
+                            let v = utility(ln, "role_bias", num(ln, "role_bias", t)?)?;
+                            if coord
+                                .role_biases
+                                .iter()
+                                .any(|b| b.action as usize == ai && b.role as usize == ri)
+                            {
+                                return Err(err(
+                                    ln,
+                                    format!("action '{aname}' biases role '{rn}' twice"),
+                                ));
+                            }
+                            coord.role_biases.push(RoleBias {
+                                action: ai as u32,
+                                role: ri as u32,
+                                bias: v,
+                            });
+                        }
+                        _ => {
+                            if verb_only.iter().any(|&(a2, _)| a2 == ai) {
+                                return Err(err(
+                                    ln,
+                                    format!("action '{aname}' has two only_role lines (list every role on one)"),
+                                ));
+                            }
+                            let mut mask = 0u32;
+                            for rn in words.by_ref() {
+                                let ri = coord.roles.iter().position(|r| r.name == rn).ok_or_else(|| {
+                                    err(ln, format!("unknown role '{rn}' (declare it with 'role {rn}' before the actions)"))
+                                })?;
+                                mask |= 1 << ri;
+                            }
+                            if mask == 0 {
+                                return Err(err(ln, "expected 'only_role <role> [<role> ...]'"));
+                            }
+                            verb_only.push((ai, mask));
+                        }
+                    }
+                    continue;
+                }
                 "bias" => {
                     let (Some(btxt), None) = (words.next(), words.next()) else {
                         return Err(err(ln, "expected 'bias <number>'"));
@@ -3095,6 +3425,32 @@ impl Brain {
                         ));
                     }
                     switch_cost = sc;
+                }
+                "role_switch_cost" | "target_switch_cost" | "target_keep_bonus" => {
+                    let v: f32 = num(ln, key, val)?;
+                    if !v.is_finite() || !(0.0..=MAX_UTILITY_WEIGHT).contains(&v) {
+                        return Err(err(
+                            ln,
+                            format!("{key} must be a number between 0 and 1000000"),
+                        ));
+                    }
+                    match key {
+                        "role_switch_cost" => coord.role_switch_cost = v,
+                        "target_switch_cost" => coord.target_switch_cost = v,
+                        _ => coord.target_keep_bonus = v,
+                    }
+                }
+                "target_min_commit" => {
+                    coord.target_min_commit = val
+                        .parse()
+                        .ok()
+                        .filter(|&p| p <= MAX_TIMING_PULSES)
+                        .ok_or_else(|| {
+                            err(
+                                ln,
+                                format!("target_min_commit must be a whole number of pulses, 0 to {MAX_TIMING_PULSES}"),
+                            )
+                        })?;
                 }
                 "safe_action" => safe_action_name = Some((ln, val.to_owned())),
                 "interrupt_goal" => interrupt_goal_name = Some((ln, val.to_owned())),
@@ -3461,6 +3817,44 @@ impl Brain {
         let brain = brain
             .with_scoring(scoring, temperature.map_or(0.0, |t| t.1))
             .map_err(|e| err(last, format!("{e}")))?;
+        // Squad lines: per-action entries, then the roles' prefer features.
+        let mut coord = Coordination {
+            needs_token: vec![NO_ID; a],
+            token_priority: vec![NO_ID; a],
+            only_roles: vec![0; a],
+            ..coord
+        };
+        for (ai, p) in verb_token {
+            coord.needs_token[ai] = p;
+        }
+        for (ai, f) in verb_token_prio {
+            if coord.needs_token[ai] == NO_ID {
+                return Err(err(
+                    last,
+                    format!(
+                        "action '{}' has token_priority but no needs_token line",
+                        brain.action_names[ai]
+                    ),
+                ));
+            }
+            coord.token_priority[ai] = f;
+        }
+        for (ai, m) in verb_only {
+            coord.only_roles[ai] = m;
+        }
+        for (role, pf) in coord.roles.iter_mut().zip(role_prefer) {
+            if let Some((ln, fname)) = pf {
+                role.prefer = brain
+                    .feature_names
+                    .iter()
+                    .position(|f| *f == fname)
+                    .ok_or_else(|| err(ln, format!("unknown feature '{fname}' after 'prefer'")))?
+                    as u32;
+            }
+        }
+        let brain = brain
+            .with_coordination(coord)
+            .map_err(|e| err(last, format!("{e}")))?;
         let mut brain = if mode_names.is_some() {
             brain
                 .with_modes(Modes {
@@ -3680,7 +4074,9 @@ impl Brain {
                 out.extend_from_slice(&value.to_bits().to_le_bytes());
             }
         }
-        // Format 16: schedule, needs and orders.
+        // Format 16: the squad lines.
+        self.coord.encode(&mut out);
+        // Format 17: schedule, needs and orders.
         self.routine.write(&mut out);
         for name in &self.style_names {
             let b = name.as_bytes();
@@ -4073,8 +4469,14 @@ impl Brain {
                 });
             }
         }
-        // Format 16: schedule, needs and orders (older: none).
-        let routine = if fmt_ver >= 16 {
+        // Format 16: the squad lines (older: none).
+        let coord = if fmt_ver >= COORD_FORMAT {
+            Coordination::decode(&mut r, n_actions)?
+        } else {
+            Coordination::empty(n_actions)
+        };
+        // Format 17: schedule, needs and orders (older: none).
+        let routine = if fmt_ver >= ROUTINE_FORMAT {
             crate::routine::Routine::read(&mut r, n_actions)?
         } else {
             crate::routine::Routine::default()
@@ -4152,6 +4554,7 @@ impl Brain {
             )?
             .with_scoring(scoring, temperature)?
             .with_modes(modes)?
+            .with_coordination(coord)?
             .with_routine(routine)?;
         Ok(brain)
     }
@@ -4686,7 +5089,7 @@ fn validate_names(names: &[String], err: &'static str) -> Result<()> {
     Ok(())
 }
 
-struct ByteReader<'a> {
+pub(crate) struct ByteReader<'a> {
     buf: &'a [u8],
     pos: usize,
 }
@@ -4702,11 +5105,11 @@ impl crate::routine::Reader for ByteReader<'_> {
 }
 
 impl<'a> ByteReader<'a> {
-    fn remaining(&self) -> usize {
+    pub(crate) fn remaining(&self) -> usize {
         self.buf.len().saturating_sub(self.pos)
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+    pub(crate) fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self
             .pos
             .checked_add(n)
@@ -4719,24 +5122,24 @@ impl<'a> ByteReader<'a> {
         Ok(s)
     }
 
-    fn read_u16(&mut self) -> Result<u16> {
+    pub(crate) fn read_u16(&mut self) -> Result<u16> {
         let b = self.take(2)?;
         Ok(u16::from_le_bytes([b[0], b[1]]))
     }
 
-    fn read_u32(&mut self) -> Result<u32> {
+    pub(crate) fn read_u32(&mut self) -> Result<u32> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn read_u64(&mut self) -> Result<u64> {
+    pub(crate) fn read_u64(&mut self) -> Result<u64> {
         let b = self.take(8)?;
         Ok(u64::from_le_bytes([
             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
         ]))
     }
 
-    fn read_name(&mut self) -> Result<String> {
+    pub(crate) fn read_name(&mut self) -> Result<String> {
         let len = self.read_u16()? as usize;
         if len == 0 || len > MAX_NAME_BYTES {
             return Err(CoreError::InvalidBrain("invalid name length in brain file"));

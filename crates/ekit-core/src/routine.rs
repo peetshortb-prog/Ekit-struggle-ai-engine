@@ -1,4 +1,4 @@
-//! Routines: schedules, needs and orders (brain format 16).
+//! Routines: schedules, needs and orders (brain format 17).
 //!
 //! Three ways a day and a chain of command shape what an NPC does, all
 //! written in the brain file and all decided bit for bit on every machine.
@@ -1514,7 +1514,7 @@ impl Routine {
 }
 
 // ---------------------------------------------------------------------------
-// Binary form (brain format 16).
+// Binary form (brain format 17).
 
 fn put(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_le_bytes());

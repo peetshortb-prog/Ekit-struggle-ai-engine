@@ -242,12 +242,13 @@ jobs:
           # wasip1 has neither. Every decision test is in.
           cargo test -p ekit-core --target wasm32-wasip1 \
             --test golden --test compact --test considerations --test curves --test diplomat \
-            --test explain --test life --test lint --test params --test showcase --test train \
+            --test explain --test life --test lint --test params --test showcase --test squad --test train \
             -- --nocapture 2>&1 | tee wasm-test.log
           cargo test -p ekit-core --target wasm32-wasip1 --lib -- dmath:: cpu:: 2>&1 | tee -a wasm-test.log
           grep -q 'the_golden_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
           grep -q 'the_committed_golden_replay_re_decides_bit_for_bit_here ... ok' wasm-test.log
           grep -q 'the_considerations_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
+          grep -q 'the_squad_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
       - name: Build the CPU-only C library for wasm32-wasip1 and wasm32-unknown-unknown
         run: |
           cargo build -p ekit-ffi --release --no-default-features --target wasm32-wasip1
@@ -270,7 +271,8 @@ jobs:
             crates/ekit-core/tests/golden/battle.uaereplay \
             crates/ekit-core/tests/golden/battle-format3.uaereplay \
             crates/ekit-core/tests/golden/battle-format2.uaereplay \
-            crates/ekit-core/tests/golden/battle-considerations.ekreplay 2>&1 | tee replay_check.log
+            crates/ekit-core/tests/golden/battle-considerations.ekreplay \
+            crates/ekit-core/tests/golden/battle-squad.ekreplay 2>&1 | tee replay_check.log
           grep -q '^ok: ' replay_check.log
 
   linux_arm64:

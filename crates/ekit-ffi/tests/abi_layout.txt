@@ -108,6 +108,14 @@ struct EktFollowReport size=48 align=4
   EktFollowReport.kept @8
   EktFollowReport.reserved @12
   EktFollowReport.reserved_tail @16
+struct EktSquadRow size=32 align=4
+  EktSquadRow.squad_id @0
+  EktSquadRow.role_id @4
+  EktSquadRow.role_age_pulses @8
+  EktSquadRow.token_id @12
+  EktSquadRow.target_id @16
+  EktSquadRow.target_age_pulses @20
+  EktSquadRow.reserved @24
 struct EktReplayReport size=64 align=8
   EktReplayReport.records @0
   EktReplayReport.rows @4
@@ -116,7 +124,11 @@ struct EktReplayReport size=64 align=8
   EktReplayReport.first_mismatch_row @16
   EktReplayReport.dropped_before @20
   EktReplayReport.wall_ns @24
-  EktReplayReport.reserved_tail @32
+  EktReplayReport.first_mismatch_kind @32
+  EktReplayReport.life_records @36
+  EktReplayReport.unrecorded_life_records @40
+  EktReplayReport.first_unrecorded_life_record @44
+  EktReplayReport.reserved_tail @48
 struct EktTrainReport size=64 align=4
   EktTrainReport.rows @0
   EktTrainReport.rows_used @4
