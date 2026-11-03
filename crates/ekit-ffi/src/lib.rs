@@ -136,6 +136,12 @@ pub const EKT_NAME_GOAL: u32 = 5;
 /// `ekt_brain_name` kinds: input columns as a brain file writes them: the
 /// features, then each curve or `times` column (`threat_level curve step at=0.5`).
 pub const EKT_NAME_INPUT: u32 = 6;
+/// `ekt_brain_name` kinds: token pools (`token <name> max <n>` lines), by
+/// the id `EktSquadRow::token_id` carries. (7 is kept for brain modes.)
+pub const EKT_NAME_TOKEN: u32 = 8;
+/// `ekt_brain_name` kinds: squad roles (`role <name>` lines), by the id
+/// `EktSquadRow::role_id` carries.
+pub const EKT_NAME_ROLE: u32 = 9;
 
 /// `EktResidentInfo::deadline_pulse` value meaning "no deadline".
 pub const EKT_NO_DEADLINE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -645,6 +651,37 @@ pub struct EktFollowReport {
     pub reserved: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
     pub reserved_tail: [u32; 8],
+}
+
+/// One NPC's squad state for `ekt_thinker_think_squad`: the game keeps one
+/// per NPC beside its `EktDecision` and passes it back every pulse. Start
+/// each with `ekt_squad_row_default` (every id `EKT_NO_ID`, every age 0)
+/// and set `squad_id`; after that the engine writes every field but
+/// `squad_id`. A zeroed row is not the default: it says role 0, token 0 and
+/// target 0.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EktSquadRow {
+    /// Input: the squad this NPC belongs to this pulse (any game number).
+    /// Rows of one batch with the same `squad_id` share out the brain's
+    /// roles. `EKT_NO_ID`: no squad, so no role.
+    pub squad_id: u32,
+    /// In/out: the role held (`EKT_NAME_ROLE` id), or `EKT_NO_ID`.
+    pub role_id: u32,
+    /// In/out: pulses `role_id` has been held (`0` = since this pulse).
+    pub role_age_pulses: u32,
+    /// In/out: the token pool this NPC holds a token of (`EKT_NAME_TOKEN`
+    /// id), or `EKT_NO_ID`. A holder keeps it next pulse first, while it
+    /// still wants the pool (per target: at the same target).
+    pub token_id: u32,
+    /// In/out: the target aimed at (the decision's `target_id`), or
+    /// `EKT_NO_ID`; what the brain's target hysteresis keeps the NPC on.
+    pub target_id: u32,
+    /// In/out: pulses `target_id` has been aimed at (`0` = since this pulse).
+    pub target_age_pulses: u32,
+    /// Reserved, must be 0: a row with a non-zero word fails (it keeps its
+    /// decision and squad state).
+    pub reserved: [u32; 2],
 }
 
 /// What `ekt_replay_check_file` found.
@@ -2979,6 +3016,20 @@ fn brain_names(b: &Brain, kind: u32) -> Result<std::borrow::Cow<'_, [String]>, E
         EKT_NAME_EVENT => Cow::Borrowed(b.event_names()),
         EKT_NAME_GOAL => Cow::Owned(b.goals().iter().map(|g| g.name.clone()).collect()),
         EKT_NAME_INPUT => Cow::Owned((0..b.input_count()).map(|c| b.input_label(c)).collect()),
+        EKT_NAME_TOKEN => Cow::Owned(
+            b.coordination()
+                .tokens
+                .iter()
+                .map(|t| t.name.clone())
+                .collect(),
+        ),
+        EKT_NAME_ROLE => Cow::Owned(
+            b.coordination()
+                .roles
+                .iter()
+                .map(|r| r.name.clone())
+                .collect(),
+        ),
         _ => return Err(fail(EktStatus::InvalidArgument, "unknown name kind")),
     })
 }
@@ -3545,6 +3596,91 @@ pub unsafe extern "C" fn ekt_thinker_think_cpu(
     })
 }
 
+/// `ekt_thinker_think_cpu` for a squad (brain format 15): the brain's
+/// `token`, `role` and target hysteresis lines coordinate the rows of this
+/// batch. `squad_rows` (`batch_rows` entries, in/out) is each row's
+/// `EktSquadRow`, kept by the game beside its decision.
+///
+/// Roles are shared out per `squad_id` (role lines in order, the role's
+/// `prefer` feature, last pulse's holder counting `role_switch_cost`
+/// extra, then `npc_id`), and `role_bias` / `only_role` apply. Each verb's
+/// target choice favours last pulse's target (`target_keep_bonus +
+/// target_switch_cost`) and holds it for `target_min_commit` pulses. After
+/// every row has picked, each token pool grants at most `max` tokens (per
+/// target with `per_target`): last pulse's holders that still want it,
+/// then by score, the verb's `token_priority` feature and `npc_id`; a row
+/// left without one picks again without that verb. A row that keeps its
+/// decision keeps its token while that decision needs it.
+///
+/// No result depends on row order (give each NPC of a batch its own
+/// `npc_id`). A failed row keeps its decision and its squad row. CPU only,
+/// on the caller's thread; allocates nothing. A brain without squad lines
+/// decides exactly as with `ekt_thinker_think_cpu`.
+///
+/// # Safety
+/// As `ekt_thinker_think_cpu`; `squad_rows` valid for `batch_rows` reads
+/// and writes and not overlapping `candidates` or `out_decisions`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_thinker_think_squad(
+    thinker: *mut EktThinker,
+    brain: *const EktBrain,
+    state_version: u64,
+    adapter: *const EktAdapter,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    candidates: *const EktNpcCandidates,
+    squad_rows: *mut EktSquadRow,
+    batch_rows: u32,
+    out_decisions: *mut EktDecision,
+    out_traces: *mut EktTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut EktThinkReport,
+) -> EktStatus {
+    // SAFETY: forwarded caller contract.
+    guard(|| unsafe {
+        think_common(
+            thinker,
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+            ThinkPath::Squad(squad_rows),
+        )
+    })
+}
+
+/// Fill `out` with the starting `EktSquadRow`: `squad_id` as given, every
+/// other id `EKT_NO_ID`, every age 0.
+///
+/// # Safety
+/// `out` must be valid for a write of `EktSquadRow` (NULL is refused).
+#[no_mangle]
+pub unsafe extern "C" fn ekt_squad_row_default(squad_id: u32, out: *mut EktSquadRow) -> EktStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        if !out.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out is misaligned"));
+        }
+        let d = ekit_core::SquadRow {
+            squad_id,
+            ..ekit_core::SquadRow::default()
+        };
+        // SAFETY: non-null, aligned, valid for a write by contract; same layout.
+        unsafe { out.cast::<ekit_core::SquadRow>().write(d) };
+        Ok(())
+    })
+}
+
 /// `ekt_thinker_think_cpu` with long-term life (build-order step 3).
 ///
 /// `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
@@ -3756,6 +3892,8 @@ pub unsafe extern "C" fn ekt_thinker_think_compact(
 /// Which thinker runs a `think_common` call.
 enum ThinkPath {
     Cpu,
+    /// `ekt_thinker_think_squad`: the rows' squad state (in/out).
+    Squad(*mut EktSquadRow),
     /// `ekt_thinker_think_life`: the life table, the rows' residents, the pulse.
     Life(*mut EktLife, *const u32, u64),
     /// `ekt_thinker_think_gpu`: the engine and the prepared GPU thinker.
@@ -3879,6 +4017,39 @@ unsafe fn think_common(
             unsafe { std::slice::from_raw_parts_mut(out_decisions.cast::<Decision>(), b) };
 
         let rep = match path {
+            ThinkPath::Squad(rows) => {
+                if rows.is_null() {
+                    return Err(fail(EktStatus::NullPointer, "squad_rows is NULL"));
+                }
+                if !rows.is_aligned() {
+                    return Err(fail(EktStatus::InvalidArgument, "squad_rows is misaligned"));
+                }
+                let sq_range =
+                    byte_range(rows as usize, b * (std::mem::size_of::<EktSquadRow>() / 4))?;
+                if overlaps(sq_range, dec_range) || overlaps(sq_range, cand_range) {
+                    return Err(fail(
+                        EktStatus::InvalidArgument,
+                        "squad_rows overlaps out_decisions or candidates",
+                    ));
+                }
+                // SAFETY: non-null, aligned, non-overlapping, valid for `b`
+                // reads/writes by contract; `EktSquadRow` and `SquadRow`
+                // share their `#[repr(C)]` layout.
+                let sq: &mut [ekit_core::SquadRow] = unsafe {
+                    std::slice::from_raw_parts_mut(rows.cast::<ekit_core::SquadRow>(), b)
+                };
+                th.inner.think_squad(
+                    &br.inner,
+                    state_version,
+                    ad,
+                    ins[0],
+                    row_stride,
+                    cands,
+                    sq,
+                    decs,
+                    batch_rows,
+                )
+            }
             ThinkPath::Cpu => th.inner.think_batch(
                 &br.inner,
                 state_version,
@@ -5844,6 +6015,93 @@ pub unsafe extern "C" fn ekt_replay_record(
     })
 }
 
+/// Record one `ekt_thinker_think_squad` call: as `ekt_replay_record`, plus
+/// each row's `EktSquadRow` before the call (`squad_before`, what was
+/// passed in) and after it (`squad_after`, what it wrote), so
+/// `ekt_replay_check_file` re-decides the tokens, roles and target
+/// hysteresis bit for bit (replay format 6). Allocates nothing.
+///
+/// # Safety
+/// As `ekt_replay_record`; `squad_before` and `squad_after` valid for
+/// `batch_rows` reads.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_replay_record_squad(
+    replay: *mut EktReplay,
+    state_version: u64,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    candidates: *const EktNpcCandidates,
+    batch_rows: u32,
+    before: *const EktDecision,
+    after: *const EktDecision,
+    squad_before: *const EktSquadRow,
+    squad_after: *const EktSquadRow,
+    report: *const EktThinkReport,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        if candidates.is_null()
+            || before.is_null()
+            || after.is_null()
+            || squad_before.is_null()
+            || squad_after.is_null()
+            || report.is_null()
+        {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "candidates, before, after, squad_before, squad_after or report is NULL",
+            ));
+        }
+        if !candidates.is_aligned()
+            || !before.is_aligned()
+            || !after.is_aligned()
+            || !squad_before.is_aligned()
+            || !squad_after.is_aligned()
+            || !report.is_aligned()
+        {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "a row array is misaligned",
+            ));
+        }
+        if batch_rows == 0 {
+            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let n = batch_rows as usize;
+        // SAFETY: non-null, aligned, valid for `n` reads by contract; the C and
+        // core structs share their `#[repr(C)]` layout.
+        let (cands, bef, aft, sb, sa, rep) = unsafe {
+            (
+                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
+                std::slice::from_raw_parts(before.cast::<Decision>(), n),
+                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                std::slice::from_raw_parts(squad_before.cast::<ekit_core::SquadRow>(), n),
+                std::slice::from_raw_parts(squad_after.cast::<ekit_core::SquadRow>(), n),
+                ptr::read(report.cast::<ekit_core::ThinkReport>()),
+            )
+        };
+        r.inner
+            .record_squad(
+                state_version,
+                ins[0],
+                row_stride,
+                cands,
+                bef,
+                aft,
+                sb,
+                sa,
+                &rep,
+            )
+            .map_err(map_err)
+    })
+}
+
 /// Records held, and records dropped because the ring was full. Either
 /// output may be NULL.
 ///
@@ -6229,6 +6487,11 @@ const _: () =
     assert!(std::mem::size_of::<EktThinkReport>() == std::mem::size_of::<ekit_core::ThinkReport>());
 const _: () = assert!(
     std::mem::size_of::<EktFollowReport>() == std::mem::size_of::<ekit_core::FollowReport>()
+);
+const _: () = assert!(
+    std::mem::size_of::<EktSquadRow>() == std::mem::size_of::<ekit_core::SquadRow>()
+        && std::mem::offset_of!(EktSquadRow, reserved)
+            == std::mem::offset_of!(ekit_core::SquadRow, reserved)
 );
 const _: () = assert!(
     std::mem::size_of::<EktCutoffReport>() == std::mem::size_of::<ekit_core::gpu::CutoffReport>()

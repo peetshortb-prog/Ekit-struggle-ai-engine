@@ -1581,7 +1581,7 @@ impl CpuThinker {
         batch_rows: u32,
         mut life: Option<(&mut LifeTable, &[u32], u64)>,
         given_logits: Option<&[f32]>,
-        mut squad: Option<&mut [SquadRow]>,
+        squad: Option<&mut [SquadRow]>,
     ) -> Result<ThinkReport> {
         let t0 = Instant::now();
         self.scored_rows = 0;
@@ -2143,12 +2143,12 @@ impl CpuThinker {
         };
 
         // 3a. Every row's pick (nothing written yet).
-        for r in 0..b {
+        for (r, cand) in candidates.iter().enumerate().take(b) {
             if !self.row_valid[r] {
                 self.pick_state[r] = 0;
                 continue;
             }
-            self.pick_row(&sel, r, a, &candidates[r]);
+            self.pick_row(&sel, r, a, cand);
         }
         // 3b. Squad calls: token pools take verbs back from rows over `max`.
         if let Some(sq) = squad.as_deref() {
@@ -2274,7 +2274,7 @@ impl CpuThinker {
             }
         }
         // 3d. Squad calls: each row's role, token and target for next pulse.
-        if let Some(sq) = squad.as_deref_mut() {
+        if let Some(sq) = squad {
             for r in 0..b {
                 let st = self.pick_state[r];
                 if st == 0 {

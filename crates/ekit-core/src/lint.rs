@@ -11,6 +11,20 @@
 //! * `unread-target-feature`: the same for a target feature.
 //! * `unused-event`: an event no `remember` line uses; `ekt_life_event`
 //!   calls for it change nothing.
+//! * `squad-only`: `token`, `role` and target hysteresis lines are read only
+//!   by the squad path (`CpuThinker::think_squad`, C
+//!   `ekt_thinker_think_squad`). A plain think call ignores them.
+//! * `unused-token`: a token pool no action's `needs_token` names.
+//! * `token-on-supervisor`: `safe_action` or `survive_action` needs a token,
+//!   so the supervisor's fallback can itself be refused.
+//! * `no-default-role`: every role has a `max`, so members past the sum of
+//!   the maxes get no role (and no `only_role` verb); end with a role
+//!   without `max`.
+//! * `unreachable-role`: a role after one without `max`, which never gets a
+//!   member.
+//! * `unused-role`: a role no `role_bias` or `only_role` line names.
+//! * `role-limited-supervisor`: `safe_action` or `survive_action` is
+//!   limited by `only_role`, so NPCs without those roles can not fall back.
 //!
 //! A trained multi-layer brain has no per-feature lines, so only
 //! `life-only` and `unused-event` apply to it.
@@ -88,6 +102,16 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
                 read[c.feature as usize] = true;
             }
         }
+        let co = brain.coordination();
+        for &fi in co
+            .token_priority
+            .iter()
+            .chain(co.roles.iter().map(|r| &r.prefer))
+        {
+            if (fi as usize) < fc {
+                read[fi as usize] = true;
+            }
+        }
         for (f, name) in brain.feature_names().iter().enumerate() {
             if !read[f] {
                 warn(
@@ -122,6 +146,83 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
                 warn(
                     "unread-target-feature",
                     format!("target feature '{name}' is never read (no target line weighs it)"),
+                );
+            }
+        }
+    }
+
+    let co = brain.coordination();
+    if co.is_active() {
+        warn(
+            "squad-only",
+            "token, role and target hysteresis lines are read only by the squad path (think_squad, ekt_thinker_think_squad); a plain think call ignores them".to_owned(),
+        );
+    }
+    for (p, t) in co.tokens.iter().enumerate() {
+        if !co.needs_token.contains(&(p as u32)) {
+            warn(
+                "unused-token",
+                format!(
+                    "token pool '{}' is declared but no action has 'needs_token {}'",
+                    t.name, t.name
+                ),
+            );
+        }
+    }
+    let names = brain.action_names();
+    let supervisor = [brain.safe_action_id(), brain.survive_action_id()];
+    for (i, &v) in supervisor.iter().enumerate() {
+        if i == 1 && v == supervisor[0] {
+            continue;
+        }
+        let which = if i == 0 {
+            "safe_action"
+        } else {
+            "survive_action"
+        };
+        let v = v as usize;
+        if co
+            .needs_token
+            .get(v)
+            .is_some_and(|&p| p != crate::brain::NO_ID)
+        {
+            warn(
+                "token-on-supervisor",
+                format!("{which} '{}' needs a token: an NPC refused one falls back to its next verb, not to {which}", names[v]),
+            );
+        }
+        if co.only_roles.get(v).is_some_and(|&m| m != 0) {
+            warn(
+                "role-limited-supervisor",
+                format!("{which} '{}' is limited by only_role: NPCs without those roles can not fall back to it", names[v]),
+            );
+        }
+    }
+    if !co.roles.is_empty() {
+        match co.roles.iter().position(|r| r.max == crate::brain::NO_ID) {
+            None => {
+                let seats: u64 = co.roles.iter().map(|r| u64::from(r.max)).sum();
+                warn(
+                    "no-default-role",
+                    format!("every role has a max ({seats} seats in all): squad members past {seats} get no role; end with a role without max (e.g. 'role support')"),
+                );
+            }
+            Some(open) => {
+                for r in &co.roles[open + 1..] {
+                    warn(
+                        "unreachable-role",
+                        format!("role '{}' comes after role '{}', which has no max and takes every member left: '{}' is never assigned", r.name, co.roles[open].name, r.name),
+                    );
+                }
+            }
+        }
+        for (ri, r) in co.roles.iter().enumerate() {
+            let used = co.role_biases.iter().any(|b| b.role as usize == ri)
+                || co.only_roles.iter().any(|&m| (m >> ri) & 1 == 1);
+            if !used {
+                warn(
+                    "unused-role",
+                    format!("role '{}' is assigned but no role_bias or only_role line names it; holding it changes nothing", r.name),
                 );
             }
         }
@@ -163,6 +264,33 @@ mod tests {
         assert_eq!(w.len(), 1, "{w:?}");
         assert_eq!(w[0].0, "unread-feature");
         assert!(w[0].1.contains("'b'"), "{w:?}");
+    }
+
+    #[test]
+    fn squad_misuse_is_named() {
+        let text = BASE
+            .replace("features = a, b\n", "features = a, b\ntoken shots max 2\ntoken spare max 1\nrole lead max 1 prefer b\nrole wing max 2\n")
+            .replace("  bias 1.0\n", "  bias 1.0\n  needs_token shots\n")
+            .replace("  feature a 1.0\n", "  feature a 1.0\n  only_role lead\n");
+        let w = codes(&text);
+        let c: Vec<&str> = w.iter().map(|x| x.0).collect();
+        for want in [
+            "squad-only",
+            "unused-token",
+            "token-on-supervisor",
+            "no-default-role",
+            "unused-role",
+        ] {
+            assert!(c.contains(&want), "{want} missing: {w:?}");
+        }
+        // `prefer b` reads b.
+        assert!(!c.contains(&"unread-feature"), "{w:?}");
+        let open = text.replace("role wing max 2\n", "role rest\nrole late max 1\n");
+        let c: Vec<&str> = codes(&open).iter().map(|x| x.0).collect();
+        assert!(
+            c.contains(&"unreachable-role") && !c.contains(&"no-default-role"),
+            "{c:?}"
+        );
     }
 
     #[test]

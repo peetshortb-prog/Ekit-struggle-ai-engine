@@ -44,3 +44,10 @@ fn an_unused_event_is_named() {
     assert_eq!(f.len(), 1);
     assert!(f[0].message.contains("'door_opened'"), "{f:?}");
 }
+
+#[test]
+fn the_squad_example_is_clean_apart_from_the_squad_note() {
+    for f in findings("../../examples/squad_tokens.brain") {
+        assert!(f.starts_with("squad-only: "), "{f}");
+    }
+}

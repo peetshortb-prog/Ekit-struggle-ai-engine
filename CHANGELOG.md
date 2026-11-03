@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Squad coordination (brain format 15, replay format 6): attack tokens
+  (`token attack_player max 2 [per_target]`, `needs_token`,
+  `token_priority`), squad roles (`role leader max 1 prefer leadership`,
+  `role_bias`, `only_role`, `role_switch_cost`) and target hysteresis
+  (`target_switch_cost`, `target_keep_bonus`, `target_min_commit`). Read by
+  the new `ekt_thinker_think_squad` / `CpuThinker::think_squad`, which takes
+  one `EktSquadRow` per NPC (squad id in; role, token, target and their ages
+  in/out; `ekt_squad_row_default`). Tokens go to last pulse's holders first,
+  then by score, priority feature and `npc_id`; a row refused a token takes
+  its next-best legal verb. No result depends on row order. Squad calls are
+  recorded with `ekt_replay_record_squad` and re-decide bit for bit; new
+  golden replay `tests/golden/battle-squad.ekreplay`. Name kinds
+  `EKT_NAME_TOKEN` (8) and `EKT_NAME_ROLE` (9); seven lint codes
+  (`squad-only`, `unused-token`, `token-on-supervisor`, `no-default-role`,
+  `unreachable-role`, `unused-role`, `role-limited-supervisor`). Additive:
+  older brains and replays load and decide exactly as before, and every
+  other think call ignores the new lines, so the decision math is unchanged
+  (3). Example: `examples/squad_tokens.brain`.
 - Decisions no longer depend on the host thread's CPU float modes: every
   decision call and worker thread runs with IEEE defaults (no flush-to-zero,
   no denormals-are-zero, round-to-nearest) and restores the host's modes on

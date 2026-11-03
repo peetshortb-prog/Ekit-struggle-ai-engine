@@ -131,7 +131,7 @@ impl Battle {
             };
             c.target_ids[..2].copy_from_slice(&[7000 + npc.squad, 7100 + npc.squad]);
             // Two near-equal enemies whose lead flips every pulse.
-            let lead = if p % 2 == 0 { 0.05 } else { -0.05 };
+            let lead = if p.is_multiple_of(2) { 0.05 } else { -0.05 };
             c.target_scores[0] = 0.5 + lead;
             c.target_scores[1] = 0.5 - lead;
             for t in 0..2 {
@@ -282,12 +282,9 @@ fn token_holders_are_stable_while_they_keep_attacking() {
                 .filter(|&k| prev[k].token_id == 0 && pulse.sq_after[k].token_id == 0)
                 .count();
             if still == 2 {
-                for k in 0..6 {
-                    if prev[k].token_id != 0 {
-                        assert_ne!(
-                            pulse.sq_after[k].token_id, 0,
-                            "pulse {p}: a holder was displaced"
-                        );
+                for (pr, now) in prev.iter().zip(&pulse.sq_after) {
+                    if pr.token_id != 0 {
+                        assert_ne!(now.token_id, 0, "pulse {p}: a holder was displaced");
                     }
                 }
             }
@@ -394,7 +391,7 @@ fn target_hysteresis_stops_the_ping_pong_between_two_near_equal_targets() {
         let ad = ObservationAdapter::from_text(ADAPTER, b).unwrap();
         let mut th = CpuThinker::new(b, 64, 0).unwrap();
         let mut battle = Battle::new(1, 9, None);
-        let mut last = vec![NO_ID; 6];
+        let mut last = [NO_ID; 6];
         let mut flips = 0;
         for p in 0..20 {
             battle.pulse(b, &mut th, &ad, p);
@@ -553,7 +550,7 @@ fn role_switch_cost_is_what_keeps_the_seats_stable() {
         let ad = ObservationAdapter::from_text(ADAPTER, b).unwrap();
         let mut th = CpuThinker::new(b, 64, 0).unwrap();
         let mut battle = Battle::new(2, 3, None);
-        let mut prev = vec![NO_ID; 12];
+        let mut prev = [NO_ID; 12];
         let mut n = 0;
         for p in 0..30 {
             battle.pulse(b, &mut th, &ad, p);

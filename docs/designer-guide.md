@@ -21,6 +21,8 @@ Every line in this guide appears in a real, tested file:
 - `examples/roles/guard_params.brain`: one brain, many personalities
   (`times`).
 - `examples/diplomat.brain`: a grand-strategy court with an eight-step plan.
+- `examples/squad_tokens.brain`: a squad of six with attack tokens, a
+  leader / flankers / support and target hysteresis.
 
 ## 1. The mental model
 
@@ -475,7 +477,133 @@ line (`ekt_brain_event_id` looks one up for the game). Read by
 `ekt_thinker_think_cpu` call ignores these lines. Up to 64 events and 256
 `remember` lines. Brain format 11.
 
-## 9. Composition: 30 roles, not 30 copies
+## 9. Squads: tokens, roles and target hysteresis
+
+Everything above decides one NPC at a time. Squad lines decide something
+*between* the NPCs of one batch: who may attack now, who leads, and whether
+an NPC stays on its target. They take effect in `ekt_thinker_think_squad`
+(Rust `CpuThinker::think_squad`), which carries one `EktSquadRow` per NPC
+beside its candidates and decision: the game stores it per NPC and passes it
+back every pulse, and the engine writes the role, the token and the target
+memory into it. Every other think call ignores these lines (lint says
+`squad-only`). Brain format 15.
+
+Nothing in a squad decision depends on the order of the rows: ties go by
+value and then `npc_id`, so the same NPCs in a shuffled batch decide the
+same bits. Give every NPC of a batch its own `npc_id`.
+
+### Tokens: only two attack at once
+
+The classic attack-ticket problem (Doom 2016, The Last of Us): six soldiers
+surround the player and all six attacking at once is unfair and unreadable.
+
+```text
+token attack_player max 2
+
+action attack
+  feature aggression 1.5
+  target exposure 0.8
+  needs_token attack_player
+  token_priority aggression
+
+action suppress
+  feature aggression 0.5
+  target exposure 0.4
+```
+
+`token <pool> max <n>` (before the first action) declares a pool;
+`needs_token <pool>` in an action makes the verb need one of its tokens.
+Every NPC first picks its verb as usual. Then each pool, in the order
+declared, hands out at most `max` tokens per batch:
+
+1. an NPC that held the pool's token last pulse keeps it while it still
+   wants the pool (no flicker between attackers);
+2. the others go by their score, then by the verb's `token_priority
+   <feature>` (highest first), then by `npc_id`;
+3. an NPC left without a token loses that verb for this pulse and takes its
+   next-best legal verb, with the usual supervisor rules (so here it
+   suppresses).
+
+With `token attack_player max 2 per_target` the limit counts per target:
+two attackers per enemy, a holder keeping its token while it stays on the
+same target. A verb needs at most one pool. An NPC that keeps its last
+decision this pulse (a failed row, or nothing legal) keeps its token while
+that decision still needs it, and it counts against `max`, so `max` is
+never exceeded. Give every NPC a verb without a token, or an NPC refused
+one with nothing else legal keeps its last decision.
+
+### Roles: leader, flankers, support
+
+```text
+role_switch_cost = 0.3
+
+role leader max 1 prefer leadership
+role flanker max 2 prefer agility
+role support
+
+action flank
+  feature agility 1.0
+  only_role flanker leader
+  role_bias flanker 1.0
+
+action command
+  feature leadership 1.0
+  only_role leader
+
+action suppress
+  feature aggression 0.5
+  role_bias support 0.6
+```
+
+Rows with the same `squad_id` (set by the game in `EktSquadRow`) form a
+squad. Every pulse, role by role in the order written, the members not yet
+placed with the highest `prefer` feature take that role's `max` seats (no
+`prefer`: lowest `npc_id` first). A role without `max` takes every member
+left, so write the catch-all role last. Last pulse's holder of a role ranks
+`role_switch_cost` higher, so a flanker is not replaced by someone a hair
+more agile, and the seats do not churn every pulse.
+
+In an action block, `role_bias <role> <number>` adds to the verb's score for
+the role's holders (utility scoring only), and `only_role <role> ...` makes
+the verb legal only for them. The role (`role_id`) and how long it has been
+held (`role_age_pulses`) come back in each `EktSquadRow`; role names are
+`EKT_NAME_ROLE` for `ekt_brain_name`.
+
+Lint warns when every role has a `max` (members past the sum get no role:
+`no-default-role`), when a role follows the catch-all and is never reached
+(`unreachable-role`), when a role or pool is never used, and when
+`safe_action` or `survive_action` needs a token or is limited to roles.
+
+### Target hysteresis: no ping-pong
+
+Two enemies whose scores swap leads every pulse make an NPC turn back and
+forth. Three settings keep it on the target it aimed at last pulse
+(`target_id` in its `EktSquadRow`):
+
+```text
+target_switch_cost = 0.2
+target_keep_bonus = 0.3
+target_min_commit = 2
+```
+
+When each verb picks its best target, last pulse's target ranks
+`target_keep_bonus + target_switch_cost` higher than the others (the two
+add up; use whichever reads better). The verb's own score still uses the
+target's real value. For `target_min_commit` pulses after the NPC took a
+target, it stays on it while the game still nominates it as legal (not
+while the interrupt flag is up). A target that is no longer nominated is
+simply dropped.
+
+### Tokens, roles and replays
+
+A squad call is recorded with `ekt_replay_record_squad` (the squad rows
+before and after the call go into the record) and re-decides bit for bit
+like any other replay (replay format 6).
+`crates/ekit-core/tests/golden/battle-squad.ekreplay` is a three-squad
+battle with shuffled rows that every CI platform re-decides to the same
+digest.
+
+## 10. Composition: 30 roles, not 30 copies
 
 ```text
 include ../sample_role.brain
@@ -499,7 +627,7 @@ the sample rifleman with three actions changed. Errors inside an included
 file name that file and line. Includes need a file on disk (loading by
 path); `const` and `override` also work on text.
 
-## 10. Errors, lint and "why did it do that?"
+## 11. Errors, lint and "why did it do that?"
 
 **Errors name the line.** A file that does not load says why, in plain
 words: `brain line 29: unknown feature 'mana'`,
@@ -518,6 +646,10 @@ at load and logs what it says:
 | `unread-feature` | a feature is declared but no line weighs it |
 | `unread-target-feature` | the same for a target feature |
 | `unused-event` | an event no `remember` line uses |
+| `squad-only` | token, role and target hysteresis lines, which only the squad call reads |
+| `unused-token` / `unused-role` | a pool no `needs_token` names / a role no `role_bias` or `only_role` names |
+| `token-on-supervisor` / `role-limited-supervisor` | `safe_action` or `survive_action` needs a token or is limited to roles |
+| `no-default-role` / `unreachable-role` | every role has a `max` / a role after the catch-all role |
 
 **Explain a row.** The game (or a debug tool) can ask, for one NPC: per verb
 the bias, every feature or curve term (value x weight), the best target's
@@ -539,7 +671,7 @@ differing row. The separate, commercial Ekit Workbench is a decision viewer
 over these files, and runs designers' rules (`.checks`) as pass/fail tests
 in CI.
 
-## 11. Limits at a glance
+## 12. Limits at a glance
 
 | what | limit |
 |---|---|
@@ -552,6 +684,7 @@ in CI.
 | plan steps | `plan_len`, 1 to 8 (default 4) |
 | memory per resident | last 8 events |
 | `min_commit` / `cooldown` | 0 to 1,000,000 pulses |
+| token pools / roles | 16 / 16 (a pool's or role's `max`: 1 to 1,000,000) |
 
 A text brain compiles to one linear layer. The experimental GPU path uses
 only features and the legal mask: it does not apply `target_features`,
