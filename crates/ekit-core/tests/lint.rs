@@ -313,6 +313,8 @@ fn considerations_brains_are_linted_in_their_own_terms() {
 }
 
 #[test]
+// wasm32-wasip1 has no temporary directory to write the files into.
+#[cfg_attr(target_os = "wasi", ignore)]
 fn a_line_from_an_included_file_names_both_files() {
     let dir = std::env::temp_dir().join(format!("ekit-lint-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
