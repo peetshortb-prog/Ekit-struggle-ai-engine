@@ -78,15 +78,24 @@ fn items() -> Vec<Item> {
         struct EktTrainReport { rows, rows_used, rows_skipped, passes, weights_changed, dropped_before, mean_reward, max_abs_change, reserved_tail }
         enum EktTraceReason;
         struct EktDecision { verb_id, action_id, target_id, waypoint_id, score }
-        struct EktTraceEntry { npc_id, goal_id, plan_step, action_id, target_id, waypoint_id, score, top_feature_id, reason, goal_age_pulses, style_id, reserved_tail }
-        struct EktNpcCandidates { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, target_ids, target_scores, target_mask, waypoint_ids, waypoint_costs, waypoint_mask, legal_count, legal_verbs, target_features, verb_age_pulses, prev_verb_id, variety_seed, reserved }
-        struct EktCompactRow { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, verb_age_pulses, prev_verb_id, variety_seed, first_target, target_count, first_waypoint, waypoint_count, first_legal, legal_count, reserved }
+        struct EktTraceEntry { npc_id, goal_id, plan_step, action_id, target_id, waypoint_id, score, top_feature_id, reason, goal_age_pulses, style_id, mode_id, mode_from_id, mode_transition, reserved_tail }
+        struct EktNpcCandidates { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, target_ids, target_scores, target_mask, waypoint_ids, waypoint_costs, waypoint_mask, legal_count, legal_verbs, target_features, verb_age_pulses, prev_verb_id, variety_seed, mode_id, mode_age_pulses, reserved }
+        struct EktCompactRow { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, verb_age_pulses, prev_verb_id, variety_seed, first_target, target_count, first_waypoint, waypoint_count, first_legal, legal_count, mode_id, mode_age_pulses, reserved }
         struct EktCompactTarget { id, score, features }
         struct EktCompactWaypoint { id, cost }
         struct EktThinkReport { rows_processed, rows_failed, rows_no_legal, trace_count, used_gpu, reserved, measured_cpu_ns, state_version, reserved_tail }
         struct EktExplainTerm { input, feature, value, weight, contribution, reserved }
-        struct EktExplainVerb { action_id, legal, target_id, timing_veto, bias, target_term, goal_term, memory_term, switch_term, consider, logit, probability, first_term, term_count, reserved_tail }
-        struct EktExplainReport { decision, reason, style_id, verb_count, term_count, reserved_tail }
+        struct EktExplainVerb { action_id, legal, target_id, timing_veto, bias, target_term, goal_term, memory_term, switch_term, consider, logit, probability, first_term, term_count, mode_term, reserved_tail }
+        struct EktExplainReport { decision, reason, style_id, verb_count, term_count, mode_id, mode_from_id, mode_transition, mode_age_pulses, reserved_tail }
+        struct EktModeState { mode_id, mode_age_pulses, from_mode_id, transition, reserved_tail }
+        struct EktMemoryConfig { vision_range, vision_near, vision_cos_fov, vision_cos_peripheral, peripheral_weight, light_floor, seen_threshold, hearing_weight, hearing_threshold, suspicion_rise, suspicion_decay, familiarity_rise, familiarity_decay, threat_sight, threat_damage, threat_decay, search_cell, search_decay, search_radius, search_full, search_skip, max_age, reserved }
+        struct EktPerceiveTarget { target_id, hostile, occluded, pos, light, cover, reserved }
+        struct EktNoiseEvent { pos, loudness, radius, source_id, reserved }
+        struct EktPerceiveInput { row, flags, pos, facing, hearing, damage, damage_from, target_count, targets, reserved }
+        struct EktPerceptionBinding { columns, familiarity_slot, threat_slot, reserved }
+        struct EktSearchWaypoint { id, pos, reserved }
+        struct EktMemoryView { outputs, last_known, has_last_known, last_target_id, last_kind, pulses, stimulus_count, searched_count, known_count, reserved }
+        struct EktStimulus { kind, source_id, pos, strength, age_pulses, reserved }
         struct EktRemoteOptions { ring, engine, data_bytes, tick_budget_ns, startup_timeout_ns, request_timeout_ns, heartbeat_timeout_ns, host_path, gpu_mode, reserved_tail }
     }
 }
