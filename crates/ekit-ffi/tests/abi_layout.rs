@@ -75,7 +75,7 @@ fn items() -> Vec<Item> {
         struct EktSharesReport { budget_ns, spent_ns, remaining_ns, brains_done, overrun, frames, overruns, reserved_tail }
         struct EktFollowReport { followers, copied, kept, reserved, reserved_tail }
         struct EktSquadRow { squad_id, role_id, role_age_pulses, token_id, target_id, target_age_pulses, reserved }
-        struct EktReplayReport { records, rows, mismatched_records, first_mismatch_record, first_mismatch_row, dropped_before, wall_ns, reserved_tail }
+        struct EktReplayReport { records, rows, mismatched_records, first_mismatch_record, first_mismatch_row, dropped_before, wall_ns, first_mismatch_kind, life_records, unrecorded_life_records, first_unrecorded_life_record, reserved_tail }
         struct EktTrainReport { rows, rows_used, rows_skipped, passes, weights_changed, dropped_before, mean_reward, max_abs_change, reserved_tail }
         enum EktTraceReason;
         struct EktDecision { verb_id, action_id, target_id, waypoint_id, score }

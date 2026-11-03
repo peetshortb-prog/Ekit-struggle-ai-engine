@@ -704,7 +704,7 @@ simply dropped.
 
 A squad call is recorded with `ekt_replay_record_squad` (the squad rows
 before and after the call go into the record) and re-decides bit for bit
-like any other replay (replay format 8).
+like any other replay (replay format 9).
 `crates/ekit-core/tests/golden/battle-squad.ekreplay` is a three-squad
 battle with shuffled rows that every CI platform re-decides to the same
 digest.

@@ -2,7 +2,35 @@
 
 ## Unreleased
 
-- Squad coordination (brain format 16, replay format 8): attack tokens
+- Replays of life (replay format 8): `ekt_replay_record_life` records an
+  `ekt_thinker_think_life` call with its pulse, each row's resident and
+  every resident's whole state before and after the call
+  (`ekt_life_save_rows`, `EKT_LIFE_ROW_WORDS` = 34 opaque words; core
+  `LifeTable::row_words` / `set_row_words`), plus the rows' modes when
+  given; `ekt_life_push_event_recorded` and `ekt_life_clear_recorded` record
+  the events between calls. `ekt_replay_check_file` / `ReplayFile::replay`
+  re-decide each life call from its recorded state and compare decisions,
+  modes and every resident's state after the call bit for bit, and run
+  life forward through the recorded events to count calls that start from
+  a state the record before does not explain (an unrecorded event, or calls
+  missing in between). `EktReplayReport` gains `first_mismatch_kind`
+  (`EKT_REPLAY_MISMATCH_*`), `life_records`, `unrecorded_life_records` and
+  `first_unrecorded_life_record` from its reserved tail (size unchanged). Every record re-decides without the ones before it, so
+  `ekt_replay_write_last` (the last N calls of a log) and
+  `ekt_replay_trim_file` (core `trim_replay`, `ReplayLog::to_bytes_last`)
+  trim any file at any call: the plugins' crash dumps no longer parse the
+  record layout. Core: `ReplayRecord::life` (`LifeCall`) and `::life_ops`
+  (`LifeOp`), `resident_info`. Logs without life are still written as
+  format 7 or 6; formats 1 to 7 load and re-decide unchanged (every golden
+  digest unchanged). The replay digest (`replay_file_with_digest`,
+  `ekt_replay_digest_file`, the desync-check kit) takes each life call's
+  residents after the call through the lockstep life hash (`ekt_life_hash`,
+  seed 0), so a diverged goal, plan step or memory changes it; files without
+  life digest as before. New golden `tests/golden/battle-life.ekreplay`
+  (listed in `tests/golden/digests.txt`). C ABI
+  stays 1 (functions and constants added, reserved words given meaning);
+  brain format and decision math unchanged.
+- Squad coordination (brain format 16, replay format 9): attack tokens
   (`token attack_player max 2 [per_target]`, `needs_token`,
   `token_priority`), squad roles (`role leader max 1 prefer leadership`,
   `role_bias`, `only_role`, `role_switch_cost`) and target hysteresis

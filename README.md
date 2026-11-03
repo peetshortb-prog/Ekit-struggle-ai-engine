@@ -13,7 +13,8 @@ Think of it as **decision QA** for game AI:
   (Android and iOS build in CI; see the
   [platform tiers](docs/determinism.md#platform-tiers)).
 - **Replays.** The game records its calls into a `.ekreplay` file; any
-  machine re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`).
+  machine re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`),
+  life (goals, plans, remembered events) included.
   A player's bug report reproduces on the developer's PC, and lockstep games
   can run the AI on every client, with a per-tick AI hash and a 4-peer
   lockstep / rollback demo to prove it ([docs/lockstep.md](docs/lockstep.md)).
