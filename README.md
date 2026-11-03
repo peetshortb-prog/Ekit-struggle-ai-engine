@@ -61,9 +61,13 @@ Each action scores `bias + sum(feature * weight)`; a supervisor then applies
 the game's legal verbs, low-confidence fallback and interrupts. Errors name
 the line: `brain line 42: unknown curve 'logistc'`. Every designer line in
 one file: `examples/showcase_soldier.brain`.
-Ten ready-to-use role brains (worker, soldier, archer, cavalry, guard,
+Ready-to-use role brains (worker, soldier, archer, cavalry, guard,
 villager, ruler, companion, wildlife, boss), each with its adapter:
-`gallery/` ([index](gallery/index.md)).
+`gallery/` ([index](gallery/index.md)); one soldier brain played as six
+measured personalities: [gallery/personalities](gallery/personalities/README.md).
+Two complete samples, a stealth guard and a companion, each in a small
+scripted level with a recorded replay and designer checks:
+[docs/samples.md](docs/samples.md).
 
 ## What you get
 
@@ -122,6 +126,7 @@ weight.
 | a programmer wiring it in | [docs/integration.md](docs/integration.md): the C API, threading, budgets and crowds, replays, hot-swap; GPU and helper process (experimental) |
 | adding senses to guards or companions | [docs/perception.md](docs/perception.md): deterministic vision, hearing, suspicion and last-known-position memory that write plain feature columns |
 | relying on replays or lockstep | [docs/determinism.md](docs/determinism.md): exactly what is bit-identical, how it is tested, what the host must not do; [docs/desync-check.md](docs/desync-check.md): check it on your own hardware; [docs/lockstep.md](docs/lockstep.md): per-tick hashes and rollback |
+| looking for a complete example | [docs/samples.md](docs/samples.md): a stealth guard (alert levels, perception) and a companion (goals, memory, familiarity), each a runnable level with a replay and `.checks`; [gallery/personalities](gallery/personalities/README.md): six personalities from one brain, measured |
 | deciding whether to use it | [docs/when-not-to-use.md](docs/when-not-to-use.md): where a behaviour tree or StateTree is the better tool |
 | curious about the GPU engine | [docs/gpu-engine.md](docs/gpu-engine.md): ring buffer, kernels, budgets and caps (experimental) |
 
@@ -138,8 +143,10 @@ crates/
   ekit-ffi/    C ABI over ekit-core (libekt: cdylib + staticlib), headers include/ekt.h
                (full) and include/ekt_core.h (the core tier)
   ekit-remote/ optional helper process: ekt-host binary + client over shared memory
-examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/)
-gallery/       ten ready-to-use role brains with adapters and READMEs
+examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/),
+               and the runnable samples (samples/stealth, samples/companion)
+gallery/       ready-to-use role brains with adapters and READMEs, and the
+               personalities showcase
 docs/          the guides above
 ```
 

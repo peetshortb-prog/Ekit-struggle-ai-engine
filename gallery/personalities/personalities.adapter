@@ -1,0 +1,18 @@
+# Ekit gallery - personalities adapter. feature = raw * scale + bias; NaN = default.
+#
+# The last five fields are the NPC's character sheet: send them on every
+# row (from the NPC's data, not from the battle). A missing one reads as
+# the middle of the range, an ordinary soldier.
+schema_version = 1
+map health        -> hp_ratio      scale=0.01      bias=0.0 default=1.0
+map rounds_in_mag -> ammo_ratio    scale=0.0333333 bias=0.0 default=1.0
+map danger        -> threat        scale=1.0       bias=0.0 default=0.0
+map enemy_close   -> enemy_near    scale=1.0       bias=0.0 default=0.0
+map behind_cover  -> in_cover      scale=1.0       bias=0.0 default=0.0
+map squad_wounded -> ally_hurt     scale=1.0       bias=0.0 default=0.0
+map leader_danger -> leader_threat scale=1.0       bias=0.0 default=0.0
+map bravery       -> bravery       scale=1.0       bias=0.0 default=0.5
+map caution       -> caution       scale=1.0       bias=0.0 default=0.5
+map aggression    -> aggression    scale=1.0       bias=0.0 default=0.5
+map loyalty       -> loyalty       scale=1.0       bias=0.0 default=0.5
+map compassion    -> compassion    scale=1.0       bias=0.0 default=0.5
