@@ -507,9 +507,42 @@ pub struct EktTrain {
 /// Opaque deterministic CPU thinker handle.
 pub struct EktThinker {
     inner: CpuThinker,
-    /// Full rows `ekt_thinker_think_compact` expands into: allocated once, at
-    /// the first compact call, for `max_batch` rows.
+    /// Full rows `ekt_thinker_think_compact` expands into: sized at create
+    /// (`COMPACT_DEFAULT_ROWS`, at most `max_batch`), grown only by
+    /// `ekt_thinker_reserve_compact` or a bigger compact batch.
     compact: Vec<NpcCandidates>,
+}
+
+/// Compact rows a thinker can expand from create on, without allocating:
+/// 1,024 full rows (about 1.1 MiB), or `max_batch` if smaller.
+const COMPACT_DEFAULT_ROWS: u32 = 1024;
+
+/// A compact expansion buffer of `rows` full rows (`CapacityExceeded` if
+/// the memory is not there).
+fn compact_buf(rows: usize) -> Result<Vec<NpcCandidates>, EktStatus> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(rows).map_err(|_| {
+        fail(
+            EktStatus::CapacityExceeded,
+            "not enough memory for the compact rows",
+        )
+    })?;
+    buf.resize(rows, NpcCandidates::default());
+    Ok(buf)
+}
+
+/// Grow `buf` to `rows` full rows (no-op if it holds that many).
+fn grow_compact(buf: &mut Vec<NpcCandidates>, rows: usize) -> Result<(), EktStatus> {
+    if buf.len() < rows {
+        buf.try_reserve_exact(rows - buf.len()).map_err(|_| {
+            fail(
+                EktStatus::CapacityExceeded,
+                "not enough memory for the compact rows",
+            )
+        })?;
+        buf.resize(rows, NpcCandidates::default());
+    }
+    Ok(())
 }
 
 /// Opaque crowd cursor: round-robin position and adaptive row cap over one
@@ -3344,10 +3377,8 @@ pub unsafe extern "C" fn ekt_thinker_create(
             .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
         let t =
             CpuThinker::with_threads(&b.inner, max_batch, max_trace, threads).map_err(map_err)?;
-        let handle = Box::into_raw(Box::new(EktThinker {
-            inner: t,
-            compact: Vec::new(),
-        }));
+        let compact = compact_buf(max_batch.min(COMPACT_DEFAULT_ROWS) as usize)?;
+        let handle = Box::into_raw(Box::new(EktThinker { inner: t, compact }));
         // SAFETY: as above.
         unsafe { out.write(handle) };
         Ok(())
@@ -4028,9 +4059,11 @@ pub unsafe extern "C" fn ekt_thinker_think_life(
 /// (`EKT_STATUS_CAPACITY_EXCEEDED` or `EKT_STATUS_INVALID_ARGUMENT`) before
 /// anything is decided.
 ///
-/// The first compact call on a thinker allocates its expansion buffer once
-/// (`max_batch` full rows); later calls allocate nothing. `life` NULL is
-/// the plain call (`residents` and `pulse` ignored).
+/// Allocates nothing for up to 1,024 rows (or `max_batch`, if smaller): the
+/// expansion buffer is sized at create. For bigger compact batches call
+/// `ekt_thinker_reserve_compact` once at load; otherwise the first such
+/// call grows the buffer to its `batch_rows` (one allocation). `life` NULL
+/// is the plain call (`residents` and `pulse` ignored).
 ///
 /// # Safety
 /// As `ekt_thinker_think_cpu` / `ekt_thinker_think_life`; `rows` valid for
@@ -4125,14 +4158,11 @@ pub unsafe extern "C" fn ekt_thinker_think_compact(
         // full rows never alias the thinker think_common borrows.
         // SAFETY: non-null (checked above); exclusivity is caller contract.
         let mut buf = std::mem::take(unsafe { &mut (*thinker).compact });
-        if buf.len() < max {
-            buf.try_reserve_exact(max - buf.len()).map_err(|_| {
-                fail(
-                    EktStatus::CapacityExceeded,
-                    "not enough memory for the compact rows",
-                )
-            })?;
-            buf.resize(max, NpcCandidates::default());
+        // Only past the reserved rows (see the doc): grows to this batch.
+        if let Err(e) = grow_compact(&mut buf, b) {
+            // SAFETY: as above.
+            unsafe { (*thinker).compact = buf };
+            return Err(e);
         }
         let result = ekit_core::compact::expand(rs, ts, ws, ls, &mut buf[..b])
             .map_err(map_err)
@@ -4164,6 +4194,34 @@ pub unsafe extern "C" fn ekt_thinker_think_compact(
         // SAFETY: as above.
         unsafe { (*thinker).compact = buf };
         result
+    })
+}
+
+/// Size the thinker's compact expansion buffer for `rows` compact rows
+/// (at most its `max_batch`), so `ekt_thinker_think_compact` with up to that
+/// many rows allocates nothing. A thinker holds 1,024 (or `max_batch`) from
+/// create; call this at load for bigger compact batches. Never shrinks.
+/// `EKT_STATUS_CAPACITY_EXCEEDED` above `max_batch` or without the memory
+/// (about 1.1 KiB a row).
+///
+/// # Safety
+/// `thinker` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_reserve_compact(
+    thinker: *mut EktThinker,
+    rows: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let t = unsafe { thinker.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        if rows > t.inner.max_batch() {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "rows exceeds the thinker's max_batch",
+            ));
+        }
+        grow_compact(&mut t.compact, rows as usize)
     })
 }
 

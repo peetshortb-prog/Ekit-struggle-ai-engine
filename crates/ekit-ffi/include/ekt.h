@@ -2113,9 +2113,11 @@ enum EktStatus ekt_thinker_think_life(struct EktThinker *thinker,
 // (`EKT_STATUS_CAPACITY_EXCEEDED` or `EKT_STATUS_INVALID_ARGUMENT`) before
 // anything is decided.
 //
-// The first compact call on a thinker allocates its expansion buffer once
-// (`max_batch` full rows); later calls allocate nothing. `life` NULL is
-// the plain call (`residents` and `pulse` ignored).
+// Allocates nothing for up to 1,024 rows (or `max_batch`, if smaller): the
+// expansion buffer is sized at create. For bigger compact batches call
+// `ekt_thinker_reserve_compact` once at load; otherwise the first such
+// call grows the buffer to its `batch_rows` (one allocation). `life` NULL
+// is the plain call (`residents` and `pulse` ignored).
 //
 // # Safety
 // As `ekt_thinker_think_cpu` / `ekt_thinker_think_life`; `rows` valid for
@@ -2142,6 +2144,17 @@ enum EktStatus ekt_thinker_think_compact(struct EktThinker *thinker,
                                          struct EktTraceEntry *out_traces,
                                          size_t max_traces_out,
                                          struct EktThinkReport *out_report);
+
+// Size the thinker's compact expansion buffer for `rows` compact rows
+// (at most its `max_batch`), so `ekt_thinker_think_compact` with up to that
+// many rows allocates nothing. A thinker holds 1,024 (or `max_batch`) from
+// create; call this at load for bigger compact batches. Never shrinks.
+// `EKT_STATUS_CAPACITY_EXCEEDED` above `max_batch` or without the memory
+// (about 1.1 KiB a row).
+//
+// # Safety
+// `thinker` must be a live handle.
+enum EktStatus ekt_thinker_reserve_compact(struct EktThinker *thinker, uint32_t rows);
 
 // Copy `fresh` decisions into `live` only if the game is still at the
 // `state_version` the batch in `report` was computed for.
