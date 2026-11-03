@@ -26,7 +26,8 @@ use crate::perception::{
 };
 use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
 
-/// File magic: `UAEREPL1`.
+/// File magic: `UAEREPL1`. Frozen: the pre-rename name stays so every
+/// recorded file still opens; format changes bump the version, not this.
 pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// Format version of the replay file. Version 2 added the decision-math
 /// version ([`crate::dmath::DECISION_MATH_VERSION`]) after the format

@@ -317,7 +317,20 @@ pushed.
   `ReplayFile::replay`. A reporter sends the file, a developer replays it
   without the game; a changed weight shows up as the first differing row.
   The log is bound to one brain and adapter pair: after a hot-swap, write it
-  and create a new one (`crates/ekit-core/tests/replay.rs`). The separate,
+  and create a new one (`crates/ekit-core/tests/replay.rs`).
+
+  **File magics are frozen.** Every replay file starts with the 8 bytes
+  `UAEREPL1` (`REPLAY_MAGIC`), whatever the format version that follows;
+  binary brains start with `UAEBRN01` (`BRAIN_MAGIC`), training logs with
+  `UAETRN01` (`TRAIN_MAGIC`) and the helper protocol's handshake with
+  `UAEHOST1` (`ekit-remote`'s `MAGIC`). The `UAE` is the project's name before
+  the rename to Ekit; the constants keep it on purpose, so every file ever
+  recorded still opens and old and new tools read each other's files. A
+  format change bumps the version word after the magic, never the magic.
+  Inside a replay, each record starts with a `u32` marker, `RECD`
+  (decisions), `RECM` (decisions with modes) or `RECP` (perception) read as
+  big-endian ASCII (`0x52454344`, `0x5245434d`, `0x52454350`); those are
+  frozen too. The separate,
   commercial Ekit Workbench builds on these files: a decision viewer and
   designers' rules (`.checks`) run as pass/fail decision tests in CI.
 - **Training log (offline).** Learning stays off the pulse.
