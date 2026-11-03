@@ -110,6 +110,17 @@ The promise is tested, not assumed.
   digests live in `crates/ekit-core/tests/golden/digests.txt`, read by both
   the golden test and the kit. `ekt_replay_digest_file` returns a replay's
   re-decided digest.
+- **Lockstep and rollback.** `ekt_decisions_hash` (and `ekt_life_hash` for
+  goals, plans and memory) checksums a tick's AI state in about a
+  nanosecond a row (EKIT-AIHASH v1, integer-only, fixed forever), and
+  `ekt_life_copy` snapshots the resident table for rollback without
+  allocating. The demo `cargo run --release -p ekit-core --example
+  lockstep` runs 4 peers that exchange only inputs through 10,000 ticks of
+  a 200-unit battle with 0 desyncs, catches a 1 cm input bug on the exact
+  tick (`--perturb`), and re-decides every rolled-back tick to the same bits
+  (`--rollback`); CI diffs its per-tick hash logs across Linux and Windows.
+  What to hash, what to snapshot, threading and float modes:
+  [lockstep.md](lockstep.md).
 
 A change that alters decisions must bump `DECISION_MATH_VERSION` and
 re-record the golden battle (`EKT_WRITE_GOLDEN=1 cargo test -p ekit-core

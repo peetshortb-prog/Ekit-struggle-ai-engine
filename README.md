@@ -15,7 +15,8 @@ Think of it as **decision QA** for game AI:
 - **Replays.** The game records its calls into a `.ekreplay` file; any
   machine re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`).
   A player's bug report reproduces on the developer's PC, and lockstep games
-  can run the AI on every client.
+  can run the AI on every client, with a per-tick AI hash and a 4-peer
+  lockstep / rollback demo to prove it ([docs/lockstep.md](docs/lockstep.md)).
 - **Testable behaviour.** A recorded battle is a regression test: a changed
   weight shows up as the first differing row. The separate, commercial Ekit
   Workbench builds on this: a decision viewer and designers' rules
@@ -119,7 +120,7 @@ weight.
 |---|---|
 | a designer writing brains | [docs/designer-guide.md](docs/designer-guide.md): actions, features, curves, supervisor, styles, targets, goals and plans, errors and lint |
 | a programmer wiring it in | [docs/integration.md](docs/integration.md): the C API, threading, budgets and crowds, replays, hot-swap; GPU and helper process (experimental) |
-| relying on replays or lockstep | [docs/determinism.md](docs/determinism.md): exactly what is bit-identical, how it is tested, what the host must not do; [docs/desync-check.md](docs/desync-check.md): check it on your own hardware |
+| relying on replays or lockstep | [docs/determinism.md](docs/determinism.md): exactly what is bit-identical, how it is tested, what the host must not do; [docs/desync-check.md](docs/desync-check.md): check it on your own hardware; [docs/lockstep.md](docs/lockstep.md): per-tick hashes and rollback |
 | deciding whether to use it | [docs/when-not-to-use.md](docs/when-not-to-use.md): where a behaviour tree or StateTree is the better tool |
 | curious about the GPU engine | [docs/gpu-engine.md](docs/gpu-engine.md): ring buffer, kernels, budgets and caps (experimental) |
 

@@ -39,6 +39,7 @@ pub mod replay;
 pub mod routine;
 pub mod shares;
 pub mod squad;
+pub mod statehash;
 pub mod swap;
 pub mod tensor;
 pub mod thinker;
@@ -70,6 +71,7 @@ pub use routine::{
 };
 pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};
+pub use statehash::decisions_hash;
 pub use swap::{BrainSlots, StageReport};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
