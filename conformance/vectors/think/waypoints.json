@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
+  "suite_version": "2.0.0",
   "id": "think/waypoints",
   "kind": "think",
   "description": "The lowest-cost legal waypoint among the first waypoint_slots slots; ties to the lowest slot; non-finite costs rank last; none legal gives NO_ID.",
@@ -178,7 +178,10 @@
             "top_feature_id": 4294967295,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 1,
@@ -191,7 +194,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 2,
@@ -204,7 +210,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 3,
@@ -217,7 +226,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 4,
@@ -230,7 +242,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 5,
@@ -243,7 +258,10 @@
             "top_feature_id": 2,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       }

@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
+  "suite_version": "2.0.0",
   "id": "think/supervisor-paths",
   "kind": "think",
   "description": "Every supervisor path and its trace reason: chosen, supervisor_veto (weak pick replaced by safe_action), low_confidence (weak pick already safe), weak pick kept when safe_action is illegal, masked (the brain's favourite not legal), interrupt -> survive_action, interrupt with survive illegal -> safe_action, interrupt with both illegal -> best legal.",
@@ -204,7 +204,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 1,
@@ -217,7 +220,10 @@
             "top_feature_id": 4294967295,
             "reason": 5,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 2,
@@ -230,7 +236,10 @@
             "top_feature_id": 4294967295,
             "reason": 2,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 3,
@@ -243,7 +252,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 4,
@@ -256,7 +268,10 @@
             "top_feature_id": 4294967295,
             "reason": 2,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 5,
@@ -269,7 +284,10 @@
             "top_feature_id": 4294967295,
             "reason": 3,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 6,
@@ -282,7 +300,10 @@
             "top_feature_id": 4294967295,
             "reason": 3,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 7,
@@ -295,7 +316,10 @@
             "top_feature_id": 0,
             "reason": 3,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       }

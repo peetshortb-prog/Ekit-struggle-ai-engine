@@ -256,6 +256,15 @@ fn desync_checks_hold_for_this_engine() {
     assert!(failed.is_empty(), "desync:\n  {}", failed.join("\n  "));
 }
 
+/// The replay layouts of `spec/replay-v7.md`, written by the vector
+/// generator's own encoder, are byte for byte what the engine's
+/// `ReplayLog::to_bytes` writes: plain records (format 6), mode records
+/// (RECM) and perception records (RECP, format 7).
+#[test]
+fn the_spec_replay_encoder_writes_what_the_engine_writes() {
+    gen::spec_encoder_matches_engine();
+}
+
 /// Every keyword of the brain language (spec/brain-v1.md) is exercised by at
 /// least one vector.
 #[test]
@@ -320,6 +329,19 @@ fn every_brain_keyword_is_covered_by_a_vector() {
         "weights",
         "actions",
         "style_count",
+        // Feature level 14 and 15.
+        "scoring",
+        "temperature",
+        "weight",
+        "modes",
+        "mode",
+        "transition",
+        "legal",
+        "min_stay",
+        "after",
+        "range",
+        "target_range",
+        "adapter perceive",
     ];
     let missing: Vec<&str> = keywords
         .iter()

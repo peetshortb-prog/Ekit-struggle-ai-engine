@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
+  "suite_version": "2.0.0",
   "id": "think/legal-list-edges",
   "kind": "think",
   "description": "legal_count 0 and a list of ids the brain lacks decide nothing (rows_no_legal; the row keeps its decision with verb_id re-indexed into this list or NO_ID); legal_count over 64 fails the row; ids outside the brain are ignored.",
@@ -159,7 +159,10 @@
             "top_feature_id": 0,
             "reason": 1,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 4,
@@ -172,7 +175,10 @@
             "top_feature_id": 2,
             "reason": 1,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 5,
@@ -185,7 +191,10 @@
             "top_feature_id": 1,
             "reason": 1,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       }

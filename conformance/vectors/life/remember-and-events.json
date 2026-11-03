@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
+  "suite_version": "2.0.0",
   "id": "life/remember-and-events",
   "kind": "life",
   "description": "events = ... and remember <event> <weight> [fade]: while the event is among the resident's last 8, the weight (scaled by recency with fade: 1 for the newest, 1/8 for the oldest) is added to the verb; an event or resident out of range is refused.",
@@ -102,7 +102,10 @@
             "top_feature_id": 4294967295,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 1,
@@ -115,7 +118,10 @@
             "top_feature_id": 4294967295,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 2,
@@ -128,7 +134,10 @@
             "top_feature_id": 4294967295,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -183,6 +192,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0x3a7c8b2d95d94f11",
+      "expect": "0x198a1441d17f5b91"
     },
     {
       "op": "event",
@@ -293,7 +307,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 1,
@@ -306,7 +323,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 2,
@@ -319,7 +339,10 @@
             "top_feature_id": 4294967295,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -374,6 +397,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0xf77b8a69d5cbb5d1",
+      "expect": "0x31fa030a73fea40b"
     },
     {
       "op": "event",
@@ -520,7 +548,10 @@
             "top_feature_id": 4294967295,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 1,
@@ -533,7 +564,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 2,
@@ -546,7 +580,10 @@
             "top_feature_id": 4294967295,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -601,6 +638,11 @@
         "memory": [2, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 1
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0xa3bf1a7716a4887c",
+      "expect": "0xc5ea7303ba62da6c"
     },
     {
       "state_version": 403,

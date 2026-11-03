@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
+  "suite_version": "2.0.0",
   "id": "think/times-overflow",
   "kind": "think",
   "description": "A 'times' product can overflow although both features are finite: the derived column is +-inf, a zero weight times it is NaN in every other verb's logit, and the row decides with confidence 0 (the first legal verb, or safe_action under a threshold).",
@@ -121,7 +121,10 @@
             "top_feature_id": 4294967295,
             "reason": 1,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 1,
@@ -134,7 +137,10 @@
             "top_feature_id": 0,
             "reason": 1,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 2,
@@ -147,7 +153,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 3,
@@ -160,7 +169,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       }

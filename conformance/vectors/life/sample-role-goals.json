@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
+  "suite_version": "2.0.0",
   "id": "life/sample-role-goals",
   "kind": "life",
   "description": "The sample role on the life path over 10 pulses: goals picked by bias + sum(feature * weight), goal_weight * advance and plan_bonus on every verb, progress, complete_at, deadline, interrupt_goal while the interrupt is up and the saved goal resumed (trace reason resumed_goal).",
@@ -370,7 +370,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 502,
@@ -383,7 +386,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 503,
@@ -396,7 +402,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 504,
@@ -409,7 +418,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 505,
@@ -422,7 +434,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 506,
@@ -435,7 +450,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 507,
@@ -448,7 +466,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 508,
@@ -461,7 +482,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 509,
@@ -474,7 +498,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 510,
@@ -487,7 +514,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 511,
@@ -500,7 +530,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -699,6 +732,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0xadff34f4045c14af",
+      "expect": "0xb5f3056c57b6d738"
     },
     {
       "state_version": 201,
@@ -1071,7 +1109,10 @@
             "top_feature_id": 2,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 501,
@@ -1084,7 +1125,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 502,
@@ -1097,7 +1141,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 503,
@@ -1110,7 +1157,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 504,
@@ -1123,7 +1173,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 505,
@@ -1136,7 +1189,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 506,
@@ -1149,7 +1205,10 @@
             "top_feature_id": 2,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 507,
@@ -1162,7 +1221,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 508,
@@ -1175,7 +1237,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 509,
@@ -1188,7 +1253,10 @@
             "top_feature_id": 2,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 510,
@@ -1201,7 +1269,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 511,
@@ -1214,7 +1285,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -1413,6 +1487,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0xd420bcd0445acdda",
+      "expect": "0xf6b138dbc66a7768"
     },
     {
       "state_version": 202,
@@ -1786,7 +1865,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 501,
@@ -1799,7 +1881,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 502,
@@ -1812,7 +1897,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 503,
@@ -1825,7 +1913,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 504,
@@ -1838,7 +1929,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 505,
@@ -1851,7 +1945,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 506,
@@ -1864,7 +1961,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 507,
@@ -1877,7 +1977,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 508,
@@ -1890,7 +1993,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 509,
@@ -1903,7 +2009,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 510,
@@ -1916,7 +2025,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 511,
@@ -1929,7 +2041,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -2128,6 +2243,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0xa577992b982cd615",
+      "expect": "0x44112730d786c55e"
     },
     {
       "state_version": 203,
@@ -2507,7 +2627,10 @@
             "top_feature_id": 4294967295,
             "reason": 3,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 501,
@@ -2520,7 +2643,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 502,
@@ -2533,7 +2659,10 @@
             "top_feature_id": 3,
             "reason": 3,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 503,
@@ -2546,7 +2675,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 504,
@@ -2559,7 +2691,10 @@
             "top_feature_id": 3,
             "reason": 3,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 505,
@@ -2572,7 +2707,10 @@
             "top_feature_id": 2,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 506,
@@ -2585,7 +2723,10 @@
             "top_feature_id": 4294967295,
             "reason": 3,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 507,
@@ -2598,7 +2739,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 508,
@@ -2611,7 +2755,10 @@
             "top_feature_id": 3,
             "reason": 3,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 509,
@@ -2624,7 +2771,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 510,
@@ -2637,7 +2787,10 @@
             "top_feature_id": 3,
             "reason": 3,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 511,
@@ -2650,7 +2803,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -2849,6 +3005,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0xbbb3067b8ac1ab5f",
+      "expect": "0x1edea6395166d18c"
     },
     {
       "state_version": 204,
@@ -3226,7 +3387,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 502,
@@ -3239,7 +3403,10 @@
             "top_feature_id": 3,
             "reason": 3,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 503,
@@ -3252,7 +3419,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 504,
@@ -3265,7 +3435,10 @@
             "top_feature_id": 3,
             "reason": 3,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 505,
@@ -3278,7 +3451,10 @@
             "top_feature_id": 2,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 506,
@@ -3291,7 +3467,10 @@
             "top_feature_id": 4294967295,
             "reason": 3,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 507,
@@ -3304,7 +3483,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 508,
@@ -3317,7 +3499,10 @@
             "top_feature_id": 3,
             "reason": 3,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 509,
@@ -3330,7 +3515,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 510,
@@ -3343,7 +3531,10 @@
             "top_feature_id": 3,
             "reason": 3,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 511,
@@ -3356,7 +3547,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -3555,6 +3749,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0x24c2fb2ecb1c3b5e",
+      "expect": "0x1ce8996138780d00"
     },
     {
       "state_version": 205,
@@ -3928,7 +4127,10 @@
             "top_feature_id": 3,
             "reason": 4,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 501,
@@ -3941,7 +4143,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 502,
@@ -3954,7 +4159,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 503,
@@ -3967,7 +4175,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 504,
@@ -3980,7 +4191,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 505,
@@ -3993,7 +4207,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 506,
@@ -4006,7 +4223,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 507,
@@ -4019,7 +4239,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 508,
@@ -4032,7 +4255,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 509,
@@ -4045,7 +4271,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 510,
@@ -4058,7 +4287,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 511,
@@ -4071,7 +4303,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -4270,6 +4505,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0xbf2db23cc1db90c0",
+      "expect": "0x58e89f9b7620e48b"
     },
     {
       "state_version": 206,
@@ -4643,7 +4883,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 501,
@@ -4656,7 +4899,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 502,
@@ -4669,7 +4915,10 @@
             "top_feature_id": 4,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 503,
@@ -4682,7 +4931,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 504,
@@ -4695,7 +4947,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 505,
@@ -4708,7 +4963,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 506,
@@ -4721,7 +4979,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 507,
@@ -4734,7 +4995,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 508,
@@ -4747,7 +5011,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 509,
@@ -4760,7 +5027,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 510,
@@ -4773,7 +5043,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 511,
@@ -4786,7 +5059,10 @@
             "top_feature_id": 4,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -4985,6 +5261,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0x305c2edc4464695e",
+      "expect": "0xb54b90dd681e7907"
     },
     {
       "state_version": 207,
@@ -5359,7 +5640,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 501,
@@ -5372,7 +5656,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 502,
@@ -5385,7 +5672,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 503,
@@ -5398,7 +5688,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 504,
@@ -5411,7 +5704,10 @@
             "top_feature_id": 4,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 505,
@@ -5424,7 +5720,10 @@
             "top_feature_id": 3,
             "reason": 3,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 506,
@@ -5437,7 +5736,10 @@
             "top_feature_id": 2,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 507,
@@ -5450,7 +5752,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 508,
@@ -5463,7 +5768,10 @@
             "top_feature_id": 4,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 509,
@@ -5476,7 +5784,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 510,
@@ -5489,7 +5800,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 511,
@@ -5502,7 +5816,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -5701,6 +6018,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0x807f4a231d4851f1",
+      "expect": "0x2a4ac4b0110b99f3"
     },
     {
       "state_version": 208,
@@ -6072,7 +6394,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 502,
@@ -6085,7 +6410,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 503,
@@ -6098,7 +6426,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 504,
@@ -6111,7 +6442,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 505,
@@ -6124,7 +6458,10 @@
             "top_feature_id": 3,
             "reason": 4,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 506,
@@ -6137,7 +6474,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 507,
@@ -6150,7 +6490,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 508,
@@ -6163,7 +6506,10 @@
             "top_feature_id": 4,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 509,
@@ -6176,7 +6522,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 510,
@@ -6189,7 +6538,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 511,
@@ -6202,7 +6554,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -6401,6 +6756,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0x2017d51ea4728c91",
+      "expect": "0x16428a56062ecec9"
     },
     {
       "state_version": 209,
@@ -6774,7 +7134,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 501,
@@ -6787,7 +7150,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 502,
@@ -6800,7 +7166,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 503,
@@ -6813,7 +7182,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 504,
@@ -6826,7 +7198,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 505,
@@ -6839,7 +7214,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 506,
@@ -6852,7 +7230,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 507,
@@ -6865,7 +7246,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 508,
@@ -6878,7 +7262,10 @@
             "top_feature_id": 4,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 509,
@@ -6891,7 +7278,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 510,
@@ -6904,7 +7294,10 @@
             "top_feature_id": 3,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 1
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 511,
@@ -6917,7 +7310,10 @@
             "top_feature_id": 4,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -7116,6 +7512,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0x9a52973cdecd7819",
+      "expect": "0x95353a0f5595a292"
     }
   ]
 }

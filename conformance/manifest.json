@@ -1,13 +1,14 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
-  "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v5.md", "spec/checks-v1.md"],
+  "suite_version": "2.0.0",
+  "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/perception-v1.md", "spec/aihash-v1.md", "spec/checks-v1.md"],
   "decision_math_version": 3,
-  "brain_format_version": 13,
-  "brain_max_min_format": 13,
-  "replay_format_version": 5,
+  "brain_format_version": 15,
+  "brain_max_min_format": 15,
+  "replay_format_version": 7,
+  "aihash_version": 1,
   "c_abi_version": 1,
-  "vector_count": 165,
+  "vector_count": 233,
   "vectors": [
     {
       "id": "think/sample-role-battle",
@@ -248,6 +249,66 @@
       "kind": "think",
       "file": "vectors/think/crowd-520.json",
       "covers": ["crowd"]
+    },
+    {
+      "id": "think/modes-battle",
+      "kind": "think",
+      "file": "vectors/think/modes-battle.json",
+      "covers": ["modes", "transition", "mode", "legal", "min_stay", "after", "mode style", "mode bias", "transition *", "transition interrupt", "transition and", "transition not interrupt", "interrupt_style", "no legal verb"]
+    },
+    {
+      "id": "think/modes-battle-adapter",
+      "kind": "think",
+      "file": "vectors/think/modes-battle-adapter.json",
+      "covers": ["modes", "adapter map"]
+    },
+    {
+      "id": "think/modes-row-state",
+      "kind": "think",
+      "file": "vectors/think/modes-row-state.json",
+      "covers": ["modes", "failed row", "mode state"]
+    },
+    {
+      "id": "think/modes-fields-without-modes",
+      "kind": "think",
+      "file": "vectors/think/modes-fields-without-modes.json",
+      "covers": ["mode state", "failed row"]
+    },
+    {
+      "id": "think/considerations-argmax",
+      "kind": "think",
+      "file": "vectors/think/considerations-argmax.json",
+      "covers": ["scoring", "temperature", "weight", "consider", "target curve", "considerations target", "considerations style", "action switch_cost", "keep_bonus", "interrupt", "no legal verb"]
+    },
+    {
+      "id": "think/considerations-softmax",
+      "kind": "think",
+      "file": "vectors/think/considerations-softmax.json",
+      "covers": ["scoring", "temperature", "weight", "consider", "target curve", "considerations target", "considerations style", "action switch_cost", "keep_bonus", "interrupt", "no legal verb"]
+    },
+    {
+      "id": "think/considerations-with-modes",
+      "kind": "think",
+      "file": "vectors/think/considerations-with-modes.json",
+      "covers": ["scoring", "modes", "mode bias", "legal"]
+    },
+    {
+      "id": "think/declared-ranges",
+      "kind": "think",
+      "file": "vectors/think/declared-ranges.json",
+      "covers": ["range", "target_range"]
+    },
+    {
+      "id": "think/perception-adapter",
+      "kind": "think",
+      "file": "vectors/think/perception-adapter.json",
+      "covers": ["adapter perceive", "perception"]
+    },
+    {
+      "id": "think/overflow-canonical",
+      "kind": "think",
+      "file": "vectors/think/overflow-canonical.json",
+      "covers": ["canonical nan", "overflow", "supervisor"]
     },
     {
       "id": "life/sample-role-goals",
@@ -640,6 +701,234 @@
       "covers": ["include", "error"]
     },
     {
+      "id": "brain_reject/range-unknown-feature",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/range-unknown-feature.json",
+      "covers": ["range", "error"]
+    },
+    {
+      "id": "brain_reject/range-lo-not-below-hi",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/range-lo-not-below-hi.json",
+      "covers": ["range", "error"]
+    },
+    {
+      "id": "brain_reject/range-twice",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/range-twice.json",
+      "covers": ["range", "error"]
+    },
+    {
+      "id": "brain_reject/range-after-action",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/range-after-action.json",
+      "covers": ["range", "error"]
+    },
+    {
+      "id": "brain_reject/range-form",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/range-form.json",
+      "covers": ["range", "error"]
+    },
+    {
+      "id": "brain_reject/target-range-unknown",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/target-range-unknown.json",
+      "covers": ["target_range", "error"]
+    },
+    {
+      "id": "brain_reject/scoring-unknown",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/scoring-unknown.json",
+      "covers": ["scoring", "error"]
+    },
+    {
+      "id": "brain_reject/temperature-needs-considerations",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/temperature-needs-considerations.json",
+      "covers": ["temperature", "error"]
+    },
+    {
+      "id": "brain_reject/temperature-negative",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/temperature-negative.json",
+      "covers": ["temperature", "error"]
+    },
+    {
+      "id": "brain_reject/considerations-feature-line",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/considerations-feature-line.json",
+      "covers": ["scoring", "error"]
+    },
+    {
+      "id": "brain_reject/considerations-bias-line",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/considerations-bias-line.json",
+      "covers": ["weight", "error"]
+    },
+    {
+      "id": "brain_reject/weight-under-utility",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/weight-under-utility.json",
+      "covers": ["weight", "error"]
+    },
+    {
+      "id": "brain_reject/weight-negative",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/weight-negative.json",
+      "covers": ["weight", "error"]
+    },
+    {
+      "id": "brain_reject/weight-twice",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/weight-twice.json",
+      "covers": ["weight", "error"]
+    },
+    {
+      "id": "brain_reject/considerations-target-without-curve",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/considerations-target-without-curve.json",
+      "covers": ["target", "error"]
+    },
+    {
+      "id": "brain_reject/considerations-style-line",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/considerations-style-line.json",
+      "covers": ["style", "error"]
+    },
+    {
+      "id": "brain_reject/transition-before-modes",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/transition-before-modes.json",
+      "covers": ["transition", "error"]
+    },
+    {
+      "id": "brain_reject/transition-unknown-mode",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/transition-unknown-mode.json",
+      "covers": ["transition", "error"]
+    },
+    {
+      "id": "brain_reject/transition-to-itself",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/transition-to-itself.json",
+      "covers": ["transition", "error"]
+    },
+    {
+      "id": "brain_reject/transition-no-condition",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/transition-no-condition.json",
+      "covers": ["transition", "error"]
+    },
+    {
+      "id": "brain_reject/transition-bad-operator",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/transition-bad-operator.json",
+      "covers": ["transition", "error"]
+    },
+    {
+      "id": "brain_reject/transition-unknown-feature",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/transition-unknown-feature.json",
+      "covers": ["transition", "error"]
+    },
+    {
+      "id": "brain_reject/transition-not-a-number",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/transition-not-a-number.json",
+      "covers": ["transition", "error"]
+    },
+    {
+      "id": "brain_reject/transition-too-many-conditions",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/transition-too-many-conditions.json",
+      "covers": ["transition", "error"]
+    },
+    {
+      "id": "brain_reject/transition-twice",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/transition-twice.json",
+      "covers": ["transition", "error"]
+    },
+    {
+      "id": "brain_reject/transition-after-unit",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/transition-after-unit.json",
+      "covers": ["after", "error"]
+    },
+    {
+      "id": "brain_reject/modes-listed-twice",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/modes-listed-twice.json",
+      "covers": ["modes", "error"]
+    },
+    {
+      "id": "brain_reject/mode-not-listed",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/mode-not-listed.json",
+      "covers": ["mode", "error"]
+    },
+    {
+      "id": "brain_reject/mode-before-actions",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/mode-before-actions.json",
+      "covers": ["mode", "error"]
+    },
+    {
+      "id": "brain_reject/action-after-mode",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/action-after-mode.json",
+      "covers": ["mode", "error"]
+    },
+    {
+      "id": "brain_reject/mode-twice",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/mode-twice.json",
+      "covers": ["mode", "error"]
+    },
+    {
+      "id": "brain_reject/mode-legal-unknown-action",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/mode-legal-unknown-action.json",
+      "covers": ["legal", "error"]
+    },
+    {
+      "id": "brain_reject/mode-legal-twice",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/mode-legal-twice.json",
+      "covers": ["legal", "error"]
+    },
+    {
+      "id": "brain_reject/mode-style-without-styles",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/mode-style-without-styles.json",
+      "covers": ["style", "error"]
+    },
+    {
+      "id": "brain_reject/mode-bias-twice",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/mode-bias-twice.json",
+      "covers": ["bias", "error"]
+    },
+    {
+      "id": "brain_reject/mode-stray-line",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/mode-stray-line.json",
+      "covers": ["mode", "error"]
+    },
+    {
+      "id": "brain_reject/min-stay-outside-mode",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/min-stay-outside-mode.json",
+      "covers": ["min_stay", "error"]
+    },
+    {
+      "id": "brain_reject/min-stay-too-long",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/min-stay-too-long.json",
+      "covers": ["min_stay", "error"]
+    },
+    {
       "id": "brain_reject/include-itself",
       "kind": "brain_reject",
       "file": "vectors/brain_reject/include-itself.json",
@@ -670,9 +959,9 @@
       "covers": ["binary brain", "error"]
     },
     {
-      "id": "brain_reject/binary-format-14",
+      "id": "brain_reject/binary-format-16",
       "kind": "brain_reject",
-      "file": "vectors/brain_reject/binary-format-14.json",
+      "file": "vectors/brain_reject/binary-format-16.json",
       "covers": ["binary brain", "error"]
     },
     {
@@ -754,10 +1043,16 @@
       "covers": ["adapter", "error"]
     },
     {
-      "id": "replay/format5-battle",
+      "id": "adapter_reject/unknown-perception-output",
+      "kind": "adapter_reject",
+      "file": "vectors/adapter_reject/unknown-perception-output.json",
+      "covers": ["adapter", "error"]
+    },
+    {
+      "id": "replay/format6-battle",
       "kind": "replay",
-      "file": "vectors/replay/format5-battle.json",
-      "covers": ["replay format 5", "replay header", "replay record"]
+      "file": "vectors/replay/format6-battle.json",
+      "covers": ["replay format 6", "replay header", "replay record"]
     },
     {
       "id": "replay/format1-battle",
@@ -784,16 +1079,46 @@
       "covers": ["replay format 4", "replay compatibility"]
     },
     {
-      "id": "replay/format5-dropped",
+      "id": "replay/format5-battle",
       "kind": "replay",
-      "file": "vectors/replay/format5-dropped.json",
-      "covers": ["replay format 5", "replay dropped"]
+      "file": "vectors/replay/format5-battle.json",
+      "covers": ["replay format 5", "replay compatibility"]
     },
     {
-      "id": "replay/format5-mismatch",
+      "id": "replay/format6-dropped",
       "kind": "replay",
-      "file": "vectors/replay/format5-mismatch.json",
-      "covers": ["replay format 5", "replay mismatch"]
+      "file": "vectors/replay/format6-dropped.json",
+      "covers": ["replay format 6", "replay dropped"]
+    },
+    {
+      "id": "replay/format6-mismatch",
+      "kind": "replay",
+      "file": "vectors/replay/format6-mismatch.json",
+      "covers": ["replay format 6", "replay mismatch"]
+    },
+    {
+      "id": "replay/format6-modes",
+      "kind": "replay",
+      "file": "vectors/replay/format6-modes.json",
+      "covers": ["replay format 6", "replay modes", "modes"]
+    },
+    {
+      "id": "replay/format6-mode-mismatch",
+      "kind": "replay",
+      "file": "vectors/replay/format6-mode-mismatch.json",
+      "covers": ["replay format 6", "replay modes", "replay mismatch"]
+    },
+    {
+      "id": "replay/format7-perception",
+      "kind": "replay",
+      "file": "vectors/replay/format7-perception.json",
+      "covers": ["replay format 7", "replay perception", "perception"]
+    },
+    {
+      "id": "replay/format7-perception-mismatch",
+      "kind": "replay",
+      "file": "vectors/replay/format7-perception-mismatch.json",
+      "covers": ["replay format 7", "replay perception", "replay mismatch"]
     },
     {
       "id": "replay/malformed-bad-magic",
@@ -802,9 +1127,9 @@
       "covers": ["replay error"]
     },
     {
-      "id": "replay/malformed-format-6",
+      "id": "replay/malformed-unknown-format",
       "kind": "replay",
-      "file": "vectors/replay/malformed-format-6.json",
+      "file": "vectors/replay/malformed-unknown-format.json",
       "covers": ["replay error"]
     },
     {
@@ -838,6 +1163,18 @@
       "covers": ["replay error"]
     },
     {
+      "id": "replay/malformed-modes-record-in-format-5",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-modes-record-in-format-5.json",
+      "covers": ["replay error"]
+    },
+    {
+      "id": "replay/malformed-perception-record-in-format-6",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-perception-record-in-format-6.json",
+      "covers": ["replay error"]
+    },
+    {
       "id": "math/exp",
       "kind": "exp",
       "file": "vectors/math/exp.json",
@@ -866,6 +1203,78 @@
       "kind": "brain_binary",
       "file": "vectors/brain_binary/every-keyword.json",
       "covers": ["binary brain"]
+    },
+    {
+      "id": "brain_binary/modes",
+      "kind": "brain_binary",
+      "file": "vectors/brain_binary/modes.json",
+      "covers": ["binary brain"]
+    },
+    {
+      "id": "brain_binary/considerations",
+      "kind": "brain_binary",
+      "file": "vectors/brain_binary/considerations.json",
+      "covers": ["binary brain"]
+    },
+    {
+      "id": "hash/decisions",
+      "kind": "hash",
+      "file": "vectors/hash/decisions.json",
+      "covers": ["aihash", "decisions hash"]
+    },
+    {
+      "id": "perception/guard-scenario",
+      "kind": "perception",
+      "file": "vectors/perception/guard-scenario.json",
+      "covers": ["perception", "perceive", "vision", "hearing", "damage", "suspicion", "familiarity", "threat", "last known", "searched", "write_features", "write_target_features", "propose_search", "mark_searched", "reset_row"]
+    },
+    {
+      "id": "perception/vision-hearing-edges",
+      "kind": "perception",
+      "file": "vectors/perception/vision-hearing-edges.json",
+      "covers": ["perception", "vision", "hearing", "damage", "decay", "max_age"]
+    },
+    {
+      "id": "perception/rings",
+      "kind": "perception",
+      "file": "vectors/perception/rings.json",
+      "covers": ["perception", "known ring", "searched ring", "stimulus ring"]
+    },
+    {
+      "id": "perception/errors",
+      "kind": "perception",
+      "file": "vectors/perception/errors.json",
+      "covers": ["perception", "perception error"]
+    },
+    {
+      "id": "perception/config-vision-range-zero",
+      "kind": "perception",
+      "file": "vectors/perception/config-vision-range-zero.json",
+      "covers": ["perception", "memory config"]
+    },
+    {
+      "id": "perception/config-cones-crossed",
+      "kind": "perception",
+      "file": "vectors/perception/config-cones-crossed.json",
+      "covers": ["perception", "memory config"]
+    },
+    {
+      "id": "perception/config-decay-above-one",
+      "kind": "perception",
+      "file": "vectors/perception/config-decay-above-one.json",
+      "covers": ["perception", "memory config"]
+    },
+    {
+      "id": "perception/config-max-age-zero",
+      "kind": "perception",
+      "file": "vectors/perception/config-max-age-zero.json",
+      "covers": ["perception", "memory config"]
+    },
+    {
+      "id": "perception/config-nan-value",
+      "kind": "perception",
+      "file": "vectors/perception/config-nan-value.json",
+      "covers": ["perception", "memory config"]
     },
     {
       "id": "checks/error-bad-number",

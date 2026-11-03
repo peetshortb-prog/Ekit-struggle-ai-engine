@@ -16,14 +16,17 @@ use ekit_core::brain::{BRAIN_FORMAT_VERSION, BRAIN_MAX_ABI_VERSION};
 use ekit_core::dmath::{self, DECISION_MATH_VERSION};
 use ekit_core::replay::REPLAY_FORMAT_VERSION;
 use ekit_core::{
-    Brain, CoreError, CpuThinker, CurveKind, Decision, LifeTable, NpcCandidates,
-    ObservationAdapter, ReplayFile, ReplayLog, ThinkReport, NO_ID,
+    Brain, CoreError, CpuThinker, CurveKind, Decision, LifeTable, MemoryConfig, MemoryTable,
+    ModeState, NoiseEvent, NpcCandidates, ObservationAdapter, PerceiveInput, PerceiveTarget,
+    PerceptionBinding, ReplayFile, ReplayLog, SearchWaypoint, ThinkReport, NO_ID,
 };
 
 use super::json::{bytes_hex, f32_hex, Json};
 use super::suite::{
-    cand_json, dec_json, floats_json, info_json, replay_report_json, report_json, scratch_dir,
-    suite_dir, trace_json, SUITE_NAME, SUITE_VERSION,
+    binding_json, cand_json, dec_json, floats_json, info_json, memory_config_json,
+    memory_view_json, mode_json, noise_json, perceive_input_json, replay_report_json, report_json,
+    scratch_dir, stimulus_json, suite_dir, trace_json, u64_hex, waypoint_json, SUITE_NAME,
+    SUITE_VERSION,
 };
 
 const SAMPLE_BRAIN: &str = include_str!("../../../../examples/sample_role.brain");
@@ -241,7 +244,8 @@ fn think_with(
             &mut dec,
             c.cands.len() as u32,
         );
-        cj.push(call_json(c, res, &dec, th.traces()));
+        let modes = brain.has_modes().then(|| th.row_modes().to_vec());
+        cj.push(call_json(c, res, &dec, th.traces(), modes.as_deref()));
     }
     let mut v = head(id, "think", desc, covers).with("brain", src.json());
     if let Some(a) = adapter {
@@ -257,6 +261,7 @@ fn call_json(
     res: Result<ThinkReport, CoreError>,
     dec: &[Decision],
     traces: &[ekit_core::TraceEntry],
+    modes: Option<&[ModeState]>,
 ) -> Json {
     let mut e = Json::obj();
     match res {
@@ -264,6 +269,9 @@ fn call_json(
             r.measured_cpu_ns = 0;
             e.set("status", 0u32);
             e.set("decisions", Json::Arr(dec.iter().map(dec_json).collect()));
+            if let Some(m) = modes {
+                e.set("modes", Json::Arr(m.iter().map(mode_json).collect()));
+            }
             e.set("report", report_json(&r));
             e.set("traces", Json::Arr(traces.iter().map(trace_json).collect()));
         }
@@ -299,6 +307,7 @@ fn battle(
     let mut live = vec![none_dec(); rows];
     let mut age = vec![0u32; rows];
     let mut prev = vec![NO_ID; rows];
+    let mut modes = vec![ModeState::default(); rows];
     let mut calls = Vec::new();
     for p in 0..pulses {
         let mut raw = Vec::new();
@@ -309,6 +318,11 @@ fn battle(
             c.last_verb_id = live[i].action_id;
             c.verb_age_pulses = age[i];
             c.prev_verb_id = prev[i];
+            if brain.has_modes() {
+                // The game sends back each NPC's mode, as it does its verb.
+                c.mode_id = modes[i].mode_id;
+                c.mode_age_pulses = modes[i].mode_age_pulses;
+            }
             cands.push(c);
         }
         let c = Call {
@@ -329,6 +343,9 @@ fn battle(
             &mut fresh,
             rows as u32,
         );
+        if brain.has_modes() {
+            modes.copy_from_slice(th.row_modes());
+        }
         for i in 0..rows {
             if fresh[i].action_id != live[i].action_id {
                 prev[i] = live[i].action_id;
@@ -449,11 +466,14 @@ pub fn generate() -> Out {
         entries: Vec::new(),
     };
     think_vectors(&mut out);
+    level_15_think_vectors(&mut out);
     life_vectors(&mut out);
     reject_vectors(&mut out);
     replay_vectors(&mut out);
     math_vectors(&mut out);
     binary_vectors(&mut out);
+    hash_vectors(&mut out);
+    perception_vectors(&mut out);
     checks_vectors(&mut out);
 
     let manifest = Json::obj()
@@ -464,7 +484,9 @@ pub fn generate() -> Out {
             Json::Arr(vec![
                 "spec/brain-v1.md".into(),
                 "spec/decision-math-v3.md".into(),
-                "spec/replay-v5.md".into(),
+                "spec/replay-v7.md".into(),
+                "spec/perception-v1.md".into(),
+                "spec/aihash-v1.md".into(),
                 "spec/checks-v1.md".into(),
             ]),
         )
@@ -472,6 +494,7 @@ pub fn generate() -> Out {
         .with("brain_format_version", BRAIN_FORMAT_VERSION)
         .with("brain_max_min_format", BRAIN_MAX_ABI_VERSION)
         .with("replay_format_version", REPLAY_FORMAT_VERSION)
+        .with("aihash_version", 1u32)
         .with("c_abi_version", 1u32)
         .with("vector_count", out.entries.len())
         .with("vectors", Json::Arr(std::mem::take(&mut out.entries)));
@@ -975,8 +998,8 @@ fn think_vectors(out: &mut Out) {
         vec![lc],
     );
     let mut rc = abc_call(22, &ABC_ROWS[..3], &[0, 1, 2]);
-    rc.cands[1].reserved = [0, 1, 0];
-    rc.cands[2].reserved = [0, 0, 0x8000_0000];
+    rc.cands[1].reserved = [1];
+    rc.cands[2].reserved = [0x8000_0000];
     think(
         out,
         "think/reserved-words",
@@ -1258,6 +1281,935 @@ fn mlp_brain() -> Brain {
     .unwrap()
 }
 
+// ------------------------------------------------- feature level 14, 15
+
+/// The modes brain of the vectors: three modes, transitions of every form
+/// (`*`, `and`, `not interrupt`, `after`, operators without spaces, one
+/// inside a mode block), mode `legal`, `style`, `bias` and `min_stay`.
+fn modes_brain() -> String {
+    "brain_version = 1
+schema_version = 1
+min_format = 15
+confidence_threshold = 0.0
+safe_action = hold
+survive_action = flee
+features = a, b, c
+styles = steady, angry, sly
+interrupt_style = angry
+modes = calm, alert, searching
+transition calm -> alert when a > 0.5
+transition alert -> searching when a < 0.2 after 2 pulses
+transition searching -> calm when a < 0.1 and b < 0.1 after 3 pulses
+transition * -> alert when interrupt
+transition calm->searching when c<=0.25 and not interrupt after 5 pulses
+
+action hold
+  bias 0.25
+action attack
+  feature a 1.0
+  feature b -0.5
+action flee
+  feature c 2.0
+  bias -0.5
+
+style angry
+  attack bias 1.0
+style sly
+  hold feature c 1.5
+  flee bias -1.0
+
+mode alert
+  legal attack, flee
+  bias attack 0.5
+  min_stay 3
+mode searching
+  legal hold attack
+  style sly
+  bias hold -0.25
+  min_stay 1
+  transition searching -> alert when b >= 0.75
+"
+    .to_owned()
+}
+
+/// A modes-battle row of NPC `i` at pulse `p` (features `a, b, c`, or the
+/// adapter fields `fa, fb, fc`): NPCs 0 to 3 follow a script that walks
+/// every transition, `min_stay` and `after`; NPCs 4 and 5 are random.
+fn modes_row(rng: &mut Rng, p: u64, i: usize) -> (Vec<f32>, NpcCandidates) {
+    let pi = p as usize;
+    let (a, b, c, interrupt) = match i {
+        0 => (
+            [
+                0.0, 0.6, 0.6, 0.1, 0.1, 0.1, 0.05, 0.05, 0.05, 0.05, 0.05, 0.05,
+            ][pi.min(11)],
+            0.0,
+            0.5,
+            false,
+        ),
+        1 => (0.3, 0.0, 0.5, p == 2 || p == 3),
+        2 => (
+            if p < 2 { 0.7 } else { 0.1 },
+            if p >= 6 { 0.8 } else { 0.0 },
+            0.5,
+            false,
+        ),
+        3 => (0.0, 0.0, 0.2, p == 7),
+        _ => (rng.next(), rng.next(), rng.next(), rng.next() < 0.15),
+    };
+    let legal: &[u32] = if i == 5 && p % 4 == 3 {
+        &[0]
+    } else {
+        &[0, 1, 2]
+    };
+    let mut cnd = cand(900 + i as u32, legal);
+    cnd.interrupt = u32::from(interrupt);
+    cnd.style_id = u32::from(i == 4);
+    (vec![a, b, c], cnd)
+}
+
+/// The considerations brain: `scoring = considerations`, per-action
+/// `weight` (one of 0, a veto), `consider` lines of every curve kind,
+/// target lines with curves, a style that changes a weight, per-action
+/// switch_cost and keep_bonus.
+fn considerations_brain(settings: &str) -> String {
+    format!(
+        "brain_version = 1
+schema_version = 1
+min_format = 15
+confidence_threshold = 0.2
+safe_action = hold
+survive_action = flee
+features = a, b, c
+target_features = dist, hp
+styles = steady, angry
+scoring = considerations
+{settings}
+action hold
+  weight 0.4
+action idle
+  weight 0
+action attack
+  weight 2.0
+  consider a curve clamp lo=0 hi=1
+  consider b curve logistic mid=0.5 k=-6
+  target dist curve points 0:1 10:0
+  target hp curve clamp lo=0 hi=1
+action flee
+  consider c curve points 0:0 1:1
+  consider a curve step at=0.25
+  switch_cost 0.1
+  keep_bonus 0.05
+
+style angry
+  attack weight 3.0
+"
+    )
+}
+
+/// A considerations row: random features, 3 targets (one with a NaN
+/// target feature on NPC 2), some rows with a partial legal list.
+fn considerations_row(rng: &mut Rng, p: u64, i: usize) -> (Vec<f32>, NpcCandidates) {
+    let raw = vec![rng.next() * 1.2, rng.next(), rng.next()];
+    let legal: &[u32] = match (i + p as usize) % 5 {
+        0 => &[0, 2],
+        1 => &[1],
+        _ => &[0, 1, 2, 3],
+    };
+    let mut c = cand(700 + i as u32, legal);
+    c.interrupt = u32::from(rng.next() < 0.1);
+    c.style_id = u32::from(i % 3 == 1);
+    c.target_mask = if i % 4 == 3 { 0b101 } else { 0b111 };
+    c.target_ids[..3].copy_from_slice(&[21, 22, 23]);
+    for t in 0..3 {
+        c.target_scores[t] = rng.next();
+        c.target_features[t * 4] = rng.next() * 12.0;
+        c.target_features[t * 4 + 1] = rng.next() * 1.25;
+    }
+    if i == 2 {
+        c.target_features[4] = f32::NAN;
+    }
+    if i % 2 == 0 {
+        c.variety_seed = (p as u32) * 31 + i as u32 + 1;
+    }
+    (raw, c)
+}
+
+fn level_15_think_vectors(out: &mut Out) {
+    // --- Modes.
+    let mtext = modes_brain();
+    let mbrain = Brain::from_text(&mtext).unwrap();
+    let mut rng = Rng(0x30de);
+    let calls = battle(&mbrain, None, 12, 6, |p, i| modes_row(&mut rng, p, i));
+    think(
+        out,
+        "think/modes-battle",
+        "A brain with modes over 12 pulses of 6 NPCs, the game sending each NPC's mode and age back: transitions in file order (first match fires, one per pulse), '*', 'and', 'not interrupt', 'after', min_stay holding a mode, an interrupt transition ignoring min_stay, mode legal lists narrowing the verbs (a row left with none decides nothing), a mode's style (interrupt_style still wins) and bias. Each call's modes are part of the expectation.",
+        &[
+            "modes", "transition", "mode", "legal", "min_stay", "after", "mode style",
+            "mode bias", "transition *", "transition interrupt", "transition and",
+            "transition not interrupt", "interrupt_style", "no legal verb",
+        ],
+        Src::Text(mtext.clone()),
+        None,
+        calls,
+    );
+    let mut rng = Rng(0x30de);
+    let ad = ObservationAdapter::from_text(MODES_ADAPTER, &mbrain).unwrap();
+    let calls = battle(&mbrain, Some(&ad), 8, 6, |p, i| modes_row(&mut rng, p, i));
+    think(
+        out,
+        "think/modes-battle-adapter",
+        "The modes battle behind an adapter (so certify's replay round trip records it with ekt_replay_record_modes).",
+        &["modes", "adapter map"],
+        Src::Text(mtext.clone()),
+        Some(MODES_ADAPTER),
+        calls,
+    );
+    // Mode state the row must carry correctly.
+    let mut c = abc_call(41, &ABC_ROWS[..6], &[0, 1, 2]);
+    c.cands[0].mode_id = 3; // the brain has 3 modes
+    c.cands[1].mode_id = 2;
+    c.cands[1].mode_age_pulses = 0;
+    c.cands[2].mode_id = 1;
+    c.cands[2].mode_age_pulses = u32::MAX; // saturates
+    c.cands[3].mode_id = u32::MAX;
+    c.cands[4].mode_id = 1;
+    c.cands[4].mode_age_pulses = 1; // alert, held by min_stay
+    for d in c.before.iter_mut() {
+        *d = Decision {
+            verb_id: 0,
+            action_id: 0,
+            target_id: 5,
+            waypoint_id: 6,
+            score: 0.5,
+        };
+    }
+    think(
+        out,
+        "think/modes-row-state",
+        "A mode id the brain lacks fails the row (it keeps its decision and its mode state, no transition); the age saturates at 2^32-1; a fresh row sends mode 0, age 0.",
+        &["modes", "failed row", "mode state"],
+        Src::Text(mtext.clone()),
+        None,
+        vec![c],
+    );
+    let mut c = abc_call(42, &ABC_ROWS[..4], &[0, 1, 2]);
+    c.cands[1].mode_id = 1;
+    c.cands[2].mode_age_pulses = 1;
+    think(
+        out,
+        "think/modes-fields-without-modes",
+        "A brain without modes needs mode_id and mode_age_pulses 0: a row with either set fails instead of being misread.",
+        &["mode state", "failed row"],
+        Src::Text(base("", BODY)),
+        None,
+        vec![c],
+    );
+
+    // --- Considerations.
+    for (id, settings, desc) in [
+        (
+            "think/considerations-argmax",
+            "",
+            "scoring = considerations with temperature 0: each verb scores weight x the product of its consider factors (each clamped to 0..1 and compensated for the verb's consideration count) and its target factors (best legal target first, lowest slot on ties); a 0 score is a veto; the best score wins and is the decision's score; confidence_threshold reads the score itself.",
+        ),
+        (
+            "think/considerations-softmax",
+            "temperature = 0.25\nvariety = 3",
+            "scoring = considerations with temperature 0.25 and variety 3: the probabilities are a softmax of score / temperature (the engine's exp) and the variety draw reads them; the supervisor still ranks and reports the score.",
+        ),
+    ] {
+        let text = considerations_brain(settings);
+        let brain = Brain::from_text(&text).unwrap();
+        let mut rng = Rng(0xc0de);
+        let calls = battle(&brain, None, 6, 10, |p, i| considerations_row(&mut rng, p, i));
+        think(
+            out,
+            id,
+            desc,
+            &[
+                "scoring", "temperature", "weight", "consider", "target curve",
+                "considerations target", "considerations style", "action switch_cost",
+                "keep_bonus", "interrupt", "no legal verb",
+            ],
+            Src::Text(text),
+            None,
+            calls,
+        );
+    }
+    let text = considerations_brain(
+        "modes = calm, alert\ntransition calm -> alert when a > 0.6\ntransition alert -> calm when a < 0.2",
+    ) + "mode alert\n  legal attack flee\n  bias attack 0.25\n  min_stay 2\n";
+    let brain = Brain::from_text(&text).unwrap();
+    let mut rng = Rng(0xc0de);
+    let calls = battle(&brain, None, 6, 10, |p, i| {
+        considerations_row(&mut rng, p, i)
+    });
+    think(
+        out,
+        "think/considerations-with-modes",
+        "Considerations and modes together: the mode's bias is added to the bounded score, its legal list narrows the verbs.",
+        &["scoring", "modes", "mode bias", "legal"],
+        Src::Text(text),
+        None,
+        calls,
+    );
+
+    // --- Declared ranges change nothing.
+    think(
+        out,
+        "think/declared-ranges",
+        "range and target_range lines are lint annotations: they are checked when loading but change no decision (the same rows as think/utility-direct-features).",
+        &["range", "target_range"],
+        Src::Text(base(
+            "target_features = dist\nrange a 0 1\nrange b -1 1\ntarget_range dist 0 100",
+            BODY,
+        )),
+        None,
+        vec![abc_call(1, &ABC_ROWS, &[0, 1, 2])],
+    );
+
+    // --- A brain fed by the perception helpers through its adapter.
+    let (_, _, _, recs) = perception_replay(8);
+    let calls: Vec<Call> = recs
+        .into_iter()
+        .map(|r| Call {
+            sv: r.sv,
+            stride: r.stride,
+            rows: r.raw,
+            cands: r
+                .cands
+                .into_iter()
+                .map(|mut c| {
+                    c.trace_sample = 1;
+                    c
+                })
+                .collect(),
+            before: r.before,
+        })
+        .collect();
+    think(
+        out,
+        "think/perception-adapter",
+        "Adapter fields named perceive.<output> carry the memory helpers' outputs into the brain like any other field (rows as ekt_memory_write_features wrote them, target features familiarity and threat as ekt_memory_write_target_features wrote them).",
+        &["adapter perceive", "perception"],
+        Src::Text(PERCEPTION_BRAIN.to_owned()),
+        Some(PERCEPTION_ADAPTER),
+        calls,
+    );
+
+    // --- Overflowing scores: the canonical NaN never reaches a decision.
+    think(
+        out,
+        "think/overflow-canonical",
+        "Finite features whose weighted sums overflow to +inf and -inf: every probability is NaN (written as the canonical 0x7fc00000 inside the engine), the supervisor treats them as 0 and falls back to safe_action (survive_action under an interrupt) with score 0.0, the same bits on every platform.",
+        &["canonical nan", "overflow", "supervisor"],
+        Src::Text(base("", BODY)),
+        None,
+        {
+            let mut c = abc_call(
+                43,
+                &[[3.0e38, -3.0e38, 3.0e38], [3.0e38, -3.0e38, -3.0e38]],
+                &[0, 1, 2],
+            );
+            c.cands[1].interrupt = 1;
+            vec![c]
+        },
+    );
+}
+
+// -------------------------------------------------------------- hash
+
+fn hash_vectors(out: &mut Out) {
+    let row = |i: u32| Decision {
+        verb_id: i % 3,
+        action_id: i % 5,
+        target_id: if i % 7 == 0 { NO_ID } else { 1000 + i },
+        waypoint_id: i / 2,
+        score: 0.25 + i as f32 / 1024.0,
+    };
+    let mut cases = Vec::new();
+    let mut add = |d: Vec<Decision>, seed: u64| {
+        cases.push(
+            Json::obj()
+                .with("decisions", Json::Arr(d.iter().map(dec_json).collect()))
+                .with("seed", u64_hex(seed))
+                .with("expect", u64_hex(ekit_core::decisions_hash(&d, seed))),
+        );
+    };
+    for n in [0u32, 1, 2, 7, 8, 9, 10, 16, 27] {
+        for seed in [0u64, 1, 7, u64::MAX] {
+            add((0..n).map(row).collect(), seed);
+        }
+    }
+    // Field order, the sign of zero, NaN payloads, NO_ID.
+    let mut d: Vec<Decision> = (0..5).map(row).collect();
+    d[1].score = -0.0;
+    d[2].score = f32::from_bits(0x7fc0_0000);
+    d[3].score = f32::from_bits(0xffc0_0001);
+    d[4] = none_dec();
+    add(d, 0x1234_5678_9abc_def0);
+    let mut swapped: Vec<Decision> = (0..8).map(row).collect();
+    swapped.swap(0, 4);
+    add(swapped, 0);
+    let v = head(
+        "hash/decisions",
+        "hash",
+        "EKIT-AIHASH v1 (ekt_decisions_hash) of decision arrays of 0 to 27 rows (odd and even word counts, the 8-row block and the tail) under several seeds, and of rows with -0.0, NaN payloads and NO_ID: integer arithmetic only, the same on every machine.",
+        &["aihash", "decisions hash"],
+    )
+    .with("cases", Json::Arr(cases));
+    out.put("hash", "hash/decisions", v);
+}
+
+// -------------------------------------------------------- perception
+
+/// One perception vector: `steps` run against a fresh table, every
+/// expectation computed with the reference engine.
+fn perception_vector(
+    out: &mut Out,
+    id: &str,
+    desc: &str,
+    covers: &[&str],
+    cfg: MemoryConfig,
+    rows: u32,
+    steps: Vec<PStep>,
+) {
+    let mut v = head(id, "perception", desc, covers)
+        .with("config", memory_config_json(&cfg))
+        .with("rows", rows);
+    let mut mem = match MemoryTable::new(&cfg, rows) {
+        Ok(m) => m,
+        Err(e) => {
+            v.set("expect", Json::obj().with("status", status_of(&e)));
+            v.set("steps", Json::Arr(Vec::new()));
+            out.put("perception", id, v);
+            return;
+        }
+    };
+    let st = |r: Result<(), CoreError>| r.map_or_else(|e| status_of(&e), |_| 0);
+    let mut sj = Vec::new();
+    for s in steps {
+        let j = match s {
+            PStep::Perceive(inputs, noises) => {
+                let status = st(mem.perceive(&inputs, &noises));
+                Json::obj()
+                    .with("op", "perceive")
+                    .with(
+                        "inputs",
+                        Json::Arr(inputs.iter().map(perceive_input_json).collect()),
+                    )
+                    .with("noises", Json::Arr(noises.iter().map(noise_json).collect()))
+                    .with("expect", Json::obj().with("status", status))
+            }
+            PStep::View(row) => {
+                let e = match mem.view(row) {
+                    Ok(v) => Json::obj()
+                        .with("status", 0u32)
+                        .with("view", memory_view_json(&v)),
+                    Err(e) => Json::obj().with("status", status_of(&e)),
+                };
+                Json::obj()
+                    .with("op", "view")
+                    .with("row", row)
+                    .with("expect", e)
+            }
+            PStep::Known(row, id) => {
+                let e = match mem.known_target(row, id) {
+                    Ok(k) => {
+                        let (f, t) = k.map_or((0.0, 0.0), |k| (k.familiarity, k.threat));
+                        Json::obj().with("status", 0u32).with(
+                            "known",
+                            Json::obj()
+                                .with("known", u32::from(k.is_some()))
+                                .with("familiarity", f32_hex(f))
+                                .with("threat", f32_hex(t)),
+                        )
+                    }
+                    Err(e) => Json::obj().with("status", status_of(&e)),
+                };
+                Json::obj()
+                    .with("op", "known")
+                    .with("row", row)
+                    .with("target_id", id)
+                    .with("expect", e)
+            }
+            PStep::Stimulus(row, index) => {
+                let e = match mem.stimulus(row, index) {
+                    Ok(s) => Json::obj()
+                        .with("status", 0u32)
+                        .with("stimulus", s.as_ref().map_or(Json::Null, stimulus_json)),
+                    Err(e) => Json::obj().with("status", status_of(&e)),
+                };
+                Json::obj()
+                    .with("op", "stimulus")
+                    .with("row", row)
+                    .with("index", index)
+                    .with("expect", e)
+            }
+            PStep::MarkSearched(row, pos) => {
+                let status = st(mem.mark_searched(row, pos));
+                Json::obj()
+                    .with("op", "mark_searched")
+                    .with("row", row)
+                    .with("pos", floats_json(&pos))
+                    .with("expect", Json::obj().with("status", status))
+            }
+            PStep::Reset(row) => {
+                let status = st(mem.reset_row(row));
+                Json::obj()
+                    .with("op", "reset_row")
+                    .with("row", row)
+                    .with("expect", Json::obj().with("status", status))
+            }
+            PStep::Propose(row, wps, max) => {
+                let mut ids = vec![NO_ID; max as usize];
+                let e = match mem.propose_search(row, &wps, &mut ids) {
+                    Ok(n) => Json::obj().with("status", 0u32).with(
+                        "ids",
+                        Json::Arr(ids[..n].iter().map(|&i| Json::from(i)).collect()),
+                    ),
+                    Err(e) => Json::obj().with("status", status_of(&e)),
+                };
+                Json::obj()
+                    .with("op", "propose_search")
+                    .with("row", row)
+                    .with(
+                        "waypoints",
+                        Json::Arr(wps.iter().map(waypoint_json).collect()),
+                    )
+                    .with("max_ids", max)
+                    .with("expect", e)
+            }
+            PStep::Features(binding, mrows, stride, raw) => {
+                let mut got = raw.clone();
+                let e = match mem.write_features(&binding, &mrows, &mut got, stride) {
+                    Ok(()) => Json::obj()
+                        .with("status", 0u32)
+                        .with("raw", floats_json(&got)),
+                    Err(e) => Json::obj().with("status", status_of(&e)),
+                };
+                Json::obj()
+                    .with("op", "write_features")
+                    .with("binding", binding_json(&binding))
+                    .with(
+                        "memory_rows",
+                        Json::Arr(mrows.iter().map(|&r| Json::from(r)).collect()),
+                    )
+                    .with("row_stride", stride)
+                    .with("raw", floats_json(&raw))
+                    .with("expect", e)
+            }
+            PStep::TargetFeatures(binding, mrows, cands) => {
+                let mut got = cands.clone();
+                let e = match mem.write_target_features(&binding, &mrows, &mut got) {
+                    Ok(()) => Json::obj()
+                        .with("status", 0u32)
+                        .with("candidates", Json::Arr(got.iter().map(cand_json).collect())),
+                    Err(e) => Json::obj().with("status", status_of(&e)),
+                };
+                Json::obj()
+                    .with("op", "write_target_features")
+                    .with("binding", binding_json(&binding))
+                    .with(
+                        "memory_rows",
+                        Json::Arr(mrows.iter().map(|&r| Json::from(r)).collect()),
+                    )
+                    .with(
+                        "candidates",
+                        Json::Arr(cands.iter().map(cand_json).collect()),
+                    )
+                    .with("expect", e)
+            }
+        };
+        sj.push(j);
+    }
+    v.set("steps", Json::Arr(sj));
+    out.put("perception", id, v);
+}
+
+enum PStep {
+    Perceive(Vec<PerceiveInput>, Vec<NoiseEvent>),
+    View(u32),
+    Known(u32, u32),
+    Stimulus(u32, u32),
+    MarkSearched(u32, [f32; 3]),
+    Reset(u32),
+    Propose(u32, Vec<SearchWaypoint>, u32),
+    Features(PerceptionBinding, Vec<u32>, usize, Vec<f32>),
+    TargetFeatures(PerceptionBinding, Vec<u32>, Vec<NpcCandidates>),
+}
+
+fn perception_vectors(out: &mut Out) {
+    let brain = Brain::from_text(PERCEPTION_BRAIN).unwrap();
+    let ad = ObservationAdapter::from_text(PERCEPTION_ADAPTER, &brain).unwrap();
+    let binding = PerceptionBinding::from_adapter(&brain, &ad);
+    let stride = ad.num_fields() as usize;
+
+    // The guard scenario of the replay vectors, every output checked.
+    let mut steps = Vec::new();
+    for p in 0..10u32 {
+        let (inputs, noises) = perception_world(p);
+        steps.push(PStep::Perceive(inputs, noises));
+        for r in 0..3 {
+            steps.push(PStep::View(r));
+        }
+        steps.push(PStep::Known(0, 7));
+        steps.push(PStep::Known(0, 3));
+        steps.push(PStep::Known(1, 7));
+        steps.push(PStep::Stimulus(0, 0));
+        steps.push(PStep::Stimulus(1, 1));
+        let raw: Vec<f32> = (0..3 * stride).map(|k| k as f32 * 0.5).collect();
+        steps.push(PStep::Features(binding, vec![2, 0, 1], stride, raw));
+        let cands: Vec<NpcCandidates> = (0..3)
+            .map(|i| {
+                let mut c = cand(i, &[0]);
+                c.target_mask = if i == 1 { 0b01 } else { 0b11 };
+                c.target_ids[..2].copy_from_slice(&[7, 3]);
+                c.target_features[2] = 9.0; // slot 0, feature 2: untouched
+                c
+            })
+            .collect();
+        steps.push(PStep::TargetFeatures(binding, vec![0, 1, 2], cands));
+        if p == 6 {
+            steps.push(PStep::MarkSearched(2, [7.0, 0.0, 1.0]));
+            steps.push(PStep::View(2));
+        }
+        if p == 8 {
+            steps.push(PStep::Reset(1));
+            steps.push(PStep::View(1));
+        }
+    }
+    let wps: Vec<SearchWaypoint> = [
+        (11, [6.0, 0.0, -2.0]),
+        (12, [8.0, 0.0, 4.0]),
+        (13, [-1.0, 0.0, 3.0]),
+        (14, [4.0, 0.0, 3.0]),
+        (NO_ID, [4.0, 0.0, 3.0]),
+        (15, [4.0, 0.0, 3.0]),
+        (16, [40.0, 0.0, 3.0]),
+        (10, [8.0, 0.0, 4.0]),
+    ]
+    .iter()
+    .map(|&(id, pos)| SearchWaypoint {
+        id,
+        pos,
+        reserved: [0; 4],
+    })
+    .collect();
+    steps.push(PStep::Propose(2, wps.clone(), 8));
+    steps.push(PStep::Propose(0, wps.clone(), 3));
+    steps.push(PStep::Propose(1, wps, 8));
+    perception_vector(
+        out,
+        "perception/guard-scenario",
+        "Three guards and a player walking past them (the default tuning): vision cones with light and cover, occlusion, a friend gaining familiarity, noises heard and not heard, a hit from the player, a guard searching; every output, the remembered characters and stimuli, the features written into raw rows and candidates, a marked spot, a reset row and search proposals.",
+        &[
+            "perception", "perceive", "vision", "hearing", "damage", "suspicion",
+            "familiarity", "threat", "last known", "searched", "write_features",
+            "write_target_features", "propose_search", "mark_searched", "reset_row",
+        ],
+        MemoryConfig::default(),
+        3,
+        steps,
+    );
+
+    // Vision and hearing edges, one row each, with a tuning of its own.
+    let cfg = MemoryConfig {
+        vision_range: 10.0,
+        vision_near: 2.0,
+        vision_cos_fov: 0.9,
+        vision_cos_peripheral: 0.2,
+        peripheral_weight: 0.75,
+        light_floor: 0.25,
+        seen_threshold: 0.5,
+        hearing_threshold: 0.25,
+        search_cell: 1.5,
+        max_age: 5,
+        ..MemoryConfig::default()
+    };
+    let at = |row: u32, facing: [f32; 3], t: [f32; 3], light: f32, cover: f32, occl: u32| {
+        let mut i = PerceiveInput {
+            row,
+            pos: [0.0, 0.0, 0.0],
+            facing,
+            target_count: 1,
+            ..PerceiveInput::default()
+        };
+        i.targets[0] = PerceiveTarget {
+            target_id: 50 + row,
+            hostile: 1,
+            occluded: occl,
+            pos: t,
+            light,
+            cover,
+            reserved: [0; 2],
+        };
+        i
+    };
+    let fwd = [0.0, 0.0, 2.0];
+    let inputs = vec![
+        at(0, fwd, [0.0, 0.0, 5.0], 1.0, 0.0, 0),  // straight ahead
+        at(1, fwd, [0.0, 0.0, -1.5], 1.0, 0.0, 0), // behind, within near
+        at(2, fwd, [3.0, 0.0, 3.0], 1.0, 0.0, 0),  // peripheral band
+        at(3, fwd, [5.0, 0.0, -1.0], 1.0, 0.0, 0), // behind the band
+        at(4, fwd, [0.0, 0.0, 10.0], 1.0, 0.0, 0), // exactly at range
+        at(5, fwd, [0.0, 0.0, 10.5], 1.0, 0.0, 0), // past range
+        at(6, [0.0; 3], [0.0, 0.0, 3.0], 1.0, 0.0, 0), // looks nowhere
+        at(7, fwd, [0.0, 0.0, 4.0], 0.0, 0.0, 0),  // dark
+        at(8, fwd, [0.0, 0.0, 4.0], 2.0, 1.5, 0),  // light and cover clamped
+        at(9, fwd, [0.0, 0.0, 4.0], 1.0, 0.0, 1),  // occluded
+        at(10, fwd, [0.0, 0.0, 4.0], -1.0, -0.5, 0), // negative light, cover
+        PerceiveInput {
+            row: 11,
+            hearing: 0.5,
+            ..PerceiveInput::default()
+        },
+        PerceiveInput {
+            row: 12,
+            pos: [3.0, 0.0, 0.0],
+            hearing: 1.0,
+            ..PerceiveInput::default()
+        },
+        PerceiveInput {
+            row: 13,
+            pos: [0.0, 0.0, 6.0],
+            hearing: 2.0,
+            damage: 1.5,
+            damage_from: 99, // not one of its targets
+            flags: 1,
+            ..PerceiveInput::default()
+        },
+    ];
+    let noises = vec![
+        NoiseEvent {
+            pos: [0.0, 0.0, 0.0],
+            loudness: 0.6,
+            radius: 3.0,
+            source_id: 1,
+            reserved: [0; 2],
+        },
+        NoiseEvent {
+            pos: [0.0, 0.0, 0.0],
+            loudness: 0.6,
+            radius: 3.0,
+            source_id: 2, // the same loudness: the earlier one wins
+            reserved: [0; 2],
+        },
+        NoiseEvent {
+            pos: [0.0, 0.0, 6.0],
+            loudness: 1.5,
+            radius: 0.0, // heard by no one
+            source_id: 3,
+            reserved: [0; 2],
+        },
+        NoiseEvent {
+            pos: [0.0, 0.0, 6.5],
+            loudness: 0.9,
+            radius: 1.0,
+            source_id: NO_ID,
+            reserved: [0; 2],
+        },
+    ];
+    let mut steps = vec![PStep::Perceive(inputs.clone(), noises.clone())];
+    steps.extend((0..14).map(PStep::View));
+    steps.push(PStep::Stimulus(11, 0));
+    steps.push(PStep::Stimulus(13, 0));
+    steps.push(PStep::Stimulus(13, 1));
+    // Nothing more happens: meters decay, ages grow and cap at max_age.
+    for _ in 0..7 {
+        steps.push(PStep::Perceive(
+            (0..14)
+                .map(|row| PerceiveInput {
+                    row,
+                    ..PerceiveInput::default()
+                })
+                .collect(),
+            Vec::new(),
+        ));
+    }
+    steps.extend((0..14).map(PStep::View));
+    perception_vector(
+        out,
+        "perception/vision-hearing-edges",
+        "Vision and hearing at their edges with a tuning of its own: straight ahead, behind within vision_near, the peripheral band, outside it, exactly at and past vision_range, a zero facing, darkness, light and cover outside 0..1, occlusion; noises at their radius, equal loudness (the earlier wins), radius 0, hearing above 1, damage from an unknown attacker, searching; then seven quiet pulses (decay, ages capped at max_age).",
+        &["perception", "vision", "hearing", "damage", "decay", "max_age"],
+        cfg,
+        14,
+        steps,
+    );
+
+    // The rings: more characters, spots and stimuli than a row holds.
+    let cfg = MemoryConfig {
+        familiarity_rise: 0.3,
+        familiarity_decay: 0.8,
+        threat_decay: 0.7,
+        search_decay: 0.9,
+        search_cell: 1.0,
+        ..MemoryConfig::default()
+    };
+    let mut steps = Vec::new();
+    for p in 0..24u32 {
+        let mut i = PerceiveInput {
+            row: 0,
+            flags: 1,
+            pos: [p as f32 * 1.5, 0.0, 0.0],
+            facing: [0.0, 0.0, 1.0],
+            target_count: 4,
+            damage: if p % 5 == 4 { 0.25 } else { 0.0 },
+            damage_from: 100 + (p * 3) % 12,
+            ..PerceiveInput::default()
+        };
+        for k in 0..4 {
+            let id = 100 + (p * 3 + k) % 12;
+            i.targets[k as usize] = PerceiveTarget {
+                target_id: id,
+                hostile: u32::from(id % 2 == 0),
+                occluded: 0,
+                pos: [p as f32 * 1.5 + k as f32, 0.0, 4.0 + k as f32],
+                light: 0.25 * k as f32,
+                cover: 0.0,
+                reserved: [0; 2],
+            };
+        }
+        steps.push(PStep::Perceive(vec![i], Vec::new()));
+        steps.push(PStep::View(0));
+    }
+    for id in 100..112 {
+        steps.push(PStep::Known(0, id));
+    }
+    for k in 0..9 {
+        steps.push(PStep::Stimulus(0, k));
+    }
+    perception_vector(
+        out,
+        "perception/rings",
+        "One searching guard meeting 12 characters and visiting 24 cells: the known-character ring (8, the weakest replaced), the searched-spot ring (16, the weakest replaced, faded spots forgotten) and the stimulus ring (8, the oldest replaced).",
+        &["perception", "known ring", "searched ring", "stimulus ring"],
+        cfg,
+        1,
+        steps,
+    );
+
+    // Errors: refused calls change nothing.
+    let good = PerceiveInput {
+        row: 0,
+        pos: [1.0, 0.0, 0.0],
+        ..PerceiveInput::default()
+    };
+    let mut twice = vec![good, good];
+    twice[1].pos = [2.0, 0.0, 0.0];
+    let mut bad_row = good;
+    bad_row.row = 2;
+    let mut nan_pos = good;
+    nan_pos.pos[1] = f32::NAN;
+    let mut bad_flag = good;
+    bad_flag.flags = 2;
+    let mut many = good;
+    many.target_count = 5;
+    let mut inf_light = good;
+    inf_light.target_count = 1;
+    inf_light.targets[0].target_id = 1;
+    inf_light.targets[0].light = f32::INFINITY;
+    let bad_noise = NoiseEvent {
+        loudness: f32::NAN,
+        radius: 1.0,
+        ..NoiseEvent::default()
+    };
+    let mut steps = vec![PStep::Perceive(vec![good], Vec::new()), PStep::View(0)];
+    for (inputs, noises) in [
+        (twice, Vec::new()),
+        (vec![bad_row], Vec::new()),
+        (vec![nan_pos], Vec::new()),
+        (vec![bad_flag], Vec::new()),
+        (vec![many], Vec::new()),
+        (vec![inf_light], Vec::new()),
+        (vec![good], vec![bad_noise]),
+    ] {
+        steps.push(PStep::Perceive(inputs, noises));
+        steps.push(PStep::View(0));
+    }
+    steps.push(PStep::View(2));
+    steps.push(PStep::Stimulus(5, 0));
+    steps.push(PStep::MarkSearched(0, [f32::INFINITY, 0.0, 0.0]));
+    steps.push(PStep::Reset(9));
+    let mut past = binding;
+    past.columns[0] = stride as u32;
+    steps.push(PStep::Features(past, vec![0], stride, vec![0.0; stride]));
+    steps.push(PStep::Features(
+        binding,
+        vec![0, 1],
+        stride,
+        vec![0.0; stride],
+    ));
+    steps.push(PStep::Features(binding, vec![5], stride, vec![0.0; stride]));
+    let mut slot = binding;
+    slot.threat_slot = 4;
+    steps.push(PStep::TargetFeatures(slot, vec![0], vec![cand(0, &[0])]));
+    perception_vector(
+        out,
+        "perception/errors",
+        "Refused calls change nothing: a row named twice, a row out of range, a non-finite position, an unknown flag, more than 4 targets, a non-finite light, a non-finite noise (status 2); bad rows for view, stimulus, mark_searched and reset; a binding column past the row stride (2), a raw buffer too short (3), a memory row out of range (2), a target feature slot out of range (2).",
+        &["perception", "perception error"],
+        MemoryConfig::default(),
+        2,
+        steps,
+    );
+    for (name, cfg, what) in [
+        (
+            "vision-range-zero",
+            MemoryConfig {
+                vision_range: 0.0,
+                ..MemoryConfig::default()
+            },
+            "vision_range 0",
+        ),
+        (
+            "cones-crossed",
+            MemoryConfig {
+                vision_cos_fov: 0.2,
+                vision_cos_peripheral: 0.5,
+                ..MemoryConfig::default()
+            },
+            "a peripheral cone narrower than the full-sight cone",
+        ),
+        (
+            "decay-above-one",
+            MemoryConfig {
+                suspicion_decay: 1.5,
+                ..MemoryConfig::default()
+            },
+            "a decay above 1",
+        ),
+        (
+            "max-age-zero",
+            MemoryConfig {
+                max_age: 0,
+                ..MemoryConfig::default()
+            },
+            "max_age 0",
+        ),
+        (
+            "nan-value",
+            MemoryConfig {
+                hearing_weight: f32::NAN,
+                ..MemoryConfig::default()
+            },
+            "a NaN weight",
+        ),
+    ] {
+        perception_vector(
+            out,
+            &format!("perception/config-{name}"),
+            &format!("ekt_memory_create refuses a tuning with {what} (status 2)."),
+            &["perception", "memory config"],
+            cfg,
+            1,
+            Vec::new(),
+        );
+    }
+}
+
 // -------------------------------------------------------------- life
 
 #[allow(clippy::too_many_arguments)]
@@ -1286,6 +2238,8 @@ fn life_vector(
     let mut sj = Vec::new();
     // Decisions carry from one think step to the next, as in a game.
     let mut live: Vec<Decision> = Vec::new();
+    // And so do the modes of a brain with modes.
+    let mut mstate: Vec<ModeState> = Vec::new();
     for s in steps {
         match s {
             LifeStep::Event(r, e) => {
@@ -1310,6 +2264,12 @@ fn life_vector(
                         c.last_verb_id = d.action_id;
                     }
                 }
+                if brain.has_modes() && mstate.len() == call.cands.len() {
+                    for (c, m) in call.cands.iter_mut().zip(&mstate) {
+                        c.mode_id = m.mode_id;
+                        c.mode_age_pulses = m.mode_age_pulses;
+                    }
+                }
                 let mut dec = call.before.clone();
                 let res = th.think_batch_life(
                     &brain,
@@ -1328,7 +2288,13 @@ fn life_vector(
                 if ok {
                     live = dec.clone();
                 }
-                let j = call_json(&call, res, &dec, th.traces())
+                let modes = brain.has_modes().then(|| th.row_modes().to_vec());
+                if let Some(m) = &modes {
+                    if ok {
+                        mstate = m.clone();
+                    }
+                }
+                let j = call_json(&call, res, &dec, th.traces(), modes.as_deref())
                     .with("op", "think")
                     .with(
                         "residents",
@@ -1347,6 +2313,15 @@ fn life_vector(
                                 .with("expect", info_json(&life.info(r).unwrap())),
                         );
                     }
+                    // EKIT-AIHASH v1 of the whole table, keyed by the pulse
+                    // and chained from the decisions' hash (spec/aihash-v1.md).
+                    let seed = ekit_core::decisions_hash(&dec, pulse);
+                    sj.push(
+                        Json::obj()
+                            .with("op", "hash")
+                            .with("seed", u64_hex(seed))
+                            .with("expect", u64_hex(life.state_hash(seed))),
+                    );
                 }
             }
         }
@@ -1556,7 +2531,7 @@ fn reject_vectors(out: &mut Out) {
         ),
         (
             "min-format-too-new",
-            ok.replace("min_format = 13", "min_format = 14"),
+            ok.replace("min_format = 13", "min_format = 16"),
             "min_format",
         ),
         (
@@ -1839,6 +2814,8 @@ fn reject_vectors(out: &mut Out) {
             "include",
         ),
     ];
+    let mut cases = cases;
+    cases.extend(feature_level_15_rejects());
     for (name, text, covers) in cases {
         let id = format!("brain_reject/{name}");
         let (status, line, msg) = match Brain::from_text(&text) {
@@ -1948,7 +2925,7 @@ fn reject_vectors(out: &mut Out) {
     let mut bad_version = good.clone();
     bad_version[8..12].copy_from_slice(&8u32.to_le_bytes());
     let mut too_new = good.clone();
-    too_new[8..12].copy_from_slice(&14u32.to_le_bytes());
+    too_new[8..12].copy_from_slice(&16u32.to_le_bytes());
     let truncated = good[..good.len() - 4].to_vec();
     let mut trailing = good.clone();
     trailing.push(0);
@@ -1958,7 +2935,7 @@ fn reject_vectors(out: &mut Out) {
     for (name, bytes) in [
         ("binary-bad-magic", bad_magic),
         ("binary-format-8", bad_version),
-        ("binary-format-14", too_new),
+        ("binary-format-16", too_new),
         ("binary-truncated", truncated),
         ("binary-trailing-byte", trailing),
         ("binary-nan-weight", nan_weight),
@@ -2014,6 +2991,10 @@ fn reject_vectors(out: &mut Out) {
             "schema_version = 1\nmap x -> a scale=1 scale=2\n",
         ),
         ("no-arrow", "schema_version = 1\nmap x a\n"),
+        (
+            "unknown-perception-output",
+            "schema_version = 1\nmap perceive.alertness -> a\n",
+        ),
     ] {
         let id = format!("adapter_reject/{name}");
         let e = ObservationAdapter::from_text(text, &brain)
@@ -2042,18 +3023,244 @@ fn reject_vectors(out: &mut Out) {
     }
 }
 
+/// Text brains using the feature level 14 and 15 grammar (declared
+/// ranges, considerations scoring, modes) wrongly.
+fn feature_level_15_rejects() -> Vec<(&'static str, String, &'static str)> {
+    let ok = base("", BODY);
+    let cons =
+        |settings: &str, body: &str| base(&format!("scoring = considerations\n{settings}"), body);
+    let modes = |extra: &str, blocks: &str| {
+        format!(
+            "{}{blocks}",
+            base(&format!("modes = calm, alert\n{extra}"), BODY)
+        )
+    };
+    let cons_body = "action hold\n  weight 0.5\naction attack\n  consider a curve clamp lo=0 hi=1\naction flee\n  consider c curve step at=0.5\n";
+    vec![
+        // Declared ranges (lint annotations, feature level 15 text).
+        ("range-unknown-feature", base("range z 0 1", BODY), "range"),
+        ("range-lo-not-below-hi", base("range a 1 1", BODY), "range"),
+        ("range-twice", base("range a 0 1\nrange a 0 2", BODY), "range"),
+        ("range-after-action", format!("{ok}range a 0 1\n"), "range"),
+        ("range-form", base("range a 0", BODY), "range"),
+        (
+            "target-range-unknown",
+            base("target_features = dist\ntarget_range hp 0 1", BODY),
+            "target_range",
+        ),
+        // Considerations scoring.
+        ("scoring-unknown", base("scoring = fuzzy", BODY), "scoring"),
+        (
+            "temperature-needs-considerations",
+            base("temperature = 0.5", BODY),
+            "temperature",
+        ),
+        (
+            "temperature-negative",
+            cons("temperature = -1", cons_body),
+            "temperature",
+        ),
+        ("considerations-feature-line", cons("", BODY), "scoring"),
+        (
+            "considerations-bias-line",
+            cons("", "action hold\n  bias 1.0\n"),
+            "weight",
+        ),
+        ("weight-under-utility", base("", "action hold\n  weight 1.0\n"), "weight"),
+        (
+            "weight-negative",
+            cons("", "action hold\n  weight -1\naction flee\n"),
+            "weight",
+        ),
+        (
+            "weight-twice",
+            cons("", "action hold\n  weight 1\n  weight 2\naction flee\n"),
+            "weight",
+        ),
+        (
+            "considerations-target-without-curve",
+            cons(
+                "target_features = dist",
+                "action hold\n  target dist 1.0\naction flee\n",
+            ),
+            "target",
+        ),
+        (
+            "considerations-style-line",
+            format!(
+                "{}style angry\n  attack bias 1.0\n",
+                cons("styles = calm, angry", cons_body)
+            ),
+            "style",
+        ),
+        // Modes.
+        (
+            "transition-before-modes",
+            base("transition calm -> alert when a > 0.5", BODY),
+            "transition",
+        ),
+        (
+            "transition-unknown-mode",
+            modes("transition calm -> panic when a > 0.5", ""),
+            "transition",
+        ),
+        (
+            "transition-to-itself",
+            modes("transition calm -> calm when a > 0.5", ""),
+            "transition",
+        ),
+        (
+            "transition-no-condition",
+            modes("transition calm -> alert", ""),
+            "transition",
+        ),
+        (
+            "transition-bad-operator",
+            modes("transition calm -> alert when a == 0.5", ""),
+            "transition",
+        ),
+        (
+            "transition-unknown-feature",
+            modes("transition calm -> alert when z > 0.5", ""),
+            "transition",
+        ),
+        (
+            "transition-not-a-number",
+            modes("transition calm -> alert when a > inf", ""),
+            "transition",
+        ),
+        (
+            "transition-too-many-conditions",
+            modes(
+                "transition calm -> alert when a > 0 and a > 0 and a > 0 and a > 0 and a > 0 and a > 0 and a > 0 and a > 0 and a > 0",
+                "",
+            ),
+            "transition",
+        ),
+        (
+            "transition-twice",
+            modes(
+                "transition calm -> alert when a > 0.5\ntransition calm -> alert when a > 0.5",
+                "",
+            ),
+            "transition",
+        ),
+        (
+            "transition-after-unit",
+            modes("transition calm -> alert after 3 ticks", ""),
+            "after",
+        ),
+        ("modes-listed-twice", base("modes = calm, calm", BODY), "modes"),
+        (
+            "mode-not-listed",
+            modes("", "mode panic\n  min_stay 1\n"),
+            "mode",
+        ),
+        (
+            "mode-before-actions",
+            base("modes = calm, alert\nmode alert\n  min_stay 1", BODY),
+            "mode",
+        ),
+        (
+            "action-after-mode",
+            modes("", "mode alert\n  min_stay 1\naction nap\n"),
+            "mode",
+        ),
+        (
+            "mode-twice",
+            modes("", "mode alert\n  min_stay 1\nmode alert\n  min_stay 2\n"),
+            "mode",
+        ),
+        (
+            "mode-legal-unknown-action",
+            modes("", "mode alert\n  legal hold nap\n"),
+            "legal",
+        ),
+        (
+            "mode-legal-twice",
+            modes("", "mode alert\n  legal hold\n  legal flee\n"),
+            "legal",
+        ),
+        (
+            "mode-style-without-styles",
+            modes("", "mode alert\n  style angry\n"),
+            "style",
+        ),
+        (
+            "mode-bias-twice",
+            modes("", "mode alert\n  bias hold 1\n  bias hold 2\n"),
+            "bias",
+        ),
+        (
+            "mode-stray-line",
+            modes("", "mode alert\n  feature a 1.0\n"),
+            "mode",
+        ),
+        (
+            "min-stay-outside-mode",
+            format!("{ok}  min_stay 2\n"),
+            "min_stay",
+        ),
+        (
+            "min-stay-too-long",
+            modes("", "mode alert\n  min_stay 1000001\n"),
+            "min_stay",
+        ),
+    ]
+}
+
 // ------------------------------------------------------------ replay
 
-/// One recorded call for the replay encoder.
-struct Rec {
-    sv: u64,
-    stride: usize,
-    raw: Vec<f32>,
-    cands: Vec<NpcCandidates>,
-    before: Vec<Decision>,
-    after: Vec<Decision>,
-    report: ThinkReport,
+/// One recorded perceive call for the replay encoder (format 7).
+pub struct PRec {
+    pub config: MemoryConfig,
+    pub binding: PerceptionBinding,
+    pub first_row: u32,
+    /// Each input's memory row before the call, `MEMORY_ROW_WORDS` each.
+    pub memory_words: Vec<u32>,
+    pub inputs: Vec<PerceiveInput>,
+    pub noises: Vec<NoiseEvent>,
 }
+
+/// One recorded call for the replay encoder.
+pub struct Rec {
+    pub sv: u64,
+    pub stride: usize,
+    pub raw: Vec<f32>,
+    pub cands: Vec<NpcCandidates>,
+    pub before: Vec<Decision>,
+    pub after: Vec<Decision>,
+    pub report: ThinkReport,
+    /// Each row's mode after the call (a `RECM` record, format 6+).
+    pub modes: Option<Vec<ModeState>>,
+    /// The perceive calls recorded before this call (`RECP`, format 7+).
+    pub perception: Vec<PRec>,
+}
+
+impl Rec {
+    fn plain(
+        c: Call,
+        after: Vec<Decision>,
+        report: ThinkReport,
+        modes: Option<Vec<ModeState>>,
+    ) -> Rec {
+        Rec {
+            sv: c.sv,
+            stride: c.stride,
+            raw: c.rows,
+            cands: c.cands,
+            before: c.before,
+            after,
+            report,
+            modes,
+            perception: Vec::new(),
+        }
+    }
+}
+
+/// Words of one memory row in a perception record (spec/perception-v1.md,
+/// "Memory row").
+pub const MEMORY_ROW_WORDS: usize = 186;
 
 /// The candidate words a replay format stores per row.
 fn cand_words(c: &NpcCandidates, format: u32) -> Vec<u32> {
@@ -2095,20 +3302,132 @@ fn cand_words(c: &NpcCandidates, format: u32) -> Vec<u32> {
     w.push(c.verb_age_pulses);
     w.push(c.prev_verb_id);
     if format >= 5 {
+        // Format 5 wrote three reserved words here; since format 6 the first
+        // two are `mode_id` and `mode_age_pulses` (0 for a brain without
+        // modes, so a format-5 row is a format-6 row).
         w.push(c.variety_seed);
+        w.push(c.mode_id);
+        w.push(c.mode_age_pulses);
         w.extend_from_slice(&c.reserved);
     }
     w
 }
 
-/// A replay file in `format` (1 to 5), written field by field as
-/// `spec/replay-v5.md` describes (independently of `ReplayLog`).
-fn encode_replay(format: u32, brain: &Brain, adapter: &str, recs: &[Rec], dropped: u32) -> Vec<u8> {
+fn f3_words(v: [f32; 3]) -> [u32; 3] {
+    [v[0].to_bits(), v[1].to_bits(), v[2].to_bits()]
+}
+
+/// `EktMemoryConfig` as 32 words (spec/perception-v1.md).
+fn config_words(c: &MemoryConfig) -> Vec<u32> {
+    let mut w: Vec<u32> = [
+        c.vision_range,
+        c.vision_near,
+        c.vision_cos_fov,
+        c.vision_cos_peripheral,
+        c.peripheral_weight,
+        c.light_floor,
+        c.seen_threshold,
+        c.hearing_weight,
+        c.hearing_threshold,
+        c.suspicion_rise,
+        c.suspicion_decay,
+        c.familiarity_rise,
+        c.familiarity_decay,
+        c.threat_sight,
+        c.threat_damage,
+        c.threat_decay,
+        c.search_cell,
+        c.search_decay,
+        c.search_radius,
+        c.search_full,
+        c.search_skip,
+    ]
+    .iter()
+    .map(|f| f.to_bits())
+    .collect();
+    w.push(c.max_age);
+    w.extend_from_slice(&c.reserved);
+    w
+}
+
+/// `EktPerceptionBinding` as 16 words.
+fn binding_words(b: &PerceptionBinding) -> Vec<u32> {
+    let mut w = b.columns.to_vec();
+    w.push(b.familiarity_slot);
+    w.push(b.threat_slot);
+    w.extend_from_slice(&b.reserved);
+    w
+}
+
+/// `EktPerceiveInput` as 56 words.
+fn input_words(i: &PerceiveInput) -> Vec<u32> {
+    let mut w = vec![i.row, i.flags];
+    w.extend(f3_words(i.pos));
+    w.extend(f3_words(i.facing));
+    w.extend([
+        i.hearing.to_bits(),
+        i.damage.to_bits(),
+        i.damage_from,
+        i.target_count,
+    ]);
+    for t in &i.targets {
+        w.extend([t.target_id, t.hostile, t.occluded]);
+        w.extend(f3_words(t.pos));
+        w.extend([t.light.to_bits(), t.cover.to_bits()]);
+        w.extend_from_slice(&t.reserved);
+    }
+    w.extend_from_slice(&i.reserved);
+    w
+}
+
+/// `EktNoiseEvent` as 8 words.
+fn noise_words(n: &NoiseEvent) -> Vec<u32> {
+    let mut w = f3_words(n.pos).to_vec();
+    w.extend([n.loudness.to_bits(), n.radius.to_bits(), n.source_id]);
+    w.extend_from_slice(&n.reserved);
+    w
+}
+
+/// A replay file in `format` (1 to 7), written field by field as
+/// `spec/replay-v7.md` describes, independently of `ReplayLog`.
+pub fn encode_replay(
+    format: u32,
+    brain: &Brain,
+    adapter: &str,
+    recs: &[Rec],
+    dropped: u32,
+) -> Vec<u8> {
     let bb = brain.to_bytes();
     let mut words: Vec<u32> = Vec::new();
     for r in recs {
+        for p in &r.perception {
+            assert!(format >= 7, "perception records need format 7");
+            words.extend_from_slice(&[
+                0x5245_4350, // "RECP"
+                p.inputs.len() as u32,
+                p.noises.len() as u32,
+                p.first_row,
+            ]);
+            words.extend(config_words(&p.config));
+            words.extend(binding_words(&p.binding));
+            for (k, inp) in p.inputs.iter().enumerate() {
+                words.extend_from_slice(
+                    &p.memory_words[k * MEMORY_ROW_WORDS..(k + 1) * MEMORY_ROW_WORDS],
+                );
+                words.extend(input_words(inp));
+            }
+            for n in &p.noises {
+                words.extend(noise_words(n));
+            }
+        }
+        let marker = if r.modes.is_some() {
+            assert!(format >= 6, "mode records need format 6");
+            0x5245_434d // "RECM"
+        } else {
+            0x5245_4344 // "RECD"
+        };
         words.extend_from_slice(&[
-            0x5245_4344,
+            marker,
             r.cands.len() as u32,
             r.stride as u32,
             r.raw.len() as u32,
@@ -2127,6 +3446,9 @@ fn encode_replay(format: u32, brain: &Brain, adapter: &str, recs: &[Rec], droppe
                 d.waypoint_id,
                 d.score.to_bits(),
             ]);
+        }
+        for m in r.modes.iter().flatten() {
+            words.extend_from_slice(&[m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition]);
         }
         let p = &r.report;
         words.extend_from_slice(&[
@@ -2165,17 +3487,11 @@ fn encode_replay(format: u32, brain: &Brain, adapter: &str, recs: &[Rec], droppe
     out
 }
 
-/// Recorded calls of a small battle (8 targets and 16 verbs at most, so
-/// every format can hold them).
-fn small_battle(brain: &Brain, ad: &ObservationAdapter, pulses: u64, rows: usize) -> Vec<Rec> {
-    let aggressive = brain.style_id("aggressive").unwrap_or(0);
-    let mut rng = Rng(0x4e9);
-    let calls = battle(brain, Some(ad), pulses, rows, |p, i| {
-        let (r, mut c) = sample_row(&mut rng, p, i, aggressive);
-        c.trace_sample = 0;
-        (r, c)
-    });
-    let mut th = CpuThinker::new(brain, rows as u32, 0).unwrap();
+/// Decide `calls` with a fresh thinker and keep everything a record holds
+/// (each row's mode too, for a brain with modes).
+fn record_calls(brain: &Brain, ad: &ObservationAdapter, calls: Vec<Call>) -> Vec<Rec> {
+    let rows = calls.iter().map(|c| c.cands.len()).max().unwrap_or(1) as u32;
+    let mut th = CpuThinker::new(brain, rows, 0).unwrap();
     calls
         .into_iter()
         .map(|c| {
@@ -2189,21 +3505,45 @@ fn small_battle(brain: &Brain, ad: &ObservationAdapter, pulses: u64, rows: usize
                     c.stride,
                     &c.cands,
                     &mut after,
-                    rows as u32,
+                    c.cands.len() as u32,
                 )
                 .unwrap();
             report.measured_cpu_ns = 0;
-            Rec {
-                sv: c.sv,
-                stride: c.stride,
-                raw: c.rows,
-                cands: c.cands,
-                before: c.before,
-                after,
-                report,
-            }
+            let modes = brain.has_modes().then(|| th.row_modes().to_vec());
+            Rec::plain(c, after, report, modes)
         })
         .collect()
+}
+
+/// Recorded calls of a small battle (8 targets and 16 verbs at most, so
+/// every format can hold them).
+fn small_battle(brain: &Brain, ad: &ObservationAdapter, pulses: u64, rows: usize) -> Vec<Rec> {
+    let aggressive = brain.style_id("aggressive").unwrap_or(0);
+    let mut rng = Rng(0x4e9);
+    let calls = battle(brain, Some(ad), pulses, rows, |p, i| {
+        let (r, mut c) = sample_row(&mut rng, p, i, aggressive);
+        c.trace_sample = 0;
+        (r, c)
+    });
+    record_calls(brain, ad, calls)
+}
+
+/// The engine's own log of `recs` (modes recorded when a record has them).
+fn log_of(brain: &Brain, ad: &ObservationAdapter, recs: &[Rec], bytes: usize) -> ReplayLog {
+    let rows = recs.iter().map(|r| r.cands.len()).max().unwrap_or(1) as u32;
+    let mut log = ReplayLog::new(brain, ad, bytes, rows).unwrap();
+    for r in recs {
+        match &r.modes {
+            Some(m) => log.record_modes(
+                r.sv, &r.raw, r.stride, &r.cands, &r.before, &r.after, &r.report, m,
+            ),
+            None => log.record(
+                r.sv, &r.raw, r.stride, &r.cands, &r.before, &r.after, &r.report,
+            ),
+        }
+        .unwrap();
+    }
+    log
 }
 
 fn digest(decisions: impl IntoIterator<Item = Decision>) -> u64 {
@@ -2242,6 +3582,14 @@ fn replay_vector(out: &mut Out, name: &str, desc: &str, covers: &[&str], bytes: 
             reference.set("math_version", f.math_version);
             reference.set("records", f.records.len());
             reference.set(
+                "mode_records",
+                f.records.iter().filter(|r| r.modes.is_some()).count(),
+            );
+            reference.set(
+                "perception_records",
+                f.records.iter().map(|r| r.perception.len()).sum::<usize>(),
+            );
+            reference.set(
                 "after_digest_fnv1a64",
                 format!(
                     "{:#018x}",
@@ -2263,34 +3611,412 @@ fn replay_vector(out: &mut Out, name: &str, desc: &str, covers: &[&str], bytes: 
     out.files.push((format!("vectors/replay/{file}"), bytes));
 }
 
+/// The modes brain behind adapter fields `fa`, `fb`, `fc` (a replay needs
+/// an adapter).
+const MODES_ADAPTER: &str = "schema_version = 1\nmap fa -> a\nmap fb -> b\nmap fc -> c\n";
+
+/// The perception brain: features fed by the memory helpers through its
+/// adapter (`perceive.<output>` fields), target features `familiarity` and
+/// `threat`.
+pub const PERCEPTION_BRAIN: &str = "brain_version = 1
+schema_version = 1
+min_format = 15
+confidence_threshold = 0.2
+safe_action = hold
+survive_action = flee
+features = suspicion, seen, heard, hp, searched
+target_features = familiarity, threat
+range suspicion 0 1
+range hp 0 1
+target_range threat 0 1
+
+action hold
+  bias 0.5
+action investigate
+  feature suspicion 3.0 curve step at=0.3
+  feature heard 2.0
+  feature searched -1.0
+action attack
+  feature seen 4.0
+  feature hp 0.5
+  target threat 2.0
+  target familiarity -1.0
+action flee
+  feature hp -3.0
+  feature seen 1.0
+";
+
+/// Its adapter: perception outputs and the game's own health field.
+pub const PERCEPTION_ADAPTER: &str = "schema_version = 1
+map perceive.suspicion -> suspicion
+map perceive.seen -> seen
+map perceive.heard_noise -> heard
+map health -> hp scale=0.01 default=1
+map perceive.searched_nearby -> searched
+";
+
+/// The world of the perception scenario at pulse `p`: three guards and a
+/// player walking past them, a noise every few pulses, a hit at pulse 5.
+fn perception_world(p: u32) -> (Vec<PerceiveInput>, Vec<NoiseEvent>) {
+    let px = -12.0 + p as f32 * 2.5;
+    let player = |light: f32, cover: f32, occluded: u32| PerceiveTarget {
+        target_id: 7,
+        hostile: 1,
+        occluded,
+        pos: [px, 0.0, 3.0],
+        light,
+        cover,
+        reserved: [0; 2],
+    };
+    let friend = PerceiveTarget {
+        target_id: 3,
+        hostile: 0,
+        occluded: 0,
+        pos: [1.0, 0.0, 1.0],
+        light: 1.0,
+        cover: 0.0,
+        reserved: [0; 2],
+    };
+    let mut inputs = vec![
+        PerceiveInput {
+            row: 0,
+            pos: [0.0, 0.0, 0.0],
+            facing: [0.0, 0.0, 1.0],
+            target_count: 2,
+            ..PerceiveInput::default()
+        },
+        PerceiveInput {
+            row: 2,
+            flags: u32::from(p >= 4),
+            pos: [6.0, 0.0, -2.0],
+            facing: [-1.0, 0.0, 0.0],
+            hearing: 0.75,
+            target_count: 1,
+            ..PerceiveInput::default()
+        },
+        PerceiveInput {
+            row: 1,
+            pos: [-4.0, 0.0, 8.0],
+            facing: [1.0, 0.0, -1.0],
+            target_count: 1,
+            damage: if p == 5 { 0.4 } else { 0.0 },
+            damage_from: if p == 5 { 7 } else { NO_ID },
+            ..PerceiveInput::default()
+        },
+    ];
+    inputs[0].targets[0] = player(0.5 + 0.05 * p as f32, if p % 3 == 0 { 0.5 } else { 0.0 }, 0);
+    inputs[0].targets[1] = friend;
+    inputs[1].targets[0] = player(0.2, 0.0, u32::from(p % 4 == 1));
+    inputs[2].targets[0] = player(1.0, 0.25, 0);
+    let noises = if p % 3 == 1 {
+        vec![
+            NoiseEvent {
+                pos: [px, 0.0, 3.0],
+                loudness: 0.8,
+                radius: 15.0,
+                source_id: 7,
+                reserved: [0; 2],
+            },
+            NoiseEvent {
+                pos: [20.0, 0.0, 20.0],
+                loudness: 1.0,
+                radius: 4.0,
+                source_id: NO_ID,
+                reserved: [0; 2],
+            },
+        ]
+    } else {
+        Vec::new()
+    };
+    (inputs, noises)
+}
+
+/// The perception scenario recorded: each pulse a recorded perceive call
+/// feeds the think call's rows (features and target features), then the
+/// call is recorded. Returns the engine's log and the calls as the spec
+/// encoder sees them (memory rows before each perceive taken from the
+/// engine's file, every other word from here).
+fn perception_replay(pulses: u32) -> (ReplayLog, Brain, ObservationAdapter, Vec<Rec>) {
+    let brain = Brain::from_text(PERCEPTION_BRAIN).unwrap();
+    let ad = ObservationAdapter::from_text(PERCEPTION_ADAPTER, &brain).unwrap();
+    let cfg = MemoryConfig::default();
+    let binding = PerceptionBinding::from_adapter(&brain, &ad);
+    let mut mem = MemoryTable::new(&cfg, 3).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 20, 3).unwrap();
+    let mut th = CpuThinker::new(&brain, 3, 0).unwrap();
+    let stride = ad.num_fields() as usize;
+    let mut live = vec![none_dec(); 3];
+    let mut recs = Vec::new();
+    for p in 0..pulses {
+        let (inputs, noises) = perception_world(p);
+        let snapshot = mem.clone();
+        mem.perceive_recorded(&mut log, &binding, 0, &inputs, &noises)
+            .unwrap();
+        check_memory_rows(&snapshot, &inputs);
+        let mut raw = vec![0.0f32; 3 * stride];
+        for (i, r) in raw.chunks_mut(stride).enumerate() {
+            r[ad.field_id("health").unwrap() as usize] = 100.0 - (p * 7 + i as u32 * 13) as f32;
+        }
+        let order: Vec<u32> = inputs.iter().map(|i| i.row).collect();
+        mem.write_features(&binding, &order, &mut raw, stride)
+            .unwrap();
+        let mut cands: Vec<NpcCandidates> = (0..3)
+            .map(|i| {
+                let mut c = cand(40 + i, &[0, 1, 2, 3]);
+                c.trace_sample = 0;
+                c.target_mask = 0b11;
+                c.target_ids[..2].copy_from_slice(&[7, 3]);
+                c.target_scores[..2].copy_from_slice(&[0.25, 0.0]);
+                c.last_verb_id = live[i as usize].action_id;
+                c
+            })
+            .collect();
+        mem.write_target_features(&binding, &order, &mut cands)
+            .unwrap();
+        let before = live.clone();
+        let mut after = live.clone();
+        let mut report = th
+            .think_batch(
+                &brain,
+                300 + u64::from(p),
+                Some(&ad),
+                &raw,
+                stride,
+                &cands,
+                &mut after,
+                3,
+            )
+            .unwrap();
+        report.measured_cpu_ns = 0;
+        log.record(
+            300 + u64::from(p),
+            &raw,
+            stride,
+            &cands,
+            &before,
+            &after,
+            &report,
+        )
+        .unwrap();
+        live = after.clone();
+        recs.push(Rec {
+            sv: 300 + u64::from(p),
+            stride,
+            raw,
+            cands,
+            before,
+            after,
+            report,
+            modes: None,
+            perception: vec![PRec {
+                config: cfg,
+                binding,
+                first_row: 0,
+                memory_words: Vec::new(), // filled from the engine's file below
+                inputs,
+                noises,
+            }],
+        });
+    }
+    let file = ReplayFile::from_bytes(&log.to_bytes()).unwrap();
+    for (r, f) in recs.iter_mut().zip(&file.records) {
+        r.perception[0].memory_words = f.perception[0].memory_words.clone();
+    }
+    (log, brain, ad, recs)
+}
+
+/// A memory row decoded as `spec/perception-v1.md` lays it out.
+struct SpecRow {
+    pulses: u32,
+    suspicion: f32,
+    has_last_known: u32,
+    last_target_id: u32,
+    last_kind: u32,
+    last_known: [f32; 3],
+    outputs: [f32; 10],
+    stim_next: u32,
+    stim_len: u32,
+    stimuli: Vec<[u32; 8]>,
+    searched: Vec<([i32; 3], f32)>,
+    known: Vec<(u32, f32, f32, u32)>,
+}
+
+fn spec_row(w: &[u32]) -> SpecRow {
+    assert_eq!(w.len(), MEMORY_ROW_WORDS);
+    let f = |i: usize| f32::from_bits(w[i]);
+    let searched_len = w[88] as usize;
+    let known_len = w[153] as usize;
+    SpecRow {
+        pulses: w[0],
+        suspicion: f(1),
+        has_last_known: w[2],
+        last_target_id: w[3],
+        last_kind: w[4],
+        last_known: [f(5), f(6), f(7)],
+        // w[8] last_age, w[9..12] the NPC's position
+        outputs: std::array::from_fn(|k| f(12 + k)),
+        stim_next: w[22],
+        stim_len: w[23],
+        stimuli: (0..8)
+            .map(|k| std::array::from_fn(|j| w[24 + k * 8 + j]))
+            .collect(),
+        searched: (0..searched_len)
+            .map(|k| {
+                let b = 89 + k * 4;
+                ([w[b] as i32, w[b + 1] as i32, w[b + 2] as i32], f(b + 3))
+            })
+            .collect(),
+        known: (0..known_len)
+            .map(|k| {
+                let b = 154 + k * 4;
+                (w[b], f(b + 1), f(b + 2), w[b + 3])
+            })
+            .collect(),
+    }
+}
+
+/// The spec's memory-row layout read from the engine's file agrees with
+/// what the table's public API says about the same row.
+fn check_memory_rows(table: &MemoryTable, inputs: &[PerceiveInput]) {
+    let mut log = ReplayLog::new(
+        &Brain::from_text(PERCEPTION_BRAIN).unwrap(),
+        &ObservationAdapter::from_text(
+            PERCEPTION_ADAPTER,
+            &Brain::from_text(PERCEPTION_BRAIN).unwrap(),
+        )
+        .unwrap(),
+        1 << 20,
+        1,
+    )
+    .unwrap();
+    let mut t = table.clone();
+    t.perceive_recorded(&mut log, &PerceptionBinding::default(), NO_ID, inputs, &[])
+        .unwrap();
+    // The record holds the rows before the call: compare with `table`.
+    let bytes = log.to_bytes();
+    let words: Vec<u32> = bytes
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .collect();
+    let n = words.len();
+    let rec_words = 4 + 32 + 16 + inputs.len() * (MEMORY_ROW_WORDS + 56);
+    let rec = &words[n - rec_words..];
+    assert_eq!(rec[0], 0x5245_4350);
+    for (k, inp) in inputs.iter().enumerate() {
+        let b = 4 + 32 + 16 + k * (MEMORY_ROW_WORDS + 56);
+        let r = spec_row(&rec[b..b + MEMORY_ROW_WORDS]);
+        let v = table.view(inp.row).unwrap();
+        assert_eq!(r.pulses, v.pulses);
+        assert_eq!(r.has_last_known, v.has_last_known);
+        assert_eq!(r.last_target_id, v.last_target_id);
+        assert_eq!(r.last_kind, v.last_kind);
+        assert_eq!(f3_words(r.last_known), f3_words(v.last_known));
+        assert_eq!(r.suspicion.to_bits(), v.outputs[0].to_bits());
+        for k in 0..10 {
+            assert_eq!(r.outputs[k].to_bits(), v.outputs[k].to_bits());
+        }
+        assert_eq!(r.stim_len, v.stimulus_count);
+        for i in 0..r.stim_len {
+            let s = table.stimulus(inp.row, i).unwrap().unwrap();
+            let slot = (r.stim_next as usize + 8 - 1 - i as usize) % 8;
+            let w = r.stimuli[slot];
+            assert_eq!(
+                [w[0], w[1], w[2], w[3], w[4], w[5], w[6]],
+                [
+                    s.kind,
+                    s.source_id,
+                    s.pos[0].to_bits(),
+                    s.pos[1].to_bits(),
+                    s.pos[2].to_bits(),
+                    s.strength.to_bits(),
+                    s.age_pulses
+                ]
+            );
+        }
+        let spots = table.searched(inp.row).unwrap();
+        assert_eq!(r.searched.len(), spots.len());
+        for (a, b) in r.searched.iter().zip(spots) {
+            assert_eq!((a.0, a.1.to_bits()), (b.cell, b.weight.to_bits()));
+        }
+        assert_eq!(r.known.len() as u32, v.known_count);
+        for &(id, fam, thr, age) in &r.known {
+            let k = table.known_target(inp.row, id).unwrap().unwrap();
+            assert_eq!(
+                (fam.to_bits(), thr.to_bits(), age),
+                (k.familiarity.to_bits(), k.threat.to_bits(), k.age_pulses)
+            );
+        }
+    }
+}
+
+/// The modes battle the replay vectors record: 6 NPCs behind
+/// [`MODES_ADAPTER`].
+fn modes_replay_calls(pulses: u64) -> (Brain, ObservationAdapter, Vec<Rec>) {
+    let brain = Brain::from_text(&modes_brain()).unwrap();
+    let ad = ObservationAdapter::from_text(MODES_ADAPTER, &brain).unwrap();
+    let mut rng = Rng(0x30de);
+    let calls = battle(&brain, Some(&ad), pulses, 6, |p, i| {
+        let (r, mut c) = modes_row(&mut rng, p, i);
+        c.trace_sample = 0;
+        (r, c)
+    });
+    let recs = record_calls(&brain, &ad, calls);
+    (brain, ad, recs)
+}
+
+/// The spec encoder against `ReplayLog::to_bytes` for every record kind
+/// the engine writes (the vectors are generated from the same calls).
+pub fn spec_encoder_matches_engine() {
+    let brain = Brain::from_text(&curved_sample()).unwrap();
+    let ad = ObservationAdapter::from_text(SAMPLE_ADAPTER, &brain).unwrap();
+    let recs = small_battle(&brain, &ad, 4, 6);
+    assert_eq!(
+        log_of(&brain, &ad, &recs, 1 << 20).to_bytes(),
+        encode_replay(6, &brain, &ad.to_text(&brain), &recs, 0),
+        "plain records (RECD, format 6)"
+    );
+    // A ring that wrapped and dropped records writes the same layout.
+    let wrapped = log_of(&brain, &ad, &recs, 2 * (6 * (5 + 289 + 10) + 16) * 4);
+    assert_eq!(
+        wrapped.to_bytes(),
+        encode_replay(6, &brain, &ad.to_text(&brain), &recs[2..], 2),
+        "a wrapped ring"
+    );
+    let (mbrain, mad, mrecs) = modes_replay_calls(8);
+    assert_eq!(
+        log_of(&mbrain, &mad, &mrecs, 1 << 20).to_bytes(),
+        encode_replay(6, &mbrain, &mad.to_text(&mbrain), &mrecs, 0),
+        "mode records (RECM, format 6)"
+    );
+    let (plog, pbrain, pad, precs) = perception_replay(8);
+    assert_eq!(
+        plog.to_bytes(),
+        encode_replay(7, &pbrain, &pad.to_text(&pbrain), &precs, 0),
+        "perception records (RECP, format 7)"
+    );
+}
+
 fn replay_vectors(out: &mut Out) {
     let brain = Brain::from_text(&curved_sample()).unwrap();
     let ad = ObservationAdapter::from_text(SAMPLE_ADAPTER, &brain).unwrap();
     let ad_text = ad.to_text(&brain);
     let recs = small_battle(&brain, &ad, 4, 6);
 
-    // Format 5 straight from the engine's own ReplayLog.
-    let mut log = ReplayLog::new(&brain, &ad, 1 << 20, 6).unwrap();
-    for r in &recs {
-        log.record(
-            r.sv, &r.raw, r.stride, &r.cands, &r.before, &r.after, &r.report,
-        )
-        .unwrap();
-    }
-    let from_log = log.to_bytes();
+    // A log without modes or perception is written as format 6.
+    let from_log = log_of(&brain, &ad, &recs, 1 << 20).to_bytes();
     assert_eq!(
         from_log,
-        encode_replay(5, &brain, &ad_text, &recs, 0),
-        "the spec's replay layout differs from ReplayLog::to_bytes"
+        encode_replay(6, &brain, &ad_text, &recs, 0),
+        "the spec's replay layout (format 6) differs from ReplayLog::to_bytes"
     );
     replay_vector(
         out,
-        "format5-battle",
-        "A replay log (format 5, decision math 3) of 4 calls of 6 NPCs: header, embedded binary brain, adapter text, records.",
-        &["replay format 5", "replay header", "replay record"],
+        "format6-battle",
+        "A replay log of 4 calls of 6 NPCs as the engine writes it today (format 6, decision math 3, plain RECD records): header, embedded binary brain, adapter text, records.",
+        &["replay format 6", "replay header", "replay record"],
         from_log,
     );
-    for f in [1u32, 2, 3, 4] {
+    for f in [1u32, 2, 3, 4, 5] {
         replay_vector(
             out,
             &format!("format{f}-battle"),
@@ -2300,19 +4026,12 @@ fn replay_vectors(out: &mut Out) {
         );
     }
     // A ring that dropped its oldest records.
-    let mut small = ReplayLog::new(&brain, &ad, 2 * (6 * (5 + 289 + 10) + 16) * 4, 6).unwrap();
-    for r in &recs {
-        small
-            .record(
-                r.sv, &r.raw, r.stride, &r.cands, &r.before, &r.after, &r.report,
-            )
-            .unwrap();
-    }
+    let small = log_of(&brain, &ad, &recs, 2 * (6 * (5 + 289 + 10) + 16) * 4);
     replay_vector(
         out,
-        "format5-dropped",
+        "format6-dropped",
         "A ring too small for every call: the oldest records were dropped and the header counts them.",
-        &["replay format 5", "replay dropped"],
+        &["replay format 6", "replay dropped"],
         small.to_bytes(),
     );
     // A record whose stored decision differs from what the pair decides.
@@ -2320,17 +4039,76 @@ fn replay_vectors(out: &mut Out) {
     tampered[1].after[4].score = f32::from_bits(tampered[1].after[4].score.to_bits() ^ 1);
     replay_vector(
         out,
-        "format5-mismatch",
+        "format6-mismatch",
         "One stored decision is one bit off: the check names record 1, row 4.",
-        &["replay format 5", "replay mismatch"],
-        encode_replay(5, &brain, &ad_text, &tampered, 0),
+        &["replay format 6", "replay mismatch"],
+        encode_replay(6, &brain, &ad_text, &tampered, 0),
     );
+
+    // Modes: RECM records carry each row's mode after the call.
+    let (mbrain, mad, mrecs) = modes_replay_calls(8);
+    let mad_text = mad.to_text(&mbrain);
+    let mlog = log_of(&mbrain, &mad, &mrecs, 1 << 20).to_bytes();
+    assert_eq!(
+        mlog,
+        encode_replay(6, &mbrain, &mad_text, &mrecs, 0),
+        "the spec's RECM layout differs from ReplayLog::to_bytes"
+    );
+    replay_vector(
+        out,
+        "format6-modes",
+        "A brain with modes recorded with ekt_replay_record_modes: RECM records store each row's mode after the call (mode, age, the mode before, the transition), and the check re-decides them bit for bit.",
+        &["replay format 6", "replay modes", "modes"],
+        mlog,
+    );
+    let mut mt: Vec<Rec> = modes_replay_calls(8).2;
+    let r = mt
+        .iter_mut()
+        .find(|r| r.modes.as_ref().unwrap()[2].transition != 0)
+        .unwrap();
+    r.modes.as_mut().unwrap()[2].mode_age_pulses += 1;
+    replay_vector(
+        out,
+        "format6-mode-mismatch",
+        "One stored mode age is off by one: the record mismatches at row 2 although every decision matches.",
+        &["replay format 6", "replay modes", "replay mismatch"],
+        encode_replay(6, &mbrain, &mad_text, &mt, 0),
+    );
+
+    // Perception: RECP records before the call they feed.
+    let (plog, pbrain, pad, precs) = perception_replay(8);
+    let pad_text = pad.to_text(&pbrain);
+    let pbytes = plog.to_bytes();
+    assert_eq!(
+        pbytes,
+        encode_replay(7, &pbrain, &pad_text, &precs, 0),
+        "the spec's RECP layout differs from ReplayLog::to_bytes"
+    );
+    replay_vector(
+        out,
+        "format7-perception",
+        "A guard scenario recorded with ekt_memory_perceive_recorded: each RECP record holds the memory tuning, the binding, the rows' memory before the call, the inputs and the noises; the check re-runs perception, writes the features into the recorded rows and compares them bit for bit before re-deciding.",
+        &["replay format 7", "replay perception", "perception"],
+        pbytes,
+    );
+    let (_, _, _, mut pt) = perception_replay(8);
+    let col = pad.field_id("perceive.suspicion").unwrap() as usize;
+    let stride = pt[3].stride;
+    pt[3].raw[stride + col] = f32::from_bits(pt[3].raw[stride + col].to_bits() ^ 1);
+    replay_vector(
+        out,
+        "format7-perception-mismatch",
+        "A recorded row's suspicion column differs by one bit from what the recorded perception writes: record 3 mismatches at row 1.",
+        &["replay format 7", "replay perception", "replay mismatch"],
+        encode_replay(7, &pbrain, &pad_text, &pt, 0),
+    );
+
     // Malformed files.
-    let good = encode_replay(5, &brain, &ad_text, &recs, 0);
+    let good = encode_replay(6, &brain, &ad_text, &recs, 0);
     let mut bad_magic = good.clone();
     bad_magic[7] = b'2';
     let mut bad_version = good.clone();
-    bad_version[8..12].copy_from_slice(&6u32.to_le_bytes());
+    bad_version[8..12].copy_from_slice(&99u32.to_le_bytes());
     let truncated = good[..good.len() - 4].to_vec();
     let mut trailing = good.clone();
     trailing.extend_from_slice(&[0, 0, 0, 0]);
@@ -2340,9 +4118,18 @@ fn replay_vectors(out: &mut Out) {
     let body = 36 + brain_len + ad_text.len();
     let mut marker = good.clone();
     marker[body] ^= 0xff;
+    // A RECM record in a format-5 file, a RECP record in a format-6 file.
+    let mut recm5 = encode_replay(6, &mbrain, &mad_text, &mrecs, 0);
+    recm5[8..12].copy_from_slice(&5u32.to_le_bytes());
+    let mut recp6 = encode_replay(7, &pbrain, &pad_text, &precs, 0);
+    recp6[8..12].copy_from_slice(&6u32.to_le_bytes());
     for (name, bytes, what) in [
         ("bad-magic", bad_magic, "a wrong magic"),
-        ("format-6", bad_version, "an unknown format version"),
+        (
+            "unknown-format",
+            bad_version,
+            "an unknown format version (99)",
+        ),
         ("truncated", truncated, "a file cut short"),
         ("trailing-bytes", trailing, "bytes after the last record"),
         (
@@ -2355,6 +4142,16 @@ fn replay_vectors(out: &mut Out) {
             "too-short",
             good[..20].to_vec(),
             "fewer bytes than a header",
+        ),
+        (
+            "modes-record-in-format-5",
+            recm5,
+            "a RECM record in a format-5 file (mode records start at format 6)",
+        ),
+        (
+            "perception-record-in-format-6",
+            recp6,
+            "a RECP record in a format-6 file (perception records start at format 7)",
         ),
     ] {
         replay_vector(
@@ -2520,7 +4317,17 @@ fn binary_vectors(out: &mut Out) {
         (
             "every-keyword",
             every,
-            "A brain using every keyword the binary format stores.",
+            "A brain using every keyword the binary format stores (utility scoring).",
+        ),
+        (
+            "modes",
+            modes_brain(),
+            "A brain with modes, mode blocks and transitions (format 15 fields).",
+        ),
+        (
+            "considerations",
+            considerations_brain("temperature = 0.5"),
+            "A considerations brain with a temperature (format 14 fields).",
         ),
     ] {
         let brain = Brain::from_text(&text).unwrap();
@@ -2530,7 +4337,7 @@ fn binary_vectors(out: &mut Out) {
         let v = head(
             &id,
             "brain_binary",
-            &format!("{desc} Its binary form (UAEBRN01, format {BRAIN_FORMAT_VERSION}), byte for byte (spec/replay-v5.md, 'Binary brain')."),
+            &format!("{desc} Its binary form (UAEBRN01, format {BRAIN_FORMAT_VERSION}), byte for byte (spec/replay-v7.md, 'Binary brain')."),
             &["binary brain"],
         )
         .with("brain", Src::Text(text).json())

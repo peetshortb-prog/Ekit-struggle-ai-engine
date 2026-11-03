@@ -1,0 +1,18 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.0.0",
+  "id": "brain_reject/weight-negative",
+  "kind": "brain_reject",
+  "description": "A text brain the loader must refuse with a plain, line-numbered error.",
+  "covers": ["weight", "error"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 13\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\nscoring = considerations\n\naction hold\n  weight -1\naction flee\n"
+  },
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "line": 11,
+    "message": "brain line 11: an action weight must be 0 or more"
+  }
+}

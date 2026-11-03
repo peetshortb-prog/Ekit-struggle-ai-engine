@@ -1,0 +1,266 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.0.0",
+  "id": "think/modes-row-state",
+  "kind": "think",
+  "description": "A mode id the brain lacks fails the row (it keeps its decision and its mode state, no transition); the age saturates at 2^32-1; a fresh row sends mode 0, age 0.",
+  "covers": ["modes", "failed row", "mode state"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 15\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\nstyles = steady, angry, sly\ninterrupt_style = angry\nmodes = calm, alert, searching\ntransition calm -> alert when a > 0.5\ntransition alert -> searching when a < 0.2 after 2 pulses\ntransition searching -> calm when a < 0.1 and b < 0.1 after 3 pulses\ntransition * -> alert when interrupt\ntransition calm->searching when c<=0.25 and not interrupt after 5 pulses\n\naction hold\n  bias 0.25\naction attack\n  feature a 1.0\n  feature b -0.5\naction flee\n  feature c 2.0\n  bias -0.5\n\nstyle angry\n  attack bias 1.0\nstyle sly\n  hold feature c 1.5\n  flee bias -1.0\n\nmode alert\n  legal attack, flee\n  bias attack 0.5\n  min_stay 3\nmode searching\n  legal hold attack\n  style sly\n  bias hold -0.25\n  min_stay 1\n  transition searching -> alert when b >= 0.75\n"
+  },
+  "max_batch": 6,
+  "calls": [
+    {
+      "state_version": 41,
+      "row_stride": 3,
+      "rows": ["0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x00000000", "0x00000000", "0x3f000000", "0x3f800000", "0x3e800000", "0x3f400000", "0x3f000000", "0x3f000000", "0x40000000", "0xbf800000", "0x3e000000", "0xbf800000", "0x40400000", "0x3f800000"],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "legal_count": 3,
+          "mode_id": 3,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "mode_id": 2,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "mode_id": 1,
+          "mode_age_pulses": 4294967295,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 3,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "mode_id": 4294967295,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 4,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "mode_id": 1,
+          "mode_age_pulses": 1,
+          "legal_verbs": [0, 1, 2]
+        },
+        {
+          "npc_id": 5,
+          "trace_sample": 1,
+          "legal_count": 3,
+          "legal_verbs": [0, 1, 2]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 5,
+          "waypoint_id": 6,
+          "score": "0x3f000000"
+        },
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 5,
+          "waypoint_id": 6,
+          "score": "0x3f000000"
+        },
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 5,
+          "waypoint_id": 6,
+          "score": "0x3f000000"
+        },
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 5,
+          "waypoint_id": 6,
+          "score": "0x3f000000"
+        },
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 5,
+          "waypoint_id": 6,
+          "score": "0x3f000000"
+        },
+        {
+          "verb_id": 0,
+          "action_id": 0,
+          "target_id": 5,
+          "waypoint_id": 6,
+          "score": "0x3f000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 5,
+            "waypoint_id": 6,
+            "score": "0x3f000000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f3b26a8"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f1f597f"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 5,
+            "waypoint_id": 6,
+            "score": "0x3f000000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7671bf"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f443211"
+          }
+        ],
+        "modes": [
+          {
+            "mode_id": 3,
+            "mode_age_pulses": 0,
+            "from_mode_id": 3,
+            "transition": 0
+          },
+          {
+            "mode_id": 2,
+            "mode_age_pulses": 1,
+            "from_mode_id": 2,
+            "transition": 0
+          },
+          {
+            "mode_id": 1,
+            "mode_age_pulses": 4294967295,
+            "from_mode_id": 1,
+            "transition": 0
+          },
+          {
+            "mode_id": 4294967295,
+            "mode_age_pulses": 0,
+            "from_mode_id": 4294967295,
+            "transition": 0
+          },
+          {
+            "mode_id": 1,
+            "mode_age_pulses": 2,
+            "from_mode_id": 1,
+            "transition": 0
+          },
+          {
+            "mode_id": 0,
+            "mode_age_pulses": 1,
+            "from_mode_id": 0,
+            "transition": 0
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 2,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 41
+        },
+        "traces": [
+          {
+            "npc_id": 1,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f3b26a8",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 2,
+            "mode_id": 2,
+            "mode_from_id": 2,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 2,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f1f597f",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 1,
+            "mode_from_id": 1,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 4,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7671bf",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 1,
+            "mode_from_id": 1,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 5,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3f443211",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          }
+        ]
+      }
+    }
+  ]
+}

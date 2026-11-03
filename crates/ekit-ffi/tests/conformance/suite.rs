@@ -14,7 +14,9 @@ use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
 
 use ekit_core::{
-    Decision, NpcCandidates, ReplayReport, ResidentInfo, ThinkReport, TraceEntry, NO_ID,
+    Decision, MemoryConfig, MemoryView, ModeState, NoiseEvent, NpcCandidates, PerceiveInput,
+    PerceiveTarget, PerceptionBinding, ReplayReport, ResidentInfo, SearchWaypoint, Stimulus,
+    ThinkReport, TraceEntry, MAX_PERCEIVE_TARGETS, NO_ID,
 };
 
 use super::json::{f32_hex, hex_bytes, hex_f32, Json};
@@ -22,7 +24,7 @@ use super::json::{f32_hex, hex_bytes, hex_f32, Json};
 /// Version of the suite (the vector format and the vector set). A vector
 /// that changes meaning bumps the minor version; a format change bumps the
 /// major version.
-pub const SUITE_VERSION: &str = "1.0.0";
+pub const SUITE_VERSION: &str = "2.0.0";
 /// Name written into every manifest and report.
 pub const SUITE_NAME: &str = "ekit-conformance";
 
@@ -97,6 +99,48 @@ type ReplayRecord = unsafe extern "C" fn(
 type ReplayWrite = unsafe extern "C" fn(Handle, *const c_char) -> i32;
 type ReplayCheckFile = unsafe extern "C" fn(*const c_char, *mut ReplayReport) -> i32;
 type AbiVersion = unsafe extern "C" fn() -> u32;
+type ThinkerModes = unsafe extern "C" fn(Handle, *mut ModeState, u32, *mut u32) -> i32;
+type ReplayRecordModes = unsafe extern "C" fn(
+    Handle,
+    u64,
+    View,
+    usize,
+    *const NpcCandidates,
+    u32,
+    *const Decision,
+    *const Decision,
+    *const ThinkReport,
+    *const ModeState,
+) -> i32;
+type DecisionsHash = unsafe extern "C" fn(*const Decision, u32, u64, *mut u64) -> i32;
+type LifeHash = unsafe extern "C" fn(Handle, u64, *mut u64) -> i32;
+type MemoryCreate = unsafe extern "C" fn(*const MemoryConfig, u32, *mut Handle) -> i32;
+type MemoryPerceive =
+    unsafe extern "C" fn(Handle, *const PerceiveInput, u32, *const NoiseEvent, u32) -> i32;
+type MemoryView_ = unsafe extern "C" fn(Handle, u32, *mut MemoryView) -> i32;
+type MemoryWriteFeatures = unsafe extern "C" fn(
+    Handle,
+    *const PerceptionBinding,
+    *const u32,
+    u32,
+    *mut f32,
+    usize,
+    usize,
+) -> i32;
+type MemoryWriteTargetFeatures = unsafe extern "C" fn(
+    Handle,
+    *const PerceptionBinding,
+    *const u32,
+    u32,
+    *mut NpcCandidates,
+) -> i32;
+type MemoryKnownTarget =
+    unsafe extern "C" fn(Handle, u32, u32, *mut f32, *mut f32, *mut u32) -> i32;
+type MemoryStimulus = unsafe extern "C" fn(Handle, u32, u32, *mut Stimulus, *mut u32) -> i32;
+type MemoryMarkSearched = unsafe extern "C" fn(Handle, u32, *const f32) -> i32;
+type MemoryProposeSearch =
+    unsafe extern "C" fn(Handle, u32, *const SearchWaypoint, u32, *mut u32, u32, *mut u32) -> i32;
+type MemoryResetRow = unsafe extern "C" fn(Handle, u32) -> i32;
 
 /// The `ekt_*` entry points the suite calls.
 #[derive(Clone, Copy)]
@@ -120,10 +164,25 @@ pub struct Abi {
     replay_record: ReplayRecord,
     replay_write: ReplayWrite,
     replay_check_file: ReplayCheckFile,
+    thinker_modes: ThinkerModes,
+    replay_record_modes: ReplayRecordModes,
+    decisions_hash: DecisionsHash,
+    life_hash: LifeHash,
+    memory_create: MemoryCreate,
+    memory_destroy: Destroy,
+    memory_perceive: MemoryPerceive,
+    memory_view: MemoryView_,
+    memory_write_features: MemoryWriteFeatures,
+    memory_write_target_features: MemoryWriteTargetFeatures,
+    memory_known_target: MemoryKnownTarget,
+    memory_stimulus: MemoryStimulus,
+    memory_mark_searched: MemoryMarkSearched,
+    memory_propose_search: MemoryProposeSearch,
+    memory_reset_row: MemoryResetRow,
 }
 
 /// The symbols [`Abi::open`] looks up.
-pub const SYMBOLS: [&str; 19] = [
+pub const SYMBOLS: [&str; 34] = [
     "ekt_abi_version",
     "ekt_brain_load",
     "ekt_brain_load_file",
@@ -143,6 +202,21 @@ pub const SYMBOLS: [&str; 19] = [
     "ekt_replay_record",
     "ekt_replay_write",
     "ekt_replay_check_file",
+    "ekt_thinker_modes",
+    "ekt_replay_record_modes",
+    "ekt_decisions_hash",
+    "ekt_life_hash",
+    "ekt_memory_create",
+    "ekt_memory_destroy",
+    "ekt_memory_perceive",
+    "ekt_memory_view",
+    "ekt_memory_write_features",
+    "ekt_memory_write_target_features",
+    "ekt_memory_known_target",
+    "ekt_memory_stimulus",
+    "ekt_memory_mark_searched",
+    "ekt_memory_propose_search",
+    "ekt_memory_reset_row",
 ];
 
 macro_rules! linked {
@@ -177,6 +251,24 @@ impl Abi {
             replay_record: linked!(ekt::ekt_replay_record, ReplayRecord),
             replay_write: linked!(ekt::ekt_replay_write, ReplayWrite),
             replay_check_file: linked!(ekt::ekt_replay_check_file, ReplayCheckFile),
+            thinker_modes: linked!(ekt::ekt_thinker_modes, ThinkerModes),
+            replay_record_modes: linked!(ekt::ekt_replay_record_modes, ReplayRecordModes),
+            decisions_hash: linked!(ekt::ekt_decisions_hash, DecisionsHash),
+            life_hash: linked!(ekt::ekt_life_hash, LifeHash),
+            memory_create: linked!(ekt::ekt_memory_create, MemoryCreate),
+            memory_destroy: linked!(ekt::ekt_memory_destroy, Destroy),
+            memory_perceive: linked!(ekt::ekt_memory_perceive, MemoryPerceive),
+            memory_view: linked!(ekt::ekt_memory_view, MemoryView_),
+            memory_write_features: linked!(ekt::ekt_memory_write_features, MemoryWriteFeatures),
+            memory_write_target_features: linked!(
+                ekt::ekt_memory_write_target_features,
+                MemoryWriteTargetFeatures
+            ),
+            memory_known_target: linked!(ekt::ekt_memory_known_target, MemoryKnownTarget),
+            memory_stimulus: linked!(ekt::ekt_memory_stimulus, MemoryStimulus),
+            memory_mark_searched: linked!(ekt::ekt_memory_mark_searched, MemoryMarkSearched),
+            memory_propose_search: linked!(ekt::ekt_memory_propose_search, MemoryProposeSearch),
+            memory_reset_row: linked!(ekt::ekt_memory_reset_row, MemoryResetRow),
         }
     }
 
@@ -214,6 +306,21 @@ impl Abi {
                 replay_record: t::<*mut c_void, ReplayRecord>(syms[16]),
                 replay_write: t::<*mut c_void, ReplayWrite>(syms[17]),
                 replay_check_file: t::<*mut c_void, ReplayCheckFile>(syms[18]),
+                thinker_modes: t::<*mut c_void, ThinkerModes>(syms[19]),
+                replay_record_modes: t::<*mut c_void, ReplayRecordModes>(syms[20]),
+                decisions_hash: t::<*mut c_void, DecisionsHash>(syms[21]),
+                life_hash: t::<*mut c_void, LifeHash>(syms[22]),
+                memory_create: t::<*mut c_void, MemoryCreate>(syms[23]),
+                memory_destroy: t::<*mut c_void, Destroy>(syms[24]),
+                memory_perceive: t::<*mut c_void, MemoryPerceive>(syms[25]),
+                memory_view: t::<*mut c_void, MemoryView_>(syms[26]),
+                memory_write_features: t::<*mut c_void, MemoryWriteFeatures>(syms[27]),
+                memory_write_target_features: t::<*mut c_void, MemoryWriteTargetFeatures>(syms[28]),
+                memory_known_target: t::<*mut c_void, MemoryKnownTarget>(syms[29]),
+                memory_stimulus: t::<*mut c_void, MemoryStimulus>(syms[30]),
+                memory_mark_searched: t::<*mut c_void, MemoryMarkSearched>(syms[31]),
+                memory_propose_search: t::<*mut c_void, MemoryProposeSearch>(syms[32]),
+                memory_reset_row: t::<*mut c_void, MemoryResetRow>(syms[33]),
             })
         }
     }
@@ -345,6 +452,8 @@ pub fn cand_json(c: &NpcCandidates) -> Json {
     u("verb_age_pulses", c.verb_age_pulses, d.verb_age_pulses);
     u("prev_verb_id", c.prev_verb_id, d.prev_verb_id);
     u("variety_seed", c.variety_seed, d.variety_seed);
+    u("mode_id", c.mode_id, d.mode_id);
+    u("mode_age_pulses", c.mode_age_pulses, d.mode_age_pulses);
     let arrays: [(&str, Json); 7] = [
         ("target_ids", prefix(&c.target_ids, 0, ju)),
         (
@@ -430,6 +539,8 @@ pub fn json_cand(j: &Json) -> Result<NpcCandidates, String> {
         verb_age_pulses: get_u32(j, "verb_age_pulses", d.verb_age_pulses)?,
         prev_verb_id: get_u32(j, "prev_verb_id", d.prev_verb_id)?,
         variety_seed: get_u32(j, "variety_seed", d.variety_seed)?,
+        mode_id: get_u32(j, "mode_id", d.mode_id)?,
+        mode_age_pulses: get_u32(j, "mode_age_pulses", d.mode_age_pulses)?,
         ..d
     };
     fill_u32(j, "target_ids", &mut c.target_ids)?;
@@ -480,6 +591,9 @@ pub fn trace_json(t: &TraceEntry) -> Json {
         .with("reason", t.reason)
         .with("goal_age_pulses", t.goal_age_pulses)
         .with("style_id", t.style_id)
+        .with("mode_id", t.mode_id)
+        .with("mode_from_id", t.mode_from_id)
+        .with("mode_transition", t.mode_transition)
 }
 
 /// The report fields a vector fixes (not the measured time).
@@ -520,6 +634,270 @@ pub fn replay_report_json(r: &ReplayReport) -> Json {
         .with("first_mismatch_record", r.first_mismatch_record)
         .with("first_mismatch_row", r.first_mismatch_row)
         .with("dropped_before", r.dropped_before)
+}
+
+/// A row's mode after a call (`ekt_thinker_modes`; the reserved tail is
+/// not written).
+pub fn mode_json(m: &ModeState) -> Json {
+    Json::obj()
+        .with("mode_id", m.mode_id)
+        .with("mode_age_pulses", m.mode_age_pulses)
+        .with("from_mode_id", m.from_mode_id)
+        .with("transition", m.transition)
+}
+
+/// Inverse of [`mode_json`].
+pub fn json_mode(j: &Json) -> Result<ModeState, String> {
+    Ok(ModeState {
+        mode_id: get_u32(j, "mode_id", 0)?,
+        mode_age_pulses: get_u32(j, "mode_age_pulses", 0)?,
+        from_mode_id: get_u32(j, "from_mode_id", 0)?,
+        transition: get_u32(j, "transition", 0)?,
+        reserved_tail: [0; 4],
+    })
+}
+
+/// A `u64` as a JSON string `"0x0123456789abcdef"` (exact in every JSON
+/// reader; hashes and seeds use it).
+pub fn u64_hex(v: u64) -> Json {
+    Json::Str(format!("{v:#018x}"))
+}
+
+/// Inverse of [`u64_hex`].
+pub fn hex_u64(j: &Json) -> Result<u64, String> {
+    let s = j.as_str().ok_or("expected a 0x-prefixed u64 string")?;
+    u64::from_str_radix(s.trim_start_matches("0x"), 16).map_err(|e| format!("bad u64 '{s}': {e}"))
+}
+
+fn f3_json(v: [f32; 3]) -> Json {
+    Json::Arr(v.iter().map(|&x| f32_hex(x)).collect())
+}
+
+fn json_f3(j: Option<&Json>, k: &str) -> Result<[f32; 3], String> {
+    let a = j
+        .and_then(Json::as_arr)
+        .ok_or_else(|| format!("'{k}' is not an array of 3"))?;
+    if a.len() != 3 {
+        return Err(format!("'{k}' is not an array of 3"));
+    }
+    Ok([hex_f32(&a[0])?, hex_f32(&a[1])?, hex_f32(&a[2])?])
+}
+
+fn get_f32(j: &Json, k: &str) -> Result<f32, String> {
+    hex_f32(j.get(k).ok_or_else(|| format!("'{k}' missing"))?)
+}
+
+fn need_u32(j: &Json, k: &str) -> Result<u32, String> {
+    j.get(k)
+        .and_then(Json::as_u32)
+        .ok_or_else(|| format!("'{k}' missing"))
+}
+
+/// The memory table's tuning (`EktMemoryConfig`), every field written.
+pub fn memory_config_json(c: &MemoryConfig) -> Json {
+    let mut j = Json::obj();
+    for (k, v) in [
+        ("vision_range", c.vision_range),
+        ("vision_near", c.vision_near),
+        ("vision_cos_fov", c.vision_cos_fov),
+        ("vision_cos_peripheral", c.vision_cos_peripheral),
+        ("peripheral_weight", c.peripheral_weight),
+        ("light_floor", c.light_floor),
+        ("seen_threshold", c.seen_threshold),
+        ("hearing_weight", c.hearing_weight),
+        ("hearing_threshold", c.hearing_threshold),
+        ("suspicion_rise", c.suspicion_rise),
+        ("suspicion_decay", c.suspicion_decay),
+        ("familiarity_rise", c.familiarity_rise),
+        ("familiarity_decay", c.familiarity_decay),
+        ("threat_sight", c.threat_sight),
+        ("threat_damage", c.threat_damage),
+        ("threat_decay", c.threat_decay),
+        ("search_cell", c.search_cell),
+        ("search_decay", c.search_decay),
+        ("search_radius", c.search_radius),
+        ("search_full", c.search_full),
+        ("search_skip", c.search_skip),
+    ] {
+        j.set(k, f32_hex(v));
+    }
+    j.with("max_age", c.max_age)
+}
+
+/// Inverse of [`memory_config_json`] (every field required).
+pub fn json_memory_config(j: &Json) -> Result<MemoryConfig, String> {
+    Ok(MemoryConfig {
+        vision_range: get_f32(j, "vision_range")?,
+        vision_near: get_f32(j, "vision_near")?,
+        vision_cos_fov: get_f32(j, "vision_cos_fov")?,
+        vision_cos_peripheral: get_f32(j, "vision_cos_peripheral")?,
+        peripheral_weight: get_f32(j, "peripheral_weight")?,
+        light_floor: get_f32(j, "light_floor")?,
+        seen_threshold: get_f32(j, "seen_threshold")?,
+        hearing_weight: get_f32(j, "hearing_weight")?,
+        hearing_threshold: get_f32(j, "hearing_threshold")?,
+        suspicion_rise: get_f32(j, "suspicion_rise")?,
+        suspicion_decay: get_f32(j, "suspicion_decay")?,
+        familiarity_rise: get_f32(j, "familiarity_rise")?,
+        familiarity_decay: get_f32(j, "familiarity_decay")?,
+        threat_sight: get_f32(j, "threat_sight")?,
+        threat_damage: get_f32(j, "threat_damage")?,
+        threat_decay: get_f32(j, "threat_decay")?,
+        search_cell: get_f32(j, "search_cell")?,
+        search_decay: get_f32(j, "search_decay")?,
+        search_radius: get_f32(j, "search_radius")?,
+        search_full: get_f32(j, "search_full")?,
+        search_skip: get_f32(j, "search_skip")?,
+        max_age: need_u32(j, "max_age")?,
+        reserved: [0; 10],
+    })
+}
+
+/// One perceive input (`EktPerceiveInput`): the `target_count` used
+/// targets are written in full; the unused slots keep their defaults.
+pub fn perceive_input_json(i: &PerceiveInput) -> Json {
+    let n = (i.target_count as usize).min(MAX_PERCEIVE_TARGETS);
+    Json::obj()
+        .with("row", i.row)
+        .with("flags", i.flags)
+        .with("pos", f3_json(i.pos))
+        .with("facing", f3_json(i.facing))
+        .with("hearing", f32_hex(i.hearing))
+        .with("damage", f32_hex(i.damage))
+        .with("damage_from", i.damage_from)
+        .with("target_count", i.target_count)
+        .with(
+            "targets",
+            Json::Arr(
+                i.targets[..n]
+                    .iter()
+                    .map(|t| {
+                        Json::obj()
+                            .with("target_id", t.target_id)
+                            .with("hostile", t.hostile)
+                            .with("occluded", t.occluded)
+                            .with("pos", f3_json(t.pos))
+                            .with("light", f32_hex(t.light))
+                            .with("cover", f32_hex(t.cover))
+                    })
+                    .collect(),
+            ),
+        )
+}
+
+/// Inverse of [`perceive_input_json`].
+pub fn json_perceive_input(j: &Json) -> Result<PerceiveInput, String> {
+    let mut i = PerceiveInput {
+        row: need_u32(j, "row")?,
+        flags: need_u32(j, "flags")?,
+        pos: json_f3(j.get("pos"), "pos")?,
+        facing: json_f3(j.get("facing"), "facing")?,
+        hearing: get_f32(j, "hearing")?,
+        damage: get_f32(j, "damage")?,
+        damage_from: need_u32(j, "damage_from")?,
+        target_count: need_u32(j, "target_count")?,
+        ..PerceiveInput::default()
+    };
+    let ts = j.get("targets").and_then(Json::as_arr).unwrap_or(&[]);
+    if ts.len() > MAX_PERCEIVE_TARGETS {
+        return Err("more than 4 targets".into());
+    }
+    for (slot, t) in i.targets.iter_mut().zip(ts) {
+        *slot = PerceiveTarget {
+            target_id: need_u32(t, "target_id")?,
+            hostile: need_u32(t, "hostile")?,
+            occluded: need_u32(t, "occluded")?,
+            pos: json_f3(t.get("pos"), "pos")?,
+            light: get_f32(t, "light")?,
+            cover: get_f32(t, "cover")?,
+            reserved: [0; 2],
+        };
+    }
+    Ok(i)
+}
+
+/// One noise (`EktNoiseEvent`).
+pub fn noise_json(n: &NoiseEvent) -> Json {
+    Json::obj()
+        .with("pos", f3_json(n.pos))
+        .with("loudness", f32_hex(n.loudness))
+        .with("radius", f32_hex(n.radius))
+        .with("source_id", n.source_id)
+}
+
+/// Inverse of [`noise_json`].
+pub fn json_noise(j: &Json) -> Result<NoiseEvent, String> {
+    Ok(NoiseEvent {
+        pos: json_f3(j.get("pos"), "pos")?,
+        loudness: get_f32(j, "loudness")?,
+        radius: get_f32(j, "radius")?,
+        source_id: need_u32(j, "source_id")?,
+        reserved: [0; 2],
+    })
+}
+
+/// A memory row's summary (`EktMemoryView`; the reserved tail is not
+/// written).
+pub fn memory_view_json(v: &MemoryView) -> Json {
+    Json::obj()
+        .with(
+            "outputs",
+            Json::Arr(v.outputs.iter().map(|&x| f32_hex(x)).collect()),
+        )
+        .with("last_known", f3_json(v.last_known))
+        .with("has_last_known", v.has_last_known)
+        .with("last_target_id", v.last_target_id)
+        .with("last_kind", v.last_kind)
+        .with("pulses", v.pulses)
+        .with("stimulus_count", v.stimulus_count)
+        .with("searched_count", v.searched_count)
+        .with("known_count", v.known_count)
+}
+
+/// A perception binding (`EktPerceptionBinding`).
+pub fn binding_json(b: &PerceptionBinding) -> Json {
+    Json::obj()
+        .with(
+            "columns",
+            Json::Arr(b.columns.iter().map(|&c| Json::from(c)).collect()),
+        )
+        .with("familiarity_slot", b.familiarity_slot)
+        .with("threat_slot", b.threat_slot)
+}
+
+/// Inverse of [`binding_json`].
+pub fn json_binding(j: &Json) -> Result<PerceptionBinding, String> {
+    let mut b = PerceptionBinding {
+        familiarity_slot: need_u32(j, "familiarity_slot")?,
+        threat_slot: need_u32(j, "threat_slot")?,
+        ..PerceptionBinding::default()
+    };
+    fill_u32(j, "columns", &mut b.columns)?;
+    Ok(b)
+}
+
+/// A remembered stimulus (`EktStimulus`; reserved not written).
+pub fn stimulus_json(s: &Stimulus) -> Json {
+    Json::obj()
+        .with("kind", s.kind)
+        .with("source_id", s.source_id)
+        .with("pos", f3_json(s.pos))
+        .with("strength", f32_hex(s.strength))
+        .with("age_pulses", s.age_pulses)
+}
+
+/// A search waypoint (`EktSearchWaypoint`).
+pub fn waypoint_json(w: &SearchWaypoint) -> Json {
+    Json::obj().with("id", w.id).with("pos", f3_json(w.pos))
+}
+
+/// Inverse of [`waypoint_json`].
+pub fn json_waypoint(j: &Json) -> Result<SearchWaypoint, String> {
+    Ok(SearchWaypoint {
+        id: need_u32(j, "id")?,
+        pos: json_f3(j.get("pos"), "pos")?,
+        reserved: [0; 4],
+    })
 }
 
 /// Floats as bit strings.
@@ -681,6 +1059,12 @@ fn run_inner(abi: &Abi, v: &Json, dir: &Path, opt: RunOptions) -> Result<Outcome
     if kind == "replay" {
         return run_replay(abi, v, dir);
     }
+    if kind == "hash" {
+        return run_hash(abi, v);
+    }
+    if kind == "perception" {
+        return run_perception(abi, v);
+    }
     let brain = v.get("brain").ok_or("no 'brain'")?;
     let (st, bh) = load_brain(abi, brain)?;
     let mut own = Owned {
@@ -797,6 +1181,18 @@ fn run_inner(abi: &Abi, v: &Json, dir: &Path, opt: RunOptions) -> Result<Outcome
                             )));
                         }
                     }
+                    Some("hash") => {
+                        let seed = hex_u64(step.get("seed").ok_or("no seed")?)?;
+                        let want = hex_u64(step.get("expect").ok_or("no expect")?)?;
+                        let mut h = 0u64;
+                        // SAFETY: live life table, out pointer.
+                        let st = unsafe { (abi.life_hash)(own.life, seed, &mut h) };
+                        if st != 0 || h != want {
+                            return Ok(Outcome::Fail(format!(
+                                "step {si}: ekt_life_hash returned {st} and {h:#018x}, expected {want:#018x}"
+                            )));
+                        }
+                    }
                     Some("think") => {
                         let residents: Vec<u32> = step
                             .get("residents")
@@ -857,6 +1253,23 @@ fn run_call(
     }
     // Row-by-row only for whole, successful calls of independent rows.
     let split = opt.row_by_row && want_status == 0 && life.is_none() && n > 1;
+    let want_modes = e.get("modes").and_then(Json::as_arr);
+    let mut modes: Vec<ModeState> = Vec::new();
+    let read_modes = |rows: usize, into: &mut Vec<ModeState>| -> Result<(), String> {
+        let mut m = vec![ModeState::default(); rows];
+        let mut count = 0u32;
+        // SAFETY: live thinker; `m` valid for `rows` writes.
+        let st = unsafe {
+            (own.abi.thinker_modes)(own.thinker, m.as_mut_ptr(), rows as u32, &mut count)
+        };
+        if st != 0 || count as usize != rows {
+            return Err(format!(
+                "ekt_thinker_modes returned {st} with {count} rows, expected {rows}"
+            ));
+        }
+        into.extend_from_slice(&m);
+        Ok(())
+    };
     let mut dec = before.clone();
     let mut traces: Vec<TraceEntry> = Vec::new();
     let mut rep = ThinkReport::default();
@@ -928,6 +1341,11 @@ fn run_call(
             if st != 0 {
                 return Ok(Some(format!("row {r} alone returned status {st}")));
             }
+            if want_modes.is_some() {
+                if let Err(f) = read_modes(1, &mut modes) {
+                    return Ok(Some(format!("row {r} alone: {f}")));
+                }
+            }
         }
     } else {
         let st = think(0, n, &mut dec, &mut traces, &mut rep);
@@ -936,6 +1354,22 @@ fn run_call(
         }
         if st != 0 {
             return Ok(None);
+        }
+        if want_modes.is_some() {
+            if let Err(f) = read_modes(n, &mut modes) {
+                return Ok(Some(f));
+            }
+        }
+    }
+    if let Some(wm) = want_modes {
+        for (r, (g, w)) in modes.iter().zip(wm).enumerate() {
+            if &mode_json(g) != w {
+                return Ok(Some(format!(
+                    "row {r}: mode {} expected {}",
+                    mode_json(g).compact(),
+                    w.compact()
+                )));
+            }
         }
     }
     let want_dec: Vec<Decision> = e
@@ -983,6 +1417,317 @@ fn run_call(
         }
     }
     Ok(None)
+}
+
+/// `hash`: `ekt_decisions_hash` of each case's decisions and seed.
+fn run_hash(abi: &Abi, v: &Json) -> Result<Outcome, String> {
+    let cases = v.get("cases").and_then(Json::as_arr).ok_or("no 'cases'")?;
+    for (i, c) in cases.iter().enumerate() {
+        let dec: Vec<Decision> = c
+            .get("decisions")
+            .and_then(Json::as_arr)
+            .ok_or("no decisions")?
+            .iter()
+            .map(json_dec)
+            .collect::<Result<_, _>>()?;
+        let seed = hex_u64(c.get("seed").ok_or("no seed")?)?;
+        let want = hex_u64(c.get("expect").ok_or("no expect")?)?;
+        let mut h = 0u64;
+        // SAFETY: `dec` valid for its length; out pointer.
+        let st = unsafe { (abi.decisions_hash)(dec.as_ptr(), dec.len() as u32, seed, &mut h) };
+        if st != 0 || h != want {
+            return Ok(Outcome::Fail(format!(
+                "case {i}: ekt_decisions_hash returned {st} and {h:#018x}, expected {want:#018x}"
+            )));
+        }
+    }
+    Ok(Outcome::Pass)
+}
+
+/// `perception`: a memory table driven through `ekt_memory_*`.
+fn run_perception(abi: &Abi, v: &Json) -> Result<Outcome, String> {
+    let cfg = json_memory_config(v.get("config").ok_or("no 'config'")?)?;
+    let rows = need_u32(v, "rows")?;
+    let mut h: Handle = std::ptr::null_mut();
+    // SAFETY: valid config and out pointer.
+    let st = unsafe { (abi.memory_create)(&cfg, rows, &mut h) };
+    let want = v.get("expect").map_or(Ok(0), |e| get_u32(e, "status", 0))? as i32;
+    if st != want {
+        // SAFETY: NULL or live.
+        unsafe { (abi.memory_destroy)(h) };
+        return Ok(Outcome::Fail(format!(
+            "ekt_memory_create returned {st}, expected {want}"
+        )));
+    }
+    if st != 0 {
+        return Ok(Outcome::Pass);
+    }
+    struct Mem(Abi, Handle);
+    impl Drop for Mem {
+        fn drop(&mut self) {
+            // SAFETY: live handle owned here.
+            unsafe { (self.0.memory_destroy)(self.1) };
+        }
+    }
+    let mem = Mem(*abi, h);
+    let steps = v.get("steps").and_then(Json::as_arr).ok_or("no 'steps'")?;
+    for (si, step) in steps.iter().enumerate() {
+        let fail = |what: String| Ok(Outcome::Fail(format!("step {si}: {what}")));
+        let e = step.get("expect");
+        let want_status = e.map_or(Ok(0), |e| get_u32(e, "status", 0))? as i32;
+        match step.get("op").and_then(Json::as_str) {
+            Some("perceive") => {
+                let inputs: Vec<PerceiveInput> = step
+                    .get("inputs")
+                    .and_then(Json::as_arr)
+                    .ok_or("no inputs")?
+                    .iter()
+                    .map(json_perceive_input)
+                    .collect::<Result<_, _>>()?;
+                let noises: Vec<NoiseEvent> = step
+                    .get("noises")
+                    .and_then(Json::as_arr)
+                    .ok_or("no noises")?
+                    .iter()
+                    .map(json_noise)
+                    .collect::<Result<_, _>>()?;
+                // SAFETY: live table; arrays valid for their lengths.
+                let st = unsafe {
+                    (abi.memory_perceive)(
+                        mem.1,
+                        inputs.as_ptr(),
+                        inputs.len() as u32,
+                        noises.as_ptr(),
+                        noises.len() as u32,
+                    )
+                };
+                if st != want_status {
+                    return fail(format!(
+                        "ekt_memory_perceive returned {st}, expected {want_status}"
+                    ));
+                }
+            }
+            Some("view") => {
+                let row = need_u32(step, "row")?;
+                let mut out = MemoryView::default();
+                // SAFETY: live table, out pointer.
+                let st = unsafe { (abi.memory_view)(mem.1, row, &mut out) };
+                if st != want_status {
+                    return fail(format!(
+                        "ekt_memory_view returned {st}, expected {want_status}"
+                    ));
+                }
+                if st == 0 {
+                    let got = memory_view_json(&out);
+                    let w = e.and_then(|e| e.get("view")).ok_or("no expect.view")?;
+                    if &got != w {
+                        return fail(format!(
+                            "row {row} is {} expected {}",
+                            got.compact(),
+                            w.compact()
+                        ));
+                    }
+                }
+            }
+            Some("known") => {
+                let row = need_u32(step, "row")?;
+                let id = need_u32(step, "target_id")?;
+                let (mut f, mut t, mut k) = (0f32, 0f32, 0u32);
+                // SAFETY: live table, out pointers.
+                let st =
+                    unsafe { (abi.memory_known_target)(mem.1, row, id, &mut f, &mut t, &mut k) };
+                if st != want_status {
+                    return fail(format!(
+                        "ekt_memory_known_target returned {st}, expected {want_status}"
+                    ));
+                }
+                if st == 0 {
+                    let got = Json::obj()
+                        .with("known", k)
+                        .with("familiarity", f32_hex(f))
+                        .with("threat", f32_hex(t));
+                    let w = e.and_then(|e| e.get("known")).ok_or("no expect.known")?;
+                    if &got != w {
+                        return fail(format!("known {} expected {}", got.compact(), w.compact()));
+                    }
+                }
+            }
+            Some("stimulus") => {
+                let row = need_u32(step, "row")?;
+                let index = need_u32(step, "index")?;
+                let mut out = Stimulus::default();
+                let mut found = 0u32;
+                // SAFETY: live table, out pointers.
+                let st = unsafe { (abi.memory_stimulus)(mem.1, row, index, &mut out, &mut found) };
+                if st != want_status {
+                    return fail(format!(
+                        "ekt_memory_stimulus returned {st}, expected {want_status}"
+                    ));
+                }
+                if st == 0 {
+                    let got = if found != 0 {
+                        stimulus_json(&out)
+                    } else {
+                        Json::Null
+                    };
+                    let w = e
+                        .and_then(|e| e.get("stimulus"))
+                        .ok_or("no expect.stimulus")?;
+                    if &got != w {
+                        return fail(format!(
+                            "stimulus {} expected {}",
+                            got.compact(),
+                            w.compact()
+                        ));
+                    }
+                }
+            }
+            Some("mark_searched") => {
+                let row = need_u32(step, "row")?;
+                let pos = json_f3(step.get("pos"), "pos")?;
+                // SAFETY: live table; `pos` valid for 3 reads.
+                let st = unsafe { (abi.memory_mark_searched)(mem.1, row, pos.as_ptr()) };
+                if st != want_status {
+                    return fail(format!(
+                        "ekt_memory_mark_searched returned {st}, expected {want_status}"
+                    ));
+                }
+            }
+            Some("reset_row") => {
+                let row = need_u32(step, "row")?;
+                // SAFETY: live table.
+                let st = unsafe { (abi.memory_reset_row)(mem.1, row) };
+                if st != want_status {
+                    return fail(format!(
+                        "ekt_memory_reset_row returned {st}, expected {want_status}"
+                    ));
+                }
+            }
+            Some("propose_search") => {
+                let row = need_u32(step, "row")?;
+                let wps: Vec<SearchWaypoint> = step
+                    .get("waypoints")
+                    .and_then(Json::as_arr)
+                    .ok_or("no waypoints")?
+                    .iter()
+                    .map(json_waypoint)
+                    .collect::<Result<_, _>>()?;
+                let max = need_u32(step, "max_ids")?;
+                let mut ids = vec![NO_ID; max as usize];
+                let mut n = 0u32;
+                // SAFETY: live table; arrays valid for their lengths.
+                let st = unsafe {
+                    (abi.memory_propose_search)(
+                        mem.1,
+                        row,
+                        wps.as_ptr(),
+                        wps.len() as u32,
+                        ids.as_mut_ptr(),
+                        max,
+                        &mut n,
+                    )
+                };
+                if st != want_status {
+                    return fail(format!(
+                        "ekt_memory_propose_search returned {st}, expected {want_status}"
+                    ));
+                }
+                if st == 0 {
+                    let got = Json::Arr(ids[..n as usize].iter().map(|&i| Json::from(i)).collect());
+                    let w = e.and_then(|e| e.get("ids")).ok_or("no expect.ids")?;
+                    if &got != w {
+                        return fail(format!("ids {} expected {}", got.compact(), w.compact()));
+                    }
+                }
+            }
+            Some("write_features") => {
+                let b = json_binding(step.get("binding").ok_or("no binding")?)?;
+                let mrows: Vec<u32> = step
+                    .get("memory_rows")
+                    .and_then(Json::as_arr)
+                    .ok_or("no memory_rows")?
+                    .iter()
+                    .map(|r| r.as_u32().ok_or("bad row"))
+                    .collect::<Result<_, _>>()?;
+                let stride = need_u32(step, "row_stride")? as usize;
+                let mut raw = json_floats(step.get("raw"))?;
+                // SAFETY: live table; arrays valid for their lengths.
+                let st = unsafe {
+                    (abi.memory_write_features)(
+                        mem.1,
+                        &b,
+                        mrows.as_ptr(),
+                        mrows.len() as u32,
+                        raw.as_mut_ptr(),
+                        raw.len(),
+                        stride,
+                    )
+                };
+                if st != want_status {
+                    return fail(format!(
+                        "ekt_memory_write_features returned {st}, expected {want_status}"
+                    ));
+                }
+                if st == 0 {
+                    let got = floats_json(&raw);
+                    let w = e.and_then(|e| e.get("raw")).ok_or("no expect.raw")?;
+                    if &got != w {
+                        return fail(format!("raw {} expected {}", got.compact(), w.compact()));
+                    }
+                }
+            }
+            Some("write_target_features") => {
+                let b = json_binding(step.get("binding").ok_or("no binding")?)?;
+                let mrows: Vec<u32> = step
+                    .get("memory_rows")
+                    .and_then(Json::as_arr)
+                    .ok_or("no memory_rows")?
+                    .iter()
+                    .map(|r| r.as_u32().ok_or("bad row"))
+                    .collect::<Result<_, _>>()?;
+                let mut cands: Vec<NpcCandidates> = step
+                    .get("candidates")
+                    .and_then(Json::as_arr)
+                    .ok_or("no candidates")?
+                    .iter()
+                    .map(json_cand)
+                    .collect::<Result<_, _>>()?;
+                if cands.len() < mrows.len() {
+                    return Err("fewer candidates than memory rows".into());
+                }
+                // SAFETY: live table; arrays valid for `mrows.len()` rows.
+                let st = unsafe {
+                    (abi.memory_write_target_features)(
+                        mem.1,
+                        &b,
+                        mrows.as_ptr(),
+                        mrows.len() as u32,
+                        cands.as_mut_ptr(),
+                    )
+                };
+                if st != want_status {
+                    return fail(format!(
+                        "ekt_memory_write_target_features returned {st}, expected {want_status}"
+                    ));
+                }
+                if st == 0 {
+                    let got = Json::Arr(cands.iter().map(cand_json).collect());
+                    let w = e
+                        .and_then(|e| e.get("candidates"))
+                        .ok_or("no expect.candidates")?;
+                    if &got != w {
+                        return fail(format!(
+                            "candidates {} expected {}",
+                            got.compact(),
+                            w.compact()
+                        ));
+                    }
+                }
+            }
+            _ => return Err(format!("step {si}: unknown op")),
+        }
+    }
+    Ok(Outcome::Pass)
 }
 
 fn run_replay(abi: &Abi, v: &Json, dir: &Path) -> Result<Outcome, String> {
@@ -1123,19 +1868,51 @@ fn replay_round_trip_inner(abi: &Abi, v: &Json) -> Result<Outcome, String> {
         if st != 0 {
             return Ok(Outcome::Fail(format!("think returned {st}")));
         }
+        let with_modes = e.get("modes").is_some();
+        let mut modes = vec![ModeState::default(); cands.len()];
+        if with_modes {
+            let mut count = 0u32;
+            // SAFETY: live thinker; `modes` valid for its length.
+            let st = unsafe {
+                (abi.thinker_modes)(
+                    own.thinker,
+                    modes.as_mut_ptr(),
+                    modes.len() as u32,
+                    &mut count,
+                )
+            };
+            if st != 0 {
+                return Ok(Outcome::Fail(format!("ekt_thinker_modes returned {st}")));
+            }
+        }
         // SAFETY: as above.
         let st = unsafe {
-            (abi.replay_record)(
-                log.1,
-                sv,
-                view,
-                stride,
-                cands.as_ptr(),
-                cands.len() as u32,
-                before.as_ptr(),
-                after.as_ptr(),
-                &rep,
-            )
+            if with_modes {
+                (abi.replay_record_modes)(
+                    log.1,
+                    sv,
+                    view,
+                    stride,
+                    cands.as_ptr(),
+                    cands.len() as u32,
+                    before.as_ptr(),
+                    after.as_ptr(),
+                    &rep,
+                    modes.as_ptr(),
+                )
+            } else {
+                (abi.replay_record)(
+                    log.1,
+                    sv,
+                    view,
+                    stride,
+                    cands.as_ptr(),
+                    cands.len() as u32,
+                    before.as_ptr(),
+                    after.as_ptr(),
+                    &rep,
+                )
+            }
         };
         if st != 0 {
             return Ok(Outcome::Fail(format!("ekt_replay_record returned {st}")));

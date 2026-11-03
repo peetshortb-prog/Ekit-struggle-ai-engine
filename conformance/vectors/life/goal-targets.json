@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
+  "suite_version": "2.0.0",
   "id": "life/goal-targets",
   "kind": "life",
   "description": "A goal's own 'target <feature> <weight>' lines choose the target it is aimed at when it is picked (a non-finite term skips the slot); goals without them take the best game score.",
@@ -90,7 +90,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 1,
@@ -103,7 +106,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -142,6 +148,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0x2a55791c798d899e",
+      "expect": "0x66cc4398d9779ba8"
     },
     {
       "state_version": 501,
@@ -224,7 +235,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 1,
@@ -237,7 +251,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -276,6 +293,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0x830d05902a7ef393",
+      "expect": "0xee8a4b5b109c905b"
     },
     {
       "state_version": 502,
@@ -358,7 +380,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 2,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 1,
@@ -371,7 +396,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -410,6 +438,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0x1f026ec1309bc8e6",
+      "expect": "0x9cb12bc07afd500a"
     },
     {
       "state_version": 503,
@@ -492,7 +525,10 @@
             "top_feature_id": 1,
             "reason": 0,
             "goal_age_pulses": 0,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           },
           {
             "npc_id": 1,
@@ -505,7 +541,10 @@
             "top_feature_id": 0,
             "reason": 0,
             "goal_age_pulses": 1,
-            "style_id": 0
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
           }
         ]
       },
@@ -544,6 +583,11 @@
         "memory": [4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295, 4294967295],
         "memory_len": 0
       }
+    },
+    {
+      "op": "hash",
+      "seed": "0xf6f5cab12ab5c585",
+      "expect": "0x3ba902a4942ba5b7"
     }
   ]
 }

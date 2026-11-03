@@ -1,12 +1,12 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "1.0.0",
-  "id": "replay/format5-dropped",
+  "suite_version": "2.0.0",
+  "id": "replay/format6-dropped",
   "kind": "replay",
   "description": "A ring too small for every call: the oldest records were dropped and the header counts them.",
-  "covers": ["replay format 5", "replay dropped"],
-  "file": "format5-dropped.uaereplay",
-  "bytes": 16326,
+  "covers": ["replay format 6", "replay dropped"],
+  "file": "format6-dropped.uaereplay",
+  "bytes": 16342,
   "expect": {
     "status": 0,
     "report": {
@@ -19,9 +19,11 @@
     }
   },
   "reference": {
-    "format_version": 5,
+    "format_version": 6,
     "math_version": 3,
     "records": 2,
+    "mode_records": 0,
+    "perception_records": 0,
     "after_digest_fnv1a64": "0xedb3095df12ca50e"
   }
 }
