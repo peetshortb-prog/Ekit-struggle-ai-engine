@@ -465,7 +465,9 @@ fn every_entry_point_catches_panics() {
         include_str!("../src/console.rs"),
         include_str!("../src/buffers.rs"),
     ] {
-        let mut rest = src;
+        // A Windows checkout may have CRLF line ends.
+        let src = src.replace("\r\n", "\n");
+        let mut rest = src.as_str();
         while let Some(at) = rest.find("extern \"C\" fn ekt_") {
             let tail = &rest[at + "extern \"C\" fn ".len()..];
             let name: String = tail
