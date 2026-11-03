@@ -2985,9 +2985,13 @@ fn brain_names(b: &Brain, kind: u32) -> Result<std::borrow::Cow<'_, [String]>, E
 
 /// Lint `brain`: lines that load fine but may not do what they look like
 /// (`remember` and `goal` lines a plain think call ignores, features and
-/// target features nothing weighs, events no `remember` line uses). Writes
-/// one `code: message` line per finding, each ending in `\n`, into `buf`
-/// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
+/// target features nothing weighs, events no `remember` line uses, verbs
+/// that can never be legal or never win under the declared `range` lines,
+/// curves outside those ranges, styles that change nothing, weights that
+/// saturate the softmax, twin verbs, idle `variety`; see
+/// `ekit_core::lint`). A message about a line starts with it (`line 12:`).
+/// Writes one `code: message` line per finding, each ending in `\n`, into
+/// `buf` (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`).
 /// `*out_len` (may be NULL) is the full text length in bytes (excluding
 /// NUL); `*out_count` (may be NULL) the number of findings, 0 for a clean
 /// brain. Call with `buf_len == 0` to size the buffer.
