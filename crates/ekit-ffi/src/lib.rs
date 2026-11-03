@@ -76,7 +76,7 @@ pub use remote::*;
 #[global_allocator]
 static EKT_GLOBAL_ALLOC: console::EktGlobalAlloc = console::EktGlobalAlloc;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, CStr};
 use std::panic::AssertUnwindSafe;
 
@@ -1159,9 +1159,13 @@ pub struct EktModeState {
 
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+    /// A static message (`fail_static`): read before `LAST_ERROR`. No heap
+    /// and no destructor, so setting it never allocates.
+    static LAST_ERROR_STATIC: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
 fn set_last_error(msg: &str) {
+    LAST_ERROR_STATIC.with(|s| s.set(None));
     if !msg.is_empty() {
         console::log_message(EKT_LOG_DEBUG, msg);
     }
@@ -1209,6 +1213,14 @@ fn not_built_gpu() -> EktStatus {
 
 fn fail(status: EktStatus, msg: &str) -> EktStatus {
     set_last_error(msg);
+    status
+}
+
+/// `fail` that allocates nothing, for calls that must not allocate before
+/// the game's allocator is in (`ekt_set_allocator`, `ekt_memory_stats`): an
+/// allocation there would lock the system allocator in for good. Not logged.
+fn fail_static(status: EktStatus, msg: &'static str) -> EktStatus {
+    LAST_ERROR_STATIC.with(|s| s.set(Some(msg)));
     status
 }
 
@@ -1292,7 +1304,9 @@ pub unsafe extern "C" fn ekt_last_error_message(buf: *mut c_char, buf_len: usize
     catch_unwind(|| {
         LAST_ERROR.with(|e| {
             let e = e.borrow();
-            let bytes = e.as_bytes();
+            let bytes = LAST_ERROR_STATIC
+                .with(Cell::get)
+                .map_or(e.as_bytes(), str::as_bytes);
             if !buf.is_null() && buf_len > 0 {
                 let n = bytes.len().min(buf_len - 1);
                 // SAFETY: `buf` is non-null and valid for `buf_len` bytes by

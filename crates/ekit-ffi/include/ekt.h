@@ -3261,6 +3261,9 @@ enum EktStatus ekt_train_memory(const uint8_t *log,
 // `realloc_fn` is optional, `reserved_tail` must be 0. The struct is copied;
 // the callbacks and `user` must stay valid for the life of the process.
 //
+// A refused call (NULL, a missing callback, a reserved word set) allocates
+// nothing, so a correct call after it still succeeds.
+//
 // A Rust program linking the `ekt` crate allocates in its runtime before
 // `main`, so there this always returns `EKT_STATUS_ALLOCATOR_LOCKED`; from a
 // C or C++ game that links the library, the first call succeeds.

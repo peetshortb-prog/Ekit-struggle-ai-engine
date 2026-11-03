@@ -102,12 +102,22 @@ fn allocator_is_refused_after_the_first_allocation() {
     };
     // SAFETY: valid struct or NULL, as the call allows.
     unsafe {
+        // A refused call allocates nothing (in a C game it would otherwise
+        // lock the system allocator in before the right call), and its
+        // message is still readable.
+        let before = stats().allocations;
         assert_eq!(ekt_set_allocator(ptr::null()), EktStatus::NullPointer);
         a.reserved_tail[1] = 1;
         assert_eq!(ekt_set_allocator(&a), EktStatus::InvalidArgument);
         a.reserved_tail[1] = 0;
         a.free_fn = None;
         assert_eq!(ekt_set_allocator(&a), EktStatus::NullPointer);
+        assert_eq!(ekt_memory_stats(ptr::null_mut()), EktStatus::NullPointer);
+        assert_eq!(stats().allocations, before, "a refused call allocated");
+        let mut buf = [0 as std::ffi::c_char; 128];
+        let n = ekt_last_error_message(buf.as_mut_ptr(), buf.len());
+        let msg = std::ffi::CStr::from_ptr(buf.as_ptr()).to_str().unwrap();
+        assert_eq!((n, msg), (msg.len(), "out is NULL"));
         a.free_fn = Some(never_free);
         assert_eq!(ekt_set_allocator(&a), EktStatus::AllocatorLocked);
         assert_eq!(ekt_set_allocator(&a), EktStatus::AllocatorLocked);

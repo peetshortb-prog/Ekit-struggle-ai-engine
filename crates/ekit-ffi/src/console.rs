@@ -304,6 +304,9 @@ unsafe impl GlobalAlloc for EktGlobalAlloc {
 /// `realloc_fn` is optional, `reserved_tail` must be 0. The struct is copied;
 /// the callbacks and `user` must stay valid for the life of the process.
 ///
+/// A refused call (NULL, a missing callback, a reserved word set) allocates
+/// nothing, so a correct call after it still succeeds.
+///
 /// A Rust program linking the `ekt` crate allocates in its runtime before
 /// `main`, so there this always returns `EKT_STATUS_ALLOCATOR_LOCKED`; from a
 /// C or C++ game that links the library, the first call succeeds.
@@ -313,21 +316,22 @@ unsafe impl GlobalAlloc for EktGlobalAlloc {
 /// as `EktMallocFn`, `EktReallocFn` and `EktFreeFn` document.
 #[no_mangle]
 pub unsafe extern "C" fn ekt_set_allocator(allocator: *const EktAllocator) -> EktStatus {
-    // No `guard` and no error message on success: this call must allocate
-    // nothing (an allocation would lock the system allocator in).
+    // No `guard`, and failures use the static error slot: this call must
+    // allocate nothing (an allocation would lock the system allocator in, so
+    // one bad call would refuse every later good one).
     if allocator.is_null() {
-        return crate::fail(EktStatus::NullPointer, "allocator is NULL");
+        return crate::fail_static(EktStatus::NullPointer, "allocator is NULL");
     }
     // SAFETY: non-null, valid for a read by contract.
     let a = unsafe { allocator.read_unaligned() };
     let (Some(malloc), Some(free)) = (a.malloc_fn, a.free_fn) else {
-        return crate::fail(
+        return crate::fail_static(
             EktStatus::NullPointer,
             "EktAllocator.malloc_fn and EktAllocator.free_fn are required",
         );
     };
     if a.reserved_tail != [0; 4] {
-        return crate::fail(
+        return crate::fail_static(
             EktStatus::InvalidArgument,
             "EktAllocator.reserved_tail must be 0",
         );
@@ -347,7 +351,7 @@ pub unsafe extern "C" fn ekt_set_allocator(allocator: *const EktAllocator) -> Ek
             "ekt_set_allocator came after the library's first allocation: call it before any other ekt function"
         };
         log_message(EKT_LOG_WARN, msg);
-        return crate::fail(EktStatus::AllocatorLocked, msg);
+        return crate::fail_static(EktStatus::AllocatorLocked, msg);
     }
     HOOK_MALLOC.store(malloc as *mut (), Ordering::Relaxed);
     HOOK_REALLOC.store(
@@ -369,7 +373,7 @@ pub unsafe extern "C" fn ekt_set_allocator(allocator: *const EktAllocator) -> Ek
 #[no_mangle]
 pub unsafe extern "C" fn ekt_memory_stats(out: *mut EktMemoryStats) -> EktStatus {
     if out.is_null() {
-        return crate::fail(EktStatus::NullPointer, "out is NULL");
+        return crate::fail_static(EktStatus::NullPointer, "out is NULL");
     }
     let s = EktMemoryStats {
         bytes_live: LIVE.load(Ordering::Relaxed) as u64,

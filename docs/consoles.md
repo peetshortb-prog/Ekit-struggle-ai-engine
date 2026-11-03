@@ -80,6 +80,10 @@ and `ekt_replay_record` after warm-up (0 allocations, 0 bytes of growth), and
 The core's `thinker_alloc` test covers the remaining decision calls (life,
 squads, hot-swap flip, training record).
 
+A refused call (NULL, a missing callback, a reserved word set) allocates
+nothing (its message is static), so the right call after it still
+succeeds.
+
 A Rust program that links the `ekt` crate cannot install an allocator this
 way (its runtime allocates before `main`); it should use its own
 `#[global_allocator]` and not link the C ABI crate.

@@ -160,6 +160,17 @@ int main(int argc, char **argv) {
     alloc.realloc_fn = game_realloc;
     alloc.free_fn = game_free;
     alloc.user = &heap;
+    /* Refused calls allocate nothing, so the right one still succeeds. */
+    EXPECT(ekt_set_allocator(NULL) == EKT_STATUS_NULL_POINTER);
+    alloc.free_fn = NULL;
+    EXPECT(ekt_set_allocator(&alloc) == EKT_STATUS_NULL_POINTER);
+    alloc.free_fn = game_free;
+    alloc.reserved_tail[2] = 1;
+    EXPECT(ekt_set_allocator(&alloc) == EKT_STATUS_INVALID_ARGUMENT);
+    alloc.reserved_tail[2] = 0;
+    EXPECT(ekt_memory_stats(NULL) == EKT_STATUS_NULL_POINTER);
+    CHECK(ekt_memory_stats(&st));
+    EXPECT(st.allocations == 0 && st.custom_allocator == 0);
     CHECK(ekt_set_allocator(&alloc));
     EXPECT(ekt_set_allocator(&alloc) == EKT_STATUS_ALLOCATOR_LOCKED);
 
