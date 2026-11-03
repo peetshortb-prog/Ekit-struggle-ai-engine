@@ -67,7 +67,7 @@ jobs:
       - name: C examples with -fsanitize=address,undefined
         run: |
           for ex in think_cpu core_smoke; do
-            clang -std=c11 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
+            cc -std=c11 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
               -fno-sanitize-recover=undefined -Wall -Wextra -Werror \
               -I crates/ekit-ffi/include crates/ekit-ffi/examples/c/$ex.c \
               target/debug/libekt.a -lpthread -ldl -lm -o target/asan_$ex
