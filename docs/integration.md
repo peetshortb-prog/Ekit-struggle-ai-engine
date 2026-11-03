@@ -370,6 +370,14 @@ maximum). CPU only; through the helper as `ekt_remote_slots_*`.
 
 ## 9. Stability: C ABI 1
 
+**Layout checks.** Compiled as C11 or C++11 (or later), both headers check
+every struct's size and field offsets against the library with
+`_Static_assert` / `static_assert`, so a header and library that drifted
+apart fail to compile. Structs with pointer or `size_t` fields
+(`EktTensorView`, `EktTensorViewMut`, `EktRemoteOptions`) and alignments
+are checked on 64-bit targets only; on 32-bit targets every other struct
+has the same size and offsets (i686 Linux aligns `uint64_t` to 4).
+
 **Start with the core tier.** `include/ekt_core.h` declares the 24
 functions (and only the types they use) an integration needs; most games
 never need more:
