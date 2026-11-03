@@ -54,6 +54,11 @@ required-features = ["gpu"]
 name = "lockstep"
 path = "../../examples/lockstep/main.rs"
 
+# The AI director sample (docs/samples-director.md), beside its brain.
+[[example]]
+name = "director"
+path = "../../examples/samples/director/main.rs"
+
 [[example]]
 name = "matmul_bench"
 required-features = ["gpu"]

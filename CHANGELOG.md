@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- AI director sample (`examples/samples/director/`, `docs/samples-director.md`):
+  Left 4 Dead-style pacing from one brain row decided once per pulse over
+  level-wide aggregates (intensity, damage taken, enemies near, low ammo,
+  downs, time since the last peak, progress). Verbs `build_up`,
+  `spawn_wave`, `spawn_special`, `peak`, `relax`, `reward`, `hold`; modes
+  `build_up -> peak -> relax -> build_up` with `min_stay` and transitions on
+  intensity thresholds plus time fallbacks, so the rhythm is guaranteed.
+  The `director` example plays a seeded 10-minute level (2 pulses/s, a
+  4-survivor squad) and writes a replay; `tests/director.rs` checks the
+  rhythm on 65 levels, reruns and 1 vs 2 threads bit for bit, the replay,
+  and a golden digest; `director.checks` states the rhythm as Workbench
+  time rules. Uses only existing features: no engine, brain-format or
+  replay-format change.
 - Decisions no longer depend on the host thread's CPU float modes: every
   decision call and worker thread runs with IEEE defaults (no flush-to-zero,
   no denormals-are-zero, round-to-nearest) and restores the host's modes on

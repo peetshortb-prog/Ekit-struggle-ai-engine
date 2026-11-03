@@ -122,6 +122,7 @@ weight.
 | a programmer wiring it in | [docs/integration.md](docs/integration.md): the C API, threading, budgets and crowds, replays, hot-swap; GPU and helper process (experimental) |
 | adding senses to guards or companions | [docs/perception.md](docs/perception.md): deterministic vision, hearing, suspicion and last-known-position memory that write plain feature columns |
 | relying on replays or lockstep | [docs/determinism.md](docs/determinism.md): exactly what is bit-identical, how it is tested, what the host must not do; [docs/desync-check.md](docs/desync-check.md): check it on your own hardware; [docs/lockstep.md](docs/lockstep.md): per-tick hashes and rollback |
+| pacing a whole level | [docs/samples-director.md](docs/samples-director.md): an AI director sample (Left 4 Dead-style build-up, peak, relax) from one brain row, with a guaranteed rhythm, tests and Workbench checks |
 | deciding whether to use it | [docs/when-not-to-use.md](docs/when-not-to-use.md): where a behaviour tree or StateTree is the better tool |
 | curious about the GPU engine | [docs/gpu-engine.md](docs/gpu-engine.md): ring buffer, kernels, budgets and caps (experimental) |
 
@@ -138,7 +139,8 @@ crates/
   ekit-ffi/    C ABI over ekit-core (libekt: cdylib + staticlib), headers include/ekt.h
                (full) and include/ekt_core.h (the core tier)
   ekit-remote/ optional helper process: ekt-host binary + client over shared memory
-examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/)
+examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/;
+               samples/director: the AI director sample)
 gallery/       ten ready-to-use role brains with adapters and READMEs
 docs/          the guides above
 ```

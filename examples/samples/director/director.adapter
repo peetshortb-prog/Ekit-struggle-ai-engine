@@ -1,0 +1,13 @@
+# Ekit Observation Adapter v1 - for examples/samples/director/director.brain.
+#
+# The game's level-wide aggregates, in the game's own units, mapped onto
+# the director's features (feature = raw * scale + bias). Swap the left
+# column for your own signals; see docs/samples-director.md.
+schema_version = 1
+map squad_intensity   -> intensity     scale=0.01   bias=0 default=0
+map damage_5s         -> damage_taken  scale=0.0025 bias=0 default=0
+map enemies_near      -> enemies_near  scale=0.025  bias=0 default=0
+map survivors_low_ammo -> ammo_low     scale=0.25   bias=0 default=0
+map downs_60s         -> recent_deaths scale=0.25   bias=0 default=0
+map since_peak_s      -> since_peak    scale=1      bias=0 default=30
+map progress_pct      -> progress      scale=0.01   bias=0 default=0
