@@ -4209,6 +4209,10 @@ fn life_replay_through_c_abi() {
             (30, 0, 30, EKT_REPLAY_MISMATCH_NONE),
             "{rr:?}"
         );
+        assert_eq!(
+            (rr.unrecorded_life_records, rr.first_unrecorded_life_record),
+            (0, u32::MAX)
+        );
         // The last 7 calls, written from the log and trimmed from the file,
         // are the same file and re-decide on their own.
         assert_eq!(ekt_replay_write_last(log, 7, last.as_ptr()), EktStatus::Ok);
@@ -4297,11 +4301,11 @@ fn life_replay_through_c_abi() {
         assert_eq!(
             (
                 rr.mismatched_records,
-                rr.first_mismatch_record,
-                rr.first_mismatch_row,
-                rr.first_mismatch_kind
+                rr.unrecorded_life_records,
+                rr.first_unrecorded_life_record
             ),
-            (1, 30, 0, EKT_REPLAY_MISMATCH_RESIDENT_BETWEEN_CALLS)
+            (0, 1, 30),
+            "{rr:?}"
         );
 
         ekt_replay_destroy(log);

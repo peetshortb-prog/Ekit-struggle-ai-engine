@@ -123,7 +123,7 @@ fn a_small_ring_that_dropped_old_calls_still_re_decides() {
 }
 
 #[test]
-fn an_event_pushed_without_recording_is_named_between_calls() {
+fn an_event_pushed_without_recording_is_counted_not_a_mismatch() {
     let (bytes, _, _) = life_battle::record(
         8 << 20,
         Faults {
@@ -131,12 +131,38 @@ fn an_event_pushed_without_recording_is_named_between_calls() {
         },
     );
     let rep = ReplayFile::from_bytes(&bytes).unwrap().replay().unwrap();
-    // Decisions still re-decide (the record carries the state with the
+    // Every call still re-decides (the record carries the state with the
     // event), but the replay says the table changed behind its back.
-    assert_eq!(rep.mismatched_records, 1, "{rep:?}");
-    assert_eq!(rep.first_mismatch_record, 25);
-    assert_eq!(rep.first_mismatch_kind, mismatch::RESIDENT_BETWEEN_CALLS);
-    assert!((rep.first_mismatch_row as usize) < ROWS);
+    assert_eq!(rep.mismatched_records, 0, "{rep:?}");
+    assert_eq!(
+        (
+            rep.unrecorded_life_records,
+            rep.first_unrecorded_life_record
+        ),
+        (1, 25),
+        "{rep:?}"
+    );
+    // A clean recording has none, and neither does any trimmed window of it.
+    let (clean, _, _) = life_battle::record(8 << 20, Faults::default());
+    let rep = ReplayFile::from_bytes(&clean).unwrap().replay().unwrap();
+    assert_eq!(
+        (
+            rep.unrecorded_life_records,
+            rep.first_unrecorded_life_record
+        ),
+        (0, u32::MAX)
+    );
+    let cut = trim_replay(&clean, 17).unwrap();
+    let rep = ReplayFile::from_bytes(&cut).unwrap().replay().unwrap();
+    assert_eq!(rep.unrecorded_life_records, 0);
+    // Calls missing in between (a live buffer with gaps) show the same way.
+    let mut gappy = ReplayFile::from_bytes(&clean).unwrap();
+    gappy.records.remove(30);
+    let rep = gappy.replay().unwrap();
+    assert_eq!(
+        (rep.mismatched_records, rep.unrecorded_life_records),
+        (0, 1)
+    );
 }
 
 #[test]
@@ -154,9 +180,16 @@ fn a_resident_that_comes_out_differently_is_named() {
     assert_eq!(rep.first_mismatch_record, 33);
     assert_eq!(rep.first_mismatch_row, 4);
     assert_eq!(rep.first_mismatch_kind, mismatch::RESIDENT);
-    // The next call starts from what the file says, so it is flagged as a
-    // change between calls, and nothing after it.
-    assert_eq!(rep.mismatched_records, 2, "{rep:?}");
+    // One bad record is one mismatch; the next call starts from what the
+    // file says it started from, which no longer follows from record 33.
+    assert_eq!(rep.mismatched_records, 1, "{rep:?}");
+    assert_eq!(
+        (
+            rep.unrecorded_life_records,
+            rep.first_unrecorded_life_record
+        ),
+        (1, 34)
+    );
 }
 
 #[test]

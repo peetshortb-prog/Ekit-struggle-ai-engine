@@ -110,12 +110,6 @@ pub mod mismatch {
     /// A resident's state after the call (goal, plan step, progress,
     /// memory ...): life re-ran differently.
     pub const RESIDENT: u32 = 5;
-    /// A resident's state before the call is not what the previous record
-    /// and the life events since left it: the game changed the resident
-    /// table between calls without recording it (for example
-    /// `push_event` instead of `push_event_recorded`). The call itself
-    /// re-decides from the recorded state.
-    pub const RESIDENT_BETWEEN_CALLS: u32 = 6;
 }
 
 /// Where a life record's after-states come from.
@@ -187,13 +181,22 @@ pub struct ReplayReport {
     /// Wall-clock nanoseconds of the replay.
     pub wall_ns: u64,
     /// What differed first ([`mismatch`]: decision, report, mode,
-    /// perception, resident state after the call, or resident state between
-    /// calls); [`mismatch::NONE`] when nothing did.
+    /// perception or resident state after the call); [`mismatch::NONE`] when
+    /// nothing did.
     pub first_mismatch_kind: u32,
     /// Life records in the file (decision calls on the life path).
     pub life_records: u32,
+    /// Life records whose residents started from a state the previous
+    /// records and the recorded life events do not explain: the game changed
+    /// the table between calls without recording it (`push_event` instead
+    /// of `push_event_recorded`), or calls are missing in between (a live
+    /// buffer with gaps). Not a mismatch: each call re-decides from the
+    /// state it carries.
+    pub unrecorded_life_records: u32,
+    /// The first such record (`u32::MAX` if none).
+    pub first_unrecorded_life_record: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 6],
+    pub reserved_tail: [u32; 4],
 }
 
 impl ReplayLog {
@@ -1421,15 +1424,17 @@ impl ReplayFile {
     /// modes, the perceived features and every resident's state after the
     /// call. A life record re-decides from the resident states it carries;
     /// the replay also runs life forward from record to record (with the
-    /// life events between them) and says when a recorded starting state is
-    /// not what the previous calls left ([`mismatch::RESIDENT_BETWEEN_CALLS`]).
-    /// The first mismatch is named in the report, with its kind.
+    /// life events between them) and counts the records whose starting state
+    /// is not what the previous calls left
+    /// ([`ReplayReport::unrecorded_life_records`]). The first mismatch is
+    /// named in the report, with its kind.
     pub fn replay(&self) -> Result<ReplayReport> {
         let t0 = std::time::Instant::now();
         let mut rep = ReplayReport {
             records: self.records.len() as u32,
             first_mismatch_record: u32::MAX,
             first_mismatch_row: u32::MAX,
+            first_unrecorded_life_record: u32::MAX,
             dropped_before: self.dropped_before,
             ..ReplayReport::default()
         };
@@ -1459,7 +1464,12 @@ impl ReplayFile {
             forward.apply_ops(&r.life_ops);
             if let Some(l) = &r.life {
                 rep.life_records += 1;
-                note(forward.check_before(l), mismatch::RESIDENT_BETWEEN_CALLS);
+                if forward.check_before(l).is_some() {
+                    rep.unrecorded_life_records += 1;
+                    if rep.first_unrecorded_life_record == u32::MAX {
+                        rep.first_unrecorded_life_record = i as u32;
+                    }
+                }
             }
             // Perception first: re-run each recorded perceive call and
             // write its outputs the way the game did; they must come out

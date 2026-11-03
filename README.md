@@ -1166,12 +1166,15 @@ action advance
   forget residents with `ekt_life_clear_recorded(life, log, resident)`.
   `ekt_replay_check_file` re-decides each life call from the state it
   carries and checks the decisions, the modes and every resident's state
-  after the call bit for bit; it also runs life forward from call to call
-  and names a state that changed between calls without a recorded event
-  (`EKT_REPLAY_MISMATCH_RESIDENT_BETWEEN_CALLS`). `EktReplayReport` now says
-  what differed first (`first_mismatch_kind`: decision, report, mode,
-  perception, resident, resident between calls) and how many life records
-  the file holds.
+  after the call bit for bit. `EktReplayReport` now says what differed
+  first (`first_mismatch_kind`: decision, report, mode, perception or
+  resident) and how many life records the file holds. The replay also runs
+  life forward from call to call through the recorded events and counts
+  the calls whose residents started from a state that does not follow
+  (`unrecorded_life_records`, `first_unrecorded_life_record`): an event the
+  game pushed without recording it, or calls missing in between (a live
+  buffer with gaps). That is a warning, not a mismatch: every call still
+  re-decides from the state it carries.
   *Why each record carries its residents' state* (and not one snapshot of
   the whole table at the start): a crash dump keeps only the last seconds,
   a ring drops its oldest calls, and a live stream drops frames when the
@@ -1179,9 +1182,7 @@ action advance
   re-decides on its own, with no keyframe to find and no table-sized
   snapshot (a table can hold far more residents than a call touches). It is
   how format 7 already stores each perceived row's memory. A row costs
-  `1 + 2 * 34` words more (276 bytes, next to its 1,156-byte candidates). The
-  recorded events give the replay the forward run that catches an event the
-  game forgot to record. Logs without life are still written as format 7 or
+  `1 + 2 * 34` words more (276 bytes, next to its 1,156-byte candidates). Logs without life are still written as format 7 or
   6; formats 1 to 7 load and re-decide exactly as before.
   *Trimming.* `ekt_replay_write_last(log, keep_calls, path)` writes only the
   last `keep_calls` calls (a crash dump's last seconds: count the calls in

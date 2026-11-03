@@ -104,12 +104,6 @@
 // (goal, plan step, progress, memory ...): life re-ran differently.
 #define EKT_REPLAY_MISMATCH_RESIDENT 5
 
-// `EktReplayReport::first_mismatch_kind`: a resident's state before the
-// call is not what the previous calls and the recorded life events left:
-// the resident table changed between calls without being recorded (for
-// example `ekt_life_push_event` instead of `ekt_life_push_event_recorded`).
-#define EKT_REPLAY_MISMATCH_RESIDENT_BETWEEN_CALLS 6
-
 // `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
 #define EKT_NAME_FEATURE 0
 
@@ -1007,8 +1001,17 @@ typedef struct EktReplayReport {
   uint32_t first_mismatch_kind;
   // Records of calls on the life path (replay format 8).
   uint32_t life_records;
+  // Life records whose residents started from a state the previous
+  // records and the recorded life events do not explain: the table
+  // changed between calls without being recorded (`ekt_life_push_event`
+  // instead of `ekt_life_push_event_recorded`), or calls are missing in
+  // between (a live buffer with gaps). Not a mismatch: each call
+  // re-decides from the state it carries.
+  uint32_t unrecorded_life_records;
+  // The first such record (`UINT32_MAX` if none).
+  uint32_t first_unrecorded_life_record;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[6];
+  uint32_t reserved_tail[4];
 } EktReplayReport;
 
 // What `ekt_train_file` did.
@@ -2185,9 +2188,9 @@ enum EktStatus ekt_life_clear(struct EktLife *life, uint32_t resident);
 // the replay runs life forward through it. A game that records life calls
 // (`ekt_replay_record_life`) should push every event this way: the next
 // life record of the resident carries its state with the event anyway, but
-// an event pushed unrecorded shows up in the replay as
-// `EKT_REPLAY_MISMATCH_RESIDENT_BETWEEN_CALLS`. On error nothing is
-// recorded or changed. Allocates nothing.
+// an event pushed unrecorded shows up in the replay report's
+// `unrecorded_life_records`. On error nothing is recorded or changed.
+// Allocates nothing.
 //
 // # Safety
 // `life` and `replay` must be live handles.
@@ -2853,9 +2856,9 @@ enum EktStatus ekt_replay_trim_file(const char *path, uint64_t keep_calls, const
 // (decisions; the report's counts and `state_version`; recorded modes and
 // perceived features; for a life record, every resident's state after the
 // call, and its state before the call against what the previous records
-// and the recorded life events left). The first mismatch is named in
-// `*out_report`, with its kind (`EKT_REPLAY_MISMATCH_*`). Every replay
-// format from 1 to 8 reads. A file that cannot be read or decoded returns
+// and the recorded life events left, counted in `unrecorded_life_records`).
+// The first mismatch is named in `*out_report`, with its kind
+// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 8 reads. A file that cannot be read or decoded returns
 // `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 //
 // # Safety

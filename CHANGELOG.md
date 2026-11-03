@@ -10,11 +10,12 @@
   given; `ekt_life_push_event_recorded` and `ekt_life_clear_recorded` record
   the events between calls. `ekt_replay_check_file` / `ReplayFile::replay`
   re-decide each life call from its recorded state and compare decisions,
-  modes and every resident's state after the call bit for bit, run life
-  forward through the recorded events and report a state changed between
-  calls without a record. `EktReplayReport` gains `first_mismatch_kind`
-  (`EKT_REPLAY_MISMATCH_*`) and `life_records` from its reserved tail (size
-  unchanged). Every record re-decides without the ones before it, so
+  modes and every resident's state after the call bit for bit, and run
+  life forward through the recorded events to count calls that start from
+  a state the record before does not explain (an unrecorded event, or calls
+  missing in between). `EktReplayReport` gains `first_mismatch_kind`
+  (`EKT_REPLAY_MISMATCH_*`), `life_records`, `unrecorded_life_records` and
+  `first_unrecorded_life_record` from its reserved tail (size unchanged). Every record re-decides without the ones before it, so
   `ekt_replay_write_last` (the last N calls of a log) and
   `ekt_replay_trim_file` (core `trim_replay`, `ReplayLog::to_bytes_last`)
   trim any file at any call: the plugins' crash dumps no longer parse the

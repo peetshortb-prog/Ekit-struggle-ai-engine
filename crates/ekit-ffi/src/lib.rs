@@ -141,11 +141,6 @@ pub const EKT_REPLAY_MISMATCH_PERCEPTION: u32 = 4;
 /// `EktReplayReport::first_mismatch_kind`: a resident's state after the call
 /// (goal, plan step, progress, memory ...): life re-ran differently.
 pub const EKT_REPLAY_MISMATCH_RESIDENT: u32 = 5;
-/// `EktReplayReport::first_mismatch_kind`: a resident's state before the
-/// call is not what the previous calls and the recorded life events left:
-/// the resident table changed between calls without being recorded (for
-/// example `ekt_life_push_event` instead of `ekt_life_push_event_recorded`).
-pub const EKT_REPLAY_MISMATCH_RESIDENT_BETWEEN_CALLS: u32 = 6;
 
 /// `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
 pub const EKT_NAME_FEATURE: u32 = 0;
@@ -756,8 +751,17 @@ pub struct EktReplayReport {
     pub first_mismatch_kind: u32,
     /// Records of calls on the life path (replay format 8).
     pub life_records: u32,
+    /// Life records whose residents started from a state the previous
+    /// records and the recorded life events do not explain: the table
+    /// changed between calls without being recorded (`ekt_life_push_event`
+    /// instead of `ekt_life_push_event_recorded`), or calls are missing in
+    /// between (a live buffer with gaps). Not a mismatch: each call
+    /// re-decides from the state it carries.
+    pub unrecorded_life_records: u32,
+    /// The first such record (`UINT32_MAX` if none).
+    pub first_unrecorded_life_record: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 6],
+    pub reserved_tail: [u32; 4],
 }
 
 /// What `ekt_train_file` did.
@@ -4480,9 +4484,9 @@ pub unsafe extern "C" fn ekt_life_clear(life: *mut EktLife, resident: u32) -> Ek
 /// the replay runs life forward through it. A game that records life calls
 /// (`ekt_replay_record_life`) should push every event this way: the next
 /// life record of the resident carries its state with the event anyway, but
-/// an event pushed unrecorded shows up in the replay as
-/// `EKT_REPLAY_MISMATCH_RESIDENT_BETWEEN_CALLS`. On error nothing is
-/// recorded or changed. Allocates nothing.
+/// an event pushed unrecorded shows up in the replay report's
+/// `unrecorded_life_records`. On error nothing is recorded or changed.
+/// Allocates nothing.
 ///
 /// # Safety
 /// `life` and `replay` must be live handles.
@@ -6575,9 +6579,9 @@ unsafe fn path_arg<'a>(p: *const c_char) -> Result<&'a str, EktStatus> {
 /// (decisions; the report's counts and `state_version`; recorded modes and
 /// perceived features; for a life record, every resident's state after the
 /// call, and its state before the call against what the previous records
-/// and the recorded life events left). The first mismatch is named in
-/// `*out_report`, with its kind (`EKT_REPLAY_MISMATCH_*`). Every replay
-/// format from 1 to 8 reads. A file that cannot be read or decoded returns
+/// and the recorded life events left, counted in `unrecorded_life_records`).
+/// The first mismatch is named in `*out_report`, with its kind
+/// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 8 reads. A file that cannot be read or decoded returns
 /// `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 ///
 /// # Safety
@@ -7750,8 +7754,8 @@ const _: () = assert!(
         && EKT_REPLAY_MISMATCH_MODE == ekit_core::replay::mismatch::MODE
         && EKT_REPLAY_MISMATCH_PERCEPTION == ekit_core::replay::mismatch::PERCEPTION
         && EKT_REPLAY_MISMATCH_RESIDENT == ekit_core::replay::mismatch::RESIDENT
-        && EKT_REPLAY_MISMATCH_RESIDENT_BETWEEN_CALLS
-            == ekit_core::replay::mismatch::RESIDENT_BETWEEN_CALLS
+        && std::mem::offset_of!(EktReplayReport, first_unrecorded_life_record)
+            == std::mem::offset_of!(ekit_core::ReplayReport, first_unrecorded_life_record)
 );
 const _: () =
     assert!(std::mem::size_of::<EktNpcCandidates>() == std::mem::size_of::<NpcCandidates>());
