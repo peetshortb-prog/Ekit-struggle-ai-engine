@@ -103,6 +103,7 @@
 // `ekt_brain_name` kinds: modes (`modes = ...`), by mode id; 0 names for a
 // brain without modes.
 #define EKT_NAME_MODE 7
+
 // `ekt_brain_name` kinds: token pools (`token <name> max <n>` lines), by
 // the id `EktSquadRow::token_id` carries.
 #define EKT_NAME_TOKEN 8
