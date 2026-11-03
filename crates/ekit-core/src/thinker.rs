@@ -624,6 +624,13 @@ pub struct CpuThinker {
     mode_rows: u32,
     /// Worker threads (none for a single-threaded thinker).
     pool: Option<crate::pool::ThinkPool>,
+    /// The planner's scratch (sized for the brain at create; empty for a
+    /// brain without a planner).
+    planner: crate::plan::Planner,
+    /// Node budget per life call across rows (`0` = none).
+    plan_budget: u32,
+    /// What the planner did in the last life call.
+    plan_report: crate::plan::PlanReport,
 }
 
 /// Most threads [`CpuThinker::with_threads`] uses.
@@ -716,7 +723,30 @@ impl CpuThinker {
             modes_out: try_filled(b, ModeState::default())?,
             mode_rows: 0,
             pool: None,
+            planner: crate::plan::Planner::for_brain(brain)?,
+            plan_budget: 0,
+            plan_report: crate::plan::PlanReport::default(),
         })
+    }
+
+    /// Cap the planner's node expansions per life call across all rows
+    /// (`0`, the default, = no cap). Rows are planned in batch order; a row
+    /// that needs a plan when less than its brain's `plan_nodes` is left is
+    /// deferred: it keeps its previous plan and plans in a later call. A row
+    /// that does plan gets exactly the plan it would get without a budget.
+    pub fn set_plan_budget(&mut self, nodes: u32) {
+        self.plan_budget = nodes;
+    }
+
+    /// The planner's node budget per life call (`0` = none).
+    pub fn plan_budget(&self) -> u32 {
+        self.plan_budget
+    }
+
+    /// What the planner did in the last life call (all zero after any other
+    /// call).
+    pub fn plan_report(&self) -> crate::plan::PlanReport {
+        self.plan_report
     }
 
     /// [`Self::new`] with `threads` threads deciding each batch (`0` = one
@@ -1543,6 +1573,10 @@ impl CpuThinker {
         let t0 = Instant::now();
         self.scored_rows = 0;
         self.mode_rows = 0;
+        self.plan_report = crate::plan::PlanReport {
+            node_budget: self.plan_budget,
+            ..Default::default()
+        };
         if batch_rows == 0 {
             return Err(CoreError::InvalidShape("batch_rows must be >= 1"));
         }
@@ -1762,6 +1796,11 @@ impl CpuThinker {
         // Life clocks (step 3): due goal passes, then the goal term on every verb.
         if let Some((table, residents, pulse)) = life.as_mut() {
             let has_goals = !brain.goals().is_empty();
+            let has_plan = brain.has_planner();
+            if has_plan {
+                // A hot-swapped brain may need a larger scratch: allocate once.
+                self.planner.ensure(brain.planner())?;
+            }
             if has_goals || !brain.remembers().is_empty() {
                 for r in 0..b {
                     if !self.row_valid[r] {
@@ -1786,7 +1825,17 @@ impl CpuThinker {
                             cand,
                             *pulse,
                         );
-                        table.skip_illegal_steps(i, &self.mask_buf[r * a..(r + 1) * a]);
+                        if has_plan {
+                            table.plan_pass_one(
+                                brain,
+                                i,
+                                &self.feat_buf[r * f..(r + 1) * f],
+                                &mut self.planner,
+                                &mut self.plan_report,
+                                *pulse,
+                            );
+                        }
+                        table.skip_illegal_steps(brain, i, &self.mask_buf[r * a..(r + 1) * a]);
                         for (col, l) in self.logits[r * a..(r + 1) * a].iter_mut().enumerate() {
                             *l += table.goal_bonus(brain, i, col);
                         }

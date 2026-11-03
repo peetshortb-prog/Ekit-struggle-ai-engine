@@ -4103,3 +4103,189 @@ fn perception_and_memory_through_c_abi() {
     }
     let _ = std::fs::remove_dir_all(&out_dir);
 }
+
+/// The bounded planner through the C ABI: facts in through
+/// `ekt_life_set_facts`, the plan out through `ekt_life_info` /
+/// `ekt_life_plan_info`, the node budget and report on the thinker, and the
+/// plan explained as text.
+#[test]
+fn planner_through_c_abi() {
+    use std::ffi::CString;
+
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent().unwrap().parent().unwrap();
+    let brain_path = CString::new(
+        root.join("examples/companion_planner.brain")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    // SAFETY: driving the C ABI with valid local pointers.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(brain_path.as_ptr(), &mut br),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut n = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_FACT, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 4);
+        let mut buf = [0 as std::ffi::c_char; 64];
+        assert_eq!(
+            ekt_brain_name(
+                br,
+                EKT_NAME_FACT,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                ptr::null_mut()
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(CStr::from_ptr(buf.as_ptr()).to_str().unwrap(), "door_open");
+        let mut verbs = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_VERB, &mut verbs),
+            EktStatus::Ok
+        );
+
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(ekt_thinker_create(br, 2, 2, 1, &mut th), EktStatus::Ok);
+        let mut life: *mut EktLife = ptr::null_mut();
+        assert_eq!(ekt_life_create(2, &mut life), EktStatus::Ok);
+        // Resident 1: the door is already open.
+        assert_eq!(ekt_life_set_facts(life, 1, 1), EktStatus::Ok);
+        assert_eq!(
+            ekt_life_set_facts(life, 9, 1),
+            EktStatus::InvalidArgument,
+            "{}",
+            last_error()
+        );
+        let mut cands: [EktNpcCandidates; 2] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = i as u32 + 1;
+            c.last_verb_id = EKT_NO_ID;
+            c.prev_verb_id = EKT_NO_ID;
+            c.legal_count = verbs;
+            for v in 0..verbs as usize {
+                c.legal_verbs[v] = v as u32;
+            }
+        }
+        let raw = [1.0f32, 4.0, 10.0, 6.0, 1.0, 4.0, 10.0, 6.0];
+        let residents = [0u32, 1];
+        let mut d = [EktDecision::default(); 2];
+        let mut rep = EktThinkReport::default();
+        assert_eq!(
+            ekt_thinker_set_planner_budget(ptr::null_mut(), 1),
+            EktStatus::NullPointer
+        );
+        assert_eq!(ekt_thinker_set_planner_budget(th, 0), EktStatus::Ok);
+        assert_eq!(
+            ekt_thinker_think_life(
+                th,
+                br,
+                life,
+                residents.as_ptr(),
+                0,
+                0,
+                ptr::null(),
+                EktTensorView {
+                    data: raw.as_ptr(),
+                    len: raw.len()
+                },
+                4,
+                cands.as_ptr(),
+                2,
+                d.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep
+            ),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut pr = EktPlannerReport::default();
+        assert_eq!(ekt_thinker_planner_report(th, &mut pr), EktStatus::Ok);
+        assert_eq!(pr.plans_made, 2);
+        assert!(pr.nodes_expanded > 0);
+        let mut info = EktResidentInfo::default();
+        assert_eq!(ekt_life_info(life, 0, &mut info), EktStatus::Ok);
+        assert_eq!(&info.plan[..5], &[1, 2, 3, 4, EKT_NO_ID]);
+        assert_eq!(d[0].action_id, 1, "open_door first");
+        assert_eq!(ekt_life_info(life, 1, &mut info), EktStatus::Ok);
+        assert_eq!(&info.plan[..4], &[2, 3, 4, EKT_NO_ID]);
+        let mut pi = EktLifePlanInfo::default();
+        assert_eq!(ekt_life_plan_info(life, 1, &mut pi), EktStatus::Ok);
+        assert_eq!(pi.status, EKT_PLANNER_READY);
+        assert_eq!(pi.why, EKT_PLANNER_WHY_GOAL_SET);
+        assert_eq!((pi.facts, pi.plan_facts), (1, 1));
+        assert_eq!(
+            ekt_life_plan_info(life, 1, ptr::null_mut()),
+            EktStatus::NullPointer
+        );
+        let mut len = 0usize;
+        assert_eq!(
+            ekt_life_explain_plan(br, life, 0, ptr::null_mut(), 0, &mut len),
+            EktStatus::Ok
+        );
+        let mut text = vec![0 as std::ffi::c_char; len + 1];
+        assert_eq!(
+            ekt_life_explain_plan(br, life, 0, text.as_mut_ptr(), text.len(), ptr::null_mut()),
+            EktStatus::Ok
+        );
+        let text = CStr::from_ptr(text.as_ptr()).to_str().unwrap().to_owned();
+        assert!(
+            text.contains("open_door -> fetch_medkit -> regroup -> heal_player"),
+            "{text}"
+        );
+        // A budget too small for one search defers what must plan again.
+        assert_eq!(ekt_life_set_facts(life, 0, 2), EktStatus::Ok);
+        assert_eq!(ekt_life_set_facts(life, 1, 2), EktStatus::Ok);
+        assert_eq!(ekt_thinker_set_planner_budget(th, 1), EktStatus::Ok);
+        assert_eq!(
+            ekt_thinker_think_life(
+                th,
+                br,
+                life,
+                residents.as_ptr(),
+                1,
+                1,
+                ptr::null(),
+                EktTensorView {
+                    data: raw.as_ptr(),
+                    len: raw.len()
+                },
+                4,
+                cands.as_ptr(),
+                2,
+                d.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(ekt_thinker_planner_report(th, &mut pr), EktStatus::Ok);
+        // Resident 0's plan expected no medkit yet: it must plan again, and
+        // is deferred. Resident 1's fetch_medkit is done (its effects hold);
+        // the shut door is read by no remaining step: no new plan needed.
+        assert_eq!(
+            (pr.plans_deferred, pr.node_budget, pr.nodes_expanded),
+            (1, 1, 0)
+        );
+        assert_eq!(ekt_life_info(life, 1, &mut info), EktStatus::Ok);
+        assert_eq!(info.plan_step, 1);
+        assert_eq!(ekt_life_plan_info(life, 0, &mut pi), EktStatus::Ok);
+        assert_eq!(pi.status, EKT_PLANNER_PENDING);
+        assert_eq!(pi.why, EKT_PLANNER_WHY_FACT_CHANGED);
+        ekt_life_destroy(life);
+        ekt_thinker_destroy(th);
+        ekt_brain_destroy(br);
+    }
+}

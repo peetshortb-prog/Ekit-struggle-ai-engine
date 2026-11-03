@@ -253,6 +253,23 @@ struct EktModeState size=32 align=4
   EktModeState.from_mode_id @8
   EktModeState.transition @12
   EktModeState.reserved_tail @16
+struct EktLifePlanInfo size=48 align=8
+  EktLifePlanInfo.facts @0
+  EktLifePlanInfo.plan_facts @8
+  EktLifePlanInfo.planned_pulse @16
+  EktLifePlanInfo.status @24
+  EktLifePlanInfo.why @28
+  EktLifePlanInfo.cost @32
+  EktLifePlanInfo.nodes_expanded @36
+  EktLifePlanInfo.hit_node_cap @40
+  EktLifePlanInfo.reserved @44
+struct EktPlannerReport size=24 align=4
+  EktPlannerReport.plans_made @0
+  EktPlannerReport.plans_failed @4
+  EktPlannerReport.plans_deferred @8
+  EktPlannerReport.nodes_expanded @12
+  EktPlannerReport.node_budget @16
+  EktPlannerReport.reserved @20
 struct EktMemoryConfig size=128 align=4
   EktMemoryConfig.vision_range @0
   EktMemoryConfig.vision_near @4

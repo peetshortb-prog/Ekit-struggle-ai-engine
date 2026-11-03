@@ -35,6 +35,7 @@ pub mod life;
 pub mod lint;
 pub mod modes;
 pub mod perception;
+pub mod plan;
 mod pool;
 pub mod replay;
 pub mod shares;
@@ -66,6 +67,10 @@ pub use perception::{
     KnownTarget, MemoryConfig, MemoryTable, MemoryView, NoiseEvent, PerceiveInput, PerceiveTarget,
     PerceptionBinding, SearchWaypoint, SearchedSpot, Stimulus, MAX_KNOWN_TARGETS,
     MAX_PERCEIVE_TARGETS, MAX_SEARCHED, MAX_STIMULI, PERCEPTION_OUTPUTS,
+};
+pub use plan::{
+    PlanAction, PlanDef, PlanGoal, PlanInfo, PlanReport, PlanStatus, PlanWhy, Planner,
+    SearchResult, DEFAULT_PLAN_NODES, MAX_FACTS, MAX_PLAN_NODES,
 };
 pub use replay::{
     decisions_digest, replay_file, replay_file_with_digest, PerceptionRecord, ReplayFile,

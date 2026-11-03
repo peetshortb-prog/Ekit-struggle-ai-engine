@@ -104,6 +104,46 @@
 // brain without modes.
 #define EKT_NAME_MODE 7
 
+// `ekt_brain_name` kinds: planner facts (`facts = ...`), by fact id (bit
+// `k` of the word `ekt_life_set_facts` takes); 0 names for a brain without
+// a planner.
+#define EKT_NAME_FACT 8
+
+// Most planner facts one brain may declare: one 64-bit word per resident.
+#define EKT_MAX_FACTS 64
+
+// Largest `plan_nodes` (planner expansions per search) a brain may set.
+#define EKT_MAX_PLAN_NODES 1024
+
+// `EktLifePlanInfo::status`: the goal is not `plan auto` (or none).
+#define EKT_PLANNER_NONE 0
+
+// `EktLifePlanInfo::status`: the plan in the resident's plan slots is current.
+#define EKT_PLANNER_READY 1
+
+// `EktLifePlanInfo::status`: a plan is needed and not made yet (the goal
+// just changed, or the call's planner node budget ran out); the plan slots
+// keep the previous plan.
+#define EKT_PLANNER_PENDING 2
+
+// `EktLifePlanInfo::status`: the last search found no plan; it is retried
+// when the facts change.
+#define EKT_PLANNER_FAILED 3
+
+// `EktLifePlanInfo::why`: no plan was made yet.
+#define EKT_PLANNER_WHY_NONE 0
+
+// `EktLifePlanInfo::why`: the goal was picked, interrupted into or resumed.
+#define EKT_PLANNER_WHY_GOAL_SET 1
+
+// `EktLifePlanInfo::why`: the next step's `pre` no longer held.
+#define EKT_PLANNER_WHY_STEP_FAILED 2
+
+// `EktLifePlanInfo::why`: a fact the plan read (a later step's `pre` or a
+// `want`) was not what the plan expected, or a failed search's facts
+// changed.
+#define EKT_PLANNER_WHY_FACT_CHANGED 3
+
 // `EktResidentInfo::deadline_pulse` value meaning "no deadline".
 #define EKT_NO_DEADLINE 18446744073709551615ull
 
@@ -823,6 +863,49 @@ typedef struct EktResidentInfo {
   // Reserved, `0`.
   uint32_t reserved;
 } EktResidentInfo;
+
+// One resident's planner state (`ekt_life_plan_info`), as the last life
+// call left it. The plan itself is `EktResidentInfo.plan` / `plan_step`.
+typedef struct EktLifePlanInfo {
+  // The facts the game last reported (`ekt_life_set_facts`).
+  uint64_t facts;
+  // The facts the current plan (or failed search) started from.
+  uint64_t plan_facts;
+  // The pulse the plan was made.
+  uint64_t planned_pulse;
+  // `EKT_PLANNER_*` status.
+  uint32_t status;
+  // `EKT_PLANNER_WHY_*`: why the plan was (last) made.
+  uint32_t why;
+  // The plan's cost: its steps' costs summed in step order.
+  float cost;
+  // Nodes the search that made it expanded.
+  uint32_t nodes_expanded;
+  // Non-zero when that search stopped at `plan_nodes` without a plan.
+  uint32_t hit_node_cap;
+  // Written as 0.
+  uint32_t reserved;
+} EktLifePlanInfo;
+
+// What the planner did in a thinker's last life call
+// (`ekt_thinker_planner_report`).
+typedef struct EktPlannerReport {
+  // Searches that found a plan.
+  uint32_t plans_made;
+  // Searches that found none (none within `plan_len` steps, or
+  // `plan_nodes` was hit).
+  uint32_t plans_failed;
+  // Rows that needed a plan but were left for a later call because the
+  // node budget left could not pay a full search; they keep their
+  // previous plan.
+  uint32_t plans_deferred;
+  // Nodes expanded by every search of the call.
+  uint32_t nodes_expanded;
+  // The call's node budget (`0` = none).
+  uint32_t node_budget;
+  // Written as 0.
+  uint32_t reserved;
+} EktPlannerReport;
 
 // What a successful `ekt_slots_stage_*` checked.
 typedef struct EktStageReport {
@@ -2192,6 +2275,70 @@ enum EktStatus ekt_life_hash(const struct EktLife *life, uint64_t seed, uint64_t
 // `dst` and `src` must be live, distinct handles; `dst` not used by another
 // thread during the call.
 enum EktStatus ekt_life_copy(struct EktLife *dst, const struct EktLife *src);
+
+// Report `resident`'s world facts for the planner: bit `k` is fact `k` of
+// the brain's `facts = ...` (`ekt_brain_name` with `EKT_NAME_FACT`). Set
+// them before `ekt_thinker_think_life`; they stay until set again
+// (`ekt_life_clear` zeroes them). A resident whose goal is `plan auto`
+// plans from them: its plan is made again when the next step's `pre`
+// fails or a fact the plan reads is not what it expected. Copied by
+// `ekt_life_copy` and hashed by `ekt_life_hash`. Replay: a log that
+// records life calls records these words with them (life recording is
+// replay format 8 and later).
+//
+// # Safety
+// `life` must be a live handle.
+enum EktStatus ekt_life_set_facts(struct EktLife *life, uint32_t resident, uint64_t facts);
+
+// Read one resident's planner state: its facts, the facts its plan started
+// from, status, why the plan was made, cost, nodes and pulse.
+//
+// # Safety
+// `life` must be a live handle; `out` valid for a write.
+enum EktStatus ekt_life_plan_info(const struct EktLife *life,
+                                  uint32_t resident,
+                                  struct EktLifePlanInfo *out);
+
+// Why `resident` follows its plan, as plain lines: its goal and wants,
+// the facts, the plan (steps, next step, cost, nodes, the pulse it was
+// made and why), or why there is none (nothing within `plan_len`, the node
+// cap, the call's node budget). `brain` is the brain the table was last
+// decided with. Writes the text into `buf` (up to `buf_len` bytes, always
+// NUL-terminated when `buf_len > 0`); `*out_len` (may be NULL) is its full
+// length. Tools use: it allocates.
+//
+// # Safety
+// `brain` and `life` live handles; `buf` valid for `buf_len` writes (NULL
+// allowed when `buf_len == 0`); `out_len` NULL or valid for a write.
+enum EktStatus ekt_life_explain_plan(const struct EktBrain *brain,
+                                     const struct EktLife *life,
+                                     uint32_t resident,
+                                     char *buf,
+                                     size_t buf_len,
+                                     size_t *out_len);
+
+// Cap the planner's node expansions per `ekt_thinker_think_life` call,
+// across all rows (`0`, the default, = no cap): a budget like a time
+// budget, but clock-free. Rows plan in batch order; a row that needs a
+// plan when less than its brain's `plan_nodes` is left is deferred
+// (`EKT_PLANNER_PENDING`): it keeps its previous plan and plans in a later
+// call. A row that does plan gets exactly the plan it would without a
+// budget. Which rows plan depends on the batch order: keep it fixed for
+// lockstep.
+//
+// # Safety
+// `thinker` must be a live handle.
+enum EktStatus ekt_thinker_set_planner_budget(struct EktThinker *thinker, uint32_t nodes);
+
+// What the planner did in the thinker's last decision call: plans made,
+// failed and deferred, nodes expanded, and the budget (only the budget is
+// non-zero after a call that is not `ekt_thinker_think_life`, or for a
+// brain without a planner).
+//
+// # Safety
+// `thinker` must be a live handle; `out` valid for a write.
+enum EktStatus ekt_thinker_planner_report(const struct EktThinker *thinker,
+                                          struct EktPlannerReport *out);
 
 // Create hot-swap slots from the live `brain` + `adapter` (both are copied;
 // the caller keeps and frees its handles) and the held-out replay rows:

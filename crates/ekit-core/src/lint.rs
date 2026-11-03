@@ -52,6 +52,15 @@
 //!   over the feature's declared range.
 //! * `idle-mode-bias`: a mode's `bias` line for a verb its `legal` line
 //!   leaves out.
+//! * `unreachable-want`: a `plan auto` goal wants a fact value (`x` or
+//!   `!x`) that no action's `eff` makes: the planner can only find a plan
+//!   while the game already reports it.
+//! * `impossible-pre`: an action's `pre` needs a fact value no `eff` makes,
+//!   so the planner can use the action only while the game reports that
+//!   value (never after a step that changed it); or a `pre` on an action
+//!   with no `eff`, which the planner never uses.
+//! * `fact-never-set`: a declared fact no `eff` line sets or clears: only
+//!   the game changes it (and, when nothing reads it either, it is unused).
 //!
 //! The score checks use the declared ranges (`range <feature> <lo> <hi>`,
 //! `target_range <name> <lo> <hi>` in the header); a feature without one may
@@ -281,10 +290,13 @@ impl Ctx<'_> {
         }
         iv = iv.add(sw);
         let mut goal = Iv::pt(0.0);
-        for g in b.goals() {
+        for (gi, g) in b.goals().iter().enumerate() {
             let mut t = f64::from(b.goal_weight()) * f64::from(g.advance[v]);
             goal = goal.hull(Iv::pt(t));
-            if g.plan.contains(&(v as u32)) {
+            // A planner action may be any `plan auto` goal's next step.
+            let planned = b.planner().auto(gi as u32)
+                && b.planner().actions.get(v).is_some_and(|a| a.is_planner());
+            if g.plan.contains(&(v as u32)) || planned {
                 t += f64::from(b.plan_bonus());
                 goal = goal.hull(Iv::pt(t));
             }
@@ -473,6 +485,11 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
                 read[c.feature as usize] = true;
             }
         }
+        for t in &brain.planner().cost_terms {
+            if t.weight != 0.0 {
+                mark_col(&mut read, t.input as usize);
+            }
+        }
         for t in &brain.modes().transitions {
             for c in &t.when {
                 if let Condition::Feature { feature, .. } = *c {
@@ -487,7 +504,7 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
                 warn(
                     "unread-feature",
                     format!(
-                        "{}feature '{name}' is never read (no action, style, goal, consider, times or transition line reads it); the game still has to send it",
+                        "{}feature '{name}' is never read (no action, style, goal, consider, times, cost_feature or transition line reads it); the game still has to send it",
                         cx.at(lines.features)
                     ),
                 );
@@ -529,6 +546,9 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
 
     if brain.has_modes() {
         mode_checks(&cx, &mut warn);
+    }
+    if brain.has_planner() {
+        plan_checks(&cx, &mut warn);
     }
 
     for (e, name) in brain.event_names().iter().enumerate() {
@@ -1041,6 +1061,101 @@ fn mode_checks(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
                     ),
                 );
             }
+        }
+    }
+}
+
+/// The planner checks (`unreachable-want`, `impossible-pre`,
+/// `fact-never-set`).
+fn plan_checks(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
+    let b = cx.brain;
+    let pl = b.planner();
+    let lines = &b.annotations().lines;
+    let (mut makes_on, mut makes_off, mut reads) = (0u64, 0u64, 0u64);
+    for a in &pl.actions {
+        if a.is_planner() {
+            makes_on |= a.eff_on;
+            makes_off |= a.eff_off;
+        }
+        reads |= a.pre_on | a.pre_off;
+    }
+    for g in &pl.goals {
+        reads |= g.want_on | g.want_off;
+    }
+    let value = |k: usize, on: bool| {
+        if on {
+            pl.facts[k].clone()
+        } else {
+            format!("!{}", pl.facts[k])
+        }
+    };
+    for (gi, g) in pl.goals.iter().enumerate() {
+        if !g.auto {
+            continue;
+        }
+        let at = cx.at(lines.wants.get(gi).copied().unwrap_or(0));
+        for k in 0..pl.facts.len() {
+            let bit = 1u64 << k;
+            for (want, makes, on) in [(g.want_on, makes_on, true), (g.want_off, makes_off, false)] {
+                if want & bit != 0 && makes & bit == 0 {
+                    warn(
+                        "unreachable-want",
+                        format!(
+                            "{at}goal '{}' wants '{}' but no action's eff makes it: the planner finds a plan only while the game already reports it",
+                            b.goals()[gi].name,
+                            value(k, on)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    for (v, a) in pl.actions.iter().enumerate() {
+        if a.pre_on | a.pre_off == 0 {
+            continue;
+        }
+        let at = cx.at(lines.pre.get(v).copied().unwrap_or(0));
+        if !a.is_planner() {
+            warn(
+                "impossible-pre",
+                format!(
+                    "{at}action '{}' has a pre line but no eff line: the planner never uses it, and the pre changes nothing",
+                    cx.name(v)
+                ),
+            );
+            continue;
+        }
+        for k in 0..pl.facts.len() {
+            let bit = 1u64 << k;
+            for (pre, makes, on) in [(a.pre_on, makes_on, true), (a.pre_off, makes_off, false)] {
+                if pre & bit != 0 && makes & bit == 0 {
+                    warn(
+                        "impossible-pre",
+                        format!(
+                            "{at}action '{}' needs '{}' but no action's eff makes it: the planner can use it only while the game reports it",
+                            cx.name(v),
+                            value(k, on)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    for (k, name) in pl.facts.iter().enumerate() {
+        let bit = 1u64 << k;
+        if (makes_on | makes_off) & bit == 0 {
+            let tail = if reads & bit == 0 {
+                "and no pre or want reads it: it is unused"
+            } else {
+                "only the game changes it (ekt_life_set_facts)"
+            };
+            warn(
+                "fact-never-set",
+                format!(
+                    "{}fact '{name}' is never set or cleared by an eff line; {tail}",
+                    cx.at(lines.facts)
+                ),
+            );
         }
     }
 }

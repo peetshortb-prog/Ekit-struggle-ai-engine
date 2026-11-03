@@ -69,7 +69,8 @@ villager, ruler, companion, wildlife, boss), each with its adapter:
 
 - **One text brain per role.** Utility scores with response curves, a
   supervisor (legal verbs, safe and survive actions, interrupts), playstyles,
-  goals with fixed plans, verb x target scoring, vetoes, commitment timing,
+  goals with fixed plans or short plans a bounded, deterministic planner
+  finds at runtime (`plan auto`), verb x target scoring, vetoes, commitment timing,
   memory, composition (`include`, `const`, `override`), and a lint.
 - **Deterministic everywhere.** Same ids, scores and traces on Windows,
   macOS and Linux, x86_64 and ARM, on any thread count. The contract, and

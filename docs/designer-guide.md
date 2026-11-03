@@ -382,11 +382,12 @@ decision). A batch of one style costs what it did without styles.
 ## 7. Goals and plans
 
 > **What this is, honestly.** A goal is a long-lived bias: while it is
-> active it adds to some verbs' scores. A plan is a **fixed sequence** of up
-> to 8 verbs written in the file. Ekit does not search for a plan, has no
-> preconditions or effects, and does not re-plan when the world changes. It
-> is not a GOAP planner. If you need a planner, run it in the game and feed
-> its next step to Ekit as a legal verb or a feature.
+> active it adds to some verbs' scores. A plan is either a **fixed
+> sequence** of up to 8 verbs written in the file, or, with `plan auto`, a
+> short sequence the **bounded planner** finds at runtime from world facts,
+> preconditions and effects (see [Planned goals](#planned-goals-plan-auto)).
+> Either way the plan's next step is a bonus on that verb's score, not an
+> order: the scoring, the supervisor and the game's legal list still decide.
 
 ```text
 goal_weight = 1.0
@@ -452,6 +453,109 @@ them. In its test the plan runs past four steps, the war interrupt forces
 when the war ends. To write one: start from this file, keep the verbs your
 game can perform, map your daily fields in the adapter, and let the plan
 carry the long chain.
+
+### Planned goals (`plan auto`)
+
+For companions and immersive-sim NPCs that need a short chain chosen at
+runtime ("the medkit is behind a locked door: open it, fetch it, come back,
+heal"), a goal can say which **facts** it wants and let the planner find the
+cheapest chain of verbs that gets there. It is GOAP-like (F.E.A.R., Shadow
+of Mordor), but **bounded** and **bit-identical**: hard caps on depth and
+nodes, no clocks, no hash seeds, the same plan on every machine.
+
+```text
+plan_len = 6                 # at most 6 steps (1..8)
+plan_nodes = 64              # at most 64 expansions per search (1..1024, default 256)
+facts = door_open, has_medkit, near_player, player_healed
+
+action open_door
+  eff door_open
+  cost 1
+  cost_feature door_dist 0.05      # + 0.05 x this row's door_dist
+
+action fetch_medkit
+  pre door_open
+  eff has_medkit, !near_player
+  cost 2
+  cost_feature medkit_dist 0.1
+
+action regroup
+  eff near_player
+  cost_feature player_dist 0.05    # cost 1 (the default) + 0.05 x player_dist
+
+action heal_player
+  pre has_medkit, near_player
+  eff player_healed, !has_medkit
+
+goal heal_up
+  feature player_hurt 2.0
+  want player_healed
+  plan auto
+```
+
+- **Facts.** `facts = a, b, ...` (up to 64) names the world facts. The game
+  reports them for each resident as one 64-bit word, bit `k` = fact `k`
+  (`ekt_life_set_facts`, Rust `LifeTable::set_facts`), before the life
+  call. They stay until set again. The candidates row has no word to spare
+  for them, and they are resident state like the goal they serve.
+- **Actions.** `pre` lists the facts that must hold (`!x` = must be false),
+  `eff` the facts the action makes true (`!x` makes false). Only an action
+  with an `eff` line is a planner action. `cost <n>` (default 1) plus each
+  `cost_feature <feature> <weight> [curve ...] [times ...]` line times that
+  row's value is the step's cost, so a far medkit makes an errand dearer.
+  Costs are clamped to 1/1024..1000000; a cost that is not finite drops the
+  action from that row's search.
+- **Goals.** `want` lists the facts the goal wants; `plan auto` lets the
+  planner fill the plan (both or neither). `complete_at` is optional: the
+  goal is complete when its wants hold. A planned goal whose wants already
+  hold is not picked. Goal selection is otherwise unchanged.
+- **The search.** A* from the reported facts to any fact word where the
+  wants hold, at most `plan_len` steps and `plan_nodes` expansions. The
+  plan is the cheapest within `plan_len` steps (under the costs above)
+  whenever the node cap is not hit; if it is hit, or nothing reaches the
+  wants, the resident has no plan (it still acts on its scores) and the
+  search is tried again only when its facts change. The heuristic (unmet
+  wants / most wants one action fixes, x the cheapest cost) never
+  overestimates. Ties in the open list go to the lower `f = cost so far +
+  estimate`, then the higher cost so far (the deeper node), then the lower
+  action id, then the lower fact word, then the lower depth: a total order,
+  so nothing depends on memory layout. Costs are `f32` sums in step order
+  under the engine's IEEE defaults.
+- **Running the plan.** The plan's next step gets `plan_bonus`, like a
+  fixed plan's. A step is **done when its effects show up in the facts**
+  (the game reports them), not when the verb is chosen; a step is never
+  skipped. The plan is made again when the next step's `pre` no longer
+  holds, or when any fact a remaining step's `pre` or a `want` reads is not
+  what the plan expected at this step (a door shut again, the player healed
+  by someone else). Facts the plan does not read change nothing.
+- **Budget.** `ekt_thinker_set_planner_budget(thinker, nodes)` caps the
+  expansions per life call across all rows (0 = no cap). Rows plan in batch
+  order; a row that needs a plan when less than one full search
+  (`plan_nodes`) is left is deferred: it keeps its previous plan and plans
+  in a later call. A row that does plan gets exactly the plan it would get
+  without a budget. `ekt_thinker_planner_report` says how many plans were
+  made, failed and deferred, and how many nodes were spent.
+- **Why.** `ekt_life_plan_info` gives each resident's facts, the facts its
+  plan started from, its status (`EKT_PLANNER_READY`, `_PENDING`,
+  `_FAILED`), why it was made (goal set, step failed, fact changed), cost,
+  nodes and pulse. `ekt_life_explain_plan` says it in words:
+
+```text
+goal heal_up (plan auto) wants player_healed
+facts: door_open, !has_medkit, !near_player, !player_healed
+plan fetch_medkit -> regroup -> heal_player (made at pulse 12 because: next step's pre failed; cost 6.3, 4 nodes expanded)
+next step fetch_medkit (1 of 3): needs door_open, makes has_medkit, !near_player
+```
+
+- **Lockstep and replay.** The facts and plan state live in the resident
+  table, so `ekt_life_copy` snapshots them and `ekt_life_hash` covers them.
+  A plan re-derives bit for bit from the same brain, facts and features;
+  a replay that records life calls records the facts words with them.
+
+`examples/companion_planner.brain` is the companion above with a
+`stay_close` goal (`want near_player`). From nothing true it plans
+`open_door -> fetch_medkit -> regroup -> heal_player`; with the door already
+open, `fetch_medkit -> regroup -> heal_player`.
 
 ## 8. Memory: events and `remember`
 
@@ -632,6 +736,9 @@ at load and logs what it says:
 | `mode-no-exit` | a mode no transition leaves: once an NPC enters it, it stays |
 | `min-stay-exit` | a `min_stay` only interrupt transitions leave, or longer than an exit's `after` |
 | `idle-mode-bias` | a mode biases a verb its `legal` line leaves out, so the bias changes nothing |
+| `unreachable-want` | a `plan auto` goal wants a fact value no action's `eff` makes: the planner finds a plan only while the game already reports it |
+| `impossible-pre` | an action's `pre` needs a fact value no `eff` makes, so the planner can use it only while the game reports that value; or a `pre` on an action without `eff`, which the planner never uses |
+| `fact-never-set` | a fact no `eff` line sets or clears: only the game changes it (or, if nothing reads it, it is unused) |
 
 A message about a line starts with it, like a load error (`line 12: ...`,
 or `line 3 (base.brain line 12): ...` for an included file).
@@ -693,6 +800,8 @@ in CI.
 | memory per resident | last 8 events |
 | `min_commit` / `cooldown` | 0 to 1,000,000 pulses |
 | modes / transitions / conditions per transition | 32 / 256 / 8 |
+| planner facts / actions with `eff` / `cost_feature` lines | 64 / 64 / 256 |
+| planner search | `plan_len` steps (1 to 8), `plan_nodes` expansions (1 to 1,024, default 256) |
 
 A text brain compiles to one linear layer. The experimental GPU path uses
 only features and the legal mask: it does not apply `target_features`,
