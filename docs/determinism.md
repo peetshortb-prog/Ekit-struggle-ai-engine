@@ -102,9 +102,19 @@ The promise is tested, not assumed.
   the C ABI on Linux ARM64 and WebAssembly (wasi-sdk), and is linked for
   Android and iOS.
 
+- **Check it on your own hardware.** The desync-check kit
+  (`crates/ekit-ffi/examples/c/desync_check.c`, or `cargo run --release -p
+  ekit-core --example desync_check`) re-decides the golden battles on any
+  target through the C API, with and without flush-to-zero, and prints a
+  PASS/FAIL report; see [desync-check.md](desync-check.md). The expected
+  digests live in `crates/ekit-core/tests/golden/digests.txt`, read by both
+  the golden test and the kit. `ekt_replay_digest_file` returns a replay's
+  re-decided digest.
+
 A change that alters decisions must bump `DECISION_MATH_VERSION` and
 re-record the golden battle (`EKT_WRITE_GOLDEN=1 cargo test -p ekit-core
---test golden`); see `CONTRIBUTING.md`.
+--test golden`) and its line in `tests/golden/digests.txt`; see
+`CONTRIBUTING.md`.
 
 ## Platform tiers
 

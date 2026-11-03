@@ -2769,6 +2769,32 @@ fn replay_log_through_c_abi() {
             ekt_replay_check_file(cpath.as_ptr(), ptr::null_mut()),
             EktStatus::NullPointer
         );
+
+        // The digest call: same report, and the digest of the re-decided rows.
+        let mut dr = EktReplayReport::default();
+        let mut digest = 1u64;
+        assert_eq!(
+            ekt_replay_digest_file(cpath.as_ptr(), &mut dr, &mut digest),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!((dr.records, dr.rows, dr.mismatched_records), (6, 48, 0));
+        let file_rows = ekit_core::ReplayFile::from_bytes(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(
+            digest,
+            ekit_core::decisions_digest(file_rows.records.iter().flat_map(|r| &r.after))
+        );
+        assert_ne!(digest, 0);
+        assert_eq!(
+            ekt_replay_digest_file(missing.as_ptr(), &mut dr, &mut digest),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!((dr, digest), (EktReplayReport::default(), 0));
+        assert_eq!(
+            ekt_replay_digest_file(cpath.as_ptr(), &mut dr, ptr::null_mut()),
+            EktStatus::NullPointer
+        );
         ekt_thinker_destroy(th);
         ekt_adapter_destroy(ad);
         ekt_brain_destroy(br);
