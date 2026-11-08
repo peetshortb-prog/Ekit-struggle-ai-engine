@@ -16,9 +16,10 @@ use ekit_core::brain::{BRAIN_FORMAT_VERSION, BRAIN_MAX_ABI_VERSION};
 use ekit_core::dmath::{self, DECISION_MATH_VERSION};
 use ekit_core::replay::REPLAY_FORMAT_VERSION;
 use ekit_core::{
-    Brain, CoreError, CpuThinker, CurveKind, Decision, LifeTable, MemoryConfig, MemoryTable,
-    ModeState, NoiseEvent, NpcCandidates, ObservationAdapter, PerceiveInput, PerceiveTarget,
-    PerceptionBinding, ReplayFile, ReplayLog, SearchWaypoint, ThinkReport, NO_ID,
+    Brain, Candidate, CandidateRun, CoreError, CpuThinker, CurveKind, Decision, Inputs, LifeTable,
+    MemoryConfig, MemoryTable, ModeState, NoiseEvent, NpcCandidates, ObservationAdapter,
+    PerceiveInput, PerceiveTarget, PerceptionBinding, ReplayFile, ReplayLog, SearchWaypoint,
+    ThinkArgs, ThinkOut, ThinkReport, NO_ID,
 };
 
 use super::json::{bytes_hex, f32_hex, Json};
@@ -466,6 +467,7 @@ pub fn generate() -> Out {
     binary_vectors(&mut out);
     hash_vectors(&mut out);
     perception_vectors(&mut out);
+    args_vectors(&mut out);
 
     let manifest = Json::obj()
         .with("suite", SUITE_NAME)
@@ -4351,4 +4353,391 @@ pub fn write(out: &Out, dir: &Path) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, bytes).unwrap();
     }
+}
+
+// ------------------------------------------------------- think (args)
+
+/// The optional inputs of one `ekt_think` call (suite 2.3).
+#[derive(Clone, Default)]
+struct ArgsExt {
+    /// `1` Q16.16 or `2` Q48.16 rows (replacing the float rows), with the
+    /// raw values.
+    fixed: Option<(u32, Vec<i64>)>,
+    runs: Option<(Vec<CandidateRun>, Vec<Candidate>)>,
+    outcomes: Option<Vec<u32>>,
+}
+
+/// Decide `calls` (each with its options) with the reference engine's
+/// `CpuThinker::think` and write a `think` vector whose calls carry them.
+#[allow(clippy::too_many_arguments)]
+fn think_args_vector(
+    out: &mut Out,
+    id: &str,
+    desc: &str,
+    covers: &[&str],
+    src: Src,
+    adapter: Option<&str>,
+    calls: Vec<(Call, ArgsExt)>,
+) {
+    let brain = src
+        .load()
+        .unwrap_or_else(|e| panic!("{id}: brain does not load: {e}"));
+    let ad = adapter.map(|t| {
+        ObservationAdapter::from_text(t, &brain)
+            .unwrap_or_else(|e| panic!("{id}: adapter does not load: {e}"))
+    });
+    let max_batch = calls.iter().map(|(c, _)| c.cands.len()).max().unwrap_or(1) as u32;
+    let mut th = CpuThinker::new(&brain, max_batch, max_batch).unwrap();
+    let mut cj = Vec::new();
+    for (c, x) in &calls {
+        let mut dec = c.before.clone();
+        let mut idx = vec![0u32; c.cands.len()];
+        let q16: Vec<i32>;
+        let inputs = match &x.fixed {
+            None => Inputs::F32(&c.rows),
+            Some((1, v)) => {
+                q16 = v.iter().map(|&r| r as i32).collect();
+                Inputs::Q16_16(&q16)
+            }
+            Some((_, v)) => Inputs::Q48_16(v),
+        };
+        let mut args = ThinkArgs::new(&c.cands, inputs)
+            .maybe_adapter(ad.as_ref(), c.stride)
+            .state_version(c.sv);
+        if let Some((runs, list)) = &x.runs {
+            args = args.candidates(runs, list);
+        }
+        if let Some(o) = &x.outcomes {
+            args = args.outcomes(o);
+        }
+        let res = th.think(&brain, args, ThinkOut::new(&mut dec).candidate(&mut idx));
+        let modes = brain.has_modes().then(|| th.row_modes().to_vec());
+        let ok = res.is_ok();
+        let mut j = call_json(c, res, &dec, th.traces(), modes.as_deref());
+        if let Some((fmt, v)) = &x.fixed {
+            j.set("rows", Json::Arr(Vec::new()));
+            j.set("input_format", *fmt);
+            j.set(
+                "fixed_rows",
+                Json::Arr(v.iter().map(|&r| Json::Int(i128::from(r))).collect()),
+            );
+        }
+        if let Some((runs, list)) = &x.runs {
+            j.set(
+                "candidate_runs",
+                Json::Arr(
+                    runs.iter()
+                        .map(|r| Json::obj().with("first", r.first).with("count", r.count))
+                        .collect(),
+                ),
+            );
+            j.set(
+                "candidate_list",
+                Json::Arr(
+                    list.iter()
+                        .map(|c| {
+                            Json::obj()
+                                .with("id", c.id)
+                                .with("action_id", c.action_id)
+                                .with("score", f32_hex(c.score))
+                                .with("features", floats_json(&c.features))
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        if let Some(o) = &x.outcomes {
+            j.set(
+                "outcomes",
+                Json::Arr(o.iter().map(|&v| Json::from(v)).collect()),
+            );
+        }
+        if ok {
+            let mut e = j.get("expect").cloned().unwrap_or_else(Json::obj);
+            e.set(
+                "candidate_index",
+                Json::Arr(idx.iter().map(|&v| Json::from(v)).collect()),
+            );
+            j.set("expect", e);
+        }
+        cj.push(j);
+    }
+    let mut v = head(id, "think", desc, covers).with("brain", src.json());
+    if let Some(a) = adapter {
+        v.set("adapter", a);
+    }
+    v.set("max_batch", max_batch);
+    v.set("calls", Json::Arr(cj));
+    out.put("think", id, v);
+}
+
+/// `rows` rows of candidates for the sample role's targets (distance,
+/// threat): row `r` gets `lens[r % lens.len()]` of them, every fourth one
+/// for a single verb, and one with a NaN feature.
+fn sample_candidates(
+    rng: &mut Rng,
+    rows: usize,
+    lens: &[u32],
+) -> (Vec<CandidateRun>, Vec<Candidate>) {
+    let mut runs = Vec::new();
+    let mut list = Vec::new();
+    for r in 0..rows {
+        let first = list.len() as u32;
+        let n = lens[r % lens.len()];
+        for i in 0..n {
+            let mut c = Candidate {
+                id: 10_000 + r as u32 * 100 + i,
+                action_id: if i % 4 == 3 {
+                    (r as u32 + i) % 4
+                } else {
+                    NO_ID
+                },
+                score: rng.next() - 0.5,
+                features: [rng.next() * 8.0, rng.next(), 0.0, 0.0],
+                reserved: 0,
+            };
+            if r == 2 && i == 1 {
+                c.features[0] = f32::NAN;
+            }
+            list.push(c);
+        }
+        runs.push(CandidateRun { first, count: n });
+    }
+    (runs, list)
+}
+
+/// A seeded call of the sample role: `n` rows of raw fields, every verb
+/// legal for most rows, some mid-verb, some interrupted. No target slots.
+fn sample_args_call(rng: &mut Rng, sv: u64, n: usize) -> Call {
+    let mut rows = Vec::new();
+    let mut cands = Vec::new();
+    for i in 0..n {
+        rows.extend([
+            rng.next() * 100.0,
+            rng.next() * 30.0,
+            rng.next() * 10.0,
+            rng.next() * 1.5,
+            rng.next(),
+        ]);
+        let legal: &[u32] = match i % 5 {
+            0 => &[0, 2],
+            1 => &[1, 2, 3],
+            _ => &[0, 1, 2, 3],
+        };
+        let mut c = cand(300 + i as u32, legal);
+        c.interrupt = u32::from(i % 7 == 6);
+        c.style_id = u32::from(i % 3 == 1);
+        if i % 2 == 0 {
+            c.last_verb_id = 2;
+            c.verb_age_pulses = (i % 4) as u32;
+            c.prev_verb_id = 1;
+        }
+        c.waypoint_ids[0] = 70;
+        c.waypoint_mask = 1;
+        cands.push(c);
+    }
+    call(sv, 5, rows, cands)
+}
+
+fn args_vectors(out: &mut Out) {
+    // The sample role with a curve on a target line and timing lines.
+    let text = SAMPLE_BRAIN
+        .replacen(
+            "  target distance -0.5\n",
+            "  target distance -0.5 curve logistic mid=2 k=1.5\n",
+            1,
+        )
+        .replacen(
+            "  target threat -1.0\n",
+            "  target threat -1.0\n  min_commit 3\n  cooldown 2\n",
+            1,
+        );
+    let mut rng = Rng(0x005e_eda2);
+
+    // --- Candidate scoring.
+    let calls: Vec<(Call, ArgsExt)> = (0..2)
+        .map(|p| {
+            let c = sample_args_call(&mut rng, 40 + p, 12);
+            let runs = sample_candidates(&mut rng, 12, &[0, 1, 5, 40, 3, 33]);
+            (
+                c,
+                ArgsExt {
+                    runs: Some(runs),
+                    ..ArgsExt::default()
+                },
+            )
+        })
+        .collect();
+    think_args_vector(
+        out,
+        "think/args-candidates",
+        "ekt_think with candidate scoring: each row's verbs are scored against its own run of a flat candidate list (up to 40 here, past the 32 target slots) with the brain's target lines and curves, like target slots; candidates for one verb only; a NaN feature ranks last; the winning index is returned",
+        &["target", "target curve", "candidates", "candidate index", "min_commit", "cooldown"],
+        Src::Text(text.clone()),
+        Some(SAMPLE_ADAPTER),
+        calls,
+    );
+
+    // --- Candidates under considerations.
+    let ctext = considerations_brain("");
+    let calls: Vec<(Call, ArgsExt)> = (0..2)
+        .map(|p| {
+            let mut rows = Vec::new();
+            let mut cands = Vec::new();
+            for i in 0..10 {
+                let (r, mut c) = considerations_row(&mut rng, p, i);
+                c.target_mask = 0;
+                rows.extend(r);
+                cands.push(c);
+            }
+            let mut runs = Vec::new();
+            let mut list = Vec::new();
+            for r in 0..10u32 {
+                let first = list.len() as u32;
+                for i in 0..(r % 6) {
+                    list.push(Candidate {
+                        id: 900 + r * 10 + i,
+                        action_id: if i == 4 { 2 } else { NO_ID },
+                        score: rng.next(),
+                        features: [rng.next() * 12.0, rng.next() * 1.25, 0.0, 0.0],
+                        reserved: 0,
+                    });
+                }
+                runs.push(CandidateRun {
+                    first,
+                    count: list.len() as u32 - first,
+                });
+            }
+            (
+                call(60 + p, 3, rows, cands),
+                ArgsExt {
+                    runs: Some((runs, list)),
+                    ..ArgsExt::default()
+                },
+            )
+        })
+        .collect();
+    think_args_vector(
+        out,
+        "think/args-candidates-considerations",
+        "ekt_think candidate scoring under scoring = considerations: each candidate's target lines multiply the verb's score; a verb without target lines takes the best game score",
+        &["scoring", "considerations", "candidates", "candidate index"],
+        Src::Text(ctext),
+        None,
+        calls,
+    );
+
+    // --- Action outcomes.
+    let calls: Vec<(Call, ArgsExt)> = (0..2)
+        .map(|p| {
+            let mut c = sample_args_call(&mut rng, 80 + p, 15);
+            for (i, cd) in c.cands.iter_mut().enumerate() {
+                cd.last_verb_id = (i % 4) as u32;
+                cd.verb_age_pulses = (i % 3) as u32;
+            }
+            let outcomes: Vec<u32> = (0..15)
+                .map(|i| if i == 14 { 4 } else { (i % 4) as u32 })
+                .collect();
+            (
+                c,
+                ArgsExt {
+                    outcomes: Some(outcomes),
+                    ..ArgsExt::default()
+                },
+            )
+        })
+        .collect();
+    think_args_vector(
+        out,
+        "think/args-outcomes",
+        "ekt_think with action outcomes: running decides as none; succeeded and failed end the current verb (no min_commit hold, no switch cost or keep bonus, its cooldown starts); a failed verb is not legal this pulse unless it is the only one; an unknown outcome code fails its row",
+        &["outcomes", "min_commit", "cooldown", "switch_cost", "interrupt", "kept decision"],
+        Src::Text(text.clone()),
+        Some(SAMPLE_ADAPTER),
+        calls,
+    );
+
+    // --- Fixed-point rows.
+    for (fmt, id, desc) in [
+        (1u32, "think/args-fixed-q16", "ekt_think with Q16.16 rows: each raw int32 is rounded to the nearest f32 (ties to even) and scaled by 2^-16; exact up to |256|, rounded above (health and rounds here reach past it); a short buffer fails the rows it misses"),
+        (2u32, "think/args-fixed-q48", "ekt_think with raw Q48.16 rows (int64): converted as Q16.16, here with values far past the int32 range"),
+    ] {
+        let calls: Vec<(Call, ArgsExt)> = (0..2)
+            .map(|p| {
+                let c = sample_args_call(&mut rng, 100 + p, 9);
+                let mut raw: Vec<i64> = c
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &x)| {
+                        let v = (f64::from(x) * 65536.0) as i64;
+                        // Large values: health beyond 256 (rounded), negative cover.
+                        match (k % 5, fmt) {
+                            (0, 1) => v * 300 + 1,
+                            (0, _) => v * 7_000_000_003,
+                            (2, _) => -v,
+                            _ => v,
+                        }
+                    })
+                    .collect();
+                if p == 1 {
+                    raw.truncate(5 * 7 + 2); // rows 7 and 8 are short
+                }
+                (
+                    c,
+                    ArgsExt {
+                        fixed: Some((fmt, raw)),
+                        ..ArgsExt::default()
+                    },
+                )
+            })
+            .collect();
+        think_args_vector(
+            out,
+            id,
+            desc,
+            &["fixed-point rows", "adapter map"],
+            Src::Text(text.clone()),
+            Some(SAMPLE_ADAPTER),
+            calls,
+        );
+    }
+
+    // --- Everything at once.
+    let calls: Vec<(Call, ArgsExt)> = (0..3)
+        .map(|p| {
+            let c = sample_args_call(&mut rng, 120 + p, 16);
+            let raw: Vec<i64> = c
+                .rows
+                .iter()
+                .map(|&x| (f64::from(x) * 65536.0) as i64)
+                .collect();
+            let runs = sample_candidates(&mut rng, 16, &[2, 0, 7, 12]);
+            let outcomes = (0..16).map(|i| ((i + p as usize) % 4) as u32).collect();
+            (
+                c,
+                ArgsExt {
+                    fixed: Some((1, raw)),
+                    runs: Some(runs),
+                    outcomes: Some(outcomes),
+                },
+            )
+        })
+        .collect();
+    think_args_vector(
+        out,
+        "think/args-all",
+        "ekt_think with Q16.16 rows, candidate scoring and action outcomes together",
+        &[
+            "fixed-point rows",
+            "candidates",
+            "candidate index",
+            "outcomes",
+            "styles",
+            "interrupt_style",
+        ],
+        Src::Text(text),
+        Some(SAMPLE_ADAPTER),
+        calls,
+    );
 }

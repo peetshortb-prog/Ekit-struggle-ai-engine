@@ -40,6 +40,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* Calls the deprecated ekt_thinker_think_* wrappers on purpose (they stay
+ * in the ABI): silence their EKT_DEPRECATED warnings for -Werror builds. */
+#define EKT_NO_DEPRECATION_WARNINGS
 #include "ekt.h"
 
 /* ---- float modes: flush-to-zero / denormals-are-zero ------------------ */

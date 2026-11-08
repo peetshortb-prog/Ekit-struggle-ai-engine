@@ -93,10 +93,10 @@ const CAND_WORDS_V3: usize = 93;
 /// Candidate words of format 4 files: today's struct without `reserved`.
 const CAND_WORDS_V4: usize = CAND_WORDS - 4;
 const DEC_WORDS: usize = std::mem::size_of::<Decision>() / 4;
-/// Words of the recorded [`ThinkReport`]: its fields before `reserved_tail`
-/// (which is always 0 and not stored).
+/// Words of the recorded [`ThinkReport`]: its fields before `used_threads`
+/// (`used_threads`, `think_options` and `reserved_tail2` are not stored).
 const REPORT_WORDS: usize = 10;
-const _: () = assert!(std::mem::offset_of!(ThinkReport, reserved_tail) == REPORT_WORDS * 4);
+const _: () = assert!(std::mem::offset_of!(ThinkReport, used_threads) == REPORT_WORDS * 4);
 /// Record header words: marker, rows, row_stride, raw_len, state_version (2).
 const HEAD_WORDS: usize = 6;
 const RECORD_MARKER: u32 = 0x5245_4344; // "RECD"
@@ -729,6 +729,12 @@ impl ReplayLog {
         life: Option<(u64, &[u32], &[u32], LifeAfterSrc<'_>)>,
         routine: Option<RoutineIn<'_>>,
     ) -> Result<()> {
+        if report.think_options != 0 {
+            return Err(CoreError::InvalidInput(
+                "replays do not record think options yet (candidates, outcomes, fixed-point rows): \
+                 this call cannot be recorded",
+            ));
+        }
         let rows = candidates.len();
         if before.len() != rows || after.len() != rows {
             return Err(CoreError::LengthMismatch {
@@ -1094,7 +1100,9 @@ fn dec_from_words(w: &[u32]) -> Decision {
 
 fn report_from_words(w: &[u32]) -> ThinkReport {
     ThinkReport {
-        reserved_tail: Default::default(),
+        reserved_tail2: Default::default(),
+        used_threads: 0,
+        think_options: 0,
         rows_processed: w[0],
         rows_failed: w[1],
         rows_no_legal: w[2],

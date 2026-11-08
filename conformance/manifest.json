@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.3.0",
   "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/perception-v1.md", "spec/aihash-v1.md"],
   "decision_math_version": 3,
   "brain_format_version": 18,
@@ -8,7 +8,7 @@
   "replay_format_version": 11,
   "aihash_version": 1,
   "c_abi_version": 1,
-  "vector_count": 211,
+  "vector_count": 217,
   "vectors": [
     {
       "id": "think/sample-role-battle",
@@ -1275,6 +1275,42 @@
       "kind": "perception",
       "file": "vectors/perception/config-nan-value.json",
       "covers": ["perception", "memory config"]
+    },
+    {
+      "id": "think/args-candidates",
+      "kind": "think",
+      "file": "vectors/think/args-candidates.json",
+      "covers": ["target", "target curve", "candidates", "candidate index", "min_commit", "cooldown"]
+    },
+    {
+      "id": "think/args-candidates-considerations",
+      "kind": "think",
+      "file": "vectors/think/args-candidates-considerations.json",
+      "covers": ["scoring", "considerations", "candidates", "candidate index"]
+    },
+    {
+      "id": "think/args-outcomes",
+      "kind": "think",
+      "file": "vectors/think/args-outcomes.json",
+      "covers": ["outcomes", "min_commit", "cooldown", "switch_cost", "interrupt", "kept decision"]
+    },
+    {
+      "id": "think/args-fixed-q16",
+      "kind": "think",
+      "file": "vectors/think/args-fixed-q16.json",
+      "covers": ["fixed-point rows", "adapter map"]
+    },
+    {
+      "id": "think/args-fixed-q48",
+      "kind": "think",
+      "file": "vectors/think/args-fixed-q48.json",
+      "covers": ["fixed-point rows", "adapter map"]
+    },
+    {
+      "id": "think/args-all",
+      "kind": "think",
+      "file": "vectors/think/args-all.json",
+      "covers": ["fixed-point rows", "candidates", "candidate index", "outcomes", "styles", "interrupt_style"]
     }
   ]
 }

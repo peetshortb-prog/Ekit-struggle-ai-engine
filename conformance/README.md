@@ -6,7 +6,7 @@ from) and the exact outputs the reference engine produced (decision bits,
 report counts, traces, statuses). An implementation of Ekit, in any
 language, conforms to a suite version when it passes every vector of it.
 
-Suite 2.2.0: **211 vectors**, for brain feature level 18 (binary brain
+Suite 2.3.0: **217 vectors**, for brain feature level 18 (binary brain
 format 18), decision math 3, replay formats 1 to 7, perception 1 and
 AIHASH 1, as the reference engine writes them at brain format 18 / replay
 format 11. The [specifications](../spec/README.md) are at revision 2 and do
@@ -15,7 +15,7 @@ routine and planner lines, life records).
 
 | Kind | Vectors | Checks | Reachable through the C ABI |
 |---|---|---|---|
-| `think` | 50 (105 calls, 1,499 rows) | Decisions, reports, traces and (brains with modes) each row's mode of `ekt_thinker_think_cpu` | yes |
+| `think` | 56 (118 calls, 1,657 rows) | Decisions, reports, traces and (brains with modes) each row's mode of `ekt_thinker_think_cpu`; with the 1.0 options (candidates, outcomes, fixed-point rows), of `ekt_think` and its candidate indices | yes |
 | `life` | 4 (25 life calls) | `ekt_thinker_think_life` sequences, events, the resident table after each call (`ekt_life_info`) and its EKIT-AIHASH (`ekt_life_hash`) | yes |
 | `brain_reject` | 108 | Text, composed and binary brains that MUST be refused | yes |
 | `adapter_reject` | 11 | Adapters that MUST be refused | yes |
@@ -25,6 +25,15 @@ routine and planner lines, life records).
 | `exp` | 1 (2,306 cases) | The engine's `exp`, bit for bit | no (reference-only) |
 | `curve` | 1 (12 curves x 24 inputs) | Every curve kind on edge inputs | no (reference-only) |
 | `brain_binary` | 5 | A text brain's binary form (format 18), byte for byte | no (reference-only) |
+
+2.3.0 added 6 `think` vectors for the options of the 1.0 args call
+`ekt_think` (`think/args-*`): candidate scoring (`candidate_runs`,
+`candidate_list`, expected `candidate_index`) under utility and
+considerations scoring, action outcomes (`outcomes`), Q16.16 and Q48.16
+rows (`input_format`, `fixed_rows`), and all of them at once. No brain
+format change: candidates are scored by the existing `target` lines. Every
+2.2.0 vector is unchanged apart from its `suite_version`; the runner needs
+one more symbol, `ekt_think`.
 
 2.2.0 re-recorded the vectors for brain format 18 / replay format 11 (the
 engine's formats after the squad, schedules and planner changes); no
@@ -138,6 +147,21 @@ present, `ekt_thinker_modes` after the call MUST return exactly those rows
 carry each row's mode from the previous call in its candidates, as a game
 would send it back.
 
+A call with any of these fields goes through `ekt_think` (an
+`EktThinkArgs` with the call's rows, candidates, decisions, traces and
+report, and these options), not `ekt_thinker_think_cpu`:
+
+* `input_format` (`1` Q16.16, `2` Q48.16) with `fixed_rows`, the raw
+  integers (signed JSON numbers) in place of `rows` (`fixed_inputs`,
+  `fixed_input_len`);
+* `candidate_runs` (`[{"first", "count"}]`, one per row) and
+  `candidate_list` (`[{"id", "action_id", "score", "features"}]`, floats
+  as bits, `reserved` 0): candidate scoring;
+* `outcomes`: one `EKT_OUTCOME_*` per row.
+
+`expect.candidate_index` (successful calls) is what `out_candidate` MUST
+hold afterwards.
+
 ### `life`
 
 As `think`, plus `max_residents` and a list of `steps` run against one
@@ -242,7 +266,8 @@ signatures of [`crates/ekit-ffi/include/ekt.h`](../crates/ekit-ffi/include/ekt.h
 `ekt_memory_perceive`, `ekt_memory_view`, `ekt_memory_write_features`,
 `ekt_memory_write_target_features`, `ekt_memory_known_target`,
 `ekt_memory_stimulus`, `ekt_memory_mark_searched`,
-`ekt_memory_propose_search`, `ekt_memory_reset_row` (34 in all).
+`ekt_memory_propose_search`, `ekt_memory_reset_row`, and since suite 2.3.0
+`ekt_think` (35 in all).
 
 It runs every vector once, then the **desync checks**:
 

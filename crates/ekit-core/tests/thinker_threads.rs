@@ -108,10 +108,12 @@ fn run(
 ) -> Out {
     let mut dec = prev.to_vec();
     let r = th.think_batch(brain, 7, adapter, raw, stride, cands, &mut dec, rows);
-    // The wall time differs between runs; everything else must not.
+    // The wall time and whether workers ran differ between thinkers;
+    // everything else must not.
     let result = match r {
         Ok(mut rep) => {
             rep.measured_cpu_ns = 0;
+            rep.used_threads = 0;
             format!("{rep:?}")
         }
         Err(e) => format!("{e:?}"),

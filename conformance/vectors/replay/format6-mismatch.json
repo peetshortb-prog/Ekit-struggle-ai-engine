@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.3.0",
   "id": "replay/format6-mismatch",
   "kind": "replay",
   "description": "One stored decision is one bit off: the check names record 1, row 4.",

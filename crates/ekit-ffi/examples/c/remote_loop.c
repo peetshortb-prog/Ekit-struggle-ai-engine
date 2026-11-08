@@ -25,6 +25,9 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+/* Calls the deprecated ekt_thinker_think_* wrappers on purpose (they stay
+ * in the ABI): silence their EKT_DEPRECATED warnings for -Werror builds. */
+#define EKT_NO_DEPRECATION_WARNINGS
 #include "ekt.h"
 
 #define M 64u

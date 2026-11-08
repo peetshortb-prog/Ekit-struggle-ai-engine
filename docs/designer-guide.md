@@ -297,6 +297,26 @@ before it). A brain without these lines ignores both fields, so a game that
 does not track them loses nothing. Ask your programmer whether the game sends
 them before relying on these lines.
 
+### When an action finishes or fails
+
+A game that knows how the NPC's current action went (the behaviour-tree
+task, StateTree state or animation said "done" or "failed") can tell the
+engine every pulse. Nothing to write in the brain; your timing lines change
+meaning slightly:
+
+| The game reports | What the brain does |
+|---|---|
+| nothing, or "running" | as above |
+| "succeeded" | the action is over: `min_commit` no longer holds it, nothing pays `switch_cost` to leave it and it gets no `keep_bonus`; its `cooldown` starts now |
+| "failed" | as "succeeded", and the failed verb cannot be picked again this pulse unless it is the only legal one |
+
+So `min_commit 5` on `reload` means "at least 5 pulses, unless the reload
+finished sooner", and `cooldown 10` on `charge` means "not again within 10
+pulses of the charge ending, however it ended". A charge that failed is
+never retried on the very next pulse, which keeps an NPC from bumping into
+the same blocked door forever. The why snapshot lists the failed verb as
+vetoed by its outcome.
+
 ## 4. The supervisor
 
 The supervisor is the set of rules that sit on top of the scores. They are
@@ -355,6 +375,33 @@ action flank
 it is weighed, so "threat above 1 does not matter more" is
 `target threat -1.0 curve clamp lo=0 hi=1` (action target lines only; a
 goal's target line stays plain). Needs `min_format = 10`.
+
+### Candidates: scoring the game's own list of spots
+
+32 target slots suit enemies. For "pick the best cover spot", "the best
+place to stand", "which of 200 items to grab", the game can instead send
+each NPC its own list of **candidates**, as many as it likes (up to 1,024
+per NPC per pulse), each with up to 4 features in your `target_features`
+order. The same `target` lines score them: nothing new to write.
+
+```text
+target_features = distance, exposure
+
+action take_cover
+  bias 0.5
+  target distance -0.3 curve clamp lo=0 hi=20   # near is better, up to 20 m
+  target exposure -2.0                           # hidden is much better
+action advance
+  target distance -0.5
+```
+
+Every legal verb scores every candidate (game score + your target terms)
+and keeps its best, which also adds to how much the verb is worth: an NPC
+with no good cover spot nearby will not choose `take_cover`. The game can
+also mark a candidate as only for one verb (cover spots only for
+`take_cover`, ammo crates only for `reload`). The decision says which
+candidate won; that is the spot the NPC walks to. Ask your programmer to
+send candidates when 32 slots are too few or each verb wants its own list.
 
 The game also nominates up to 8 waypoints with a cost each; the decision
 carries the chosen one.

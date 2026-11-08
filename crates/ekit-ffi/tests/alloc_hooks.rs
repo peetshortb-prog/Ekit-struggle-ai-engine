@@ -8,6 +8,9 @@
 //! game's allocator cannot be installed; the C example `console_smoke.c`
 //! runs the library on a custom allocator.)
 
+// The deprecated think calls are still part of the ABI and tested.
+#![allow(deprecated)]
+
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};

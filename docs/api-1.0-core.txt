@@ -32,15 +32,17 @@ ekt_brain_name
 ekt_adapter_load_file
 ekt_adapter_destroy
 
-# Thinker: decide a batch
+# Thinker: decide a batch. One think call taking an args struct (life,
+# candidate scoring, outcomes, fixed-point rows, why snapshots), and its
+# range form for a game's job system. The older think calls
+# (ekt_thinker_think_cpu, _life, _budget, _compact) are deprecated
+# wrappers in ekt_experimental.h.
 ekt_thinker_create
 ekt_thinker_destroy
-ekt_thinker_think_cpu
-ekt_thinker_think_life
-# Step A2 of the 1.0 plan: one think call taking an args struct.
-reserved ekt_think
+ekt_think
+ekt_think_range
 
-# Life table (goals, plans, memory lines) the life think call reads
+# Life table (goals, plans, memory lines) ekt_think reads when given one
 ekt_life_create
 ekt_life_destroy
 

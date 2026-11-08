@@ -57,6 +57,31 @@ const CORE_TYPES: &[&str] = &[
     "EKT_SYNC_MAX_NAME_LEN",
     "EKT_SYNC_FORMAT_VERSION",
     "EKT_SYNC_DECISIONS_AIHASH",
+    "EKT_INPUT_F32",
+    "EKT_INPUT_Q16_16",
+    "EKT_INPUT_Q48_16",
+    "EKT_OUTCOME_NONE",
+    "EKT_OUTCOME_RUNNING",
+    "EKT_OUTCOME_SUCCEEDED",
+    "EKT_OUTCOME_FAILED",
+    "EKT_THINK_OPTION_CANDIDATES",
+    "EKT_THINK_OPTION_OUTCOMES",
+    "EKT_THINK_OPTION_FIXED_POINT",
+    "EKT_MAX_RUN_CANDIDATES",
+    "EKT_WHY_VERSION",
+    "EKT_WHY_MAX_VERBS",
+    "EKT_WHY_TERMS_PER_VERB",
+    "EKT_WHY_MAX_TERMS",
+    "EKT_WHY_MAX_VETOES",
+    "EKT_WHY_TERM_FEATURE",
+    "EKT_WHY_TERM_CONSIDER",
+    "EKT_WHY_VETO_MODE",
+    "EKT_WHY_VETO_ROUTINE",
+    "EKT_WHY_VETO_CONSIDER",
+    "EKT_WHY_VETO_MIN_COMMIT",
+    "EKT_WHY_VETO_COOLDOWN",
+    "EKT_WHY_VETO_OUTCOME",
+    "EKT_WHY_VETO_OTHER",
     // Types.
     "EktStatus",
     "EktTraceReason",
@@ -77,6 +102,14 @@ const CORE_TYPES: &[&str] = &[
     "EktExplainTerm",
     "EktExplainReport",
     "EktReplayReport",
+    "EktCandidate",
+    "EktCandidateRun",
+    "EktSourceSpan",
+    "EktWhyVerb",
+    "EktWhyTerm",
+    "EktWhyVeto",
+    "EktWhy",
+    "EktThinkArgs",
 ];
 
 /// The core functions, one per line (`#` comments, blank lines and
@@ -107,10 +140,18 @@ fn unguard(chunk: &str) -> &str {
         .unwrap_or(chunk)
 }
 
+/// `line` without a leading `EKT_DEPRECATED("note") ` (a deprecated
+/// function's marker, whose note may name another function).
+fn undeprecate(line: &str) -> &str {
+    line.strip_prefix("EKT_DEPRECATED(\"")
+        .and_then(|rest| rest.find("\") ").map(|at| &rest[at + 3..]))
+        .unwrap_or(line)
+}
+
 /// What one blank-line-separated chunk of `ekt.h` declares, or `None` for
 /// the guards, includes and prose.
 fn declared_name(chunk: &str) -> Option<String> {
-    let code = unguard(chunk).lines().find(|l| !l.starts_with("//"))?;
+    let code = undeprecate(unguard(chunk).lines().find(|l| !l.starts_with("//"))?);
     let ident = |s: &str| -> String {
         s.chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -342,7 +383,11 @@ fn declarations(header: &str) -> BTreeSet<String> {
             .collect()
     };
     let mut out = BTreeSet::new();
-    for line in header.lines().filter(|l| !l.trim_start().starts_with("//")) {
+    for line in header
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .map(undeprecate)
+    {
         if let Some(rest) = line.strip_prefix("#define ") {
             let name = ident(rest);
             if !name.ends_with("_H") && !name.starts_with("EKT_LAYOUT") && name != "EKT_ALIGNOF" {

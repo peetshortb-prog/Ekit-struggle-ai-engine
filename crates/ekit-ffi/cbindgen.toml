@@ -46,7 +46,34 @@ after_includes = """
 // * Memory and output: every heap allocation goes through the callbacks
 //   given to ekt_set_allocator (set first, once) when there are any. The
 //   library never prints; messages go to ekt_set_log_callback.
-// * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC."""
+// * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
+// * Deprecation: calls kept only because v0.1.0 declared them are marked
+//   EKT_DEPRECATED("what to use instead"), so the compiler warns where
+//   they are called. Define EKT_NO_DEPRECATION_WARNINGS before including
+//   the header to silence it, or define EKT_DEPRECATED(msg) yourself.
+#ifndef EKT_DEPRECATED
+#if defined(EKT_NO_DEPRECATION_WARNINGS)
+#define EKT_DEPRECATED(msg)
+#elif defined(__cplusplus) && __cplusplus >= 201402L
+#define EKT_DEPRECATED(msg) [[deprecated(msg)]]
+#elif defined(__GNUC__) || defined(__clang__)
+#define EKT_DEPRECATED(msg) __attribute__((deprecated(msg)))
+#elif defined(_MSC_VER)
+#define EKT_DEPRECATED(msg) __declspec(deprecated(msg))
+#else
+#define EKT_DEPRECATED(msg)
+#endif
+#endif
+//
+// EKT_THINK_ARGS_INIT: an EktThinkArgs with every option off and
+// struct_size set, for `EktThinkArgs a = EKT_THINK_ARGS_INIT;` in C99 or
+// C++11 and later.
+#ifdef __cplusplus
+#define EKT_THINK_ARGS_INIT \\
+  ([] { EktThinkArgs ekt_a_ = {}; ekt_a_.struct_size = (uint32_t)sizeof(EktThinkArgs); return ekt_a_; }())
+#else
+#define EKT_THINK_ARGS_INIT { .struct_size = (uint32_t)sizeof(EktThinkArgs) }
+#endif"""
 
 trailer = """
 // Layout checks (C11 or C++11 and later): each struct's size and field
@@ -334,7 +361,116 @@ EKT_LAYOUT(offsetof(EktThinkReport, used_gpu) == 16);
 EKT_LAYOUT(offsetof(EktThinkReport, reserved) == 20);
 EKT_LAYOUT(offsetof(EktThinkReport, measured_cpu_ns) == 24);
 EKT_LAYOUT(offsetof(EktThinkReport, state_version) == 32);
-EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail) == 40);
+EKT_LAYOUT(offsetof(EktThinkReport, used_threads) == 40);
+EKT_LAYOUT(offsetof(EktThinkReport, think_options) == 44);
+EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail2) == 48);
+
+EKT_LAYOUT(sizeof(EktCandidate) == 32);
+EKT_LAYOUT64(EKT_ALIGNOF(EktCandidate) == 4);
+EKT_LAYOUT(offsetof(EktCandidate, id) == 0);
+EKT_LAYOUT(offsetof(EktCandidate, action_id) == 4);
+EKT_LAYOUT(offsetof(EktCandidate, score) == 8);
+EKT_LAYOUT(offsetof(EktCandidate, features) == 12);
+EKT_LAYOUT(offsetof(EktCandidate, reserved) == 28);
+
+EKT_LAYOUT(sizeof(EktCandidateRun) == 8);
+EKT_LAYOUT64(EKT_ALIGNOF(EktCandidateRun) == 4);
+EKT_LAYOUT(offsetof(EktCandidateRun, first) == 0);
+EKT_LAYOUT(offsetof(EktCandidateRun, count) == 4);
+
+EKT_LAYOUT(sizeof(EktSourceSpan) == 8);
+EKT_LAYOUT64(EKT_ALIGNOF(EktSourceSpan) == 4);
+EKT_LAYOUT(offsetof(EktSourceSpan, line) == 0);
+EKT_LAYOUT(offsetof(EktSourceSpan, column) == 4);
+
+EKT_LAYOUT(sizeof(EktWhyVerb) == 56);
+EKT_LAYOUT64(EKT_ALIGNOF(EktWhyVerb) == 4);
+EKT_LAYOUT(offsetof(EktWhyVerb, action_id) == 0);
+EKT_LAYOUT(offsetof(EktWhyVerb, probability) == 4);
+EKT_LAYOUT(offsetof(EktWhyVerb, logit) == 8);
+EKT_LAYOUT(offsetof(EktWhyVerb, bias) == 12);
+EKT_LAYOUT(offsetof(EktWhyVerb, target_term) == 16);
+EKT_LAYOUT(offsetof(EktWhyVerb, switch_term) == 20);
+EKT_LAYOUT(offsetof(EktWhyVerb, mode_term) == 24);
+EKT_LAYOUT(offsetof(EktWhyVerb, other_term) == 28);
+EKT_LAYOUT(offsetof(EktWhyVerb, consider) == 32);
+EKT_LAYOUT(offsetof(EktWhyVerb, target_id) == 36);
+EKT_LAYOUT(offsetof(EktWhyVerb, candidate_index) == 40);
+EKT_LAYOUT(offsetof(EktWhyVerb, term_first) == 44);
+EKT_LAYOUT(offsetof(EktWhyVerb, term_count) == 48);
+EKT_LAYOUT(offsetof(EktWhyVerb, reserved) == 52);
+
+EKT_LAYOUT(sizeof(EktWhyTerm) == 40);
+EKT_LAYOUT64(EKT_ALIGNOF(EktWhyTerm) == 4);
+EKT_LAYOUT(offsetof(EktWhyTerm, action_id) == 0);
+EKT_LAYOUT(offsetof(EktWhyTerm, kind) == 4);
+EKT_LAYOUT(offsetof(EktWhyTerm, input) == 8);
+EKT_LAYOUT(offsetof(EktWhyTerm, feature) == 12);
+EKT_LAYOUT(offsetof(EktWhyTerm, value) == 16);
+EKT_LAYOUT(offsetof(EktWhyTerm, weight) == 20);
+EKT_LAYOUT(offsetof(EktWhyTerm, contribution) == 24);
+EKT_LAYOUT(offsetof(EktWhyTerm, span) == 28);
+EKT_LAYOUT(offsetof(EktWhyTerm, reserved) == 36);
+
+EKT_LAYOUT(sizeof(EktWhyVeto) == 32);
+EKT_LAYOUT64(EKT_ALIGNOF(EktWhyVeto) == 4);
+EKT_LAYOUT(offsetof(EktWhyVeto, action_id) == 0);
+EKT_LAYOUT(offsetof(EktWhyVeto, kind) == 4);
+EKT_LAYOUT(offsetof(EktWhyVeto, source) == 8);
+EKT_LAYOUT(offsetof(EktWhyVeto, span) == 12);
+EKT_LAYOUT(offsetof(EktWhyVeto, reserved) == 20);
+
+EKT_LAYOUT(sizeof(EktWhy) == 1216);
+EKT_LAYOUT64(EKT_ALIGNOF(EktWhy) == 4);
+EKT_LAYOUT(offsetof(EktWhy, struct_size) == 0);
+EKT_LAYOUT(offsetof(EktWhy, version) == 4);
+EKT_LAYOUT(offsetof(EktWhy, npc_id) == 8);
+EKT_LAYOUT(offsetof(EktWhy, status) == 12);
+EKT_LAYOUT(offsetof(EktWhy, reason) == 16);
+EKT_LAYOUT(offsetof(EktWhy, mode_id) == 20);
+EKT_LAYOUT(offsetof(EktWhy, style_id) == 24);
+EKT_LAYOUT(offsetof(EktWhy, outcome) == 28);
+EKT_LAYOUT(offsetof(EktWhy, action_id) == 32);
+EKT_LAYOUT(offsetof(EktWhy, target_id) == 36);
+EKT_LAYOUT(offsetof(EktWhy, candidate_index) == 40);
+EKT_LAYOUT(offsetof(EktWhy, verb_count) == 44);
+EKT_LAYOUT(offsetof(EktWhy, term_count) == 48);
+EKT_LAYOUT(offsetof(EktWhy, veto_count) == 52);
+EKT_LAYOUT(offsetof(EktWhy, vetoes_total) == 56);
+EKT_LAYOUT(offsetof(EktWhy, reserved0) == 60);
+EKT_LAYOUT(offsetof(EktWhy, verbs) == 64);
+EKT_LAYOUT(offsetof(EktWhy, terms) == 288);
+EKT_LAYOUT(offsetof(EktWhy, vetoes) == 928);
+EKT_LAYOUT(offsetof(EktWhy, reserved_tail) == 1184);
+
+EKT_LAYOUT64(sizeof(EktThinkArgs) == 256);
+EKT_LAYOUT64(EKT_ALIGNOF(EktThinkArgs) == 8);
+EKT_LAYOUT64(offsetof(EktThinkArgs, struct_size) == 0);
+EKT_LAYOUT64(offsetof(EktThinkArgs, batch_rows) == 4);
+EKT_LAYOUT64(offsetof(EktThinkArgs, brain) == 8);
+EKT_LAYOUT64(offsetof(EktThinkArgs, adapter) == 16);
+EKT_LAYOUT64(offsetof(EktThinkArgs, inputs) == 24);
+EKT_LAYOUT64(offsetof(EktThinkArgs, row_stride) == 40);
+EKT_LAYOUT64(offsetof(EktThinkArgs, npcs) == 48);
+EKT_LAYOUT64(offsetof(EktThinkArgs, out_decisions) == 56);
+EKT_LAYOUT64(offsetof(EktThinkArgs, out_traces) == 64);
+EKT_LAYOUT64(offsetof(EktThinkArgs, max_traces_out) == 72);
+EKT_LAYOUT64(offsetof(EktThinkArgs, out_report) == 80);
+EKT_LAYOUT64(offsetof(EktThinkArgs, state_version) == 88);
+EKT_LAYOUT64(offsetof(EktThinkArgs, life) == 96);
+EKT_LAYOUT64(offsetof(EktThinkArgs, residents) == 104);
+EKT_LAYOUT64(offsetof(EktThinkArgs, pulse) == 112);
+EKT_LAYOUT64(offsetof(EktThinkArgs, input_format) == 120);
+EKT_LAYOUT64(offsetof(EktThinkArgs, why_size) == 124);
+EKT_LAYOUT64(offsetof(EktThinkArgs, fixed_inputs) == 128);
+EKT_LAYOUT64(offsetof(EktThinkArgs, fixed_input_len) == 136);
+EKT_LAYOUT64(offsetof(EktThinkArgs, candidate_runs) == 144);
+EKT_LAYOUT64(offsetof(EktThinkArgs, candidate_list) == 152);
+EKT_LAYOUT64(offsetof(EktThinkArgs, candidate_count) == 160);
+EKT_LAYOUT64(offsetof(EktThinkArgs, out_candidate) == 168);
+EKT_LAYOUT64(offsetof(EktThinkArgs, outcomes) == 176);
+EKT_LAYOUT64(offsetof(EktThinkArgs, out_why) == 184);
+EKT_LAYOUT64(offsetof(EktThinkArgs, reserved) == 192);
 
 EKT_LAYOUT(sizeof(EktExplainTerm) == 24);
 EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTerm) == 4);
@@ -631,3 +767,9 @@ rename_variants = "ScreamingSnakeCase"
 # ekt_core.h skips them and the two headers mix in either order.
 [defines]
 "ekt_core_h" = "EKT_CORE_H"
+
+# The deprecated think calls carry `#[deprecated(note = ...)]`: the header
+# marks them with `EKT_DEPRECATED("...")` (defined after the includes; off
+# with `EKT_NO_DEPRECATION_WARNINGS`).
+[fn]
+deprecated_with_note = "EKT_DEPRECATED({})"

@@ -9,7 +9,8 @@ passes: a deliberate break is announced by the ABI number; see
 docs/releasing.md). Checked:
 
   * every function in the old header is still declared, with the same
-    return type and parameter types (parameter names may change);
+    return type and parameter types (parameter names may change; an
+    `EKT_DEPRECATED("...")` marker is not part of the ABI);
   * every `#define EKT_*` keeps its value (EKT_ABI_VERSION aside);
   * every enumerator keeps its value;
   * every struct with a body keeps its size and alignment, and every field
@@ -107,7 +108,8 @@ def parse(path):
     flat = re.sub(r"typedef\s+struct\s+\w+\s+\w+\s*;", " ", flat)
     funcs = {}
     for decl in flat.split(";"):
-        decl = norm(decl)
+        # `EKT_DEPRECATED("...")` only adds a compiler warning: not ABI.
+        decl = norm(re.sub(r'\bEKT_DEPRECATED\("(?:[^"\\]|\\.)*"\)', " ", decl))
         fm = re.match(r"^(.*?)\b(ekt_\w+)\((.*)\)$", decl)
         if not fm:
             continue
