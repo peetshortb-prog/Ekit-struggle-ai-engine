@@ -1,0 +1,104 @@
+# Ekit Brain - starter CPU opponent for a rollback fighting game
+# (docs/genres/fighting-rollback.md).
+#
+# One decision per AI fighter per decision pulse (every frame, or every N
+# frames as reaction time). The game lists only the moves the character
+# can start this frame (it is not in hitstun, the move is in its list);
+# the brain picks among them. Range gates are 'consider' vetoes, so a throw
+# is never tried from across the screen. 'variety = 2' with a seed derived
+# from the match seed and the frame makes the CPU less predictable while
+# every peer, and every re-simulated frame, picks the same move.
+#
+# Features (0..1):
+#   distance         0 = touching, 1 = full screen
+#   opp_attacking    the opponent is in an attack's startup or active frames
+#   opp_airborne     the opponent is in the air
+#   opp_recovering   the opponent is in recovery frames (punishable)
+#   meter            super meter, 1 = full
+#   own_hp, opp_hp   health
+#   cornered         1 = own back to the wall
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+confidence_threshold = 0.10
+switch_cost = 0.3
+variety = 2
+safe_action = block
+survive_action = block
+features = distance, opp_attacking, opp_airborne, opp_recovering, meter, own_hp, opp_hp, cornered
+range distance 0 1
+range opp_attacking 0 1
+range opp_airborne 0 1
+range opp_recovering 0 1
+range meter 0 1
+range own_hp 0 1
+range opp_hp 0 1
+range cornered 0 1
+styles = balanced, rushdown, zoner, turtle
+
+action block
+  bias 0.3
+  feature opp_attacking 2.5
+  feature own_hp -0.5
+
+action jab
+  bias 0.2
+  feature opp_recovering 1.5
+  consider distance curve points 0:1 0.2:1 0.3:0      # out of reach: never
+
+action sweep
+  feature opp_recovering 2.0
+  feature opp_airborne -2.0
+  consider distance curve points 0:1 0.25:1 0.35:0
+  cooldown 20                                          # not twice in a row
+
+action throw
+  feature opp_attacking -2.0
+  feature cornered -0.5
+  bias 0.5
+  consider distance curve points 0:1 0.08:1 0.12:0     # throw range only
+  cooldown 30
+
+action anti_air
+  feature opp_airborne 4.0
+  consider opp_airborne curve step at=0.5
+  consider distance curve points 0:1 0.3:1 0.4:0
+
+action fireball
+  bias -0.5
+  feature distance 2.0
+  feature opp_airborne -1.5
+  cooldown 45
+
+action super_move
+  feature opp_recovering 3.0
+  feature opp_hp -1.0                                  # save it for the finish
+  consider meter curve step at=0.99                    # full bar only
+  consider distance curve points 0:1 0.3:1 0.4:0
+
+action walk_in
+  bias 0.2
+  feature distance 1.0
+  feature opp_attacking -1.0
+
+action backdash
+  bias -0.5
+  feature opp_attacking 1.0
+  feature cornered -2.0                                # nowhere to go
+  feature own_hp -1.0
+  cooldown 15
+
+style rushdown
+  walk_in bias 0.8
+  throw bias 1.0
+  fireball bias -1.0
+
+style zoner
+  fireball bias 1.0
+  backdash bias 0.6
+  walk_in bias -0.8
+
+style turtle
+  block bias 0.8
+  jab bias -0.2

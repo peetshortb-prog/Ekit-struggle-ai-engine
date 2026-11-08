@@ -228,7 +228,12 @@ pub fn explain_row(
         let mask: Vec<f32> = (0..a).map(|v| if legal(v) { 1.0 } else { 0.0 }).collect();
         if !brain.goals().is_empty() && mask.iter().any(|&m| m > 0.0) {
             t.goal_pass_one(brain, i, &inputs, cand.interrupt != 0, cand, pulse);
-            t.skip_illegal_steps(i, &mask);
+            if brain.has_planner() {
+                let mut p = crate::plan::Planner::for_brain(brain)?;
+                let mut rep = crate::plan::PlanReport::default();
+                t.plan_pass_one(brain, i, &inputs, &mut p, &mut rep, pulse);
+            }
+            t.skip_illegal_steps(brain, i, &mask);
             for (v, g) in goal.iter_mut().enumerate() {
                 *g = t.goal_bonus(brain, i, v);
             }
@@ -620,4 +625,109 @@ pub fn mode_text(brain: &Brain, cand: &NpcCandidates, x: &RowExplanation) -> Str
         ));
     }
     s
+}
+
+/// Why a resident follows its plan, as plain lines: its goal and what it
+/// wants, the facts the game reported, and the plan's state: which steps,
+/// which step is next, its cost, the search's node count, the pulse it was
+/// made and why (goal set, the next step's `pre` failed, a fact it read
+/// changed), or why there is none (no plan within `plan_len` steps, the
+/// node cap, the call's node budget). Reads the table as the last life call
+/// left it; changes nothing. Tools use: it allocates.
+pub fn plan_text(brain: &Brain, life: &LifeTable, resident: u32) -> Result<String> {
+    use crate::plan::{PlanStatus, PlanWhy};
+    let info = life.info(resident)?;
+    let p = life.plan_info(resident)?;
+    let pl = brain.planner();
+    let Some(goal) = brain.goals().get(info.goal_id as usize) else {
+        return Ok("no goal\n".to_owned());
+    };
+    let names = brain.action_names();
+    let steps: Vec<&str> = info
+        .plan
+        .iter()
+        .take_while(|&&v| v != NO_ID)
+        .map(|&v| names.get(v as usize).map_or("?", String::as_str))
+        .collect();
+    let chain = |s: &[&str]| {
+        if s.is_empty() {
+            "(no steps: the wants already hold)".to_owned()
+        } else {
+            s.join(" -> ")
+        }
+    };
+    let mut s = String::new();
+    if !pl.auto(info.goal_id) {
+        s.push_str(&format!(
+            "goal {}: fixed plan {} (step {})\n",
+            goal.name,
+            chain(&steps),
+            info.plan_step
+        ));
+        return Ok(s);
+    }
+    let g = pl.goals[info.goal_id as usize];
+    let m = pl.fact_mask();
+    s.push_str(&format!(
+        "goal {} (plan auto) wants {}\n",
+        goal.name,
+        pl.facts_text(g.want_on, g.want_off)
+    ));
+    s.push_str(&format!(
+        "facts: {}\n",
+        pl.facts_text(p.facts & m, !p.facts & m)
+    ));
+    let why = PlanWhy::from_u8(p.why as u8).as_str();
+    match PlanStatus::from_u8(p.status as u8) {
+        PlanStatus::Ready => {
+            s.push_str(&format!(
+                "plan {} (made at pulse {} because: {why}; cost {}, {} nodes expanded)\n",
+                chain(&steps),
+                p.planned_pulse,
+                p.cost,
+                p.nodes_expanded
+            ));
+            if let Some(&v) = info
+                .plan
+                .get(info.plan_step as usize)
+                .filter(|&&v| v != NO_ID)
+            {
+                let a = pl.actions[v as usize];
+                let pre = pl.facts_text(a.pre_on, a.pre_off);
+                s.push_str(&format!(
+                    "next step {} ({} of {}): needs {}, makes {}\n",
+                    names[v as usize],
+                    info.plan_step + 1,
+                    steps.len(),
+                    if pre.is_empty() { "nothing" } else { &pre },
+                    pl.facts_text(a.eff_on, a.eff_off)
+                ));
+            } else {
+                s.push_str("every step is done\n");
+            }
+        }
+        PlanStatus::Pending => s.push_str(&format!(
+            "plan pending ({why}): the call's node budget ran out; keeping {}\n",
+            if steps.is_empty() {
+                "no plan".to_owned()
+            } else {
+                format!("the previous plan {}", chain(&steps))
+            }
+        )),
+        PlanStatus::Failed => s.push_str(&format!(
+            "no plan ({why}): {} after {} nodes at pulse {}; retried when the facts change\n",
+            if p.hit_node_cap != 0 {
+                "the search hit plan_nodes".to_owned()
+            } else {
+                format!(
+                    "nothing reaches the wants within plan_len {}",
+                    brain.plan_len()
+                )
+            },
+            p.nodes_expanded,
+            p.planned_pulse
+        )),
+        PlanStatus::None => s.push_str("no plan yet\n"),
+    }
+    Ok(s)
 }

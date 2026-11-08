@@ -174,5 +174,9 @@ Errors name the line.
   ```
 
   It ends with a line starting `ok: `.
+- Start from your genre: [genres/README.md](genres/README.md) has a guide
+  per kind of game (stealth, squad shooter, lockstep RTS, colony or life
+  sim, companions, rollback fighting game, open-world crowds), each with a
+  starter brain in `examples/genres/` that loads and lints clean.
 - What "same decision on every machine" means exactly:
   [determinism.md](determinism.md).

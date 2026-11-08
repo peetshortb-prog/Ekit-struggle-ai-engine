@@ -1,0 +1,14 @@
+# Ekit sample - companion adapter (examples/samples/companion/companion.brain).
+#
+# Fields named perceive.<output> are written by ekt_memory_write_features;
+# the level fills the others. The target features familiarity and threat
+# are written by ekt_memory_write_target_features.
+schema_version = 1
+map player_m -> player_dist scale=0.05 bias=0 default=0
+map player_health -> player_hp scale=0.01 bias=0 default=1
+map health -> own_hp scale=0.01 bias=0 default=1
+map medkits -> medkits scale=0.333333 bias=0 default=0
+map perceive.max_threat -> max_threat scale=1 bias=0 default=0
+map perceive.hurt -> hurt scale=1 bias=0 default=0
+map player_finishing -> player_finishing scale=1 bias=0 default=0
+map in_cover -> in_cover scale=1 bias=0 default=0

@@ -1,0 +1,76 @@
+# Ekit Brain - a companion that plans short errands at runtime.
+#
+# Four world facts, reported by the game each pulse as one 64-bit word per
+# companion (ekt_life_set_facts; bit 0 = door_open, bit 1 = has_medkit,
+# bit 2 = near_player, bit 3 = player_healed). The goals say which facts
+# they want; the bounded planner (plan auto) finds the cheapest chain of
+# actions whose pre / eff lines get there, at most plan_len steps and
+# plan_nodes expansions, the same chain on every machine.
+#
+# From nothing true, "heal the player" plans
+#   open_door -> fetch_medkit -> regroup -> heal_player
+# (the medkit is behind the door, and fetching it leaves the player's side).
+# With the door already open it plans fetch_medkit -> regroup -> heal_player;
+# if the game reports the door shut again halfway, the plan is made again.
+# Each action's cost grows with the distance the game reports, so a far
+# medkit makes the errand dearer but never changes the order it must take.
+#
+# The plan's next step gets plan_bonus on top of the normal utility, so a
+# companion still flees or follows when its own lines say so strongly.
+# Row features: player_hurt (0..1), and distances in metres.
+
+brain_version = 1
+schema_version = 1
+confidence_threshold = 0.05
+safe_action = follow
+survive_action = follow
+goal_weight = 1.0
+plan_bonus = 3.0
+plan_len = 6
+plan_nodes = 64
+features = player_hurt, door_dist, medkit_dist, player_dist
+range player_hurt 0 1
+range door_dist 0 50
+range medkit_dist 0 50
+range player_dist 0 50
+facts = door_open, has_medkit, near_player, player_healed
+
+action follow
+  bias 0.5
+  feature player_dist 0.02
+
+action open_door
+  feature door_dist -0.01
+  eff door_open
+  cost 1
+  cost_feature door_dist 0.05
+
+action fetch_medkit
+  feature medkit_dist -0.01
+  pre door_open
+  eff has_medkit, !near_player
+  cost 2
+  cost_feature medkit_dist 0.1
+
+action regroup
+  feature player_dist 0.01
+  eff near_player
+  cost 1
+  cost_feature player_dist 0.05
+
+action heal_player
+  feature player_hurt 0.5
+  pre has_medkit, near_player
+  eff player_healed, !has_medkit
+  cost 1
+
+goal heal_up
+  bias -0.5
+  feature player_hurt 2.0
+  want player_healed
+  plan auto
+
+goal stay_close
+  bias 0.25
+  want near_player
+  plan auto

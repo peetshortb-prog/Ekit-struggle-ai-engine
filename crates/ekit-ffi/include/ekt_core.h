@@ -48,6 +48,9 @@
 // * Determinism: the CPU thinker decides bit-identically on every platform
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
+// * Memory and output: every heap allocation goes through the callbacks
+//   given to ekt_set_allocator (set first, once) when there are any. The
+//   library never prints; messages go to ekt_set_log_callback.
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
 
 // Maximum candidate targets nominated per NPC row.
@@ -139,6 +142,9 @@ typedef enum EktStatus {
   // A result was computed for a `state_version` the game has moved past.
   // It was not applied; every NPC keeps its last decision.
   EKT_STATUS_STALE_STATE = 14,
+  // `ekt_set_allocator` came too late (the library had already allocated)
+  // or a second time. Nothing changed: the allocator in use stays.
+  EKT_STATUS_ALLOCATOR_LOCKED = 15,
   // Never returned. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit; treat any
   // code you do not know as an error.
@@ -406,8 +412,22 @@ typedef struct EktReplayReport {
   uint32_t dropped_before;
   // Wall-clock nanoseconds of the replay.
   uint64_t wall_ns;
+  // What differed first: `EKT_REPLAY_MISMATCH_*` (`_NONE` when nothing
+  // did).
+  uint32_t first_mismatch_kind;
+  // Records of calls on the life path (replay format 8 and later).
+  uint32_t life_records;
+  // Life records whose residents started from a state the previous
+  // records and the recorded life events do not explain: the table
+  // changed between calls without being recorded (`ekt_life_push_event`
+  // instead of `ekt_life_push_event_recorded`), or calls are missing in
+  // between (a live buffer with gaps). Not a mismatch: each call
+  // re-decides from the state it carries.
+  uint32_t unrecorded_life_records;
+  // The first such record (`UINT32_MAX` if none).
+  uint32_t first_unrecorded_life_record;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[8];
+  uint32_t reserved_tail[4];
 } EktReplayReport;
 
 #ifdef __cplusplus
@@ -711,13 +731,18 @@ enum EktStatus ekt_replay_write(const struct EktReplay *replay, const char *path
 
 // Open a replay file, re-decide every record with the brain and adapter it
 // carries on the deterministic CPU thinker, and compare bit for bit
-// (decisions; the report's counts and `state_version`). The first mismatch
-// is named in `*out_report`. A file that cannot be read or decoded returns
+// (decisions; the report's counts and `state_version`; recorded modes and
+// perceived features; for a life record, every resident's state after the
+// call, and its state before the call against what the previous records
+// and the recorded life events left, counted in `unrecorded_life_records`).
+// The first mismatch is named in `*out_report`, with its kind
+// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 11 reads. A file that cannot be read or decoded returns
 // `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 //
 // # Safety
 // `path` a valid NUL-terminated string; `out_report` valid for a write.
-enum EktStatus ekt_replay_check_file(const char *path, struct EktReplayReport *out_report);
+enum EktStatus ekt_replay_check_file(const char *path,
+                                     struct EktReplayReport *out_report);
 
 #ifdef __cplusplus
 }  // extern "C"
