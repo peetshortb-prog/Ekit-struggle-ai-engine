@@ -18,3 +18,4 @@ battle-format2.uaereplay     0x20857905d62f95c1
 battle-considerations.ekreplay 0xf89aa2f52136984f
 battle-modes.ekreplay        0x6afcccb3b43af60e
 battle-perception.ekreplay   0x519a37f01373500f
+battle-life.ekreplay         0xfbf05f0878a296dd
