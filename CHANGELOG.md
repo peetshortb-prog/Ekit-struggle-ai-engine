@@ -13,11 +13,11 @@
   misaligned pointer returns `EKT_STATUS_INVALID_ARGUMENT` ("<arg> is
   misaligned") instead of undefined behaviour. The header's conventions say
   so.
-- New status `EKT_STATUS_UNSUPPORTED` (15): a CPU-only library (built without
+- New status `EKT_STATUS_UNSUPPORTED` (16): a CPU-only library (built without
   the `gpu` or `remote` feature) now answers its compiled-out entry points
   with it, instead of `EKT_STATUS_NO_ADAPTER` / `EKT_STATUS_HOST_SPAWN_FAILED`,
   which suggested a missing device or file. A game that tested for those two
-  on the CPU-only library tests for 15 as well.
+  on the CPU-only library tests for 16 as well.
 - `ekt.h` and `ekt_core.h` can be included together in either order: in
   `ekt.h` the core types are wrapped in `#if !defined(EKT_CORE_H)`. Before,
   `ekt.h` after `ekt_core.h` redefined every core type. Checked in CI as
