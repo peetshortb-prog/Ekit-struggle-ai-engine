@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The handles `ekt_slots_live` returns are documented as borrowed (owned by
+  the slots, never destroyed). A debug build of the library refuses
+  `ekt_brain_destroy` / `ekt_adapter_destroy` on them and sets the last
+  error, where it used to free memory it does not own.
 - `ekt_last_error_message`, the name getters and the text exports truncate
   at a character boundary, so a short buffer no longer ends in half a UTF-8
   character.

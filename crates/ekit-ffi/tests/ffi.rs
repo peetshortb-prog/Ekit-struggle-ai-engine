@@ -1733,6 +1733,28 @@ fn hot_swap_through_c_abi() {
         assert_eq!(ekt_slots_flip(slots, &mut flipped), EktStatus::Ok);
         assert_eq!(flipped, 1);
 
+        // The live handles are borrowed from the slots. A debug build
+        // refuses to destroy them (a release build would free memory it
+        // does not own) and the slots stay usable.
+        #[cfg(debug_assertions)]
+        {
+            let (mut lb3, mut la3) = (ptr::null(), ptr::null());
+            assert_eq!(
+                ekt_slots_live(slots, &mut lb3, &mut la3, ptr::null_mut()),
+                EktStatus::Ok
+            );
+            ekt_brain_destroy(lb3.cast_mut());
+            assert!(last_error().contains("borrowed"), "{}", last_error());
+            ekt_adapter_destroy(la3.cast_mut());
+            assert!(last_error().contains("borrowed"), "{}", last_error());
+            let mut n = 0u32;
+            assert_eq!(
+                ekt_brain_name_count(lb3, EKT_NAME_VERB, &mut n),
+                EktStatus::Ok
+            );
+            assert!(n > 0);
+        }
+
         ekt_slots_destroy(slots);
         ekt_slots_destroy(ptr::null_mut());
         ekt_thinker_destroy(th);

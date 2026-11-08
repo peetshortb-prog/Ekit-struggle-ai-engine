@@ -22,7 +22,8 @@
 //   read-only once loaded and may be shared by thinkers on several threads.
 // * Ownership: the library never keeps a pointer the caller passed after
 //   the call returns, and never frees caller memory. Pointers it returns
-//   (ekt_status_str) are static.
+//   are static (ekt_status_str) or borrowed (the handles of ekt_slots_live,
+//   owned by the slots: never destroy them).
 // * Alignment: every pointer must be aligned for its type (a float array
 //   to 4 bytes, an EktDecision array to 4, and so on). A misaligned
 //   pointer is refused with EKT_STATUS_INVALID_ARGUMENT.
@@ -1600,7 +1601,9 @@ enum EktStatus ekt_engine_tick(struct EktEngine *engine,
 // valid for a pointer write.
 enum EktStatus ekt_brain_load(const uint8_t *bytes, size_t len, struct EktBrain **out);
 
-// Destroy a brain handle. NULL is a no-op.
+// Destroy a brain handle. NULL is a no-op. Never pass a handle from
+// `ekt_slots_live`: it is borrowed (a debug build refuses it and sets the
+// last error).
 //
 // # Safety
 // `brain` must be NULL or a live handle from `ekt_brain_load` that is not
@@ -1856,7 +1859,9 @@ enum EktStatus ekt_adapter_load_text(const char *text,
 // `path` must be a valid NUL-terminated string; `brain` a live handle.
 enum EktStatus ekt_adapter_check_file(const char *path, const struct EktBrain *brain);
 
-// Destroy an observation adapter handle. NULL is a no-op.
+// Destroy an observation adapter handle. NULL is a no-op. Never pass a
+// handle from `ekt_slots_live`: it is borrowed (a debug build refuses it
+// and sets the last error).
 //
 // # Safety
 // `adapter` must be NULL or a live handle from `ekt_adapter_load_*`.
@@ -2378,8 +2383,10 @@ enum EktStatus ekt_slots_flip(struct EktSlots *slots, uint32_t *out_flipped);
 
 // The live brain and adapter handles (pass them to `ekt_thinker_think_*`)
 // and, if `out_generation` is not NULL, the number of flips so far. The
-// handles stay valid until the next `ekt_slots_stage_*` call or
-// `ekt_slots_destroy`; do not free them.
+// handles are borrowed: the slots own them, they stay valid until the next
+// `ekt_slots_stage_*` call or `ekt_slots_destroy`, and they must never be
+// passed to `ekt_brain_destroy` / `ekt_adapter_destroy` (a debug build of
+// the library refuses that and sets the last error).
 //
 // # Safety
 // `slots` must be a live handle; `out_brain` and `out_adapter` valid for a

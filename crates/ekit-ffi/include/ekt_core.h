@@ -35,7 +35,8 @@
 //   read-only once loaded and may be shared by thinkers on several threads.
 // * Ownership: the library never keeps a pointer the caller passed after
 //   the call returns, and never frees caller memory. Pointers it returns
-//   (ekt_status_str) are static.
+//   are static (ekt_status_str) or borrowed (the handles of ekt_slots_live,
+//   owned by the slots: never destroy them).
 // * Alignment: every pointer must be aligned for its type (a float array
 //   to 4 bytes, an EktDecision array to 4, and so on). A misaligned
 //   pointer is refused with EKT_STATUS_INVALID_ARGUMENT.
@@ -451,7 +452,9 @@ size_t ekt_last_error_message(char *buf, size_t buf_len);
 // valid for a pointer write.
 enum EktStatus ekt_brain_load(const uint8_t *bytes, size_t len, struct EktBrain **out);
 
-// Destroy a brain handle. NULL is a no-op.
+// Destroy a brain handle. NULL is a no-op. Never pass a handle from
+// `ekt_slots_live`: it is borrowed (a debug build refuses it and sets the
+// last error).
 //
 // # Safety
 // `brain` must be NULL or a live handle from `ekt_brain_load` that is not
@@ -514,7 +517,9 @@ enum EktStatus ekt_adapter_load_file(const char *path,
                                      const struct EktBrain *brain,
                                      struct EktAdapter **out);
 
-// Destroy an observation adapter handle. NULL is a no-op.
+// Destroy an observation adapter handle. NULL is a no-op. Never pass a
+// handle from `ekt_slots_live`: it is borrowed (a debug build refuses it
+// and sets the last error).
 //
 // # Safety
 // `adapter` must be NULL or a live handle from `ekt_adapter_load_*`.

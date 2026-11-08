@@ -2557,14 +2557,52 @@ pub unsafe extern "C" fn ekt_brain_load(
     })
 }
 
-/// Destroy a brain handle. NULL is a no-op.
+/// Debug builds only: the addresses of the brain and adapter handles that
+/// live hot-swap slots lend out through `ekt_slots_live`. Destroying one is a
+/// caller bug (the slots own them); the destroy calls refuse it here
+/// instead of freeing memory they do not own.
+#[cfg(debug_assertions)]
+static BORROWED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// Record (`lend = true`) or forget the handles of one slots object.
+#[cfg(debug_assertions)]
+fn track_borrowed(addrs: [usize; 4], lend: bool) {
+    let mut b = BORROWED.lock().unwrap_or_else(|e| e.into_inner());
+    if lend {
+        b.extend(addrs);
+    } else {
+        b.retain(|a| !addrs.contains(a));
+    }
+}
+
+/// Whether `addr` is a handle lent by `ekt_slots_live` (always `false` in
+/// a release build, which does not track them). Sets the last error if so.
+fn refuse_borrowed(addr: usize, what: &str) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        let b = BORROWED.lock().unwrap_or_else(|e| e.into_inner());
+        if b.contains(&addr) {
+            set_last_error(&format!(
+                "{what} is borrowed from ekt_slots_live and owned by the slots: \
+                 not destroyed (destroy the slots instead)"
+            ));
+            return true;
+        }
+    }
+    let _ = (addr, what);
+    false
+}
+
+/// Destroy a brain handle. NULL is a no-op. Never pass a handle from
+/// `ekt_slots_live`: it is borrowed (a debug build refuses it and sets the
+/// last error).
 ///
 /// # Safety
 /// `brain` must be NULL or a live handle from `ekt_brain_load` that is not
 /// used again afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn ekt_brain_destroy(brain: *mut EktBrain) {
-    if brain.is_null() {
+    if brain.is_null() || refuse_borrowed(brain as usize, "brain") {
         return;
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -3402,13 +3440,15 @@ pub unsafe extern "C" fn ekt_adapter_check_file(
     })
 }
 
-/// Destroy an observation adapter handle. NULL is a no-op.
+/// Destroy an observation adapter handle. NULL is a no-op. Never pass a
+/// handle from `ekt_slots_live`: it is borrowed (a debug build refuses it
+/// and sets the last error).
 ///
 /// # Safety
 /// `adapter` must be NULL or a live handle from `ekt_adapter_load_*`.
 #[no_mangle]
 pub unsafe extern "C" fn ekt_adapter_destroy(adapter: *mut EktAdapter) {
-    if adapter.is_null() {
+    if adapter.is_null() || refuse_borrowed(adapter as usize, "adapter") {
         return;
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -4947,6 +4987,9 @@ pub unsafe extern "C" fn ekt_slots_create(
                 },
             ],
         }));
+        #[cfg(debug_assertions)]
+        // SAFETY: `h` is the live box just made.
+        track_borrowed(unsafe { slot_handles(&*h) }, true);
         // SAFETY: as above.
         unsafe { out.write(h) };
         Ok(())
@@ -4965,8 +5008,22 @@ pub unsafe extern "C" fn ekt_slots_destroy(slots: *mut EktSlots) {
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: pointer came from Box::into_raw; ownership returned once.
-        drop(unsafe { Box::from_raw(slots) });
+        let s = unsafe { Box::from_raw(slots) };
+        #[cfg(debug_assertions)]
+        track_borrowed(slot_handles(&s), false);
+        drop(s);
     }));
+}
+
+/// The addresses `ekt_slots_live` can lend out for `s`.
+#[cfg(debug_assertions)]
+fn slot_handles(s: &EktSlots) -> [usize; 4] {
+    [
+        &s.brains[0] as *const EktBrain as usize,
+        &s.brains[1] as *const EktBrain as usize,
+        &s.adapters[0] as *const EktAdapter as usize,
+        &s.adapters[1] as *const EktAdapter as usize,
+    ]
 }
 
 /// Finish a stage: on success copy the staged pair into its slot's C handles
@@ -5127,8 +5184,10 @@ pub unsafe extern "C" fn ekt_slots_flip(slots: *mut EktSlots, out_flipped: *mut 
 
 /// The live brain and adapter handles (pass them to `ekt_thinker_think_*`)
 /// and, if `out_generation` is not NULL, the number of flips so far. The
-/// handles stay valid until the next `ekt_slots_stage_*` call or
-/// `ekt_slots_destroy`; do not free them.
+/// handles are borrowed: the slots own them, they stay valid until the next
+/// `ekt_slots_stage_*` call or `ekt_slots_destroy`, and they must never be
+/// passed to `ekt_brain_destroy` / `ekt_adapter_destroy` (a debug build of
+/// the library refuses that and sets the last error).
 ///
 /// # Safety
 /// `slots` must be a live handle; `out_brain` and `out_adapter` valid for a
