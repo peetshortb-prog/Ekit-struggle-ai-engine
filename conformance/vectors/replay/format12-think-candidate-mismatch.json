@@ -6,7 +6,7 @@
   "description": "The format12-think file with record 0's chosen candidate index of row 0 changed: the decisions agree, the index does not (first_mismatch_kind 8, candidate).",
   "covers": ["replay format 12", "replay think", "replay mismatch", "candidate index"],
   "file": "format12-think-candidate-mismatch.uaereplay",
-  "bytes": 88986,
+  "bytes": 89050,
   "expect": {
     "status": 0,
     "report": {

@@ -753,6 +753,20 @@ fn replays_record_every_think_option_and_re_decide_it() {
         unsafe { ekt_replay_create(h.brain, h.adapter, 1 << 20, 64, &mut replay) },
         EktStatus::Ok
     );
+    let other_text = ADAPTER.replace("scale=0.01", "scale=0.02");
+    let mut other = ptr::null_mut();
+    // SAFETY: valid buffer, live brain, valid out-pointer.
+    assert_eq!(
+        unsafe {
+            ekt_adapter_load_text(
+                other_text.as_ptr().cast(),
+                other_text.len(),
+                h.brain,
+                &mut other,
+            )
+        },
+        EktStatus::Ok
+    );
     // SAFETY: plain integers and floats.
     let mut why = vec![unsafe { std::mem::zeroed::<EktWhy>() }; n];
     let (runs, list) = candidate_list(n);
@@ -833,6 +847,15 @@ fn replays_record_every_think_option_and_re_decide_it() {
             assert_eq!(old, EktStatus::Ok, "{what}");
         } else {
             assert_eq!(old, EktStatus::InvalidArgument, "{what}");
+            // Through another adapter than the replay's: refused (the
+            // replay re-decides with its own), nothing recorded.
+            let mut wrong = a;
+            wrong.adapter = other;
+            // SAFETY: as below, with a live adapter.
+            let s = unsafe {
+                ekt_replay_record_think(replay, &wrong, before.as_ptr(), ptr::null(), ptr::null())
+            };
+            assert_eq!(s, EktStatus::InvalidArgument, "{what}");
             // SAFETY: `a` as passed to `ekt_think`; `before` `n` long.
             let s = unsafe {
                 ekt_replay_record_think(replay, &a, before.as_ptr(), ptr::null(), ptr::null())
@@ -889,6 +912,7 @@ fn replays_record_every_think_option_and_re_decide_it() {
     let _ = std::fs::remove_file(bad_path.to_str().unwrap());
     // SAFETY: live handles, destroyed once.
     unsafe {
+        ekt_adapter_destroy(other);
         ekt_replay_destroy(replay);
         ekt_thinker_destroy(th);
     }

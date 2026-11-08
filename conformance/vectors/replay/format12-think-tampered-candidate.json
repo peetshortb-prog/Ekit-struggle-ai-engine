@@ -6,7 +6,7 @@
   "description": "The format12-think file with one candidate's id changed (record 1, the candidate row 0 chose): the check re-decides another target there and record 1 mismatches at row 0.",
   "covers": ["replay format 12", "replay think", "replay mismatch"],
   "file": "format12-think-tampered-candidate.uaereplay",
-  "bytes": 88986,
+  "bytes": 89050,
   "expect": {
     "status": 0,
     "report": {

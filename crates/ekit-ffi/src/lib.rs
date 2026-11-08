@@ -739,6 +739,9 @@ pub struct EktAdapter {
 #[cfg(not(ekt_core_h))]
 pub struct EktReplay {
     inner: ReplayLog,
+    /// The adapter it was created with (`ekt_replay_record_think` refuses
+    /// a call through another).
+    adapter: ObservationAdapter,
 }
 
 /// Opaque share table: one tick budget split across brains by weight, the
@@ -8408,7 +8411,10 @@ pub unsafe extern "C" fn ekt_replay_create(
         let a = unsafe { adapter.as_ref() }
             .ok_or_else(|| fail(EktStatus::NullPointer, "adapter is NULL"))?;
         let log = ReplayLog::new(&b.inner, &a.inner, capacity_bytes, max_rows).map_err(map_err)?;
-        let handle = Box::into_raw(Box::new(EktReplay { inner: log }));
+        let handle = Box::into_raw(Box::new(EktReplay {
+            inner: log,
+            adapter: a.inner.clone(),
+        }));
         // SAFETY: as above.
         unsafe { out.write(handle) };
         Ok(())
@@ -8790,12 +8796,20 @@ pub unsafe extern "C" fn ekt_replay_record_life(
 /// The why snapshot (`out_why`) and traces are not recorded. A call with
 /// none of candidates, outcomes, chosen candidates or fixed-point rows is
 /// stored as `ekt_replay_record`, `_modes` or `_life` would store it, so
-/// the file keeps its older format. The args must name the replay's
-/// adapter (`adapter` not NULL). A batch decided with `ekt_think_range`
-/// is recorded once, whole, with a report holding the ranges' summed
-/// counts. Drops the oldest records to make room; a call larger than the
-/// whole ring is refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates
-/// nothing.
+/// the file keeps its older format. `args->adapter` must be the replay's
+/// adapter (the one given to `ekt_replay_create`, or one equal to it):
+/// `EKT_STATUS_INVALID_ARGUMENT` otherwise (also for NULL), since the
+/// replay re-decides every call with its own adapter. The inputs must be
+/// exactly `batch_rows * row_stride` values. A batch decided with
+/// `ekt_think_range` is recorded once, whole, after every range returned:
+/// the whole batch's `args` (as given to the ranges), `before` copied
+/// before the first range ran, `modes` gathered from each worker's
+/// `ekt_thinker_modes` into the batch's slots (or NULL), and `out_report`
+/// pointing at one report that sums the ranges' `rows_processed`,
+/// `rows_failed` and `rows_no_legal`, with their (shared) `state_version`
+/// and `think_options`. Drops the oldest records to make room; a call
+/// larger than the whole ring is refused with
+/// `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 ///
 /// # Safety
 /// `replay` a live handle; `args` as for `ekt_think` (after the call);
@@ -8816,10 +8830,12 @@ pub unsafe extern "C" fn ekt_replay_record_think(
             .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
         // SAFETY: caller contract on `args`.
         let a = unsafe { read_think_args(args) }?;
-        if a.adapter.is_null() {
+        // SAFETY: NULL or a live handle by contract.
+        let same = unsafe { a.adapter.as_ref() }.is_some_and(|ad| ad.inner == r.adapter);
+        if !same {
             return Err(fail(
                 EktStatus::InvalidArgument,
-                "args->adapter is NULL: replays record calls through the replay's adapter",
+                "args->adapter is not the replay's adapter (or NULL): the replay re-decides with its own",
             ));
         }
         if a.out_report.is_null() || a.npcs.is_null() || a.out_decisions.is_null() {

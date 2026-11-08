@@ -6,7 +6,7 @@
   "description": "A replay file with a RECT record in a format-11 file (think records start at format 12) is refused with a plain error, never a crash.",
   "covers": ["replay error"],
   "file": "malformed-think-record-in-format-11.uaereplay",
-  "bytes": 88986,
+  "bytes": 89050,
   "expect": {
     "status": 2
   },

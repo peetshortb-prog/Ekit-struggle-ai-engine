@@ -2908,12 +2908,20 @@ enum EktStatus ekt_replay_record_squad(struct EktReplay *replay,
 // The why snapshot (`out_why`) and traces are not recorded. A call with
 // none of candidates, outcomes, chosen candidates or fixed-point rows is
 // stored as `ekt_replay_record`, `_modes` or `_life` would store it, so
-// the file keeps its older format. The args must name the replay's
-// adapter (`adapter` not NULL). A batch decided with `ekt_think_range`
-// is recorded once, whole, with a report holding the ranges' summed
-// counts. Drops the oldest records to make room; a call larger than the
-// whole ring is refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates
-// nothing.
+// the file keeps its older format. `args->adapter` must be the replay's
+// adapter (the one given to `ekt_replay_create`, or one equal to it):
+// `EKT_STATUS_INVALID_ARGUMENT` otherwise (also for NULL), since the
+// replay re-decides every call with its own adapter. The inputs must be
+// exactly `batch_rows * row_stride` values. A batch decided with
+// `ekt_think_range` is recorded once, whole, after every range returned:
+// the whole batch's `args` (as given to the ranges), `before` copied
+// before the first range ran, `modes` gathered from each worker's
+// `ekt_thinker_modes` into the batch's slots (or NULL), and `out_report`
+// pointing at one report that sums the ranges' `rows_processed`,
+// `rows_failed` and `rows_no_legal`, with their (shared) `state_version`
+// and `think_options`. Drops the oldest records to make room; a call
+// larger than the whole ring is refused with
+// `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 //
 // # Safety
 // `replay` a live handle; `args` as for `ekt_think` (after the call);

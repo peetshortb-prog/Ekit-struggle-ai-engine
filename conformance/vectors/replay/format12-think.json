@@ -6,7 +6,7 @@
   "description": "ekt_think calls recorded with ekt_replay_record_think: RECT records hold float, Q16.16 and Q48.16 rows (the integers as given), candidate runs and the candidate list, action outcomes, each row's chosen candidate and the checks flag; the check re-decides each call with its options and compares decisions, report and chosen candidates bit for bit.",
   "covers": ["replay format 12", "replay think", "candidates", "outcomes", "fixed-point rows"],
   "file": "format12-think.uaereplay",
-  "bytes": 88986,
+  "bytes": 89050,
   "expect": {
     "status": 0,
     "report": {
