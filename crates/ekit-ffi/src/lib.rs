@@ -5947,6 +5947,125 @@ pub unsafe extern "C" fn ekt_decisions_hash(
     })
 }
 
+/// Per-NPC decision hashes, for narrowing a desync to the NPC:
+/// `out_hashes[r]` is `ekt_decisions_hash` of the one-row batch
+/// `decisions[r]` from `seed`. When two peers' tick hashes differ, the rows
+/// whose hashes differ are the NPCs that diverged; then
+/// `ekt_thinker_row_inputs` names the input column and the row's `EktWhy`
+/// the brain rule. Allocates nothing.
+///
+/// # Safety
+/// `decisions` valid for `rows` reads and `out_hashes` for `rows` writes
+/// (both may be NULL when `rows` is 0), not overlapping.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_npc_hashes(
+    decisions: *const EktDecision,
+    rows: u32,
+    seed: u64,
+    out_hashes: *mut u64,
+) -> EktStatus {
+    guard(|| {
+        if rows == 0 {
+            return Ok(());
+        }
+        if decisions.is_null() || out_hashes.is_null() {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "decisions or out_hashes is NULL",
+            ));
+        }
+        // SAFETY: valid for `rows` by contract; `EktDecision` and
+        // `Decision` share their `#[repr(C)]` layout.
+        let d = unsafe { aligned_slice(decisions.cast::<Decision>(), rows as usize, "decisions")? };
+        if overlaps(
+            // byte_range counts 4-byte words.
+            byte_range(decisions as usize, rows as usize * 5)?,
+            byte_range(out_hashes as usize, rows as usize * 2)?,
+        ) {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "out_hashes overlaps decisions",
+            ));
+        }
+        // SAFETY: as above, `rows` writes.
+        let out = unsafe { aligned_slice_mut(out_hashes, rows as usize, "out_hashes")? };
+        ekit_core::statehash::npc_hashes(d, seed, out);
+        Ok(())
+    })
+}
+
+/// The input columns row `row` of the thinker's last call was scored on
+/// (features after the adapter, then each curve or `times` column, as
+/// `ekt_brain_name` with `EKT_NAME_INPUT` names them) and their input hash
+/// from `seed` (`spec/aihash-v1.md`, "Attribution"). Compare a desynced
+/// NPC's input hash between peers; if it differs, the first column that
+/// differs is the feature that diverged, else the inputs agree and the
+/// decision's `EktWhy` rule ids point at the brain lines. `out_inputs` may
+/// be NULL (`capacity` 0); `*out_count` gets the number of columns.
+/// `EKT_STATUS_INVALID_ARGUMENT` for a row the last call did not score
+/// (past the batch, failed, no legal verb, or a call on worker threads);
+/// `EKT_STATUS_CAPACITY_EXCEEDED` when `capacity` is too small (the hash
+/// and count are still written). Allocates nothing.
+///
+/// # Safety
+/// `thinker` a live handle; `out_hash` and `out_count` NULL or valid for a
+/// write; `out_inputs` valid for `capacity` writes.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_row_inputs(
+    thinker: *const EktThinker,
+    row: u32,
+    seed: u64,
+    out_hash: *mut u64,
+    out_inputs: *mut f32,
+    capacity: u32,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL or valid for a write by contract.
+        unsafe {
+            if !out_hash.is_null() {
+                out_hash.write(0);
+            }
+            if !out_count.is_null() {
+                out_count.write(0);
+            }
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let th = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        let cols = th.inner.row_inputs(row).ok_or_else(|| {
+            fail(
+                EktStatus::InvalidArgument,
+                "the last call did not score this row on this thinker",
+            )
+        })?;
+        // SAFETY: as above.
+        unsafe {
+            if !out_hash.is_null() {
+                out_hash.write(ekit_core::statehash::inputs_hash(cols, seed));
+            }
+            if !out_count.is_null() {
+                out_count.write(cols.len() as u32);
+            }
+        }
+        if (capacity as usize) < cols.len() {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "out_inputs is smaller than the row's input columns",
+            ));
+        }
+        if !cols.is_empty() {
+            if out_inputs.is_null() {
+                return Err(fail(EktStatus::NullPointer, "out_inputs is NULL"));
+            }
+            // SAFETY: valid for `capacity >= cols.len()` writes by contract.
+            let out = unsafe { aligned_slice_mut(out_inputs, cols.len(), "out_inputs")? };
+            out.copy_from_slice(cols);
+        }
+        Ok(())
+    })
+}
+
 /// Steps a goal's plan may have in this brain: the file's `plan_len`
 /// (`1..=EKT_PLAN_LEN`, 4 when the file does not say). `EktResidentInfo.plan`
 /// is `EKT_NO_ID` past it.

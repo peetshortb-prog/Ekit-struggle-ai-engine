@@ -502,3 +502,103 @@ fn rollback_of_8_frames_of_32_npcs_is_fast() {
         assert!(best < 1_000_000, "rollback took {best} ns");
     }
 }
+
+#[test]
+fn attribution_narrows_a_desync_to_the_npc_and_the_input() {
+    let h = load();
+    let (ta, tb) = (thinker(&h, 64), thinker(&h, 64));
+    let (raw, cands) = tick_rows(3, NPCS, &[]);
+    // Peer B's game state differs in one field of NPC row 11: ammo.
+    let mut raw_b = raw.clone();
+    raw_b[11 * FIELDS + 1] += 7.5;
+    let mut da = vec![EktDecision::default(); NPCS];
+    let mut db = vec![EktDecision::default(); NPCS];
+    assert_eq!(
+        think(ta, &args(&h, &raw, &cands, &mut da, 3)),
+        EktStatus::Ok
+    );
+    assert_eq!(
+        think(tb, &args(&h, &raw_b, &cands, &mut db, 3)),
+        EktStatus::Ok
+    );
+    let mut ha = vec![0u64; NPCS];
+    let mut hb = vec![0u64; NPCS];
+    // SAFETY: valid buffers of `NPCS` entries.
+    unsafe {
+        assert_eq!(
+            ekt_npc_hashes(da.as_ptr(), NPCS as u32, 9, ha.as_mut_ptr()),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            ekt_npc_hashes(db.as_ptr(), NPCS as u32, 9, hb.as_mut_ptr()),
+            EktStatus::Ok
+        );
+        // One row's hash is ekt_decisions_hash of that row.
+        let mut one = 0u64;
+        assert_eq!(
+            ekt_decisions_hash(da.as_ptr().add(4), 1, 9, &mut one),
+            EktStatus::Ok
+        );
+        assert_eq!(one, ha[4]);
+    }
+    // Every row's input hash: only row 11's differs, in the ammo column.
+    let input = |th: *mut EktThinker, r: u32| {
+        let mut hash = 0u64;
+        let mut cols = [0f32; 64];
+        let mut n = 0u32;
+        // SAFETY: live thinker, valid outputs.
+        let s =
+            unsafe { ekt_thinker_row_inputs(th, r, 9, &mut hash, cols.as_mut_ptr(), 64, &mut n) };
+        assert_eq!(s, EktStatus::Ok);
+        (hash, cols[..n as usize].to_vec())
+    };
+    let mut diverged = Vec::new();
+    for r in 0..NPCS as u32 {
+        let (a, b) = (input(ta, r), input(tb, r));
+        if a.0 != b.0 {
+            let col = (0..a.1.len()).find(|&k| a.1[k].to_bits() != b.1[k].to_bits());
+            diverged.push((r, col));
+        } else {
+            assert_eq!(a.1, b.1);
+            assert_eq!(da[r as usize], db[r as usize], "same inputs, same decision");
+        }
+    }
+    let mut ammo = 0u32;
+    let mut n = 0usize;
+    // SAFETY: live brain; `EKT_NAME_INPUT` names the columns.
+    unsafe {
+        let mut buf = [0u8; 64];
+        for k in 0..8u32 {
+            if ekt_brain_name(
+                h.brain,
+                EKT_NAME_INPUT,
+                k,
+                buf.as_mut_ptr().cast(),
+                64,
+                &mut n,
+            ) == EktStatus::Ok
+                && &buf[..n] == b"ammo_ratio"
+            {
+                ammo = k;
+            }
+        }
+    }
+    assert_eq!(diverged, vec![(11, Some(ammo as usize))]);
+    // A row the call did not score is refused; a small buffer reports it.
+    let mut c = 0u32;
+    let mut hash = 0u64;
+    // SAFETY: live thinker, valid outputs.
+    unsafe {
+        assert_eq!(
+            ekt_thinker_row_inputs(ta, 999, 0, &mut hash, ptr::null_mut(), 0, &mut c),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!(
+            ekt_thinker_row_inputs(ta, 0, 0, &mut hash, ptr::null_mut(), 0, &mut c),
+            EktStatus::CapacityExceeded
+        );
+        assert!(c > 0 && hash != 0);
+        ekt_thinker_destroy(ta);
+        ekt_thinker_destroy(tb);
+    }
+}

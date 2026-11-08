@@ -12,7 +12,7 @@ same decisions as this engine, bit for bit:
 | [replay-v7.md](replay-v7.md) | Byte layouts: the replay file (`UAEREPL1`, formats 1 to 7: decision, mode and perception records) and its re-check, the binary brain (`UAEBRN01`, formats 9 to 15), compatibility rules | Replay format 7, binary brain format 15 | 2 (was `replay-v5.md`) |
 | [perception-v1.md](perception-v1.md) | The perception and memory helpers (`ekt_memory_*`): their structures word by word, vision, hearing, the suspicion meter, the rings, the outputs and how they are written into rows | Perception 1 | 1 |
 | [snapshot-v1.md](snapshot-v1.md) | The rollback snapshot of `ekt_snapshot` / `ekt_restore`: what it holds, its byte layout and checks | Snapshot 1 | 1 |
-| [aihash-v1.md](aihash-v1.md) | EKIT-AIHASH v1, the lockstep hash of a tick's decisions (`ekt_decisions_hash`) and of the life table (`ekt_life_hash`) | AIHASH 1 (frozen) | 1 |
+| [aihash-v1.md](aihash-v1.md) | EKIT-AIHASH v1, the lockstep hash of a tick's decisions (`ekt_decisions_hash`) and of the life table (`ekt_life_hash`) | AIHASH 1 (frozen; section 4 adds attribution hashes) | 2 |
 
 The [conformance suite](../conformance/README.md) turns these documents into
 test vectors: inputs and the reference engine's exact outputs. An

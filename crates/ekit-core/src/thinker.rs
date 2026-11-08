@@ -617,6 +617,8 @@ pub struct CpuThinker {
     /// Rows the last call scored in this workspace (`0` after a call that
     /// went to the worker threads or failed), for [`Self::row_scores`].
     scored_rows: u32,
+    /// Input columns per row of `feat_buf` in the last scored call.
+    scored_width: u32,
     /// Per row: the verb the brain scored highest before the mask (for the trace).
     raw_top: Vec<u32>,
     /// `[max_batch * action_count]` `consider` factors of the last call.
@@ -828,6 +830,7 @@ impl CpuThinker {
             tw_len: try_filled(mul(MAX_STYLES, a)?, 0u8)?,
             row_style: try_filled(b, 0u8)?,
             scored_rows: 0,
+            scored_width: 0,
             raw_top: try_filled(b, 0u32)?,
             gate: try_filled(mul(b, a)?, 1.0f32)?,
             cons_mod: try_filled(a, 0.0f32)?,
@@ -1029,6 +1032,21 @@ impl CpuThinker {
         }
         let a = self.layer_sig[self.num_layers - 1].1 as usize;
         self.probs.get(row as usize * a..(row as usize + 1) * a)
+    }
+
+    /// The input columns `row` of the most recent call was scored on: the
+    /// brain's features after the adapter, then each curve or `times`
+    /// column (`input_count()` values, as `EKT_NAME_INPUT` names them).
+    /// Two machines whose decisions for a row differ compare these first:
+    /// a column that differs is the input that diverged
+    /// ([`crate::statehash::inputs_hash`] compares a row in one number).
+    /// `None` exactly where [`Self::row_scores`] is.
+    pub fn row_inputs(&self, row: u32) -> Option<&[f32]> {
+        if row >= self.scored_rows || !self.row_valid[row as usize] {
+            return None;
+        }
+        let f = self.scored_width as usize;
+        self.feat_buf.get(row as usize * f..(row as usize + 1) * f)
     }
 
     /// Run a deterministic, zero-allocation CPU batch decision pass over `batch_rows` NPCs.
@@ -2798,6 +2816,7 @@ impl CpuThinker {
             *p = dmath::canonical_nan(*p);
         }
         self.scored_rows = batch_rows;
+        self.scored_width = f as u32;
 
         // 3. Supervisor veto, target/waypoint selection, and sampled trace recording.
         self.traces.clear();

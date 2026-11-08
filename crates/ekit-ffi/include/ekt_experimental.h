@@ -5,7 +5,7 @@
 
 // EXPERIMENTAL: NOT COVERED BY THE ABI FREEZE.
 //
-// The 209 functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the
+// The 211 functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the
 // GPU engine and GPU thinker, the helper process, training logs, census,
 // director shares, squads, schedules, needs and orders, perception memory,
 // crowd budgets, hot-swap slots, graphs and the rest. They work and are
@@ -2138,6 +2138,45 @@ enum EktStatus ekt_decisions_apply(const struct EktThinkReport *report,
                                    const struct EktDecision *fresh,
                                    struct EktDecision *live,
                                    uint32_t rows);
+
+// Per-NPC decision hashes, for narrowing a desync to the NPC:
+// `out_hashes[r]` is `ekt_decisions_hash` of the one-row batch
+// `decisions[r]` from `seed`. When two peers' tick hashes differ, the rows
+// whose hashes differ are the NPCs that diverged; then
+// `ekt_thinker_row_inputs` names the input column and the row's `EktWhy`
+// the brain rule. Allocates nothing.
+//
+// # Safety
+// `decisions` valid for `rows` reads and `out_hashes` for `rows` writes
+// (both may be NULL when `rows` is 0), not overlapping.
+enum EktStatus ekt_npc_hashes(const struct EktDecision *decisions,
+                              uint32_t rows,
+                              uint64_t seed,
+                              uint64_t *out_hashes);
+
+// The input columns row `row` of the thinker's last call was scored on
+// (features after the adapter, then each curve or `times` column, as
+// `ekt_brain_name` with `EKT_NAME_INPUT` names them) and their input hash
+// from `seed` (`spec/aihash-v1.md`, "Attribution"). Compare a desynced
+// NPC's input hash between peers; if it differs, the first column that
+// differs is the feature that diverged, else the inputs agree and the
+// decision's `EktWhy` rule ids point at the brain lines. `out_inputs` may
+// be NULL (`capacity` 0); `*out_count` gets the number of columns.
+// `EKT_STATUS_INVALID_ARGUMENT` for a row the last call did not score
+// (past the batch, failed, no legal verb, or a call on worker threads);
+// `EKT_STATUS_CAPACITY_EXCEEDED` when `capacity` is too small (the hash
+// and count are still written). Allocates nothing.
+//
+// # Safety
+// `thinker` a live handle; `out_hash` and `out_count` NULL or valid for a
+// write; `out_inputs` valid for `capacity` writes.
+enum EktStatus ekt_thinker_row_inputs(const struct EktThinker *thinker,
+                                      uint32_t row,
+                                      uint64_t seed,
+                                      uint64_t *out_hash,
+                                      float *out_inputs,
+                                      uint32_t capacity,
+                                      uint32_t *out_count);
 
 // Steps a goal's plan may have in this brain: the file's `plan_len`
 // (`1..=EKT_PLAN_LEN`, 4 when the file does not say). `EktResidentInfo.plan`
