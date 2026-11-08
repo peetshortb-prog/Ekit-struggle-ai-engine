@@ -922,7 +922,9 @@ impl ReplayLog {
     /// outcomes, chosen candidates or fixed-point rows is stored as the
     /// older record ([`Self::record`], [`Self::record_modes`],
     /// [`Self::record_life`]), so its file keeps the older format; any
-    /// other makes the file format 12. Drops the oldest records to make
+    /// other makes the file format 12. The inputs must be exactly
+    /// `rows * row_stride` values (`InvalidShape` otherwise; a reader
+    /// refuses any other `in_len`). Drops the oldest records to make
     /// room; a call larger than the whole ring is refused. Allocates
     /// nothing.
     ///
@@ -986,6 +988,11 @@ impl ReplayLog {
             c.check(rows)?;
         }
         let n_in = call.inputs.len();
+        if rows.checked_mul(call.row_stride) != Some(n_in) {
+            return Err(CoreError::InvalidShape(
+                "think record inputs must be rows * row_stride values",
+            ));
+        }
         let list = call.candidates.map_or(0, |c| c.list.len());
         if rows == 0
             || rows > u32::MAX as usize
@@ -1952,6 +1959,9 @@ fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usiz
     let plan_budget = h[11];
     if rows == 0 {
         return Err("record of 0 rows");
+    }
+    if rows.checked_mul(row_stride) != Some(n_in) {
+        return Err("think record in_len is not rows * row_stride");
     }
     if flags & !THINK_FLAGS != 0 {
         return Err("unknown think record flags");

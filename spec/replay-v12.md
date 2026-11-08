@@ -25,7 +25,10 @@ the options of the 1.0 args call that change decisions: candidate scoring
 fixed-point rows (`input_format`, `fixed_inputs`), plus the chosen
 candidate of each row (`out_candidate`), the determinism-checks flag, and,
 when the call had them, each row's mode after the call and the life call.
-The why snapshot and traces change no decision and are not stored.
+The why snapshot and traces change no decision and are not stored. The
+determinism-checks flag is stored only in think records, that is only for
+calls with one of the options above; a call without them is written as an
+older record (below), which has no place for it.
 
 Writers write a think record only for a call that used candidates,
 outcomes, chosen candidates or fixed-point rows; any other `ekt_think` call
@@ -52,7 +55,7 @@ marker missing").
 | 1 | marker `0x52454354` |
 | 1 | `rows` (>= 1) |
 | 1 | `row_stride`: raw fields per row as given to the call |
-| 1 | `in_len`: input values (floats or integers) |
+| 1 | `in_len`: input values (floats or integers); MUST equal `rows * row_stride` ("think record in_len is not rows * row_stride") |
 | 2 | `state_version`, low word then high word |
 | 1 | `flags` (below); every other bit MUST be 0 ("unknown think record flags") |
 | 1 | `input_format`: 0 `f32`, 1 Q16.16 `int32`, 2 raw Q48.16 `int64` (`EKT_INPUT_*`); anything else MUST be refused |
@@ -133,4 +136,4 @@ treat a think record with bit 1 as a life record: it counts in
 
 | Revision | Suite | Changes |
 |---|---|---|
-| 1 | 2.5.0 | Replay format 12: the `RECT` think record and its re-decision; mismatch kind 8. |
+| 1 | 2.5.0 | Replay format 12: the `RECT` think record and its re-decision; mismatch kind 8. `in_len` is `rows * row_stride`. |

@@ -425,3 +425,29 @@ fn a_think_record_in_an_older_format_or_with_unknown_flags_is_refused() {
         assert!(ReplayFile::from_bytes(&bytes[..cut]).is_err());
     }
 }
+
+#[test]
+fn a_think_record_whose_inputs_are_not_rows_times_row_stride_is_refused() {
+    let (brain, ad) = load();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 22, 24).unwrap();
+    record_battle(&mut log, &brain, &ad, 2);
+    let bytes = log.to_bytes();
+    // The first record's row_stride word (word 2): in_len no longer fits.
+    let body = bytes.len() - u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize * 4;
+    let mut bad = bytes.clone();
+    bad[body + 8..body + 12].copy_from_slice(&(FIELDS as u32 + 1).to_le_bytes());
+    let err = ReplayFile::from_bytes(&bad).unwrap_err();
+    assert!(err.to_string().contains("rows * row_stride"), "{err}");
+    // The writer refuses such a call too, so it never writes one.
+    let mut rng = Rng(7);
+    let d = vec![Decision::default(); 4];
+    let k = tick(&mut rng, 0, 4, &d);
+    assert_eq!(k.raw.len(), 4 * FIELDS);
+    let mut longer = k.raw.clone();
+    longer.push(0.0);
+    let rep = ThinkReport::default();
+    let call = ThinkCall::new(1, Inputs::F32(&longer), FIELDS, &k.npcs, &d, &d, &rep)
+        .outcomes(&k.outcomes);
+    let err = log.record_think(&call).unwrap_err();
+    assert!(err.to_string().contains("rows * row_stride"), "{err}");
+}
