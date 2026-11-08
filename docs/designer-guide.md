@@ -385,12 +385,6 @@ decision). A batch of one style costs what it did without styles.
 ## 7. Goals and plans
 
 > **What this is.** A goal is a long-lived bias: while it is
-> active it adds to some verbs' scores. A plan is a **fixed sequence** of up
-> to 8 verbs written in the file. Ekit does not search for a plan, has no
-> preconditions or effects, and does not re-plan when the world changes. It
-> is not a GOAP planner. If you need a planner, run it in the game and feed
-> its next step to Ekit as a legal verb or a feature.
-> **What this is, honestly.** A goal is a long-lived bias: while it is
 > active it adds to some verbs' scores. A plan is either a **fixed
 > sequence** of up to 8 verbs written in the file, or, with `plan auto`, a
 > short sequence the **bounded planner** finds at runtime from world facts,
