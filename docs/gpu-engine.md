@@ -70,7 +70,7 @@ with every engine on clones of that context. The binding windows' `min_binding_s
 is one `f32`, not the engine's window size, so engines with different windows share
 one layout. Some drivers compile a pipeline lazily at its first dispatch, per pipeline
 object. On WARP (DX12's software adapter in Windows CI), the tiled matmul's first
-dispatch took ~33 s, which every engine used to pay again.
+dispatch took ~33 s; sharing the pipelines means only the first engine pays it.
 `GpuEngine::resource_creations()` counts the shared objects only for the engine that
 created them.
 

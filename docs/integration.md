@@ -51,8 +51,7 @@ and the trainer need no GPU and no `wgpu`. The features:
   same 145 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
   with `ekt_last_error_message` saying "built without GPU support", and a
   `ekt_remote_*` entry point returns `EKT_STATUS_HOST_SPAWN_FAILED`. A C
-  program links against either library without changing a line. The release
-  `.so` is about 1 MB; the debug static library 38 MB instead of 280 MB.
+  program links against either library without changing a line.
 - `ekit-remote`: feature `gpu` (on by default); the helper is still built
   with the GPU engine for now.
 
