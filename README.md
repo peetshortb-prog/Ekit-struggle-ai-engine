@@ -78,10 +78,10 @@ villager, ruler, companion, wildlife, boss), each with its adapter:
   budget shares between roles, squad followers that cost nothing, hot-swap
   that replays held-out rows before a new brain goes live, no heap
   allocation per call.
-- **CPU first.** The CPU-only build is a 1 MB library with no GPU
-  dependencies. An optional, experimental GPU path and helper process exist
-  for very large crowds (they win above roughly 4,000 rows per frame, see
-  [MEASUREMENTS.md](MEASUREMENTS.md)).
+- **CPU first.** The CPU-only build has no GPU dependencies. An optional,
+  experimental GPU path and helper process exist for very large crowds; the
+  engine measures on the player's machine whether the GPU pays off
+  ([MEASUREMENTS.md](MEASUREMENTS.md)).
 
 ## Install and link
 
@@ -128,7 +128,7 @@ weight.
 Words such as pulse, brain, adapter and thinker are defined in the
 [glossary](docs/glossary.md).
 
-Also: [MEASUREMENTS.md](MEASUREMENTS.md) (only numbers from real runs),
+Also: [MEASUREMENTS.md](MEASUREMENTS.md),
 [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md),
 [SECURITY.md](SECURITY.md).
 
@@ -175,9 +175,9 @@ and `wasm32-unknown-unknown` get the CPU-only archive only.
 prints a Markdown report of this machine's CPU thinker (ns per decision, 1
 thread and one per core), GPU warmup and measured CPU/GPU cutoff, with the
 adapter named; CI posts the same report from its Linux (lavapipe) and macOS
-(Apple GPU) runners as a notice annotation on every run. The first
-measurements beside a real game (a Bannerlord II mod, preliminary) are in
-[MEASUREMENTS.md](MEASUREMENTS.md).
+(Apple GPU) runners as a notice annotation on every run. Measurements beside
+a real game, still in progress:
+[docs/case-study-bannerlord.md](docs/case-study-bannerlord.md).
 
 **C header.** `include/ekt.h` is generated; regenerate it after changing the
 FFI:
