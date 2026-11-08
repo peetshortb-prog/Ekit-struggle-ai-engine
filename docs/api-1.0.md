@@ -88,7 +88,7 @@ bit for bit:
 | `candidate_runs`, `candidate_list`, `candidate_count`, `out_candidate` | **Candidate scoring**: each row's verbs are scored against its own run of game-supplied candidates (points, cover spots, entities; up to `EKT_MAX_RUN_CANDIDATES` each, optionally for one verb), with the brain's `target` lines and curves, and `out_candidate` gets the winning index. The run replaces the row's 32 target slots (scored with the same terms, without the squad target hysteresis). Ties go to the first candidate in run order, so sort each run by a stable id. No brain-language change. |
 | `outcomes` | **Action outcome feedback**: per row, `EKT_OUTCOME_RUNNING`, `_SUCCEEDED` or `_FAILED` for its current action. Succeeded or failed ends the verb (no `min_commit` hold, no switch cost, its `cooldown` starts); a failed verb is not legal for that one pulse unless it is the only legal one (it is legal again the next pulse: give it a `cooldown` to keep the NPC from retrying it every other pulse). |
 | `input_format`, `fixed_inputs`, `fixed_input_len` | **Fixed-point rows**: Q16.16 `int32` or raw Q48.16 `int64` (Photon Quantum `FP.RawValue`), converted the same on every machine (round to nearest even, then `* 2^-16`): exact for `|x| <= 256`; above that the nearest float (24 significant bits), never clamped. |
-| `out_why`, `why_size` | **Why snapshot**: per row a fixed-size, versioned `EktWhy`: the top 4 verbs with probability, logit and its parts (bias, target, switch, mode, the rest), each verb's largest terms, the vetoes that fired and why, mode, style, reason. Each verb, term and veto carries the stable `rule_id` and the line and column of the brain line behind it (`ekt_brain_rule_span` gives the file). |
+| `out_why`, `why_size` | **Why snapshot**: per row a fixed-size, versioned `EktWhy`: the top 4 verbs with probability, logit and its parts (bias, target, switch, mode, the rest), each verb's largest terms, the vetoes that fired and why, mode, style, reason. Each verb carries the `rule_id` of its `action` line (no span); each term and veto carries the `rule_id` and the line and column of the brain line behind it (a style's line when the row's style set the weight; `ekt_brain_rule_span` gives the file). Rule ids are positional: valid only with the brain hash of the brain that produced them (brain-v1 section 18.2). |
 
 **Determinism checks.** `EktThinkArgs::flags` 0 (the zeroed default)
 turns on two checks, made before anything is decided: the rows' `npc_id`s
@@ -138,7 +138,11 @@ until this change), `ekt_thinker_think_budget` and
   spans) and the attribution calls **`ekt_npc_hashes`**,
   **`ekt_thinker_row_inputs`**: tool-side, so experimental for now; the
   hash and span definitions are specified (brain-v1 section 18, aihash-v1
-  section 4) so they can join the core later without changing.
+  section 4) so they can join the core later without changing. A rule id
+  is positional (action, column, curve or `consider` index) and only
+  valid together with the brain hash of the brain that produced it: a
+  tool that keeps ids keeps the hash and compares it (`ekt_brain_hash`)
+  before resolving; resolving against another brain is unsupported.
 - **The budgeted crowd** (`ekt_crowd_*`, `ekt_thinker_think_budget`,
   `ekt_budget_apply`): it was in the pre-1.0 core tier, but a wall-clock
   budget decides how many rows a frame reaches, which is not repeatable, and

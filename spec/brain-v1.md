@@ -769,13 +769,33 @@ A **rule id** is `kind << 28 | a << 14 | b` with `a, b < 16384`:
 | 5 | `CURVE` | the first line that made a curve / `times` column | curve index | 0 |
 | 6 | `MIN_COMMIT` | an action's `min_commit` line | action id | 0 |
 | 7 | `COOLDOWN` | an action's `cooldown` line | action id | 0 |
+| 8 | `STYLE` | a line of a `style` block | style id (1 to 7) | `action << 13 \| slot` |
 
-An id depends only on what the rule is, so it stays the same when comments,
-blank lines or unrelated blocks are edited. The why snapshot (`EktWhy`)
-carries the rule id and span of each top verb's action line, each term's
-`feature` / `consider` line and each veto's `consider`, `min_commit` or
-`cooldown` line; `ekt_brain_rule_span` and `ekt_brain_name`
-(`EKT_NAME_SOURCE_FILE`) resolve them.
+A `STYLE` id is packed as `8 << 28 | a << 25 | b` (`b < 2^25`: action id
+`< 4096`, slot `< 8192`). The slot is the input column of an `<action>
+feature` line (a curve column included; columns `< 0x1ff0`), `0x1fff` for
+`<action> bias` (`<action> weight` under `scoring = considerations`) and
+`0x1ff0 + k` for `<action> target <k>`. A reader MUST refuse a `STYLE` id
+with style 0 or 8 and more.
+
+An id is **positional**: it names a rule by the action id, input column,
+curve index, `consider` index or style id it has in one brain. It stays
+the same when comments, blank lines or unrelated blocks are edited, but
+inserting or reordering actions, features, curve columns, `consider` lines
+or styles can give an id to another rule. A rule id is therefore only
+valid together with the brain hash (18.1) of the brain that produced it;
+resolving an id against a brain with another hash is unsupported (the
+result is unspecified). A tool that keeps rule ids (a replay viewer, a
+desync report) MUST keep the brain hash with them and compare it before
+resolving (`ekt_brain_hash`; the reference engine's
+`Brain::rule_for_hash` does both).
+
+The why snapshot (`EktWhy`) carries the rule id of each top verb's action
+line (no span), and the rule id and span of each term's line and each
+veto's `consider`, `min_commit` or `cooldown` line. A feature term's line
+is the row's style's `<action> feature` line when that style set the
+weight, else the action's own `feature` line. `ekt_brain_rule_span` and
+`ekt_brain_name` (`EKT_NAME_SOURCE_FILE`) resolve them.
 
 ## Revision history
 
@@ -784,4 +804,4 @@ carries the rule id and span of each top verb's action line, each term's
 | 1 | 1.0.0 | Feature level 13. |
 | 2 | 2.0.0 | Feature level 15: `scoring = considerations`, `temperature`, `weight` (level 14); modes, transitions and mode blocks (level 15); declared ranges (`range`, `target_range`); the adapter's `perceive.` fields; the lint codes of the semantic lint. The pending-extensions appendix of the README is folded in. Section numbers changed (modes, perception fields and ranges are sections 9 to 11). |
 | 3 | 2.3.0 | Section 6.2: target lines also score `ekt_think` candidates. The language and feature level are unchanged. |
-| 4 | 2.4.0 | Section 18: the brain hash (EKIT-BRAINHASH v1) and the source map of binary brain format 19 (stable rule ids). The language and feature level are unchanged. |
+| 4 | 2.4.0 | Section 18: the brain hash (EKIT-BRAINHASH v1, always over format-19 bytes) and the source map of binary brain format 19 (positional rule ids, valid with the brain hash; style-block lines). The language and feature level are unchanged. |
