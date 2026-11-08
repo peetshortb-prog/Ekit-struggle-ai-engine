@@ -60,9 +60,7 @@ closed: `ekt_core.h` compiles alone.
 ### `ekt_think`: one call, an args struct that can grow
 
 ```c
-EktThinkArgs a;
-memset(&a, 0, sizeof a);            /* every option off */
-a.struct_size = sizeof a;
+EktThinkArgs a = EKT_THINK_ARGS_INIT;  /* every option off, struct_size set */
 a.batch_rows = n;
 a.brain = brain; a.adapter = adapter;
 a.inputs = (EktTensorView){ fields, n * FIELDS }; a.row_stride = FIELDS;
@@ -71,23 +69,38 @@ ekt_think(thinker, &a);
 ```
 
 `EktThinkArgs` starts with `struct_size` and ends in reserved words, so
-fields can be added without a new function: a later library reads only the
-size the caller was built with, and refuses bytes it does not know unless
-they are 0. Everything a think call needs is in it; each option left NULL
-or 0 is off and decides exactly as before, bit for bit:
+fields can be added without a new function. The rule, one way: a library
+reads only the `struct_size` bytes the caller was built with. A smaller
+size (an older header) is accepted when it ends where a field starts, at
+or past `offsetof(EktThinkArgs, out_traces)`, and every field past it reads
+as 0 (off); a larger size (a newer header) is accepted when every byte past
+the library's own struct is 0. `why_size` works the same way for
+`EktWhy`: any size of a published `EktWhy` version (today only version
+1's), and the library writes that version. Everything a think call needs
+is in it; each option left NULL or 0 is off and decides exactly as before,
+bit for bit:
 
 | Field(s) | Option |
 |---|---|
 | `life`, `residents`, `pulse` | The life table (goals, plans, `remember` lines): what `ekt_thinker_think_life` did. |
-| `candidate_runs`, `candidate_list`, `candidate_count`, `out_candidate` | **Candidate scoring**: each row's verbs are scored against its own run of game-supplied candidates (points, cover spots, entities; up to `EKT_MAX_RUN_CANDIDATES` each, optionally for one verb), with the brain's `target` lines and curves, and `out_candidate` gets the winning index. The run replaces the row's 32 target slots. No brain-language change. |
-| `outcomes` | **Action outcome feedback**: per row, `EKT_OUTCOME_RUNNING`, `_SUCCEEDED` or `_FAILED` for its current action. Succeeded or failed ends the verb (no `min_commit` hold, no switch cost, its `cooldown` starts); a failed verb is not retried the same pulse unless it is the only legal one. |
-| `input_format`, `fixed_inputs`, `fixed_input_len` | **Fixed-point rows**: Q16.16 `int32` or raw Q48.16 `int64` (Photon Quantum `FP.RawValue`), converted exactly (round to nearest even, then `* 2^-16`; exact for `|x| <= 256`). |
+| `candidate_runs`, `candidate_list`, `candidate_count`, `out_candidate` | **Candidate scoring**: each row's verbs are scored against its own run of game-supplied candidates (points, cover spots, entities; up to `EKT_MAX_RUN_CANDIDATES` each, optionally for one verb), with the brain's `target` lines and curves, and `out_candidate` gets the winning index. The run replaces the row's 32 target slots (scored with the same terms, without the squad target hysteresis). Ties go to the first candidate in run order, so sort each run by a stable id. No brain-language change. |
+| `outcomes` | **Action outcome feedback**: per row, `EKT_OUTCOME_RUNNING`, `_SUCCEEDED` or `_FAILED` for its current action. Succeeded or failed ends the verb (no `min_commit` hold, no switch cost, its `cooldown` starts); a failed verb is not legal for that one pulse unless it is the only legal one (it is legal again the next pulse: give it a `cooldown` to keep the NPC from retrying it every other pulse). |
+| `input_format`, `fixed_inputs`, `fixed_input_len` | **Fixed-point rows**: Q16.16 `int32` or raw Q48.16 `int64` (Photon Quantum `FP.RawValue`), converted the same on every machine (round to nearest even, then `* 2^-16`): exact for `|x| <= 256`; above that the nearest float (24 significant bits), never clamped. |
 | `out_why`, `why_size` | **Why snapshot**: per row a fixed-size, versioned `EktWhy`: the top 4 verbs with probability, logit and its parts (bias, target, switch, mode, the rest), each verb's largest terms, the vetoes that fired and why, mode, style, reason. Source spans are reserved (0) until brains carry source maps. |
 
 `ekt_think_range(thinker, &args, first_row, row_count)` decides only that
 range of the same args; any split, decided in any order on one thinker per
 worker, writes the same bits as one call (tested with several splits in a
-shuffled order). A life batch is decided by one `ekt_think` call. Both are
+shuffled order, and with workers on threads sharing the output arrays: a
+call touches only its range's entries). A life batch is decided by one
+`ekt_think` call. A thinker's own worker threads split only a call with no
+option set (`EktThinkReport::used_threads` says when they did); split any
+other call with `ekt_think_range`.
+
+Replays don't yet record the `ekt_think` options: recording a call that
+used candidates, outcomes or fixed-point rows is refused
+(`EKT_STATUS_INVALID_ARGUMENT`; the call's report flags it in
+`think_options`). Life and why calls record as before. Both are
 allocation-free with every option on (`tests/think_alloc.rs`,
 `ekit-core/tests/thinker_alloc.rs`).
 
@@ -95,7 +108,9 @@ The earlier think calls stay declared (they are in v0.1.0) as
 **deprecated** wrappers in `ekt_experimental.h` that run the same path:
 `ekt_thinker_think_cpu` and `ekt_thinker_think_life` (in the core list
 until this change), `ekt_thinker_think_budget` and
-`ekt_thinker_think_compact`.
+`ekt_thinker_think_compact`. The headers mark them
+`EKT_DEPRECATED("...")` (a compiler warning where they are called; define
+`EKT_NO_DEPRECATION_WARNINGS` before including to silence it).
 
 ### Left out on purpose
 

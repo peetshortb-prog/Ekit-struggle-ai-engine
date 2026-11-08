@@ -150,24 +150,43 @@ long walk-through run in CI on all three platforms, still uses them.
   optional `action_id` (only that verb may pick it; `EKT_NO_ID` for any),
   your own `score` and its `features` in the brain's `target_features`
   order. The brain's `target` lines (with their curves) score every
-  candidate for every legal verb, exactly as target slots; the decision's
-  `target_id` is the winner's `id` and `out_candidate[r]` (optional) its
-  index in the run.
+  candidate for every legal verb with the same terms as target slots (the
+  squad target hysteresis of slots does not apply: `ekt_think` has no
+  squad); the decision's `target_id` is the winner's `id` and
+  `out_candidate[r]` (optional) its index in the run. **Ties go to the
+  first candidate in run order**, so the order of a run is part of the
+  input: build every run in a deterministic order, by a stable id, never
+  by pointer, spawn or hash-map iteration order, or two machines can pick
+  different winners:
+
+  ```c
+  /* Cover spots gathered from a spatial query, in whatever order it gives. */
+  qsort(spots, n_spots, sizeof spots[0], by_stable_id);
+  for (i = 0; i < n_spots; i++) list[at + i] = spots[i].candidate;
+  runs[r].first = at; runs[r].count = n_spots; at += n_spots;
+  ```
 - **Action outcomes:** `outcomes[r]` is `EKT_OUTCOME_RUNNING`,
   `_SUCCEEDED` or `_FAILED` for the action the NPC is doing
   (`last_verb_id`), as your behaviour tree, StateTree task or animation
   reports it. Succeeded or failed ends that verb this pulse: `min_commit`
   stops holding it, no switch cost or keep bonus applies, and its
-  `cooldown` starts. A failed verb is also not legal this pulse unless it is
-  the only one, so an NPC never loops on a failing action. `0`
-  (`EKT_OUTCOME_NONE`) is the old behaviour; a code above 3 fails the row.
+  `cooldown` starts. A failed verb is also not legal **for that one pulse**
+  unless it is the only one; the next pulse it is legal again, so an NPC
+  whose action keeps failing can alternate between it and something else.
+  Give such verbs a `cooldown` in the brain (it starts when the outcome
+  ends the verb), or keep it out of the legal list yourself for a while.
+  `0` (`EKT_OUTCOME_NONE`) is the old behaviour; a code above 3 fails the
+  row.
 - **Fixed-point rows:** a game that keeps its numbers in fixed point sets
   `input_format = EKT_INPUT_Q16_16` (`int32_t`) or `EKT_INPUT_Q48_16`
   (`int64_t`, Photon Quantum's `FP.RawValue`), points `fixed_inputs` at the
   rows (`fixed_input_len` values) and leaves `inputs` empty. Each value is
   rounded to the nearest float (ties to even) and scaled by 2^-16: exact for
-  values up to 256 in magnitude, the same bits on every machine.
-- **Why:** `out_why` (one `EktWhy` per row, `why_size = sizeof(EktWhy)`)
+  values up to 256 in magnitude; above that it is the nearest float (24
+  significant bits, so steps of 2^-15 up to 512, 2^-14 up to 1024, and so
+  on), never clamped. Either way the same bits on every machine.
+- **Why:** `out_why` (one `EktWhy` per row, `why_size = sizeof(EktWhy)`
+  as you compiled it; the library writes that version)
   receives the top 4 verbs with probability and logit split into bias,
   target, switch cost, mode bias and the rest; each verb's largest feature
   or consideration terms; every veto that fired and its kind (mode, routine,
@@ -177,8 +196,20 @@ long walk-through run in CI on all three platforms, still uses them.
 - **Splitting a batch:** `ekt_think_range(thinker, &a, first_row,
   row_count)` decides one range of the same args. Give each worker its own
   thinker and its own copy of the args (with its own `out_report` /
-  `out_traces`); any split, in any order, writes the same bits as one call.
-  A life batch is decided by one `ekt_think`.
+  `out_traces`); workers may run at the same time on disjoint ranges of the
+  same output arrays, and any split, in any order, writes the same bits as
+  one call. A life batch is decided by one `ekt_think`.
+- **Threads:** a thinker created with worker threads splits an
+  `ekt_think` call across them only when no option is set (the report says
+  `used_threads = 1`). A call with candidates, outcomes, fixed-point rows,
+  why or life runs on the calling thread today: to spread it, split it with
+  `ekt_think_range`, one thinker per worker.
+- **Replays:** replays don't yet record the `ekt_think` options. The
+  report of a call that used candidates, outcomes or fixed-point rows has
+  `think_options` set, and `ekt_replay_record` / `ekt_replay_record_life`
+  refuse it with `EKT_STATUS_INVALID_ARGUMENT` (nothing is recorded)
+  instead of recording a call that would not re-decide. Plain, life and why
+  calls record as before.
 
 **At load** (off the frame): `ekt_brain_load_file`, `ekt_adapter_load_file`,
 `ekt_brain_lint` (log what it says; section 13 of the designer guide), and

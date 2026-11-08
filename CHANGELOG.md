@@ -26,13 +26,32 @@
     reason; source-span slots stay 0 until brains carry source maps).
   `ekt_think_range(thinker, &args, first_row, row_count)` decides one range
   so a job system can split a batch: any split, in any order, writes the
-  same bits. Both are allocation-free with every option on. Rust:
-  `CpuThinker::think(&brain, ThinkArgs, ThinkOut)` and `think_range`.
+  same bits, and workers may run at once on disjoint ranges of the same
+  output arrays. Both are allocation-free with every option on. Rust:
+  `CpuThinker::think(&brain, ThinkArgs, ThinkOut)` and `think_range`
+  (whose `ThinkOut` covers the range alone, so threads can each hold a
+  `split_at_mut` piece).
+  - Versioning: a smaller `struct_size` (an older header) is accepted at
+    any field boundary from `out_traces` on, the missing fields reading as
+    0; `why_size` may be any published `EktWhy` size. `EKT_THINK_ARGS_INIT`
+    initialises the struct in C99 and C++11.
+  - `EktThinkReport` gains `used_threads` (the thinker's worker threads
+    decided the call; only option-free calls are split) and
+    `think_options` (`EKT_THINK_OPTION_*`) from its reserved words; the
+    tail is renamed `reserved_tail2`. Layout unchanged.
+  - Replays don't yet record the options: `ekt_replay_record` and
+    `ekt_replay_record_life` refuse (`EKT_STATUS_INVALID_ARGUMENT`) a call
+    whose report has `think_options` set.
+  - Candidate ties go to the first candidate in run order: sort runs by a
+    stable id.
 - `ekt_think` and `ekt_think_range` take the core slot reserved for them
   (37 of 40 functions). `ekt_thinker_think_cpu` and
   `ekt_thinker_think_life` leave the core list for `ekt_experimental.h`;
   with `ekt_thinker_think_budget` and `ekt_thinker_think_compact` they are
-  **deprecated** (still declared, unchanged signatures, the same path).
+  **deprecated** (still declared, unchanged signatures, the same path),
+  marked `EKT_DEPRECATED("...")` in the headers (GCC/Clang attribute,
+  MSVC `__declspec`, C++14 `[[deprecated]]`; off with
+  `EKT_NO_DEPRECATION_WARNINGS`).
 - New C example `think_args.c` (built and run in CI); `core_smoke.c` uses
   `ekt_think`. Conformance suite 2.3.0 adds 6 `ekt_think` vectors
   (candidates, outcomes, Q16.16, Q48.16, all together); its runner needs
