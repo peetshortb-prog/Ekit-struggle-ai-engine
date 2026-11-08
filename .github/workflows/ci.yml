@@ -4,7 +4,8 @@ name: CI
 # branches run nothing until they have a pull request (each push used to run
 # everything twice: once for the push, once for the pull request).
 # Run by hand from the Actions tab (or `gh workflow run CI`), with "macos"
-# ticked to include the macOS job on a branch.
+# ticked to include the macOS jobs and the Windows lockstep and desync jobs
+# on a branch; a "macos" label on a pull request does the same.
 on:
   push:
     branches: [main]
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: "Also run the macOS job"
+        description: "Also run the macOS jobs and the Windows lockstep/desync jobs"
         type: boolean
         default: false
 
@@ -593,15 +594,17 @@ jobs:
   desync:
     # The desync-check kit (docs/desync-check.md) on every OS CI has: the C
     # kit against the CPU-only release library, and the Rust kit. The summary
-    # line goes into the run's annotations. macOS only where the macOS job
-    # runs (merges to main, workflow_dispatch with "macos", a "macos" label).
+    # line goes into the run's annotations. Windows and macOS only where the
+    # macOS job runs (merges to main, workflow_dispatch with "macos", a
+    # "macos" label): each builds the library from scratch, and the Windows
+    # job already re-decides the golden battles on every pull request.
     name: desync check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -659,14 +662,14 @@ jobs:
     # Lockstep must show 0 desyncs, --perturb must find its desync at exactly
     # the perturbed tick, --rollback must re-decide every tick to the plain
     # run's bits. Each OS uploads its per-tick hash log; lockstep-compare
-    # diffs them.
+    # diffs them. Windows only where the macOS job runs (see desync).
     name: lockstep demo (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))) && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -713,18 +716,31 @@ jobs:
           ls -l lockstep-*/
           head -n 1 lockstep-Linux/lockstep.log
           tail -n 1 lockstep-Linux/lockstep.log
-          for os in Windows; do
+          others=""
+          for dir in lockstep-*/; do
+            os=${dir#lockstep-}; os=${os%/}
+            [ "$os" = Linux ] && continue
             for log in lockstep rollback; do
               diff "lockstep-Linux/$log.log" "lockstep-$os/$log.log"
             done
+            others="$others $os"
           done
-          echo "::notice title=lockstep cross-platform::Linux and Windows wrote identical per-tick AI hash logs ($(wc -l < lockstep-Linux/lockstep.log) lines, $(tail -n 1 lockstep-Linux/lockstep.log))"
+          if [ -z "$others" ]; then
+            echo "::notice title=lockstep cross-platform::Linux only on this run (Windows runs on main or with the macos label)"
+          else
+            echo "::notice title=lockstep cross-platform::Linux and$others wrote identical per-tick AI hash logs ($(wc -l < lockstep-Linux/lockstep.log) lines, $(tail -n 1 lockstep-Linux/lockstep.log))"
+          fi
 
   lockstep-macos:
     # macOS too, compared with the Linux log, when a runner is available
     # (kept out of lockstep-compare so a missing runner does not block it).
+    # Gated like the macOS job.
     name: lockstep demo (macos-latest) vs Linux
     needs: lockstep
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.macos) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
