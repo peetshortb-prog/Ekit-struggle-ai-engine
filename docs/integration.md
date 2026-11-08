@@ -119,7 +119,7 @@ features), `candidates` an array of `n` `EktNpcCandidates`, `fresh` and
 three platforms, is `crates/ekit-ffi/examples/c/think_cpu.c`.
 
 **At load** (off the frame): `ekt_brain_load_file`, `ekt_adapter_load_file`,
-`ekt_brain_lint` (log what it says; section 11 of the designer guide), and
+`ekt_brain_lint` (log what it says; section 12 of the designer guide), and
 look ids up by name, never by position: `ekt_brain_verb_id`,
 `ekt_brain_target_feature_id`, `ekt_brain_style_id`, `ekt_brain_goal_id`,
 `ekt_brain_event_id`, `ekt_brain_feature_id`. `ekt_brain_name_count(brain,
@@ -294,6 +294,21 @@ loaded and may be shared by thinkers on several threads.
   the think list (or the crowd cursor's population) the leaders and
   independents; a leader other than `EKT_NO_ID` from `ekt_squads_leader_of`
   marks a row to skip.
+- **Squad coordination (tokens, roles, target hysteresis).** A brain with
+  `token`, `role` or `target_*` lines (designer guide, "Squads") is decided
+  with `ekt_thinker_think_squad`: `ekt_thinker_think_cpu`'s arguments plus
+  `squad_rows`, one `EktSquadRow` per row that the game keeps per NPC beside
+  its `EktDecision` and passes back every pulse. Start each with
+  `ekt_squad_row_default(squad_id, &row)` (a zeroed row is not the
+  default), set `squad_id` to group rows into squads, and read back
+  `role_id`, `token_id` and `target_id` (names via `EKT_NAME_ROLE` /
+  `EKT_NAME_TOKEN`). Put a whole squad (and every NPC competing for a
+  pool) in one call: tokens and roles are shared out within the batch. Row
+  order does not matter; `npc_id`s must be distinct within a batch. Runs
+  on the caller's thread, allocates nothing. Record it with
+  `ekt_replay_record_squad` (squad rows before and after) so
+  `ekt_replay_check_file` re-decides it. Other think calls ignore the
+  squad lines.
 
 ## 6. Life: goals, plans and memory
 
@@ -487,8 +502,10 @@ these docs keep those numbers (for example "C ABI 10").
   error. Boolean outputs are `uint32_t` (the ticket and remote poll flags
   were `int32_t`).
 
-Format versions in brief: brain format 15 (older binary brains still load),
-replay format 8 (7 or 6 when a log holds no life or perception records; older files are widened on read), training format 2,
+Format versions in brief: brain format 16 (older binary brains still load),
+replay format 9 (written only when a log holds squad records; 8 with life
+records or events, 7 with perception records, otherwise 6; older files are
+widened on read), training format 2,
 helper protocol 7, decision-math version 3.
 
 ## 10. C examples

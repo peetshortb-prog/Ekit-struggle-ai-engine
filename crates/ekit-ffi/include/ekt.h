@@ -107,6 +107,10 @@
 // (goal, plan step, progress, memory ...): life re-ran differently.
 #define EKT_REPLAY_MISMATCH_RESIDENT 5
 
+// `EktReplayReport::first_mismatch_kind`: a row's squad state after the
+// call (role, token, target or their ages).
+#define EKT_REPLAY_MISMATCH_SQUAD 6
+
 // `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
 #define EKT_NAME_FEATURE 0
 
@@ -132,6 +136,14 @@
 // `ekt_brain_name` kinds: modes (`modes = ...`), by mode id; 0 names for a
 // brain without modes.
 #define EKT_NAME_MODE 7
+
+// `ekt_brain_name` kinds: token pools (`token <name> max <n>` lines), by
+// the id `EktSquadRow::token_id` carries.
+#define EKT_NAME_TOKEN 8
+
+// `ekt_brain_name` kinds: squad roles (`role <name>` lines), by the id
+// `EktSquadRow::role_id` carries.
+#define EKT_NAME_ROLE 9
 
 // `EktResidentInfo::deadline_pulse` value meaning "no deadline".
 #define EKT_NO_DEADLINE 18446744073709551615ull
@@ -784,6 +796,35 @@ typedef struct EktThinkReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[8];
 } EktThinkReport;
+
+// One NPC's squad state for `ekt_thinker_think_squad`: the game keeps one
+// per NPC beside its `EktDecision` and passes it back every pulse. Start
+// each with `ekt_squad_row_default` (every id `EKT_NO_ID`, every age 0)
+// and set `squad_id`; after that the engine writes every field but
+// `squad_id`. A zeroed row is not the default: it says role 0, token 0 and
+// target 0.
+typedef struct EktSquadRow {
+  // Input: the squad this NPC belongs to this pulse (any game number).
+  // Rows of one batch with the same `squad_id` share out the brain's
+  // roles. `EKT_NO_ID`: no squad, so no role.
+  uint32_t squad_id;
+  // In/out: the role held (`EKT_NAME_ROLE` id), or `EKT_NO_ID`.
+  uint32_t role_id;
+  // In/out: pulses `role_id` has been held (`0` = since this pulse).
+  uint32_t role_age_pulses;
+  // In/out: the token pool this NPC holds a token of (`EKT_NAME_TOKEN`
+  // id), or `EKT_NO_ID`. A holder keeps it next pulse first, while it
+  // still wants the pool (per target: at the same target).
+  uint32_t token_id;
+  // In/out: the target aimed at (the decision's `target_id`), or
+  // `EKT_NO_ID`; what the brain's target hysteresis keeps the NPC on.
+  uint32_t target_id;
+  // In/out: pulses `target_id` has been aimed at (`0` = since this pulse).
+  uint32_t target_age_pulses;
+  // Reserved, must be 0: a row with a non-zero word fails (it keeps its
+  // decision and squad state).
+  uint32_t reserved[2];
+} EktSquadRow;
 
 // One NPC of a compact batch (`ekt_thinker_think_compact`): the scalar
 // fields of `EktNpcCandidates`, and where the row's targets, waypoints and
@@ -2135,6 +2176,51 @@ enum EktStatus ekt_thinker_think_cpu(struct EktThinker *thinker,
                                      size_t max_traces_out,
                                      struct EktThinkReport *out_report);
 
+// `ekt_thinker_think_cpu` for a squad (brain format 16): the brain's
+// `token`, `role` and target hysteresis lines coordinate the rows of this
+// batch. `squad_rows` (`batch_rows` entries, in/out) is each row's
+// `EktSquadRow`, kept by the game beside its decision.
+//
+// Roles are shared out per `squad_id` (role lines in order, the role's
+// `prefer` feature, last pulse's holder counting `role_switch_cost`
+// extra, then `npc_id`), and `role_bias` / `only_role` apply. Each verb's
+// target choice favours last pulse's target (`target_keep_bonus +
+// target_switch_cost`) and holds it for `target_min_commit` pulses. After
+// every row has picked, each token pool grants at most `max` tokens (per
+// target with `per_target`): last pulse's holders that still want it,
+// then by score, the verb's `token_priority` feature and `npc_id`; a row
+// left without one picks again without that verb. A row that keeps its
+// decision keeps its token while that decision needs it.
+//
+// No result depends on row order (give each NPC of a batch its own
+// `npc_id`). A failed row keeps its decision and its squad row. CPU only,
+// on the caller's thread; allocates nothing. A brain without squad lines
+// decides exactly as with `ekt_thinker_think_cpu`.
+//
+// # Safety
+// As `ekt_thinker_think_cpu`; `squad_rows` valid for `batch_rows` reads
+// and writes and not overlapping `candidates` or `out_decisions`.
+enum EktStatus ekt_thinker_think_squad(struct EktThinker *thinker,
+                                       const struct EktBrain *brain,
+                                       uint64_t state_version,
+                                       const struct EktAdapter *adapter,
+                                       struct EktTensorView raw_or_features,
+                                       size_t row_stride,
+                                       const struct EktNpcCandidates *candidates,
+                                       struct EktSquadRow *squad_rows,
+                                       uint32_t batch_rows,
+                                       struct EktDecision *out_decisions,
+                                       struct EktTraceEntry *out_traces,
+                                       size_t max_traces_out,
+                                       struct EktThinkReport *out_report);
+
+// Fill `out` with the starting `EktSquadRow`: `squad_id` as given, every
+// other id `EKT_NO_ID`, every age 0.
+//
+// # Safety
+// `out` must be valid for a write of `EktSquadRow` (NULL is refused).
+enum EktStatus ekt_squad_row_default(uint32_t squad_id, struct EktSquadRow *out);
+
 // `ekt_thinker_think_cpu` with long-term life (build-order step 3).
 //
 // `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
@@ -2911,6 +2997,27 @@ enum EktStatus ekt_replay_record_modes(struct EktReplay *replay,
                                        const struct EktThinkReport *report,
                                        const struct EktModeState *modes);
 
+// Record one `ekt_thinker_think_squad` call: as `ekt_replay_record`, plus
+// each row's `EktSquadRow` before the call (`squad_before`, what was
+// passed in) and after it (`squad_after`, what it wrote), so
+// `ekt_replay_check_file` re-decides the tokens, roles and target
+// hysteresis bit for bit (replay format 9). Allocates nothing.
+//
+// # Safety
+// As `ekt_replay_record`; `squad_before` and `squad_after` valid for
+// `batch_rows` reads.
+enum EktStatus ekt_replay_record_squad(struct EktReplay *replay,
+                                       uint64_t state_version,
+                                       struct EktTensorView raw_or_features,
+                                       size_t row_stride,
+                                       const struct EktNpcCandidates *candidates,
+                                       uint32_t batch_rows,
+                                       const struct EktDecision *before,
+                                       const struct EktDecision *after,
+                                       const struct EktSquadRow *squad_before,
+                                       const struct EktSquadRow *squad_after,
+                                       const struct EktThinkReport *report);
+
 // Record one `ekt_thinker_think_life` call (replay format 8): what
 // `ekt_replay_record` stores, each row's mode after the call (`modes`,
 // `batch_rows` long from `ekt_thinker_modes`, or NULL for a brain without
@@ -2993,7 +3100,7 @@ enum EktStatus ekt_replay_trim_file(const char *path, uint64_t keep_calls, const
 // call, and its state before the call against what the previous records
 // and the recorded life events left, counted in `unrecorded_life_records`).
 // The first mismatch is named in `*out_report`, with its kind
-// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 8 reads. A file that cannot be read or decoded returns
+// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 9 reads. A file that cannot be read or decoded returns
 // `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 //
 // # Safety

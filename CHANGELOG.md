@@ -63,6 +63,24 @@
   (listed in `tests/golden/digests.txt`). C ABI
   stays 1 (functions and constants added, reserved words given meaning);
   brain format and decision math unchanged.
+- Squad coordination (brain format 16, replay format 9): attack tokens
+  (`token attack_player max 2 [per_target]`, `needs_token`,
+  `token_priority`), squad roles (`role leader max 1 prefer leadership`,
+  `role_bias`, `only_role`, `role_switch_cost`) and target hysteresis
+  (`target_switch_cost`, `target_keep_bonus`, `target_min_commit`). Read by
+  the new `ekt_thinker_think_squad` / `CpuThinker::think_squad`, which takes
+  one `EktSquadRow` per NPC (squad id in; role, token, target and their ages
+  in/out; `ekt_squad_row_default`). Tokens go to last pulse's holders first,
+  then by score, priority feature and `npc_id`; a row refused a token takes
+  its next-best legal verb. No result depends on row order. Squad calls are
+  recorded with `ekt_replay_record_squad` and re-decide bit for bit; new
+  golden replay `tests/golden/battle-squad.ekreplay`. Name kinds
+  `EKT_NAME_TOKEN` (8) and `EKT_NAME_ROLE` (9); seven lint codes
+  (`squad-only`, `unused-token`, `token-on-supervisor`, `no-default-role`,
+  `unreachable-role`, `unused-role`, `role-limited-supervisor`). Additive:
+  older brains and replays load and decide exactly as before, and every
+  other think call ignores the new lines, so the decision math is unchanged
+  (3). Example: `examples/squad_tokens.brain`.
 - Specifications and a conformance suite: `spec/` writes down the brain
   language (`brain-v1`, feature level 15: considerations scoring, modes,
   declared ranges), the decision math to the bit (`decision-math-v3`,

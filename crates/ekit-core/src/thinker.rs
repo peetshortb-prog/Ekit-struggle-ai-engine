@@ -12,6 +12,7 @@ use crate::curve::MAX_CURVES;
 
 /// Floats in `NpcCandidates::target_features` (`MAX_TARGETS * MAX_TARGET_FEATURES`).
 pub const TARGET_FEATURE_SLOTS: usize = MAX_TARGETS * MAX_TARGET_FEATURES;
+use crate::coord::SquadRow;
 use crate::cpu;
 use crate::crowd::{BudgetReport, CrowdCursor};
 use crate::dmath;
@@ -624,6 +625,22 @@ pub struct CpuThinker {
     mode_rows: u32,
     /// Worker threads (none for a single-threaded thinker).
     pool: Option<crate::pool::ThinkPool>,
+    /// Per row of the current call: the supervisor's pick before it is
+    /// written (verb or `NO_ID`, its score and reason, whether a legal
+    /// score was not finite, and 0 failed / 1 no legal verb / 2 decided).
+    pick_verb: Vec<u32>,
+    pick_score: Vec<f32>,
+    pick_reason: Vec<TraceReason>,
+    pick_nf: Vec<bool>,
+    pick_state: Vec<u8>,
+    /// Squad calls: each row's new role, its granted token pool, its last
+    /// target's slot (`| 0x80` while `target_min_commit` holds it, `0xff`
+    /// none) and a scratch list of row indices.
+    co_role: Vec<u32>,
+    co_tok: Vec<u32>,
+    hyst: Vec<u8>,
+    co_idx: Vec<u32>,
+    co_tgt: Vec<u32>,
 }
 
 /// Most threads [`CpuThinker::with_threads`] uses.
@@ -716,6 +733,16 @@ impl CpuThinker {
             modes_out: try_filled(b, ModeState::default())?,
             mode_rows: 0,
             pool: None,
+            pick_verb: try_filled(b, NO_ID)?,
+            pick_score: try_filled(b, 0.0f32)?,
+            pick_reason: try_filled(b, TraceReason::Chosen)?,
+            pick_nf: try_filled(b, false)?,
+            pick_state: try_filled(b, 0u8)?,
+            co_role: try_filled(b, NO_ID)?,
+            co_tok: try_filled(b, NO_ID)?,
+            hyst: try_filled(b, u8::MAX)?,
+            co_idx: try_filled(b, 0u32)?,
+            co_tgt: try_filled(b, 0u32)?,
         })
     }
 
@@ -892,6 +919,7 @@ impl CpuThinker {
             batch_rows,
             None,
             None,
+            None,
         )
     }
 
@@ -930,6 +958,7 @@ impl CpuThinker {
             batch_rows,
             None,
             Some(logits),
+            None,
         )
     }
 
@@ -1166,7 +1195,9 @@ impl CpuThinker {
             let st = u32::from(self.row_style[r]);
             let sbase = st as usize * a;
             let weight = brain.layer_bias_styled(st, 0).unwrap_or(&[]);
-            let legal_slots = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
+            let (legal_slots, hs) = hyst_slots(cand, self.hyst[r]);
+            let co = brain.coordination();
+            let keep_t = co.target_keep_bonus + co.target_switch_cost;
             // Verbs without target lines: best game score, first slot on
             // ties, a non-finite score ranking last (as under utility).
             let mut plain_slot = u8::MAX;
@@ -1181,6 +1212,7 @@ impl CpuThinker {
                 } else {
                     f32::NEG_INFINITY
                 };
+                let term = if t == hs { term + keep_t } else { term };
                 if plain_slot == u8::MAX || term > plain_best {
                     plain_best = term;
                     plain_slot = t as u8;
@@ -1196,6 +1228,7 @@ impl CpuThinker {
                     let base = row[v];
                     let mut slot = u8::MAX;
                     let mut best = 0.0f32;
+                    let mut best_rank = 0.0f32;
                     let mut bits = legal_slots;
                     while bits != 0 {
                         let t = bits.trailing_zeros() as usize;
@@ -1208,7 +1241,9 @@ impl CpuThinker {
                             let y = tcurves.get(ci as usize).map_or(x, |c| c.kind.apply(x));
                             p *= crate::brain::consideration_factor(y, self.cons_mod[v]);
                         }
-                        if slot == u8::MAX || p > best {
+                        let rank = if t == hs { p + keep_t } else { p };
+                        if slot == u8::MAX || rank > best_rank {
+                            best_rank = rank;
                             best = p;
                             slot = t as u8;
                         }
@@ -1419,6 +1454,7 @@ impl CpuThinker {
             chunk as u32,
             None,
             None,
+            None,
         );
         let mut first_err: Option<CoreError> = None;
         let mut rep = match mine {
@@ -1523,6 +1559,72 @@ impl CpuThinker {
             batch_rows,
             Some((life, residents, pulse)),
             None,
+            None,
+        )
+    }
+
+    /// [`Self::think_batch`] for a squad (brain format 16, see
+    /// [`crate::coord`]): the brain's `token`, `role` and target hysteresis
+    /// lines coordinate the rows of this batch.
+    ///
+    /// `squad` holds one [`SquadRow`] per row, kept by the game beside the
+    /// decision and passed back every pulse (start with
+    /// [`SquadRow::default`] and set `squad_id`). In this order:
+    /// 1. every valid row of a squad gets a role (by `squad_id`, role lines
+    ///    in order, `prefer` feature, `role_switch_cost` for last pulse's
+    ///    holder, then `npc_id`); `role_bias` and `only_role` apply to it;
+    /// 2. each verb aims at its best target, last pulse's target ranking
+    ///    `target_keep_bonus + target_switch_cost` higher and held while
+    ///    its age is under `target_min_commit` (not under interrupt);
+    /// 3. every row picks its verb as in [`Self::think_batch`];
+    /// 4. each token pool, in declaration order, grants at most `max`
+    ///    tokens (per target with `per_target`): last pulse's holders that
+    ///    still want the pool first, then by score, the verb's
+    ///    `token_priority` feature and `npc_id`. A row left without a token
+    ///    loses that verb and picks again (repeated until every pool
+    ///    holds). A row that keeps its last decision (failed, or no legal
+    ///    verb) keeps its token if that decision still needs it, and it
+    ///    counts against `max`.
+    ///
+    /// `squad` is updated in place (role, token, target and their ages); a
+    /// failed row's entry is left as it was. Nothing depends on row order:
+    /// the same rows in any order give the same bits per NPC, as long as
+    /// each `npc_id` appears once. Runs on the caller's thread; allocates
+    /// nothing. A brain without squad lines decides exactly as with
+    /// [`Self::think_batch`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn think_squad(
+        &mut self,
+        brain: &Brain,
+        state_version: u64,
+        adapter: Option<&ObservationAdapter>,
+        raw_or_features: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        squad: &mut [SquadRow],
+        out_decisions: &mut [Decision],
+        batch_rows: u32,
+    ) -> Result<ThinkReport> {
+        // IEEE-default float modes for the whole call (see fpenv).
+        let _fp = crate::fpenv::FpGuard::new();
+        if squad.len() != batch_rows as usize {
+            return Err(CoreError::LengthMismatch {
+                expected: batch_rows as usize,
+                got: squad.len(),
+            });
+        }
+        self.think_impl(
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            out_decisions,
+            batch_rows,
+            None,
+            None,
+            Some(squad),
         )
     }
 
@@ -1539,6 +1641,7 @@ impl CpuThinker {
         batch_rows: u32,
         mut life: Option<(&mut LifeTable, &[u32], u64)>,
         given_logits: Option<&[f32]>,
+        squad: Option<&mut [SquadRow]>,
     ) -> Result<ThinkReport> {
         let t0 = Instant::now();
         self.scored_rows = 0;
@@ -1667,7 +1770,11 @@ impl CpuThinker {
             } else {
                 c.mode_id == 0 && c.mode_age_pulses == 0
             };
-            let ok = ok && lc <= MAX_LEGAL_VERBS && c.reserved == [0; 1] && mode_ok;
+            let ok = ok
+                && lc <= MAX_LEGAL_VERBS
+                && c.reserved == [0; 1]
+                && mode_ok
+                && squad.as_ref().is_none_or(|sq| sq[r].reserved == [0; 2]);
             // Build the dense mask from the legal list (ids outside the brain are ignored).
             let mrow = &mut self.mask_buf[r * a..(r + 1) * a];
             mrow.fill(0.0);
@@ -1717,6 +1824,44 @@ impl CpuThinker {
             self.row_style[r] =
                 brain.row_style(cand.style_id, cand.interrupt != 0, st.mode_id) as u8;
         }
+        // Squad calls: roles, and each row's last target for the hysteresis.
+        let co = brain.coordination();
+        self.hyst[..b].fill(u8::MAX);
+        if let Some(sq) = squad.as_deref() {
+            if co.has_roles() {
+                let feats = &self.feat_buf;
+                crate::coord::assign_roles(
+                    co,
+                    sq,
+                    |r| candidates[r].npc_id,
+                    |r, k| feats[r * f + k as usize],
+                    &self.row_valid[..b],
+                    &mut self.co_idx[..b],
+                    &mut self.co_role[..b],
+                );
+            } else {
+                self.co_role[..b].fill(NO_ID);
+            }
+            if co.has_target_hysteresis() {
+                for (r, (cand, s)) in candidates.iter().zip(sq.iter()).enumerate() {
+                    if !self.row_valid[r] || s.target_id == NO_ID {
+                        continue;
+                    }
+                    let mut bits = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
+                    while bits != 0 {
+                        let t = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        if cand.target_ids[t] == s.target_id {
+                            let hold =
+                                cand.interrupt == 0 && s.target_age_pulses < co.target_min_commit;
+                            self.hyst[r] = t as u8 | if hold { 0x80 } else { 0 };
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let keep_t = co.target_keep_bonus + co.target_switch_cost;
 
         let num_layers = brain.num_layers();
         let out_len = b * a;
@@ -1832,6 +1977,18 @@ impl CpuThinker {
                 }
             }
         }
+        // `role_bias` lines (squad calls): the row's role adds to its verbs.
+        if squad.is_some() && !co.role_biases.is_empty() {
+            for r in 0..b {
+                let role = self.co_role[r];
+                if !self.row_valid[r] || role == NO_ID {
+                    continue;
+                }
+                for rb in co.role_biases.iter().filter(|rb| rb.role == role) {
+                    self.logits[r * a + rb.action as usize] += rb.bias;
+                }
+            }
+        }
         // Verb x candidate: each verb is scored against every legal target
         // (game affinity + the brain's target-feature weights) and keeps its best.
         //
@@ -1851,11 +2008,13 @@ impl CpuThinker {
                 let sbase = self.row_style[r] as usize * a;
                 let row = &mut self.logits[r * a..(r + 1) * a];
                 let bt = &mut self.best_t[r * a..(r + 1) * a];
-                let legal_slots = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
+                let (legal_slots, hs) = hyst_slots(cand, self.hyst[r]);
                 // The choice of a verb without target weights: best game score,
-                // first slot on ties, a non-finite score ranking last.
+                // first slot on ties, a non-finite score ranking last. Last
+                // pulse's target (squad calls) ranks `keep_t` higher.
                 let mut plain_slot = u8::MAX;
                 let mut plain_best = f32::NEG_INFINITY;
+                let mut plain_rank = f32::NEG_INFINITY;
                 let mut bits = legal_slots;
                 while bits != 0 {
                     let t = bits.trailing_zeros() as usize;
@@ -1866,7 +2025,9 @@ impl CpuThinker {
                     } else {
                         f32::NEG_INFINITY
                     };
-                    if plain_slot == u8::MAX || term > plain_best {
+                    let rank = if t == hs { term + keep_t } else { term };
+                    if plain_slot == u8::MAX || rank > plain_rank {
+                        plain_rank = rank;
                         plain_best = term;
                         plain_slot = t as u8;
                     }
@@ -1885,6 +2046,7 @@ impl CpuThinker {
                     let tcurves = brain.target_curves();
                     *slot = u8::MAX;
                     let mut best = f32::NEG_INFINITY;
+                    let mut best_rank = f32::NEG_INFINITY;
                     let mut bits = legal_slots;
                     while bits != 0 {
                         let t = bits.trailing_zeros() as usize;
@@ -1912,7 +2074,9 @@ impl CpuThinker {
                         } else {
                             f32::NEG_INFINITY
                         };
-                        if *slot == u8::MAX || term > best {
+                        let rank = if t == hs { term + keep_t } else { term };
+                        if *slot == u8::MAX || rank > best_rank {
+                            best_rank = rank;
                             best = term;
                             *slot = t as u8;
                         }
@@ -1965,6 +2129,22 @@ impl CpuThinker {
                 for (m, &gv) in self.mask_buf[r * a..(r + 1) * a].iter_mut().zip(g.iter()) {
                     if gv <= 0.0 {
                         *m = 0.0;
+                    }
+                }
+            }
+        }
+        // `only_role` lines (squad calls): a verb limited to roles is not
+        // legal for a row that holds none of them.
+        if squad.is_some() && co.only_roles.iter().any(|&m| m != 0) {
+            for r in 0..b {
+                if !self.row_valid[r] {
+                    continue;
+                }
+                let role = self.co_role[r];
+                let m = &mut self.mask_buf[r * a..(r + 1) * a];
+                for (mv, &only) in m.iter_mut().zip(&co.only_roles) {
+                    if only != 0 && (role == NO_ID || (only >> role) & 1 == 0) {
+                        *mv = 0.0;
                     }
                 }
             }
@@ -2066,128 +2246,55 @@ impl CpuThinker {
         let wp_slots = (brain.waypoint_slots() as usize).min(MAX_WAYPOINTS);
         let thresh = brain.confidence_threshold();
         let variety = brain.variety() as usize;
+        let sel = Select {
+            cons,
+            safe_id,
+            survive_id,
+            thresh,
+            variety,
+        };
 
-        for r in 0..b {
+        // 3a. Every row's pick (nothing written yet).
+        for (r, cand) in candidates.iter().enumerate().take(b) {
             if !self.row_valid[r] {
+                self.pick_state[r] = 0;
+                continue;
+            }
+            self.pick_row(&sel, r, a, cand);
+        }
+        // 3b. Squad calls: token pools take verbs back from rows over `max`.
+        if let Some(sq) = squad.as_deref() {
+            self.co_tok[..b].fill(NO_ID);
+            if co.has_tokens() {
+                self.resolve_tokens(brain, &sel, candidates, sq, out_decisions, a, f);
+            }
+        }
+
+        // 3c. Write the decisions and traces.
+        for r in 0..b {
+            if self.pick_state[r] == 0 {
                 // Failed observation row: preserve the NPC's previous decision,
                 // with verb_id re-indexed into this pulse's legal list.
                 remap_kept(&mut out_decisions[r], &candidates[r]);
                 continue;
             }
-            let row_mask = &self.mask_buf[r * a..(r + 1) * a];
-            let row_probs = &self.probs[r * a..(r + 1) * a];
-            // What the supervisor ranks and reports: the probability, or
-            // under considerations the score itself (bounded, so
-            // `confidence_threshold` reads as "no verb scores this well").
-            let row_rank = if cons {
-                &self.logits[r * a..(r + 1) * a]
-            } else {
-                row_probs
-            };
-            let cand = &candidates[r];
-
-            // Raw highest verb (before mask) to detect when mask-0 vetoed the raw top verb.
-            let raw_best_verb = self.raw_top[r] as usize;
-            let mut legal_best_verb: Option<usize> = None;
-            let mut legal_best_prob = f32::NEG_INFINITY;
-            let mut legal_sum = 0.0f32;
-            let mut nonfinite = false;
-
-            for col in 0..a {
-                let p = if row_rank[col].is_finite() {
-                    row_rank[col]
-                } else {
-                    0.0
-                };
-                let m = row_mask[col];
-                if m.is_finite() && m > 0.0 {
-                    nonfinite |= !row_rank[col].is_finite();
-                    legal_sum += p;
-                    if legal_best_verb.is_none() || p > legal_best_prob {
-                        legal_best_prob = p;
-                        legal_best_verb = Some(col);
-                    }
-                }
-            }
-            if nonfinite {
+            if self.pick_nf[r] {
                 self.nonfinite_rows += 1;
             }
-            // Confidence is measured among the legal verbs only, so masking the
-            // brain's favourite does not make every legal choice look weak.
-            let conf = |p: f32| {
-                if cons {
-                    p
-                } else if legal_sum > 0.0 {
-                    p / legal_sum
-                } else {
-                    0.0
-                }
-            };
-            let legal_best_prob = conf(legal_best_prob);
-
+            let row_mask = &self.mask_buf[r * a..(r + 1) * a];
+            let cand = &candidates[r];
             let waypoint_id = select_waypoint(cand, wp_slots);
-
-            // The supervisor's own verbs only need to be legal: a forced
-            // survive or safe action with no target nominated gets no target.
-            let safe_legal = row_mask[safe_id].is_finite() && row_mask[safe_id] > 0.0;
-            let decided = if cand.interrupt != 0 {
-                let surv_legal = row_mask[survive_id].is_finite() && row_mask[survive_id] > 0.0;
-                if surv_legal {
-                    Some((
-                        survive_id as u32,
-                        conf(row_rank[survive_id]),
-                        TraceReason::Interrupt,
-                    ))
-                } else if safe_legal {
-                    // No survive verb allowed: the safe verb, never the
-                    // utility winner (which may be a charge).
-                    Some((
-                        safe_id as u32,
-                        conf(row_rank[safe_id]),
-                        TraceReason::Interrupt,
-                    ))
-                } else {
-                    legal_best_verb.map(|v| (v as u32, legal_best_prob, TraceReason::Interrupt))
-                }
-            } else {
-                legal_best_verb.map(|v| {
-                    if legal_best_prob < thresh && safe_legal {
-                        // The supervisor replaced a weak pick with safe_action: a veto.
-                        // If the weak pick already was safe_action nothing changed.
-                        let why = if v != safe_id {
-                            TraceReason::SupervisorVeto
-                        } else {
-                            TraceReason::LowConfidence
-                        };
-                        (safe_id as u32, conf(row_rank[safe_id]), why)
-                    } else if variety > 1 && cand.variety_seed != 0 {
-                        let pick = pick_varied(row_probs, row_mask, variety, cand);
-                        if pick < a && pick != v {
-                            (pick as u32, conf(row_rank[pick]), TraceReason::Varied)
-                        } else if v != raw_best_verb {
-                            (v as u32, legal_best_prob, TraceReason::Masked)
-                        } else {
-                            (v as u32, legal_best_prob, TraceReason::Chosen)
-                        }
-                    } else {
-                        let why = if v != raw_best_verb {
-                            TraceReason::Masked
-                        } else {
-                            TraceReason::Chosen
-                        };
-                        (v as u32, legal_best_prob, why)
-                    }
-                })
-            };
             // No legal verb: never return a masked one. The NPC keeps its last decision.
-            let Some((chosen_verb, chosen_score, reason)) = decided else {
+            if self.pick_state[r] == 1 {
                 rows_no_legal += 1;
                 remap_kept(&mut out_decisions[r], cand);
                 // Every verb was masked, so the softmax had nothing to share
                 // out: the row was not scored (`row_scores` answers `None`).
                 self.row_valid[r] = false;
                 continue;
-            };
+            }
+            let (chosen_verb, chosen_score, reason) =
+                (self.pick_verb[r], self.pick_score[r], self.pick_reason[r]);
             rows_processed += 1;
             // Never NaN by construction (a NaN row's confidence is 0); kept
             // canonical anyway, since replays compare the score's bits.
@@ -2207,6 +2314,7 @@ impl CpuThinker {
                 rows_no_legal += 1;
                 remap_kept(&mut out_decisions[r], cand);
                 self.row_valid[r] = false;
+                self.pick_state[r] = 1;
                 continue;
             };
             let verb_slot = verb_slot as u32;
@@ -2281,7 +2389,33 @@ impl CpuThinker {
                 });
             }
         }
-
+        // 3d. Squad calls: each row's role, token and target for next pulse.
+        if let Some(sq) = squad {
+            for r in 0..b {
+                let st = self.pick_state[r];
+                if st == 0 {
+                    continue;
+                }
+                let s = &mut sq[r];
+                let role = self.co_role[r];
+                s.role_age_pulses = if role != NO_ID && role == s.role_id {
+                    s.role_age_pulses.saturating_add(1)
+                } else {
+                    0
+                };
+                s.role_id = role;
+                s.token_id = self.co_tok[r];
+                if st == 2 {
+                    let t = out_decisions[r].target_id;
+                    s.target_age_pulses = if t != NO_ID && t == s.target_id {
+                        s.target_age_pulses.saturating_add(1)
+                    } else {
+                        0
+                    };
+                    s.target_id = t;
+                }
+            }
+        }
         let measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
         self.mode_rows = batch_rows;
         Ok(ThinkReport {
@@ -2295,6 +2429,277 @@ impl CpuThinker {
             measured_cpu_ns,
             state_version,
         })
+    }
+}
+
+/// The supervisor's settings for one call (see [`CpuThinker::pick_row`]).
+struct Select {
+    cons: bool,
+    safe_id: usize,
+    survive_id: usize,
+    thresh: f32,
+    variety: usize,
+}
+
+/// A row's legal target slots and its last target's slot (`usize::MAX`
+/// none) from its hysteresis byte: while `target_min_commit` holds
+/// (`0x80`), only that slot is legal.
+fn hyst_slots(cand: &NpcCandidates, h: u8) -> (u32, usize) {
+    let legal = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
+    if h == u8::MAX {
+        return (legal, usize::MAX);
+    }
+    let t = (h & 0x1f) as usize;
+    if h & 0x80 != 0 {
+        (1u32 << t, t)
+    } else {
+        (legal, t)
+    }
+}
+
+impl CpuThinker {
+    /// The supervisor's pick for valid row `r` from its mask and scores:
+    /// writes `pick_state` (1 no legal verb, 2 picked), `pick_verb`,
+    /// `pick_score`, `pick_reason` and `pick_nf`.
+    fn pick_row(&mut self, sel: &Select, r: usize, a: usize, cand: &NpcCandidates) {
+        let row_mask = &self.mask_buf[r * a..(r + 1) * a];
+        let row_probs = &self.probs[r * a..(r + 1) * a];
+        // What the supervisor ranks and reports: the probability, or
+        // under considerations the score itself (bounded, so
+        // `confidence_threshold` reads as "no verb scores this well").
+        let row_rank = if sel.cons {
+            &self.logits[r * a..(r + 1) * a]
+        } else {
+            row_probs
+        };
+        let cons = sel.cons;
+        let (safe_id, survive_id) = (sel.safe_id, sel.survive_id);
+
+        // Raw highest verb (before mask) to detect when mask-0 vetoed the raw top verb.
+        let raw_best_verb = self.raw_top[r] as usize;
+        let mut legal_best_verb: Option<usize> = None;
+        let mut legal_best_prob = f32::NEG_INFINITY;
+        let mut legal_sum = 0.0f32;
+        let mut nonfinite = false;
+
+        for col in 0..a {
+            let p = if row_rank[col].is_finite() {
+                row_rank[col]
+            } else {
+                0.0
+            };
+            let m = row_mask[col];
+            if m.is_finite() && m > 0.0 {
+                nonfinite |= !row_rank[col].is_finite();
+                legal_sum += p;
+                if legal_best_verb.is_none() || p > legal_best_prob {
+                    legal_best_prob = p;
+                    legal_best_verb = Some(col);
+                }
+            }
+        }
+        // Confidence is measured among the legal verbs only, so masking the
+        // brain's favourite does not make every legal choice look weak.
+        let conf = |p: f32| {
+            if cons {
+                p
+            } else if legal_sum > 0.0 {
+                p / legal_sum
+            } else {
+                0.0
+            }
+        };
+        let legal_best_prob = conf(legal_best_prob);
+
+        // The supervisor's own verbs only need to be legal: a forced
+        // survive or safe action with no target nominated gets no target.
+        let safe_legal = row_mask[safe_id].is_finite() && row_mask[safe_id] > 0.0;
+        let decided = if cand.interrupt != 0 {
+            let surv_legal = row_mask[survive_id].is_finite() && row_mask[survive_id] > 0.0;
+            if surv_legal {
+                Some((
+                    survive_id as u32,
+                    conf(row_rank[survive_id]),
+                    TraceReason::Interrupt,
+                ))
+            } else if safe_legal {
+                // No survive verb allowed: the safe verb, never the
+                // utility winner (which may be a charge).
+                Some((
+                    safe_id as u32,
+                    conf(row_rank[safe_id]),
+                    TraceReason::Interrupt,
+                ))
+            } else {
+                legal_best_verb.map(|v| (v as u32, legal_best_prob, TraceReason::Interrupt))
+            }
+        } else {
+            legal_best_verb.map(|v| {
+                if legal_best_prob < sel.thresh && safe_legal {
+                    // The supervisor replaced a weak pick with safe_action: a veto.
+                    // If the weak pick already was safe_action nothing changed.
+                    let why = if v != safe_id {
+                        TraceReason::SupervisorVeto
+                    } else {
+                        TraceReason::LowConfidence
+                    };
+                    (safe_id as u32, conf(row_rank[safe_id]), why)
+                } else if sel.variety > 1 && cand.variety_seed != 0 {
+                    let pick = pick_varied(row_probs, row_mask, sel.variety, cand);
+                    if pick < a && pick != v {
+                        (pick as u32, conf(row_rank[pick]), TraceReason::Varied)
+                    } else if v != raw_best_verb {
+                        (v as u32, legal_best_prob, TraceReason::Masked)
+                    } else {
+                        (v as u32, legal_best_prob, TraceReason::Chosen)
+                    }
+                } else {
+                    let why = if v != raw_best_verb {
+                        TraceReason::Masked
+                    } else {
+                        TraceReason::Chosen
+                    };
+                    (v as u32, legal_best_prob, why)
+                }
+            })
+        };
+        self.pick_nf[r] = nonfinite;
+        match decided {
+            Some((v, sc, why)) => {
+                self.pick_state[r] = 2;
+                self.pick_verb[r] = v;
+                self.pick_score[r] = sc;
+                self.pick_reason[r] = why;
+            }
+            None => {
+                self.pick_state[r] = 1;
+                self.pick_verb[r] = NO_ID;
+            }
+        }
+    }
+
+    /// Step 3b of a squad call: hand out each token pool's tokens and make
+    /// the rows left without one pick again without that verb, until every
+    /// pool holds (see [`Self::think_squad`]). Allocates nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_tokens(
+        &mut self,
+        brain: &Brain,
+        sel: &Select,
+        candidates: &[NpcCandidates],
+        sq: &[SquadRow],
+        kept: &[Decision],
+        a: usize,
+        f: usize,
+    ) {
+        let co = brain.coordination();
+        let b = candidates.len();
+        let pool_of = |v: u32| co.needs_token.get(v as usize).copied().unwrap_or(NO_ID);
+        // A row that keeps its decision keeps its token while that decision
+        // still needs the pool: it counts against `max`.
+        for r in 0..b {
+            if self.pick_state[r] != 2 {
+                let t = sq[r].token_id;
+                if t != NO_ID && pool_of(kept[r].action_id) == t {
+                    self.co_tok[r] = t;
+                }
+            }
+        }
+        loop {
+            let mut changed = false;
+            for (p, pool) in co.tokens.iter().enumerate() {
+                let p = p as u32;
+                // Everyone using the pool now: holders and requesters.
+                let mut n = 0usize;
+                for r in 0..b {
+                    let wants = self.pick_state[r] == 2
+                        && self.co_tok[r] == NO_ID
+                        && pool_of(self.pick_verb[r]) == p;
+                    if self.co_tok[r] == p || wants {
+                        self.co_idx[n] = r as u32;
+                        n += 1;
+                    }
+                }
+                if n == 0 {
+                    continue;
+                }
+                // Each user's target (per_target pools; 0 otherwise).
+                for &r in &self.co_idx[..n] {
+                    let r = r as usize;
+                    self.co_tgt[r] = if !pool.per_target {
+                        0
+                    } else if self.pick_state[r] != 2 {
+                        kept[r].target_id
+                    } else {
+                        match self.best_t[r * a + self.pick_verb[r] as usize] {
+                            u8::MAX => NO_ID,
+                            t => candidates[r].target_ids[t as usize],
+                        }
+                    };
+                }
+                {
+                    let (tgt, tok, verb, state, sc, feats) = (
+                        &self.co_tgt,
+                        &self.co_tok,
+                        &self.pick_verb,
+                        &self.pick_state,
+                        &self.pick_score,
+                        &self.feat_buf,
+                    );
+                    let held = |r: usize| tok[r] == p;
+                    let sticky = |r: usize| {
+                        sq[r].token_id == p && (!pool.per_target || tgt[r] == sq[r].target_id)
+                    };
+                    let nan_last = |v: f32| if v.is_nan() { f32::NEG_INFINITY } else { v };
+                    let prio = |r: usize| -> f32 {
+                        if state[r] != 2 {
+                            return 0.0;
+                        }
+                        match co.token_priority[verb[r] as usize] {
+                            NO_ID => 0.0,
+                            fi => nan_last(feats[r * f + fi as usize]),
+                        }
+                    };
+                    let score = |r: usize| nan_last(sc[r]);
+                    // Per target, holders, then last pulse's holders, then by
+                    // score, priority feature and npc_id: never by row position.
+                    self.co_idx[..n].sort_unstable_by(|&x, &y| {
+                        let (x, y) = (x as usize, y as usize);
+                        tgt[x]
+                            .cmp(&tgt[y])
+                            .then_with(|| held(y).cmp(&held(x)))
+                            .then_with(|| sticky(y).cmp(&sticky(x)))
+                            .then_with(|| score(y).total_cmp(&score(x)))
+                            .then_with(|| prio(y).total_cmp(&prio(x)))
+                            .then_with(|| candidates[x].npc_id.cmp(&candidates[y].npc_id))
+                            .then_with(|| x.cmp(&y))
+                    });
+                }
+                let mut i = 0usize;
+                while i < n {
+                    let group = self.co_tgt[self.co_idx[i] as usize];
+                    let mut used = 0u32;
+                    while i < n && self.co_tgt[self.co_idx[i] as usize] == group {
+                        let r = self.co_idx[i] as usize;
+                        i += 1;
+                        if self.co_tok[r] == p {
+                            used += 1;
+                        } else if used < pool.max {
+                            self.co_tok[r] = p;
+                            used += 1;
+                        } else {
+                            // No token: this verb is out for the row this pulse.
+                            self.mask_buf[r * a + self.pick_verb[r] as usize] = 0.0;
+                            self.pick_row(sel, r, a, &candidates[r]);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
     }
 }
 

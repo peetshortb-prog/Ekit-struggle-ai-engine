@@ -22,6 +22,7 @@ pub mod brain;
 pub mod clock;
 pub mod compact;
 pub mod compose;
+pub mod coord;
 pub mod cpu;
 pub mod crowd;
 pub mod curve;
@@ -49,6 +50,9 @@ pub use brain::{
     Brain, Consider, GoalDef, Remember, Scoring, TargetCurve, DEFAULT_PLAN_LEN, MAX_CONSIDERS,
     MAX_EVENTS, MAX_LEGAL_VERBS, MAX_REMEMBERS, MAX_TARGETS, MAX_TARGET_FEATURES,
     MAX_TIMING_PULSES, MAX_WAYPOINTS, NO_ID, PLAN_LEN,
+};
+pub use coord::{
+    Coordination, RoleBias, RoleDef, SquadRow, TokenPool, MAX_ROLES, MAX_SEATS, MAX_TOKEN_POOLS,
 };
 pub use crowd::{
     apply_budget, apply_budget_rows, BudgetReport, CrowdCursor, DEFAULT_STARVATION_BOOST,

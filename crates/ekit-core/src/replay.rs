@@ -18,6 +18,7 @@ use std::path::Path;
 
 use crate::brain::Brain;
 use crate::brain::NO_ID;
+use crate::coord::SquadRow;
 use crate::error::{CoreError, Result};
 use crate::life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS};
 use crate::modes::ModeState;
@@ -51,8 +52,16 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// [`LifeTable::clear_recorded`]) between calls. Every life record carries
 /// the state it starts from, so any window of records re-decides on its own
 /// (a trimmed crash dump, a live stream that dropped frames); a log without
-/// life is still written as format 7 or 6.
-pub const REPLAY_FORMAT_VERSION: u32 = 8;
+/// life is still written as format 7 or 6. Version 9 (squad coordination)
+/// may hold squad records ([`ReplayLog::record_squad`]): each row's
+/// [`SquadRow`] before and after the call, re-decided with
+/// [`CpuThinker::think_squad`]; only a log that holds one is written as
+/// format 9.
+pub const REPLAY_FORMAT_VERSION: u32 = 9;
+/// First replay format that may hold life records and events.
+const LIFE_FORMAT: u32 = 8;
+/// First replay format that may hold squad records.
+const SQUAD_FORMAT: u32 = 9;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
@@ -76,6 +85,11 @@ const RECORD_MARKER: u32 = 0x5245_4344; // "RECD"
 const RECORD_MARKER_MODES: u32 = 0x5245_434d; // "RECM"
 /// Words of one recorded [`ModeState`]: its fields before `reserved_tail`.
 const MODE_WORDS: usize = 4;
+/// A squad record: each row's [`SquadRow`] before and after (format 9).
+const RECORD_MARKER_SQUAD: u32 = 0x5245_4353; // "RECS"
+/// Words of one recorded [`SquadRow`]: its fields before `reserved`.
+const SQUAD_WORDS: usize = 6;
+const _: () = assert!(std::mem::offset_of!(SquadRow, reserved) == SQUAD_WORDS * 4);
 /// A perception record (format 7): one perceive call's inputs and the
 /// memory of its rows before it, for the decision call that follows.
 const RECORD_MARKER_PERCEPTION: u32 = 0x5245_4350; // "RECP"
@@ -110,6 +124,9 @@ pub mod mismatch {
     /// A resident's state after the call (goal, plan step, progress,
     /// memory ...): life re-ran differently.
     pub const RESIDENT: u32 = 5;
+    /// A row's squad state after the call (role, token, target or their
+    /// ages).
+    pub const SQUAD: u32 = 6;
 }
 
 /// Where a life record's after-states come from.
@@ -155,6 +172,8 @@ pub struct ReplayLog {
     dropped: u64,
     /// Perception records held (they are not counted in `records`).
     perceptions: u64,
+    /// Squad records held (the file is format 9 only with one).
+    squad_records: u64,
     /// Life records held (counted in `records` too) and life events held
     /// (not counted in `records`).
     lives: u64,
@@ -231,6 +250,7 @@ impl ReplayLog {
             records: 0,
             dropped: 0,
             perceptions: 0,
+            squad_records: 0,
             lives: 0,
             life_ops: 0,
         })
@@ -276,6 +296,7 @@ impl ReplayLog {
             report,
             None,
             None,
+            None,
         )
     }
 
@@ -310,6 +331,44 @@ impl ReplayLog {
             report,
             Some(modes),
             None,
+            None,
+        )
+    }
+
+    /// [`Self::record`] for a [`CpuThinker::think_squad`] call: also each
+    /// row's squad state before and after it, so the replay re-decides the
+    /// tokens, roles and target hysteresis bit for bit. Allocates nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_squad(
+        &mut self,
+        state_version: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        squad_before: &[SquadRow],
+        squad_after: &[SquadRow],
+        report: &ThinkReport,
+    ) -> Result<()> {
+        let rows = candidates.len();
+        if squad_before.len() != rows || squad_after.len() != rows {
+            return Err(CoreError::LengthMismatch {
+                expected: rows,
+                got: squad_before.len().min(squad_after.len()),
+            });
+        }
+        self.record_impl(
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            None,
+            Some((squad_before, squad_after)),
+            None,
         )
     }
 
@@ -323,7 +382,8 @@ impl ReplayLog {
     /// re-decides the call from `life_before` and checks the decisions, the
     /// modes and every resident's state after the call bit for bit, so the
     /// record needs nothing before it: a window that starts here re-decides.
-    /// Allocates nothing. The file becomes replay format 8.
+    /// Allocates nothing. The file becomes replay format 8 (9 when it also
+    /// holds squad records).
     #[allow(clippy::too_many_arguments)]
     pub fn record_life(
         &mut self,
@@ -373,6 +433,7 @@ impl ReplayLog {
             after,
             report,
             modes,
+            None,
             Some((pulse, residents, life_before, LifeAfterSrc::Table(life))),
         )
     }
@@ -429,6 +490,7 @@ impl ReplayLog {
             after,
             report,
             modes,
+            None,
             Some((
                 pulse,
                 residents,
@@ -474,6 +536,7 @@ impl ReplayLog {
         after: &[Decision],
         report: &ThinkReport,
         modes: Option<&[ModeState]>,
+        squad: Option<(&[SquadRow], &[SquadRow])>,
         life: Option<(u64, &[u32], &[u32], LifeAfterSrc<'_>)>,
     ) -> Result<()> {
         let rows = candidates.len();
@@ -486,7 +549,13 @@ impl ReplayLog {
         if rows == 0 || rows > u32::MAX as usize || row_stride > u32::MAX as usize {
             return Err(CoreError::InvalidShape("replay record of 0 rows"));
         }
-        let mode_words = if modes.is_some() { MODE_WORDS } else { 0 };
+        let mode_words = if modes.is_some() {
+            MODE_WORDS
+        } else if squad.is_some() {
+            2 * SQUAD_WORDS
+        } else {
+            0
+        };
         let need = if life.is_some() {
             life_record_words(rows, raw.len(), modes.is_some())
         } else {
@@ -506,10 +575,11 @@ impl ReplayLog {
             self.ring[pos] = v;
             pos = (pos + 1) % cap;
         };
-        put(match (&life, modes.is_some()) {
-            (Some(_), _) => RECORD_MARKER_LIFE,
-            (None, true) => RECORD_MARKER_MODES,
-            (None, false) => RECORD_MARKER,
+        put(match (&life, modes.is_some(), squad.is_some()) {
+            (Some(_), ..) => RECORD_MARKER_LIFE,
+            (None, true, _) => RECORD_MARKER_MODES,
+            (None, false, true) => RECORD_MARKER_SQUAD,
+            (None, false, false) => RECORD_MARKER,
         });
         put(rows as u32);
         put(row_stride as u32);
@@ -540,6 +610,20 @@ impl ReplayLog {
             put(m.from_mode_id);
             put(m.transition);
         }
+        if let Some((sb, sa)) = squad {
+            for q in sb.iter().chain(sa) {
+                for w in [
+                    q.squad_id,
+                    q.role_id,
+                    q.role_age_pulses,
+                    q.token_id,
+                    q.target_id,
+                    q.target_age_pulses,
+                ] {
+                    put(w);
+                }
+            }
+        }
         if let Some((_, residents, life_before, src)) = life {
             residents.iter().for_each(|&r| put(r));
             life_before.iter().for_each(|&w| put(w));
@@ -559,6 +643,7 @@ impl ReplayLog {
         }
         self.len += need;
         self.records += 1;
+        self.squad_records += u64::from(squad.is_some());
         if life.is_some() {
             self.lives += 1;
         }
@@ -639,11 +724,13 @@ impl ReplayLog {
             self.perceptions -= 1;
             return;
         }
-        let mode_words = if self.ring[self.head] == RECORD_MARKER_MODES {
-            MODE_WORDS
-        } else {
-            0
+        let marker = self.ring[self.head];
+        let mode_words = match marker {
+            RECORD_MARKER_MODES => MODE_WORDS,
+            RECORD_MARKER_SQUAD => 2 * SQUAD_WORDS,
+            _ => 0,
         };
+        self.squad_records -= u64::from(marker == RECORD_MARKER_SQUAD);
         let rows = self.ring[(self.head + 1) % cap] as usize;
         let raw_len = self.ring[(self.head + 3) % cap] as usize;
         let n =
@@ -659,11 +746,13 @@ impl ReplayLog {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + self.brain.len() + self.adapter.len() + self.len * 4);
         out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
-        // Format 8 only when it holds life records or events, 7 only when
-        // it holds perception records: older readers still read every
-        // other log.
-        let version = if self.lives > 0 || self.life_ops > 0 {
-            REPLAY_FORMAT_VERSION
+        // Format 9 only when it holds squad records, 8 only when it holds
+        // life records or events, 7 only when it holds perception records:
+        // older readers still read every other log.
+        let version = if self.squad_records > 0 {
+            SQUAD_FORMAT
+        } else if self.lives > 0 || self.life_ops > 0 {
+            LIFE_FORMAT
         } else if self.perceptions > 0 {
             7
         } else {
@@ -837,6 +926,9 @@ pub struct ReplayRecord {
     pub modes: Option<Vec<ModeState>>,
     /// The perceive calls recorded before this call, in order (format 7).
     pub perception: Vec<PerceptionRecord>,
+    /// A squad record's [`SquadRow`]s before and after the call (`None`
+    /// for any other record, format 9).
+    pub squad: Option<(Vec<SquadRow>, Vec<SquadRow>)>,
     /// The call's life inputs and resident states, for a call on the life
     /// path ([`ReplayLog::record_life`], format 8).
     pub life: Option<LifeCall>,
@@ -1200,7 +1292,7 @@ impl ReplayFile {
             2 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V2),
             3 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V3),
             4 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V4),
-            5..=8 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
+            5..=REPLAY_FORMAT_VERSION if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
             _ => return Err(bad("unsupported format version")),
         };
         let brain_len = u32_at(h) as usize;
@@ -1242,7 +1334,7 @@ impl ReplayFile {
         let mut pending: Vec<PerceptionRecord> = Vec::new();
         let mut pending_ops: Vec<LifeOp> = Vec::new();
         while p < w.len() {
-            if w[p] == RECORD_MARKER_LIFE_OP && version >= 8 {
+            if w[p] == RECORD_MARKER_LIFE_OP && version >= LIFE_FORMAT {
                 let rec = w
                     .get(p..p + OP_WORDS)
                     .ok_or_else(|| bad("life event cut short"))?;
@@ -1301,9 +1393,10 @@ impl ReplayFile {
             let head = w
                 .get(p..p + HEAD_WORDS)
                 .ok_or_else(|| bad("record header cut short"))?;
-            let is_life = head[0] == RECORD_MARKER_LIFE && version >= 8;
+            let is_life = head[0] == RECORD_MARKER_LIFE && version >= LIFE_FORMAT;
+            let with_squad = head[0] == RECORD_MARKER_SQUAD && version >= SQUAD_FORMAT;
             let mut with_modes = head[0] == RECORD_MARKER_MODES && version >= 6;
-            if head[0] != RECORD_MARKER && !with_modes && !is_life {
+            if head[0] != RECORD_MARKER && !with_modes && !is_life && !with_squad {
                 return Err(bad("record marker missing"));
             }
             let mut q = HEAD_WORDS;
@@ -1319,7 +1412,13 @@ impl ReplayFile {
                 pulse = u64::from(lh[HEAD_WORDS + 1]) | (u64::from(lh[HEAD_WORDS + 2]) << 32);
                 q = LHEAD_WORDS;
             }
-            let mw = if with_modes { MODE_WORDS } else { 0 };
+            let mw = if with_modes {
+                MODE_WORDS
+            } else if with_squad {
+                2 * SQUAD_WORDS
+            } else {
+                0
+            };
             let lw = if is_life { 1 + 2 * LIFE_ROW_WORDS } else { 0 };
             let rows = head[1] as usize;
             let row_stride = head[2] as usize;
@@ -1368,6 +1467,24 @@ impl ReplayFile {
                     })
                     .collect()
             });
+            let squad = with_squad.then(|| {
+                let row = |i: usize| {
+                    let m = &rec[q + i * SQUAD_WORDS..];
+                    SquadRow {
+                        squad_id: m[0],
+                        role_id: m[1],
+                        role_age_pulses: m[2],
+                        token_id: m[3],
+                        target_id: m[4],
+                        target_age_pulses: m[5],
+                        reserved: [0; 2],
+                    }
+                };
+                (
+                    (0..rows).map(row).collect(),
+                    (rows..2 * rows).map(row).collect(),
+                )
+            });
             q += rows * mw;
             let life = is_life.then(|| {
                 let residents = rec[q..q + rows].to_vec();
@@ -1391,6 +1508,7 @@ impl ReplayFile {
                 after,
                 report,
                 modes,
+                squad,
                 perception: std::mem::take(&mut pending),
                 life,
                 life_ops: std::mem::take(&mut pending_ops),
@@ -1513,15 +1631,31 @@ impl ReplayFile {
                 note(raw_row, mismatch::PERCEPTION);
                 note(cand_row, mismatch::PERCEPTION);
             }
-            let got = r.think(
-                &mut th,
-                &self.brain,
-                Some(&self.adapter),
-                &raw,
-                r.row_stride,
-                &cands,
-                &mut dec,
-            );
+            let mut squad = r.squad.as_ref().map(|(b, _)| b.clone());
+            let got = match squad.as_mut() {
+                Some(sq) => th
+                    .think_squad(
+                        &self.brain,
+                        r.state_version,
+                        Some(&self.adapter),
+                        &raw,
+                        r.row_stride,
+                        &cands,
+                        sq,
+                        &mut dec,
+                        rows,
+                    )
+                    .map(|g| (g, None)),
+                None => r.think(
+                    &mut th,
+                    &self.brain,
+                    Some(&self.adapter),
+                    &raw,
+                    r.row_stride,
+                    &cands,
+                    &mut dec,
+                ),
+            };
             let (got, life_run) = match got {
                 Ok((g, run)) => (Ok(g), run),
                 Err(e) => (Err(e), None),
@@ -1546,6 +1680,13 @@ impl ReplayFile {
                 note(
                     (0..m.len()).find(|&i| got.get(i) != Some(&m[i])),
                     mismatch::MODE,
+                );
+            }
+            // A squad record's squad state must come out the same too.
+            if let (Some(got), Some((_, want))) = (&squad, &r.squad) {
+                note(
+                    got.iter().zip(want).position(|(a, b)| a != b),
+                    mismatch::SQUAD,
                 );
             }
             // And every resident's state after the call.

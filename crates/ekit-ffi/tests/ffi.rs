@@ -4105,6 +4105,180 @@ fn perception_and_memory_through_c_abi() {
 }
 
 #[test]
+fn squad_tokens_and_roles_through_c_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let brain_path =
+        std::ffi::CString::new(root.join("examples/squad_tokens.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        std::ffi::CString::new(root.join("examples/squad_tokens.adapter").to_str().unwrap())
+            .unwrap();
+    let dir = std::env::temp_dir().join(format!("ekt_ffi_squad_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("squad.ekreplay");
+    let cpath = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(brain_path.as_ptr(), &mut br),
+            EktStatus::Ok
+        );
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            EktStatus::Ok
+        );
+        let mut n = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_TOKEN, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 1);
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_ROLE, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 3);
+        let mut buf = [0 as std::ffi::c_char; 32];
+        let mut len = 0usize;
+        assert_eq!(
+            ekt_brain_name(br, EKT_NAME_ROLE, 1, buf.as_mut_ptr(), buf.len(), &mut len),
+            EktStatus::Ok
+        );
+        assert_eq!(CStr::from_ptr(buf.as_ptr()).to_str().unwrap(), "flanker");
+
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(ekt_thinker_create(br, 6, 0, 1, &mut th), EktStatus::Ok);
+        let mut log: *mut EktReplay = ptr::null_mut();
+        assert_eq!(
+            ekt_replay_create(br, ad, 1 << 18, 6, &mut log),
+            EktStatus::Ok
+        );
+        let mut rows: [EktSquadRow; 6] = std::mem::zeroed();
+        for r in rows.iter_mut() {
+            assert_eq!(ekt_squad_row_default(3, r), EktStatus::Ok);
+        }
+        assert_eq!(rows[0].role_id, EKT_NO_ID);
+        assert_eq!(
+            ekt_squad_row_default(3, ptr::null_mut()),
+            EktStatus::NullPointer
+        );
+        // SAFETY: plain `#[repr(C)]` integers and floats.
+        let mut cands: [EktNpcCandidates; 6] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = 10 + i as u32;
+            c.last_verb_id = EKT_NO_ID;
+            c.prev_verb_id = EKT_NO_ID;
+            c.target_ids[0] = 77;
+            c.target_mask = 1;
+            c.target_scores[0] = 0.5;
+            c.legal_count = 5;
+            c.legal_verbs[..5].copy_from_slice(&[0, 1, 2, 3, 4]);
+        }
+        // Everyone is healthy and aggressive: all six would attack.
+        let raw: Vec<f32> = (0..6)
+            .flat_map(|i| {
+                [
+                    100.0,
+                    1.0,
+                    if i == 4 { 0.9 } else { 0.1 },
+                    0.2 * i as f32,
+                    0.0,
+                ]
+            })
+            .collect();
+        let mut live = [EktDecision::default(); 6];
+        for d in live.iter_mut() {
+            d.action_id = EKT_NO_ID;
+            d.target_id = EKT_NO_ID;
+        }
+        for call in 0..4u64 {
+            let mut fresh = live;
+            let before = rows;
+            let mut rep = EktThinkReport::default();
+            assert_eq!(
+                ekt_thinker_think_squad(
+                    th,
+                    br,
+                    call,
+                    ad,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    rows.as_mut_ptr(),
+                    6,
+                    fresh.as_mut_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut rep
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            assert_eq!(rep.rows_processed, 6);
+            assert_eq!(rows.iter().filter(|r| r.token_id == 0).count(), 2);
+            assert_eq!(rows.iter().filter(|r| r.role_id == 0).count(), 1);
+            assert_eq!(rows[4].role_id, 0, "the most leadership leads");
+            assert_eq!(
+                ekt_replay_record_squad(
+                    log,
+                    call,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    6,
+                    live.as_ptr(),
+                    fresh.as_ptr(),
+                    before.as_ptr(),
+                    rows.as_ptr(),
+                    &rep
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            for (c, d) in cands.iter_mut().zip(&fresh) {
+                c.last_verb_id = d.action_id;
+            }
+            live = fresh;
+        }
+        // squad_rows NULL is refused.
+        let mut fresh = live;
+        assert_eq!(
+            ekt_thinker_think_squad(
+                th,
+                br,
+                9,
+                ad,
+                view(&raw),
+                5,
+                cands.as_ptr(),
+                ptr::null_mut(),
+                6,
+                fresh.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut()
+            ),
+            EktStatus::NullPointer
+        );
+        assert_eq!(ekt_replay_write(log, cpath.as_ptr()), EktStatus::Ok);
+        let mut rr = EktReplayReport::default();
+        assert_eq!(
+            ekt_replay_check_file(cpath.as_ptr(), &mut rr),
+            EktStatus::Ok
+        );
+        assert_eq!((rr.records, rr.mismatched_records), (4, 0));
+        ekt_replay_destroy(log);
+        ekt_thinker_destroy(th);
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(br);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn life_replay_through_c_abi() {
     use std::ffi::CString;
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
