@@ -1627,6 +1627,8 @@ impl CpuThinker {
                 batch_rows,
                 None,
                 None,
+                None,
+                None,
             );
         };
         // Rows past the first chunk are scored in the workers' workspaces.
@@ -2035,61 +2037,31 @@ impl CpuThinker {
             let raw = row_slice(raw_or_features, adapter, row_stride, fc, r);
             let style_ok = self.row_style[r] != u8::MAX;
             let dst = &mut self.feat_buf[r * f..(r + 1) * f];
-            let status = check_row(brain, adapter, raw, cand, style_ok, a, &mut dst[..fc]);
-            let ok = !status.fails_row();
-            let ok = match adapter {
-                Some(ad) => {
-                    if let Some(raw_row) = raw_or_features.get(r * row_stride..(r + 1) * row_stride)
-                    {
-                        ad.adapt_row(raw_row, &mut dst[..fc]).is_ok()
-                    } else {
-                        false
-                    }
-                }
-                None => {
-                    if let Some(src) = raw_or_features.get(r * fc..(r + 1) * fc) {
-                        if src.iter().all(|x| x.is_finite()) {
-                            dst[..fc].copy_from_slice(src);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                }
-            };
-            if ok {
-                brain.expand_inputs(dst);
-            }
-            let lc = candidates[r].legal_count as usize;
-            let c = &candidates[r];
-            // A mode brain needs a mode it has; any other brain, zeros.
-            let mode_ok = if has_modes {
-                c.mode_id < brain.modes().count()
-            } else {
-                c.mode_id == 0 && c.mode_age_pulses == 0
-            };
-            let rt_ok = match routine.as_ref() {
-                None => true,
-                Some((rows, board, _)) => {
-                    let rr = &rows[r];
-                    let groups = board.as_ref().map_or(u32::MAX, |b| b.max_groups());
-                    let group_ok = |g: u32| g == NO_ID || board.is_none() || g < groups;
-                    rr.reserved == [0; 5]
-                        && rr.needs[..need_count]
+            let mut status = check_row(brain, adapter, raw, cand, style_ok, a, &mut dst[..fc]);
+            // The routine and squad rows of this call fail the row too.
+            if !status.fails_row() {
+                let reserved_ok = routine.as_ref().is_none_or(|(rows, _, _)| rows[r].reserved == [0; 5])
+                    && squad.as_ref().is_none_or(|sq| sq[r].reserved == [0; 2]);
+                let rt_ok = match routine.as_ref() {
+                    None => true,
+                    Some((rows, board, _)) => {
+                        let rr = &rows[r];
+                        let groups = board.as_ref().map_or(u32::MAX, |b| b.max_groups());
+                        let group_ok = |g: u32| g == NO_ID || board.is_none() || g < groups;
+                        rr.needs[..need_count]
                             .iter()
                             .all(|v| (0.0..=1.0).contains(v))
-                        && group_ok(rr.group_id)
-                        && group_ok(rr.lead_group_id)
+                            && group_ok(rr.group_id)
+                            && group_ok(rr.lead_group_id)
+                    }
+                };
+                if !reserved_ok {
+                    status = RowStatus::ReservedSet;
+                } else if !rt_ok {
+                    status = RowStatus::BadObservation;
                 }
-            };
-            let ok = ok
-                && lc <= MAX_LEGAL_VERBS
-                && c.reserved == [0; 1]
-                && mode_ok
-                && rt_ok
-                && squad.as_ref().is_none_or(|sq| sq[r].reserved == [0; 2]);
+            }
+            let ok = !status.fails_row();
             // Build the dense mask from the legal list (ids outside the brain are ignored).
             let mrow = &mut self.mask_buf[r * a..(r + 1) * a];
             mrow.fill(0.0);
