@@ -48,7 +48,7 @@ and the trainer need no GPU and no `wgpu`. The features:
 - `ekit-ffi`: features `gpu` and `remote`, both on by default so the
   workspace build and the C examples are unchanged. `cargo build -p ekit-ffi
   --no-default-features` is the CPU-only library: the **same header and the
-  same 145 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
+  same 186 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
   with `ekt_last_error_message` saying "built without GPU support", and a
   `ekt_remote_*` entry point returns `EKT_STATUS_HOST_SPAWN_FAILED`. A C
   program links against either library without changing a line. The release
@@ -58,6 +58,19 @@ and the trainer need no GPU and no `wgpu`. The features:
 
 CI builds and tests the CPU-only configuration on every push (`cpu_only`
 job) and checks that `ekit-core` alone pulls no GPU crate.
+
+### Consoles
+
+`--no-default-features --features console --profile console` is the
+console static library: CPU-only, `panic = "abort"`, no OS clock. With it
+come the hooks a console title needs: `ekt_set_allocator` (every heap
+allocation through the game's allocator, set once before anything else),
+`ekt_memory_stats`, `ekt_set_log_callback` / `ekt_set_log_level` (the
+library prints nothing, ever), `ekt_set_clock`, and buffer twins of every
+path call (`ekt_replay_write_memory`, `ekt_replay_check_memory`,
+`ekt_train_write_memory`, `ekt_train_memory`). They work in every build.
+See [consoles.md](consoles.md): threads, files, time, panics, stack, and
+how to build for a console target.
 
 ## 2. Conventions of the C API
 
@@ -106,7 +119,7 @@ features), `candidates` an array of `n` `EktNpcCandidates`, `fresh` and
 three platforms, is `crates/ekit-ffi/examples/c/think_cpu.c`.
 
 **At load** (off the frame): `ekt_brain_load_file`, `ekt_adapter_load_file`,
-`ekt_brain_lint` (log what it says; section 11 of the designer guide), and
+`ekt_brain_lint` (log what it says; section 13 of the designer guide), and
 look ids up by name, never by position: `ekt_brain_verb_id`,
 `ekt_brain_target_feature_id`, `ekt_brain_style_id`, `ekt_brain_goal_id`,
 `ekt_brain_event_id`, `ekt_brain_feature_id`. `ekt_brain_name_count(brain,
@@ -281,6 +294,21 @@ loaded and may be shared by thinkers on several threads.
   the think list (or the crowd cursor's population) the leaders and
   independents; a leader other than `EKT_NO_ID` from `ekt_squads_leader_of`
   marks a row to skip.
+- **Squad coordination (tokens, roles, target hysteresis).** A brain with
+  `token`, `role` or `target_*` lines (designer guide, "Squads") is decided
+  with `ekt_thinker_think_squad`: `ekt_thinker_think_cpu`'s arguments plus
+  `squad_rows`, one `EktSquadRow` per row that the game keeps per NPC beside
+  its `EktDecision` and passes back every pulse. Start each with
+  `ekt_squad_row_default(squad_id, &row)` (a zeroed row is not the
+  default), set `squad_id` to group rows into squads, and read back
+  `role_id`, `token_id` and `target_id` (names via `EKT_NAME_ROLE` /
+  `EKT_NAME_TOKEN`). Put a whole squad (and every NPC competing for a
+  pool) in one call: tokens and roles are shared out within the batch. Row
+  order does not matter; `npc_id`s must be distinct within a batch. Runs
+  on the caller's thread, allocates nothing. Record it with
+  `ekt_replay_record_squad` (squad rows before and after) so
+  `ekt_replay_check_file` re-decides it. Other think calls ignore the
+  squad lines.
 
 ## 6. Life: goals, plans and memory
 
@@ -301,6 +329,44 @@ the calling thread, no allocation per call (`crates/ekit-core/tests/life.rs`).
 The engine does not invent biography: memory only holds events the game
 pushed.
 
+### Routines: schedules, needs and orders
+
+A brain with `need`, `issue`, `when order` or `ignore_orders` lines
+(designer guide section 11) is decided with
+`ekt_thinker_think_routine(thinker, brain, routine_rows, board, pulse,
+state_version, adapter, raw, row_stride, candidates, batch_rows,
+out_decisions, out_traces, max_traces, &report)`: `ekt_thinker_think_cpu`
+plus one `EktRoutineRow` (80 bytes) per row, in/out, and an order board.
+The game owns both, the way it owns the decisions:
+
+```c
+EktRoutineRow rows[N];
+for (int i = 0; i < N; i++) {
+    ekt_routine_row_default(&rows[i]);    /* needs 0, no groups */
+    rows[i].group_id = squad_of(i);       /* whose orders it follows */
+    rows[i].lead_group_id = commands(i);  /* the group it orders, or EKT_NO_ID */
+}
+EktOrderBoard *board;
+ekt_order_board_create(num_groups, &board);
+/* every pulse, the same rows back: */
+ekt_thinker_think_routine(th, brain, rows, board, pulse, pulse, adapter, raw, stride,
+                          cands, N, decisions, NULL, 0, &report);
+```
+
+`rows[i].needs` come back stepped (save them with the NPC);
+`block_id`, `order_code`, `order_issuer`, `order_ignored` and
+`issued_code` say what the schedule and the orders did. Orders posted in a
+call are visible from the next pulse on, so the rows may come in any
+order and in any number of calls per pulse; one board per chain of
+command (or per side), used from one thread. `ekt_order_board_slots` /
+`ekt_order_board_set` save and restore it, `ekt_order_code(name)` gives an
+order's code (FNV-1a of its name). A row fails (keeps its decision and
+its needs) for a non-zero reserved word, a need outside `[0, 1]` or a
+group past the board. The call runs on the caller's thread and allocates
+nothing. A schedule alone needs none of this: it is pure features and
+works on every think call. `ekt_lint_orders(brains, n, ...)` checks the
+brains of one chain together.
+
 ## 7. Replays and training logs
 
 - **Replay log: the bug-report path.** `ekt_replay_create(brain, adapter,
@@ -320,6 +386,55 @@ pushed.
   and create a new one (`crates/ekit-core/tests/replay.rs`). The separate,
   commercial Ekit Workbench builds on these files: a decision viewer and
   designers' rules (`.checks`) run as pass/fail decision tests in CI.
+- **Replays of life (format 8; 11 with the planner).** A call on the life path records too, so a
+  companion, a schedule or a Nemesis-style NPC re-decides from a bug report
+  like any other. Right before `ekt_thinker_think_life`, copy the call's
+  residents with `ekt_life_save_rows(life, residents, rows, words, len)`
+  (`EKT_LIFE_ROW_WORDS` opaque words each: goal, plan, plan step, progress,
+  pulses on goal, deadline, the goal an interrupt saved, the event ring,
+  the planner's facts and plan state);
+  after it, `ekt_replay_record_life(log, ..., modes_or_NULL, pulse,
+  residents, words, life)` stores the call, its pulse, each row's resident
+  and every resident's state before and after the call. Between calls, push
+  events with `ekt_life_push_event_recorded(life, log, resident, event)` and
+  forget residents with `ekt_life_clear_recorded(life, log, resident)`;
+  report planner facts with `ekt_life_set_facts_recorded(life, log,
+  resident, facts)`, and give the log the thinker's planner node budget
+  (`ekt_replay_set_planner_budget(log, nodes)`, the same number as
+  `ekt_thinker_set_planner_budget`) so the replay defers the same rows.
+  `ekt_replay_check_file` re-decides each life call from the state it
+  carries and checks the decisions, the modes and every resident's state
+  after the call bit for bit; `EktReplayReport` says what differed first
+  (`first_mismatch_kind`: decision, report, mode, perception or resident)
+  and how many life records the file holds. The replay also runs life
+  forward from call to call through the recorded events and counts the
+  calls whose residents started from a state that does not follow
+  (`unrecorded_life_records`, `first_unrecorded_life_record`): an event the
+  game pushed without recording it, or calls missing in between (a live
+  buffer with gaps). That is a warning, not a mismatch. The replay digest
+  (`ekt_replay_digest_file`, `replay_file_with_digest`) takes each life
+  call's residents after the call through the lockstep life hash
+  (`ekt_life_hash`, EKIT-AIHASH v1), so the desync tools see a goal, plan
+  step or memory that diverged; files without life digest as before.
+  *Why each record carries its residents' state* (and not one snapshot of
+  the whole table at the start): a crash dump keeps only the last seconds,
+  a ring drops its oldest calls, and a live stream drops frames when the
+  viewer is slow; with the state in each record, any window of records
+  re-decides on its own, with no keyframe to find and no table-sized
+  snapshot. It is how format 7 already stores each perceived row's memory.
+  A row costs `1 + 2 * 45` words more (364 bytes, next to its 1,156-byte
+  candidates). Since replay format 11 (the planner) each resident's state
+  is 45 words and a life record carries the planner node budget; a log
+  with life records is written as format 11, and format 8 to 10 life
+  records (34 words, no planner state) still load and re-decide. Logs
+  without life are still written as format 10, 9, 7 or 6; formats 1 to 7
+  load and re-decide exactly as before.
+  *Trimming.* `ekt_replay_write_last(log, keep_calls, path)` writes only the
+  last `keep_calls` calls (a crash dump's last seconds), and
+  `ekt_replay_trim_file(path, keep_calls, out)` trims a saved file of any
+  format; the calls left out count as dropped before the file was written.
+  The golden life battle (`tests/golden/battle-life.ekreplay`) re-decides
+  to one digest on every CI platform (`crates/ekit-core/tests/replay_life.rs`).
 - **Training log (offline).** Learning stays off the pulse.
   `ekt_train_create(brain, capacity_bytes, &log)` makes a fixed ring; after a
   decision call, once the game knows what each decision earned,
@@ -372,7 +487,7 @@ never need more:
 | Brain, adapter | `ekt_brain_load`, `ekt_brain_load_file`, `ekt_brain_destroy`, `ekt_brain_verb_id`, `ekt_brain_name_count`, `ekt_brain_name`, `ekt_adapter_load_file`, `ekt_adapter_destroy` |
 | Decide a batch | `ekt_thinker_create`, `ekt_thinker_destroy`, `ekt_thinker_think_cpu` |
 | Budgeted crowd | `ekt_crowd_create`, `ekt_crowd_destroy`, `ekt_crowd_set_fixed_rows`, `ekt_thinker_think_budget`, `ekt_budget_apply` |
-| Replay | `ekt_replay_create`, `ekt_replay_destroy`, `ekt_replay_record`, `ekt_replay_write`, `ekt_replay_check_file` |
+| Replay | `ekt_replay_create`, `ekt_replay_destroy`, `ekt_replay_record`, `ekt_replay_record_life`, `ekt_replay_write`, `ekt_replay_write_last`, `ekt_replay_trim_file`, `ekt_replay_check_file`; life: `ekt_life_save_rows`, `ekt_life_push_event_recorded`, `ekt_life_clear_recorded` |
 
 Its declarations are generated byte for byte from `ekt.h` (a test fails on
 any drift), so it is the same library and ABI; `examples/c/core_smoke.c`
@@ -434,8 +549,11 @@ these docs keep those numbers (for example "C ABI 10").
   error. Boolean outputs are `uint32_t` (the ticket and remote poll flags
   were `int32_t`).
 
-Format versions in brief: brain format 15 (older binary brains still load),
-replay format 7 (6 when a log holds no perception records; older files are widened on read), training format 2,
+Format versions in brief: brain format 18 (older binary brains still load),
+replay format 11 (written only when a log holds life records or events; 10
+with routine records, 9 with squad records, 7 with perception records,
+otherwise 6; older files, format 8 life records among them, are widened on
+read), training format 2,
 helper protocol 7, decision-math version 3.
 
 ## 10. C examples
@@ -445,6 +563,7 @@ macOS (Clang) and Windows (MSVC `/W4 /WX`):
 
 | file | shows |
 |---|---|
+| `console_smoke.c` | the console hooks: the game's allocator, log sink and clock, files read by the game and handed over as buffers, zero allocations per frame after warm-up, a replay written and re-decided in memory |
 | `think_cpu.c` | text brain + adapter on the CPU thinker, no GPU: lint, names, traces, compact rows, explain, stale apply, life, hot-swap, replay, styles, threads, budgets, priority, shares, squads |
 | `smoke.c` | sync GPU engine, plus the row ops |
 | `async_smoke.c` | async GPU tickets |

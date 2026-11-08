@@ -1,0 +1,16 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "replay/malformed-bad-magic",
+  "kind": "replay",
+  "description": "A replay file with a wrong magic is refused with a plain error, never a crash.",
+  "covers": ["replay error"],
+  "file": "malformed-bad-magic.uaereplay",
+  "bytes": 31062,
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "message": "replay: replay file: bad magic"
+  }
+}

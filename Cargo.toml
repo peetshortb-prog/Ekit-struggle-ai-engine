@@ -27,3 +27,12 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "unwind"
+
+# The console static library (docs/consoles.md): the release build, but a
+# Rust panic aborts the process (after the log callback got its message)
+# instead of unwinding to the C boundary, for toolchains whose `std` is built
+# with panic=abort only:
+#   cargo build -p ekit-ffi --profile console --no-default-features --features console
+[profile.console]
+inherits = "release"
+panic = "abort"
