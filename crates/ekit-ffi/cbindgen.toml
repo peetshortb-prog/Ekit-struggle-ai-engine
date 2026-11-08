@@ -478,3 +478,10 @@ include = ["EktOp", "EktStatus", "EktTraceReason", "EktRowStatus"]
 [enum]
 prefix_with_name = true
 rename_variants = "ScreamingSnakeCase"
+
+# The types ekt_core.h also defines carry `#[cfg(not(ekt_core_h))]`, a cfg
+# no Rust build sets: the Rust items always exist, and in ekt.h their
+# definitions are wrapped in `#if !defined(EKT_CORE_H)`, so ekt.h after
+# ekt_core.h skips them and the two headers mix in either order.
+[defines]
+"ekt_core_h" = "EKT_CORE_H"

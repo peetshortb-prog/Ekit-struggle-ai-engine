@@ -10,9 +10,9 @@
 // both headers describe the same library: link libekt as usual.
 //
 // ekt.h is the full API (life tables, squads, shares, hot-swap slots,
-// training logs, explain, the GPU engine and the helper process). Include
-// one or the other: after ekt.h this header adds nothing, but ekt.h after
-// this header redefines its types.
+// training logs, explain, the GPU engine and the helper process). The two
+// mix in either order: after ekt.h this header adds nothing, and ekt.h
+// after this header skips the types defined here.
 
 #ifndef EKT_H
 

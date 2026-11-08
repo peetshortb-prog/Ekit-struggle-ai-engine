@@ -380,7 +380,9 @@ has the same size and offsets (i686 Linux aligns `uint64_t` to 4).
 
 **Start with the core tier.** `include/ekt_core.h` declares the 24
 functions (and only the types they use) an integration needs; most games
-never need more:
+never need more. It mixes with `ekt.h` in either order (one file of a game
+can include the core tier while another, or a later include, uses the full
+API):
 
 | Need | Functions |
 | --- | --- |

@@ -22,6 +22,11 @@ default = ["gpu", "remote"]
 gpu = ["ekit-core/gpu", "ekit-remote?/gpu"]
 remote = ["dep:ekit-remote"]
 
+[lints.rust]
+# `ekt_core_h` is never set: it only tells cbindgen which types ekt_core.h
+# also defines (see cbindgen.toml, [defines]).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ekt_core_h)"] }
+
 [dependencies]
 ekit-core = { path = "../ekit-core" }
 ekit-remote = { path = "../ekit-remote", optional = true }

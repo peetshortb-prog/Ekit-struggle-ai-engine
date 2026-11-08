@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `ekt.h` and `ekt_core.h` can be included together in either order: in
+  `ekt.h` the core types are wrapped in `#if !defined(EKT_CORE_H)`. Before,
+  `ekt.h` after `ekt_core.h` redefined every core type. Checked in CI as
+  C99, C11 and C++11 (`examples/c/mixed_headers.c`).
+- `ekt-host` no longer follows `$EKT_HOST_PATH` in release builds (only in
+  debug builds or with the `host-path-env` feature), and obeys
+  `$EKT_HOST_FAULT` only when built with the `test-fault` feature.
 - Decisions no longer depend on the host thread's CPU float modes: every
   decision call and worker thread runs with IEEE defaults (no flush-to-zero,
   no denormals-are-zero, round-to-nearest) and restores the host's modes on

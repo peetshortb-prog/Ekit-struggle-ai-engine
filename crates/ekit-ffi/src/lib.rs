@@ -220,6 +220,7 @@ pub const EKT_STIMULUS_DAMAGE: u32 = 3;
 /// Result code of every C entry point.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub enum EktStatus {
     /// Success.
     Ok = 0,
@@ -391,6 +392,7 @@ pub struct EktTickReport {
 /// Read-only view of caller memory holding `len` floats.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
+#[cfg(not(ekt_core_h))]
 pub struct EktTensorView {
     /// Pointer to `len` contiguous floats (may be NULL only if `len == 0`).
     pub data: *const f32,
@@ -472,17 +474,20 @@ pub struct EktPlan {
 }
 
 /// Opaque NPC role brain handle.
+#[cfg(not(ekt_core_h))]
 pub struct EktBrain {
     inner: Brain,
 }
 
 /// Opaque observation-adapter handle.
+#[cfg(not(ekt_core_h))]
 pub struct EktAdapter {
     inner: ObservationAdapter,
 }
 
 /// Opaque replay log: a fixed ring of recorded CPU decision calls for one
 /// brain + adapter pair.
+#[cfg(not(ekt_core_h))]
 pub struct EktReplay {
     inner: ReplayLog,
 }
@@ -505,6 +510,7 @@ pub struct EktTrain {
 }
 
 /// Opaque deterministic CPU thinker handle.
+#[cfg(not(ekt_core_h))]
 pub struct EktThinker {
     inner: CpuThinker,
     /// Full rows `ekt_thinker_think_compact` expands into: sized at create
@@ -547,6 +553,7 @@ fn grow_compact(buf: &mut Vec<NpcCandidates>, rows: usize) -> Result<(), EktStat
 
 /// Opaque crowd cursor: round-robin position and adaptive row cap over one
 /// population for `ekt_thinker_think_budget`.
+#[cfg(not(ekt_core_h))]
 pub struct EktCrowd {
     inner: CrowdCursor,
 }
@@ -640,6 +647,7 @@ pub struct EktWarmupReport {
 /// What one `ekt_thinker_think_budget` frame did.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktBudgetReport {
     /// NPCs considered this frame (`rows_processed + rows_failed + rows_no_legal`).
     pub rows_decided: u32,
@@ -744,6 +752,7 @@ pub struct EktFollowReport {
 /// What `ekt_replay_check_file` found.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktReplayReport {
     /// Records in the file.
     pub records: u32,
@@ -791,6 +800,7 @@ pub struct EktTrainReport {
 /// Reason why a decision was selected or vetoed by the supervisor.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub enum EktTraceReason {
     /// The brain's top verb was legal and confident; it won.
     Chosen = 0,
@@ -841,6 +851,7 @@ pub enum EktRowStatus {
 /// Three-ID decision output for one NPC row.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktDecision {
     /// Index into this row's legal list (`0..legal_count`): the verb is
     /// `legal_verbs[verb_id]` of the candidates sent with this batch. A fresh
@@ -863,6 +874,7 @@ pub struct EktDecision {
 /// One sampled decision trace record stored in the fixed trace buffer.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktTraceEntry {
     /// Game-supplied NPC identifier.
     pub npc_id: u32,
@@ -909,6 +921,7 @@ pub struct EktTraceEntry {
 /// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
+#[cfg(not(ekt_core_h))]
 pub struct EktNpcCandidates {
     /// Game-side NPC identifier.
     pub npc_id: u32,
@@ -1057,6 +1070,7 @@ pub struct EktCompactWaypoint {
 /// Summary of one `ekt_thinker_think_cpu` call, including self-timed CPU nanoseconds.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktThinkReport {
     /// Rows that received a new decision.
     pub rows_processed: u32,

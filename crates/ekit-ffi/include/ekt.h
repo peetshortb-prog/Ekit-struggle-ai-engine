@@ -199,6 +199,7 @@
 // `EktStimulus::kind`: damage taken.
 #define EKT_STIMULUS_DAMAGE 3
 
+#if !defined(EKT_CORE_H)
 // Result code of every C entry point.
 typedef enum EktStatus {
   // Success.
@@ -242,6 +243,7 @@ typedef enum EktStatus {
   // code you do not know as an error.
   EKT_STATUS_RESERVED_MAX = 2147483647,
 } EktStatus;
+#endif
 
 // Graph operation codes.
 typedef enum EktOp {
@@ -267,6 +269,7 @@ typedef enum EktOp {
   EKT_OP_MAX_ALL = 8,
 } EktOp;
 
+#if !defined(EKT_CORE_H)
 // Reason why a decision was selected or vetoed by the supervisor.
 typedef enum EktTraceReason {
   // The brain's top verb was legal and confident; it won.
@@ -287,6 +290,7 @@ typedef enum EktTraceReason {
   // `variety` picked another of the most likely legal verbs than the best.
   EKT_TRACE_REASON_VARIED = 6,
 } EktTraceReason;
+#endif
 
 // What happened to one row of a thinker's last decision call
 // (`ekt_thinker_row_status`). Codes 1 to 5 fail the row: it keeps its last
@@ -313,15 +317,21 @@ typedef enum EktRowStatus {
   EKT_ROW_STATUS_NO_LEGAL_VERB = 7,
 } EktRowStatus;
 
+#if !defined(EKT_CORE_H)
 // Opaque observation-adapter handle.
 typedef struct EktAdapter EktAdapter;
+#endif
 
+#if !defined(EKT_CORE_H)
 // Opaque NPC role brain handle.
 typedef struct EktBrain EktBrain;
+#endif
 
+#if !defined(EKT_CORE_H)
 // Opaque crowd cursor: round-robin position and adaptive row cap over one
 // population for `ekt_thinker_think_budget`.
 typedef struct EktCrowd EktCrowd;
+#endif
 
 // Opaque engine handle (device + fixed GPU ring + pipelines).
 typedef struct EktEngine EktEngine;
@@ -350,9 +360,11 @@ typedef struct EktRemote EktRemote;
 // Opaque hot-swap slots of a brain in the host.
 typedef struct EktRemoteSlots EktRemoteSlots;
 
+#if !defined(EKT_CORE_H)
 // Opaque replay log: a fixed ring of recorded CPU decision calls for one
 // brain + adapter pair.
 typedef struct EktReplay EktReplay;
+#endif
 
 // Opaque share table: one tick budget split across brains by weight, the
 // split set as data at init.
@@ -365,8 +377,10 @@ typedef struct EktSlots EktSlots;
 // Opaque squad table: who follows whom in one population.
 typedef struct EktSquads EktSquads;
 
+#if !defined(EKT_CORE_H)
 // Opaque deterministic CPU thinker handle.
 typedef struct EktThinker EktThinker;
+#endif
 
 // Opaque training log: a fixed ring of decided rows with their rewards, for
 // the out-of-band training job.
@@ -423,6 +437,7 @@ typedef struct EktSliceOptions {
   uint64_t reserved_tail[4];
 } EktSliceOptions;
 
+#if !defined(EKT_CORE_H)
 // Read-only view of caller memory holding `len` floats.
 typedef struct EktTensorView {
   // Pointer to `len` contiguous floats (may be NULL only if `len == 0`).
@@ -430,6 +445,7 @@ typedef struct EktTensorView {
   // Number of floats.
   size_t len;
 } EktTensorView;
+#endif
 
 // Writable view of caller memory holding `len` floats.
 typedef struct EktTensorViewMut {
@@ -486,6 +502,7 @@ typedef struct EktTickReport {
   uint32_t reserved_tail[8];
 } EktTickReport;
 
+#if !defined(EKT_CORE_H)
 // Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
 typedef struct EktNpcCandidates {
   // Game-side NPC identifier.
@@ -561,7 +578,9 @@ typedef struct EktNpcCandidates {
   // for a later version is never silently misread.
   uint32_t reserved[1];
 } EktNpcCandidates;
+#endif
 
+#if !defined(EKT_CORE_H)
 // Three-ID decision output for one NPC row.
 typedef struct EktDecision {
   // Index into this row's legal list (`0..legal_count`): the verb is
@@ -581,6 +600,7 @@ typedef struct EktDecision {
   // Confidence of the chosen verb among the legal verbs (`0.0..=1.0`).
   float score;
 } EktDecision;
+#endif
 
 // Everything behind one verb's score (`ekt_explain_row`).
 typedef struct EktExplainVerb {
@@ -691,6 +711,7 @@ typedef struct EktModeState {
   uint32_t reserved_tail[4];
 } EktModeState;
 
+#if !defined(EKT_CORE_H)
 // One sampled decision trace record stored in the fixed trace buffer.
 typedef struct EktTraceEntry {
   // Game-supplied NPC identifier.
@@ -734,7 +755,9 @@ typedef struct EktTraceEntry {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[1];
 } EktTraceEntry;
+#endif
 
+#if !defined(EKT_CORE_H)
 // Summary of one `ekt_thinker_think_cpu` call, including self-timed CPU nanoseconds.
 typedef struct EktThinkReport {
   // Rows that received a new decision.
@@ -757,6 +780,7 @@ typedef struct EktThinkReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[8];
 } EktThinkReport;
+#endif
 
 // One NPC of a compact batch (`ekt_thinker_think_compact`): the scalar
 // fields of `EktNpcCandidates`, and where the row's targets, waypoints and
@@ -908,6 +932,7 @@ typedef struct EktCutoffReport {
   uint32_t reserved_tail[8];
 } EktCutoffReport;
 
+#if !defined(EKT_CORE_H)
 // What one `ekt_thinker_think_budget` frame did.
 typedef struct EktBudgetReport {
   // NPCs considered this frame (`rows_processed + rows_failed + rows_no_legal`).
@@ -941,6 +966,7 @@ typedef struct EktBudgetReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[8];
 } EktBudgetReport;
+#endif
 
 // Where a share table's current frame stands (`ekt_shares_report`).
 typedef struct EktSharesReport {
@@ -977,6 +1003,7 @@ typedef struct EktFollowReport {
   uint32_t reserved_tail[8];
 } EktFollowReport;
 
+#if !defined(EKT_CORE_H)
 // What `ekt_replay_check_file` found.
 typedef struct EktReplayReport {
   // Records in the file.
@@ -997,6 +1024,7 @@ typedef struct EktReplayReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[8];
 } EktReplayReport;
+#endif
 
 // What `ekt_train_file` did.
 typedef struct EktTrainReport {
