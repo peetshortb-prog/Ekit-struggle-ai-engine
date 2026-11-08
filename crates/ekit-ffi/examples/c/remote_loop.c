@@ -49,7 +49,7 @@ static int report(const char *what, EktStatus s) {
     char msg[256];
     ekt_last_error_message(msg, sizeof msg);
     fprintf(stderr, "%s failed: %s (%s)\n", what, ekt_status_str((int32_t)s), msg);
-    return s == EKT_STATUS_NO_ADAPTER ? 0 : 1;
+    return (s == EKT_STATUS_NO_ADAPTER || s == EKT_STATUS_UNSUPPORTED) ? 0 : 1;
 }
 
 #define CHECK(expr)                                        \

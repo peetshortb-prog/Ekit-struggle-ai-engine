@@ -63,6 +63,17 @@ jobs:
             fi
             exit 1
           }
+      - name: ekt.h and ekt_core.h mix in either order (C99, C11, C++11)
+        working-directory: crates/ekit-ffi
+        run: |
+          for def in "" -DEKT_FULL_FIRST; do
+            for std in c99 c11; do
+              cc -std=$std -Wall -Wextra -Werror -pedantic -I include $def \
+                -fsyntax-only examples/c/mixed_headers.c
+            done
+            c++ -std=c++11 -Wall -Wextra -Werror -I include $def \
+              -fsyntax-only -x c++ examples/c/mixed_headers.c
+          done
       - name: cargo doc (broken links fail)
         # Without the gpu feature, as most users build it: a link to a
         # GPU-only item would be broken there.

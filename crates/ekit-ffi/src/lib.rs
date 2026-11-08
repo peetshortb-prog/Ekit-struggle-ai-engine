@@ -320,6 +320,7 @@ pub const EKT_STIMULUS_DAMAGE: u32 = 3;
 /// Result code of every C entry point.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub enum EktStatus {
     /// Success.
     Ok = 0,
@@ -357,6 +358,11 @@ pub enum EktStatus {
     /// A result was computed for a `state_version` the game has moved past.
     /// It was not applied; every NPC keeps its last decision.
     StaleState = 14,
+    /// The function's feature was compiled out of this library (a CPU-only
+    /// build without the GPU engine or the helper process). Unlike
+    /// `EKT_STATUS_NO_ADAPTER` (built in, but no device on this machine),
+    /// retrying elsewhere does not help: link a library built with it.
+    Unsupported = 15,
     /// `ekt_set_allocator` came too late (the library had already allocated)
     /// or a second time. Nothing changed: the allocator in use stays.
     AllocatorLocked = 15,
@@ -494,6 +500,7 @@ pub struct EktTickReport {
 /// Read-only view of caller memory holding `len` floats.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
+#[cfg(not(ekt_core_h))]
 pub struct EktTensorView {
     /// Pointer to `len` contiguous floats (may be NULL only if `len == 0`).
     pub data: *const f32,
@@ -575,17 +582,20 @@ pub struct EktPlan {
 }
 
 /// Opaque NPC role brain handle.
+#[cfg(not(ekt_core_h))]
 pub struct EktBrain {
     inner: Brain,
 }
 
 /// Opaque observation-adapter handle.
+#[cfg(not(ekt_core_h))]
 pub struct EktAdapter {
     inner: ObservationAdapter,
 }
 
 /// Opaque replay log: a fixed ring of recorded CPU decision calls for one
 /// brain + adapter pair.
+#[cfg(not(ekt_core_h))]
 pub struct EktReplay {
     inner: ReplayLog,
 }
@@ -608,6 +618,7 @@ pub struct EktTrain {
 }
 
 /// Opaque deterministic CPU thinker handle.
+#[cfg(not(ekt_core_h))]
 pub struct EktThinker {
     inner: CpuThinker,
     /// Full rows `ekt_thinker_think_compact` expands into: sized at create
@@ -650,6 +661,7 @@ fn grow_compact(buf: &mut Vec<NpcCandidates>, rows: usize) -> Result<(), EktStat
 
 /// Opaque crowd cursor: round-robin position and adaptive row cap over one
 /// population for `ekt_thinker_think_budget`.
+#[cfg(not(ekt_core_h))]
 pub struct EktCrowd {
     inner: CrowdCursor,
 }
@@ -743,6 +755,7 @@ pub struct EktWarmupReport {
 /// What one `ekt_thinker_think_budget` frame did.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktBudgetReport {
     /// NPCs considered this frame (`rows_processed + rows_failed + rows_no_legal`).
     pub rows_decided: u32,
@@ -883,6 +896,7 @@ pub struct EktSquadRow {
 /// What `ekt_replay_check_file` found.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktReplayReport {
     /// Records in the file.
     pub records: u32,
@@ -944,6 +958,7 @@ pub struct EktTrainReport {
 /// Reason why a decision was selected or vetoed by the supervisor.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub enum EktTraceReason {
     /// The brain's top verb was legal and confident; it won.
     Chosen = 0,
@@ -994,6 +1009,7 @@ pub enum EktRowStatus {
 /// Three-ID decision output for one NPC row.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktDecision {
     /// Index into this row's legal list (`0..legal_count`): the verb is
     /// `legal_verbs[verb_id]` of the candidates sent with this batch. A fresh
@@ -1016,6 +1032,7 @@ pub struct EktDecision {
 /// One sampled decision trace record stored in the fixed trace buffer.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktTraceEntry {
     /// Game-supplied NPC identifier.
     pub npc_id: u32,
@@ -1062,6 +1079,7 @@ pub struct EktTraceEntry {
 /// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
+#[cfg(not(ekt_core_h))]
 pub struct EktNpcCandidates {
     /// Game-side NPC identifier.
     pub npc_id: u32,
@@ -1210,6 +1228,7 @@ pub struct EktCompactWaypoint {
 /// Summary of one `ekt_thinker_think_cpu` call, including self-timed CPU nanoseconds.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktThinkReport {
     /// Rows that received a new decision.
     pub rows_processed: u32,
@@ -1455,7 +1474,7 @@ fn map_err(e: CoreError) -> EktStatus {
 #[cfg(not(feature = "gpu"))]
 fn not_built_gpu() -> EktStatus {
     fail(
-        EktStatus::NoAdapter,
+        EktStatus::Unsupported,
         "this ekt was built without GPU support (cargo feature `gpu`)",
     )
 }
@@ -1491,6 +1510,44 @@ fn guard(f: impl FnOnce() -> Result<(), EktStatus>) -> EktStatus {
             EktStatus::Panic
         }
     }
+}
+
+/// [`std::slice::from_raw_parts`] behind an alignment check: a misaligned
+/// array pointer (`what` names the argument) is
+/// `EKT_STATUS_INVALID_ARGUMENT`, never undefined behaviour.
+///
+/// # Safety
+/// As for `from_raw_parts`, except alignment: `p` non-null and valid for
+/// `n` reads of `T` for `'a`.
+unsafe fn aligned_slice<'a, T>(p: *const T, n: usize, what: &str) -> Result<&'a [T], EktStatus> {
+    if !p.is_aligned() {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            &format!("{what} is misaligned for its element type"),
+        ));
+    }
+    // SAFETY: aligned (checked); the rest is the caller's contract.
+    Ok(unsafe { std::slice::from_raw_parts(p, n) })
+}
+
+/// [`aligned_slice`] for a slice the call writes.
+///
+/// # Safety
+/// As for `from_raw_parts_mut`, except alignment: `p` non-null, valid for
+/// `n` reads and writes of `T` for `'a`, and not aliased.
+unsafe fn aligned_slice_mut<'a, T>(
+    p: *mut T,
+    n: usize,
+    what: &str,
+) -> Result<&'a mut [T], EktStatus> {
+    if !p.is_aligned() {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            &format!("{what} is misaligned for its element type"),
+        ));
+    }
+    // SAFETY: aligned (checked); the rest is the caller's contract.
+    Ok(unsafe { std::slice::from_raw_parts_mut(p, n) })
 }
 
 /// Write `value` through `out`, failing on NULL.
@@ -1533,16 +1590,34 @@ pub extern "C" fn ekt_status_str(status: i32) -> *const c_char {
         12 => b"helper process could not be started\0",
         13 => b"helper process protocol error\0",
         14 => b"stale state_version: result not applied\0",
+        15 => b"not supported by this build\0",
         15 => b"allocator locked: ekt_set_allocator must come first, once\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()
 }
 
+/// The longest prefix of the UTF-8 `bytes` that has at most `max` bytes and
+/// ends on a character boundary: a truncated copy never ends in half a
+/// character.
+fn utf8_fit(bytes: &[u8], max: usize) -> usize {
+    if bytes.len() <= max {
+        return bytes.len();
+    }
+    let mut n = max;
+    // `bytes[n]` is the first byte left out; a continuation byte there means
+    // the character it belongs to started inside the copy.
+    while n > 0 && bytes[n] & 0xC0 == 0x80 {
+        n -= 1;
+    }
+    n
+}
+
 /// Copy the calling thread's last error message into `buf` (NUL-terminated,
-/// truncated to `buf_len - 1` bytes). Returns the full message length in bytes
-/// excluding the NUL, so a caller can retry with a larger buffer. `buf` may be
-/// NULL when `buf_len == 0`. The message is UTF-8. Every ekt call that returns
+/// truncated to at most `buf_len - 1` bytes, never inside a character).
+/// Returns the full message length in bytes excluding the NUL, so a caller
+/// can retry with a larger buffer. `buf` may be NULL when `buf_len == 0`.
+/// The message is UTF-8. Every ekt call that returns
 /// a `EktStatus` replaces it (a successful call clears it to ""), so read it
 /// right after the failing call, on the same thread. 0 means no message.
 ///
@@ -1557,7 +1632,7 @@ pub unsafe extern "C" fn ekt_last_error_message(buf: *mut c_char, buf_len: usize
                 .with(Cell::get)
                 .map_or(e.as_bytes(), str::as_bytes);
             if !buf.is_null() && buf_len > 0 {
-                let n = bytes.len().min(buf_len - 1);
+                let n = utf8_fit(bytes, buf_len - 1);
                 // SAFETY: `buf` is non-null and valid for `buf_len` bytes by
                 // contract; we write `n + 1 <= buf_len` bytes, and `bytes` is a
                 // separate Rust allocation so the ranges cannot overlap.
@@ -1805,7 +1880,7 @@ pub unsafe extern "C" fn ekt_graph_input(
             return Err(fail(EktStatus::ShapeMismatch, "rank must be in 1..=4"));
         }
         // SAFETY: `dims` is non-null and valid for `rank` (<= 4) u32 reads by contract.
-        let dims = unsafe { std::slice::from_raw_parts(dims, rank) };
+        let dims = unsafe { aligned_slice(dims, rank, "dims")? };
         let shape = Shape::new(dims).map_err(map_err)?;
         let v = g.inner.input(shape).map_err(map_err)?;
         // SAFETY: forwarded caller contract.
@@ -2185,13 +2260,13 @@ pub unsafe extern "C" fn ekt_plan_run(
             &[]
         } else {
             // SAFETY: non-null and valid for `n_inputs` (<= 16) reads by contract.
-            unsafe { std::slice::from_raw_parts(inputs, n_inputs) }
+            unsafe { aligned_slice(inputs, n_inputs, "inputs")? }
         };
         let out_views: &[EktTensorViewMut] = if n_outputs == 0 {
             &[]
         } else {
             // SAFETY: non-null and valid for `n_outputs` (<= 16) reads by contract.
-            unsafe { std::slice::from_raw_parts(outputs, n_outputs) }
+            unsafe { aligned_slice(outputs, n_outputs, "outputs")? }
         };
 
         // Validate pointers and aliasing before creating any Rust references.
@@ -2231,7 +2306,7 @@ pub unsafe extern "C" fn ekt_plan_run(
                 // SAFETY: non-null, aligned, valid for `len` reads and not
                 // mutated during the call (caller contract); the byte length
                 // was checked to be <= isize::MAX.
-                *slot = unsafe { std::slice::from_raw_parts(v.data, v.len) };
+                *slot = unsafe { aligned_slice(v.data, v.len, "v.data")? };
             }
         }
         let mut outs: [&mut [f32]; EKT_MAX_BINDINGS] = std::array::from_fn(|_| &mut [][..]);
@@ -2240,7 +2315,7 @@ pub unsafe extern "C" fn ekt_plan_run(
                 // SAFETY: non-null, aligned, valid for `len` writes (caller
                 // contract); checked above not to overlap any input or other
                 // output view, so this `&mut` is unique.
-                *slot = unsafe { std::slice::from_raw_parts_mut(v.data, v.len) };
+                *slot = unsafe { aligned_slice_mut(v.data, v.len, "v.data")? };
             }
         }
         e.inner
@@ -2273,7 +2348,7 @@ unsafe fn bind_inputs<'a>(
         &[]
     } else {
         // SAFETY: non-null and valid for `n_inputs` (<= 16) reads by contract.
-        unsafe { std::slice::from_raw_parts(inputs, n_inputs) }
+        unsafe { aligned_slice(inputs, n_inputs, "inputs")? }
     };
     for v in views {
         if v.len > 0 && (v.data.is_null() || !v.data.is_aligned()) {
@@ -2289,7 +2364,7 @@ unsafe fn bind_inputs<'a>(
         if v.len > 0 {
             // SAFETY: non-null, aligned, valid for `len` reads and not mutated
             // during the call (caller contract); byte length <= isize::MAX.
-            *slot = unsafe { std::slice::from_raw_parts(v.data, v.len) };
+            *slot = unsafe { aligned_slice(v.data, v.len, "v.data")? };
         }
     }
     Ok(ins)
@@ -2316,7 +2391,7 @@ unsafe fn bind_outputs<'a>(
         &[]
     } else {
         // SAFETY: non-null and valid for `n_outputs` (<= 16) reads by contract.
-        unsafe { std::slice::from_raw_parts(outputs, n_outputs) }
+        unsafe { aligned_slice(outputs, n_outputs, "outputs")? }
     };
     let mut ranges = [(0usize, 0usize); EKT_MAX_BINDINGS];
     for (i, v) in views.iter().enumerate() {
@@ -2340,7 +2415,7 @@ unsafe fn bind_outputs<'a>(
         if v.len > 0 {
             // SAFETY: non-null, aligned, valid for `len` writes (caller
             // contract) and checked not to overlap any other output view.
-            *slot = unsafe { std::slice::from_raw_parts_mut(v.data, v.len) };
+            *slot = unsafe { aligned_slice_mut(v.data, v.len, "v.data")? };
         }
     }
     Ok(outs)
@@ -2690,7 +2765,7 @@ pub unsafe extern "C" fn ekt_brain_load(
             return Err(fail(EktStatus::InvalidArgument, "brain buffer too large"));
         }
         // SAFETY: `bytes` is non-null and valid for `len` reads by contract.
-        let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let slice = unsafe { aligned_slice(bytes, len, "bytes")? };
         let brain = if slice.starts_with(&ekit_core::brain::BRAIN_MAGIC.to_le_bytes()) {
             Brain::from_bytes(slice).map_err(map_err)?
         } else {
@@ -2709,14 +2784,52 @@ pub unsafe extern "C" fn ekt_brain_load(
     })
 }
 
-/// Destroy a brain handle. NULL is a no-op.
+/// Debug builds only: the addresses of the brain and adapter handles that
+/// live hot-swap slots lend out through `ekt_slots_live`. Destroying one is a
+/// caller bug (the slots own them); the destroy calls refuse it here
+/// instead of freeing memory they do not own.
+#[cfg(debug_assertions)]
+static BORROWED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// Record (`lend = true`) or forget the handles of one slots object.
+#[cfg(debug_assertions)]
+fn track_borrowed(addrs: [usize; 4], lend: bool) {
+    let mut b = BORROWED.lock().unwrap_or_else(|e| e.into_inner());
+    if lend {
+        b.extend(addrs);
+    } else {
+        b.retain(|a| !addrs.contains(a));
+    }
+}
+
+/// Whether `addr` is a handle lent by `ekt_slots_live` (always `false` in
+/// a release build, which does not track them). Sets the last error if so.
+fn refuse_borrowed(addr: usize, what: &str) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        let b = BORROWED.lock().unwrap_or_else(|e| e.into_inner());
+        if b.contains(&addr) {
+            set_last_error(&format!(
+                "{what} is borrowed from ekt_slots_live and owned by the slots: \
+                 not destroyed (destroy the slots instead)"
+            ));
+            return true;
+        }
+    }
+    let _ = (addr, what);
+    false
+}
+
+/// Destroy a brain handle. NULL is a no-op. Never pass a handle from
+/// `ekt_slots_live`: it is borrowed (a debug build refuses it and sets the
+/// last error).
 ///
 /// # Safety
 /// `brain` must be NULL or a live handle from `ekt_brain_load` that is not
 /// used again afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn ekt_brain_destroy(brain: *mut EktBrain) {
-    if brain.is_null() {
+    if brain.is_null() || refuse_borrowed(brain as usize, "brain") {
         return;
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -3007,7 +3120,8 @@ pub unsafe extern "C" fn ekt_brain_select_actions(
             ));
         }
         // SAFETY: non-null, aligned, non-overlapping, valid for `n_actions_out` writes.
-        let actions_slice = unsafe { std::slice::from_raw_parts_mut(out_actions, n_actions_out) };
+        let actions_slice =
+            unsafe { aligned_slice_mut(out_actions, n_actions_out, "out_actions")? };
         b.inner
             .select_actions(mask_in[0], scores_out[0], actions_slice, batch_rows)
             .map_err(map_err)
@@ -3288,7 +3402,7 @@ pub unsafe extern "C" fn ekt_brain_feature_name(
             if buf.is_null() {
                 return Err(fail(EktStatus::NullPointer, "buf is NULL"));
             }
-            let n = bytes.len().min(buf_len - 1);
+            let n = utf8_fit(bytes, buf_len - 1);
             // SAFETY: `buf` is non-null and valid for `buf_len` writes.
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
@@ -3361,7 +3475,7 @@ pub unsafe extern "C" fn ekt_brain_name(
             if buf.is_null() {
                 return Err(fail(EktStatus::NullPointer, "buf is NULL"));
             }
-            let n = bytes.len().min(buf_len - 1);
+            let n = utf8_fit(bytes, buf_len - 1);
             // SAFETY: `buf` is non-null and valid for `buf_len` writes.
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
@@ -3460,7 +3574,7 @@ pub unsafe extern "C" fn ekt_brain_lint(
             if buf.is_null() {
                 return Err(fail(EktStatus::NullPointer, "buf is NULL"));
             }
-            let n = bytes.len().min(buf_len - 1);
+            let n = utf8_fit(bytes, buf_len - 1);
             // SAFETY: `buf` is non-null and valid for `buf_len` writes.
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
@@ -3536,7 +3650,7 @@ pub unsafe extern "C" fn ekt_adapter_load_text(
         let b = unsafe { brain.as_ref() }
             .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
         // SAFETY: non-null and valid for `len` reads by contract.
-        let slice = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), len) };
+        let slice = unsafe { aligned_slice(text.cast::<u8>(), len, "text")? };
         let s = std::str::from_utf8(slice).map_err(|_| {
             fail(
                 EktStatus::InvalidArgument,
@@ -3576,13 +3690,15 @@ pub unsafe extern "C" fn ekt_adapter_check_file(
     })
 }
 
-/// Destroy an observation adapter handle. NULL is a no-op.
+/// Destroy an observation adapter handle. NULL is a no-op. Never pass a
+/// handle from `ekt_slots_live`: it is borrowed (a debug build refuses it
+/// and sets the last error).
 ///
 /// # Safety
 /// `adapter` must be NULL or a live handle from `ekt_adapter_load_*`.
 #[no_mangle]
 pub unsafe extern "C" fn ekt_adapter_destroy(adapter: *mut EktAdapter) {
-    if adapter.is_null() {
+    if adapter.is_null() || refuse_borrowed(adapter as usize, "adapter") {
         return;
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -3809,7 +3925,7 @@ pub unsafe extern "C" fn ekt_explain_row(
             return Err(fail(EktStatus::NullPointer, "verbs or terms is NULL"));
         }
         // SAFETY: valid for `raw_len` reads by contract.
-        let raw = unsafe { std::slice::from_raw_parts(raw, raw_len) };
+        let raw = unsafe { aligned_slice(raw, raw_len, "raw")? };
         // SAFETY: `EktNpcCandidates` and `NpcCandidates`, `EktDecision` and
         // `Decision` have identical `#[repr(C)]` layouts (asserted below).
         let c = unsafe { &*cand.cast::<NpcCandidates>() };
@@ -3940,7 +4056,7 @@ pub unsafe extern "C" fn ekt_explain_mode(
             return Err(fail(EktStatus::NullPointer, "raw or cand is NULL"));
         }
         // SAFETY: valid for `raw_len` reads by contract.
-        let raw = unsafe { std::slice::from_raw_parts(raw, raw_len) };
+        let raw = unsafe { aligned_slice(raw, raw_len, "raw")? };
         // SAFETY: identical `#[repr(C)]` layouts (asserted below).
         let c = unsafe { &*cand.cast::<NpcCandidates>() };
         // SAFETY: as above.
@@ -3956,7 +4072,7 @@ pub unsafe extern "C" fn ekt_explain_mode(
             if buf.is_null() {
                 return Err(fail(EktStatus::NullPointer, "buf is NULL"));
             }
-            let n = bytes.len().min(buf_len - 1);
+            let n = utf8_fit(bytes, buf_len - 1);
             // SAFETY: `buf` is non-null and valid for `buf_len` writes.
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
@@ -4687,9 +4803,9 @@ unsafe fn think_common(
         // `EktTraceEntry` and `TraceEntry` have identical `#[repr(C)]` layout.
         // SAFETY: non-null, aligned, non-overlapping, and valid for `b` reads/writes by contract.
         let cands: &[NpcCandidates] =
-            unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), b) };
+            unsafe { aligned_slice(candidates.cast::<NpcCandidates>(), b, "candidates")? };
         let decs: &mut [Decision] =
-            unsafe { std::slice::from_raw_parts_mut(out_decisions.cast::<Decision>(), b) };
+            unsafe { aligned_slice_mut(out_decisions.cast::<Decision>(), b, "out_decisions")? };
 
         let rep = match path {
             ThinkPath::Squad(rows) => {
@@ -4773,7 +4889,7 @@ unsafe fn think_common(
                     ));
                 }
                 // SAFETY: non-null, aligned, valid for `b` reads by contract.
-                let res = unsafe { std::slice::from_raw_parts(residents, b) };
+                let res = unsafe { aligned_slice(residents, b, "residents")? };
                 th.inner.think_batch_life(
                     &br.inner,
                     &mut lt.inner,
@@ -4920,8 +5036,8 @@ pub unsafe extern "C" fn ekt_decisions_apply(
         };
         // SAFETY: non-null, aligned, non-overlapping and valid for `n` elements by contract;
         // `EktDecision` and `Decision` have identical `#[repr(C)]` layout.
-        let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
-        let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
+        let f = unsafe { aligned_slice(fresh.cast::<Decision>(), n, "fresh")? };
+        let l = unsafe { aligned_slice_mut(live.cast::<Decision>(), n, "live")? };
         ekit_core::thinker::apply_decisions(&core_rep, current_state_version, f, l).map_err(map_err)
     })
 }
@@ -4967,7 +5083,7 @@ pub unsafe extern "C" fn ekt_decisions_hash(
             }
             // SAFETY: non-null, aligned and valid for `rows` reads by contract;
             // `EktDecision` and `Decision` have identical `#[repr(C)]` layout.
-            unsafe { std::slice::from_raw_parts(decisions.cast::<Decision>(), rows as usize) }
+            unsafe { aligned_slice(decisions.cast::<Decision>(), rows as usize, "decisions")? }
         };
         let h = ekit_core::decisions_hash(d, seed);
         // SAFETY: as above.
@@ -5575,7 +5691,11 @@ pub unsafe extern "C" fn ekt_slots_create(
         // `EktNpcCandidates` and `NpcCandidates` have identical `#[repr(C)]` layout.
         // SAFETY: non-null, aligned and valid for `replay_rows` reads by contract.
         let cands = unsafe {
-            std::slice::from_raw_parts(replay.cast::<NpcCandidates>(), replay_rows as usize)
+            aligned_slice(
+                replay.cast::<NpcCandidates>(),
+                replay_rows as usize,
+                "replay",
+            )?
         };
         let inner = BrainSlots::new(b.inner.clone(), a.inner.clone(), ins[0], row_stride, cands)
             .map_err(map_err)?;
@@ -5598,6 +5718,9 @@ pub unsafe extern "C" fn ekt_slots_create(
                 },
             ],
         }));
+        #[cfg(debug_assertions)]
+        // SAFETY: `h` is the live box just made.
+        track_borrowed(unsafe { slot_handles(&*h) }, true);
         // SAFETY: as above.
         unsafe { out.write(h) };
         Ok(())
@@ -5616,8 +5739,22 @@ pub unsafe extern "C" fn ekt_slots_destroy(slots: *mut EktSlots) {
     }
     let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: pointer came from Box::into_raw; ownership returned once.
-        drop(unsafe { Box::from_raw(slots) });
+        let s = unsafe { Box::from_raw(slots) };
+        #[cfg(debug_assertions)]
+        track_borrowed(slot_handles(&s), false);
+        drop(s);
     }));
+}
+
+/// The addresses `ekt_slots_live` can lend out for `s`.
+#[cfg(debug_assertions)]
+fn slot_handles(s: &EktSlots) -> [usize; 4] {
+    [
+        &s.brains[0] as *const EktBrain as usize,
+        &s.brains[1] as *const EktBrain as usize,
+        &s.adapters[0] as *const EktAdapter as usize,
+        &s.adapters[1] as *const EktAdapter as usize,
+    ]
 }
 
 /// Finish a stage: on success copy the staged pair into its slot's C handles
@@ -5737,9 +5874,9 @@ pub unsafe extern "C" fn ekt_slots_stage_text(
             return Err(fail(EktStatus::InvalidArgument, "text buffer too large"));
         }
         // SAFETY: non-null and valid for the given lengths by contract.
-        let bt = unsafe { std::slice::from_raw_parts(brain_text.cast::<u8>(), brain_len) };
+        let bt = unsafe { aligned_slice(brain_text.cast::<u8>(), brain_len, "brain_text")? };
         // SAFETY: as above.
-        let at = unsafe { std::slice::from_raw_parts(adapter_text.cast::<u8>(), adapter_len) };
+        let at = unsafe { aligned_slice(adapter_text.cast::<u8>(), adapter_len, "adapter_text")? };
         let bs = std::str::from_utf8(bt)
             .map_err(|_| fail(EktStatus::InvalidArgument, "brain text is not valid UTF-8"))?;
         let as_ = std::str::from_utf8(at).map_err(|_| {
@@ -5778,8 +5915,10 @@ pub unsafe extern "C" fn ekt_slots_flip(slots: *mut EktSlots, out_flipped: *mut 
 
 /// The live brain and adapter handles (pass them to `ekt_thinker_think_*`)
 /// and, if `out_generation` is not NULL, the number of flips so far. The
-/// handles stay valid until the next `ekt_slots_stage_*` call or
-/// `ekt_slots_destroy`; do not free them.
+/// handles are borrowed: the slots own them, they stay valid until the next
+/// `ekt_slots_stage_*` call or `ekt_slots_destroy`, and they must never be
+/// passed to `ekt_brain_destroy` / `ekt_adapter_destroy` (a debug build of
+/// the library refuses that and sets the last error).
 ///
 /// # Safety
 /// `slots` must be a live handle; `out_brain` and `out_adapter` valid for a
@@ -6510,9 +6649,9 @@ pub unsafe extern "C" fn ekt_thinker_think_budget(
         // SAFETY: non-null, aligned, non-overlapping, valid for `n` elements by
         // contract; the C and core structs share their `#[repr(C)]` layout.
         let cands: &[NpcCandidates] =
-            unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n) };
+            unsafe { aligned_slice(candidates.cast::<NpcCandidates>(), n, "candidates")? };
         let decs: &mut [Decision] =
-            unsafe { std::slice::from_raw_parts_mut(decisions.cast::<Decision>(), n) };
+            unsafe { aligned_slice_mut(decisions.cast::<Decision>(), n, "decisions")? };
         let rep = th
             .inner
             .think_budget(
@@ -6599,8 +6738,8 @@ pub unsafe extern "C" fn ekt_budget_apply(
         let core_rep: ekit_core::BudgetReport =
             unsafe { ptr::read(report.cast::<ekit_core::BudgetReport>()) };
         // SAFETY: non-null, aligned, non-overlapping and valid for `n` elements by contract.
-        let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
-        let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
+        let f = unsafe { aligned_slice(fresh.cast::<Decision>(), n, "fresh")? };
+        let l = unsafe { aligned_slice_mut(live.cast::<Decision>(), n, "live")? };
         ekit_core::apply_budget(&core_rep, current_state_version, f, l).map_err(map_err)
     })
 }
@@ -6656,9 +6795,9 @@ pub unsafe extern "C" fn ekt_budget_apply_rows(
         let core_rep: ekit_core::BudgetReport =
             unsafe { ptr::read(report.cast::<ekit_core::BudgetReport>()) };
         // SAFETY: non-null, aligned, non-overlapping and valid by contract.
-        let dr = unsafe { std::slice::from_raw_parts(decided_rows, row_count as usize) };
-        let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
-        let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
+        let dr = unsafe { aligned_slice(decided_rows, row_count as usize, "decided_rows")? };
+        let f = unsafe { aligned_slice(fresh.cast::<Decision>(), n, "fresh")? };
+        let l = unsafe { aligned_slice_mut(live.cast::<Decision>(), n, "live")? };
         ekit_core::apply_budget_rows(&core_rep, current_state_version, dr, f, l).map_err(map_err)
     })
 }
@@ -6698,7 +6837,7 @@ pub unsafe extern "C" fn ekt_shares_create(
             return Err(fail(EktStatus::ShapeMismatch, "count exceeds 64 brains"));
         }
         // SAFETY: non-null, aligned and valid for `count` reads by contract.
-        let w = unsafe { std::slice::from_raw_parts(weights, count as usize) };
+        let w = unsafe { aligned_slice(weights, count as usize, "weights")? };
         let inner = BudgetShares::new(w).map_err(map_err)?;
         let h = Box::into_raw(Box::new(EktShares { inner }));
         // SAFETY: as above.
@@ -6732,7 +6871,7 @@ pub unsafe extern "C" fn ekt_shares_load_text(
             return Err(fail(EktStatus::InvalidArgument, "text_len too large"));
         }
         // SAFETY: valid for `text_len` bytes by contract.
-        let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), text_len) };
+        let bytes = unsafe { aligned_slice(text.cast::<u8>(), text_len, "text")? };
         let txt = std::str::from_utf8(bytes)
             .map_err(|_| fail(EktStatus::InvalidArgument, "shares text is not UTF-8"))?;
         let inner = BudgetShares::from_text(txt).map_err(map_err)?;
@@ -7039,9 +7178,9 @@ pub unsafe extern "C" fn ekt_squads_apply(
         // SAFETY: non-null, aligned, non-overlapping, valid for `n` elements by
         // contract; the C and core structs share their `#[repr(C)]` layout.
         let cands: &[NpcCandidates] =
-            unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n) };
+            unsafe { aligned_slice(candidates.cast::<NpcCandidates>(), n, "candidates")? };
         let decs: &mut [Decision] =
-            unsafe { std::slice::from_raw_parts_mut(decisions.cast::<Decision>(), n) };
+            unsafe { aligned_slice_mut(decisions.cast::<Decision>(), n, "decisions")? };
         let rep = s.inner.apply(cands, decs).map_err(map_err)?;
         if !out_report.is_null() {
             // SAFETY: as above; same `#[repr(C)]` layout.
@@ -7157,9 +7296,9 @@ pub unsafe extern "C" fn ekt_replay_record(
         // core structs share their `#[repr(C)]` layout.
         let (cands, bef, aft, rep) = unsafe {
             (
-                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
-                std::slice::from_raw_parts(before.cast::<Decision>(), n),
-                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                aligned_slice(candidates.cast::<NpcCandidates>(), n, "candidates")?,
+                aligned_slice(before.cast::<Decision>(), n, "before")?,
+                aligned_slice(after.cast::<Decision>(), n, "after")?,
                 ptr::read(report.cast::<ekit_core::ThinkReport>()),
             )
         };
@@ -7227,11 +7366,11 @@ pub unsafe extern "C" fn ekt_replay_record_modes(
         // core structs share their `#[repr(C)]` layout.
         let (cands, bef, aft, rep, ms) = unsafe {
             (
-                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
-                std::slice::from_raw_parts(before.cast::<Decision>(), n),
-                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                aligned_slice(candidates.cast::<NpcCandidates>(), n, "candidates")?,
+                aligned_slice(before.cast::<Decision>(), n, "before")?,
+                aligned_slice(after.cast::<Decision>(), n, "after")?,
                 ptr::read(report.cast::<ekit_core::ThinkReport>()),
-                std::slice::from_raw_parts(modes.cast::<ekit_core::ModeState>(), n),
+                aligned_slice(modes.cast::<ekit_core::ModeState>(), n, "modes")?,
             )
         };
         r.inner
@@ -7787,9 +7926,9 @@ pub unsafe extern "C" fn ekt_train_record(
         // core structs share their `#[repr(C)]` layout.
         let (cands, decs, rew) = unsafe {
             (
-                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
-                std::slice::from_raw_parts(decisions.cast::<Decision>(), n),
-                std::slice::from_raw_parts(rewards, n),
+                aligned_slice(candidates.cast::<NpcCandidates>(), n, "candidates")?,
+                aligned_slice(decisions.cast::<Decision>(), n, "decisions")?,
+                aligned_slice(rewards, n, "rewards")?,
             )
         };
         let recorded = t
@@ -8462,7 +8601,7 @@ pub unsafe extern "C" fn ekt_memory_write_features(
             return Err(fail(EktStatus::NullPointer, "raw is NULL"));
         }
         // SAFETY: non-null, valid for `raw_len` writes by contract.
-        let dst = unsafe { std::slice::from_raw_parts_mut(raw, raw_len) };
+        let dst = unsafe { aligned_slice_mut(raw, raw_len, "raw")? };
         m.inner
             .write_features(&b, rows, dst, row_stride)
             .map_err(map_err)
@@ -8508,7 +8647,7 @@ pub unsafe extern "C" fn ekt_memory_write_target_features(
             return Err(fail(EktStatus::InvalidArgument, "cands is misaligned"));
         }
         // SAFETY: non-null, aligned, valid for `n` reads and writes; same layout.
-        let cs = unsafe { std::slice::from_raw_parts_mut(cands.cast::<NpcCandidates>(), n) };
+        let cs = unsafe { aligned_slice_mut(cands.cast::<NpcCandidates>(), n, "cands")? };
         m.inner.write_target_features(&b, rows, cs).map_err(map_err)
     })
 }
@@ -9677,6 +9816,23 @@ const _: () = assert!(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_truncated_message_never_splits_a_character() {
+        // "é" is 2 bytes, "€" 3.
+        let s = "ab\u{e9}\u{20ac}";
+        let b = s.as_bytes();
+        let fits: Vec<usize> = (0..=b.len()).map(|m| utf8_fit(b, m)).collect();
+        assert_eq!(fits, [0, 1, 2, 2, 4, 4, 4, 7]);
+        set_last_error("caf\u{e9}");
+        let mut buf = [0x7f as c_char; 5];
+        // SAFETY: `buf` is valid for its length.
+        let full = unsafe { ekt_last_error_message(buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(full, 5);
+        // SAFETY: NUL-terminated by the call.
+        let got = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+        assert_eq!(got.to_str().unwrap(), "caf", "the half 'é' is dropped");
+    }
+
     use super::*;
 
     #[test]

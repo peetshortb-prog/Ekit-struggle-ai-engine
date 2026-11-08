@@ -45,15 +45,15 @@ use ekit_remote::{
     RemoteOptions, RemotePlan, RemoteSlots, RemoteTicket,
 };
 
+use super::{
+    aligned_slice, aligned_slice_mut, fail, guard, EktBudgetReport, EktCrowd, EktDecision,
+    EktEngineOptions, EktGraph, EktNpcCandidates, EktResidentInfo, EktRingConfig, EktSliceOptions,
+    EktStageReport, EktStatus, EktTensorView, EktTensorViewMut, EktThinkReport, EktTraceEntry,
+    EKT_REMOTE_GPU_OFF, EKT_REMOTE_GPU_OPTIONAL, EKT_REMOTE_GPU_REQUIRED,
+};
 #[cfg(feature = "remote")]
 use super::{
     bind_inputs, bind_outputs, byte_range, overlaps, set_last_error, slice_options, write_out,
-};
-use super::{
-    fail, guard, EktBudgetReport, EktCrowd, EktDecision, EktEngineOptions, EktGraph,
-    EktNpcCandidates, EktResidentInfo, EktRingConfig, EktSliceOptions, EktStageReport, EktStatus,
-    EktTensorView, EktTensorViewMut, EktThinkReport, EktTraceEntry, EKT_REMOTE_GPU_OFF,
-    EKT_REMOTE_GPU_OPTIONAL, EKT_REMOTE_GPU_REQUIRED,
 };
 
 /// The status every `ekt_remote_*` entry point returns in a build without
@@ -62,7 +62,7 @@ use super::{
 #[cfg(not(feature = "remote"))]
 fn not_built_remote() -> EktStatus {
     fail(
-        EktStatus::HostSpawnFailed,
+        EktStatus::Unsupported,
         "this ekt was built without the helper process (cargo feature `remote`)",
     )
 }
@@ -100,8 +100,10 @@ pub struct EktRemoteOptions {
     /// killed, ns.
     pub heartbeat_timeout_ns: u64,
     /// NUL-terminated path of the `ekt-host` executable, or NULL for
-    /// `$EKT_HOST_PATH`, else `ekt-host` next to the executable or in its
-    /// parent directory.
+    /// `ekt-host` next to the executable or in its parent directory. A debug
+    /// build of the library looks at `$EKT_HOST_PATH` first; a release build
+    /// ignores it (unless built with the `host-path-env` feature), so the
+    /// environment cannot choose the executable a shipped game starts.
     pub host_path: *const c_char,
     /// `EKT_REMOTE_GPU_REQUIRED` (0, the default: no adapter fails
     /// `ekt_remote_create` with `EKT_STATUS_NO_ADAPTER`),
@@ -1265,7 +1267,11 @@ pub unsafe extern "C" fn ekt_remote_slots_create(
         // SAFETY: non-null, aligned and valid for `replay_rows` reads by
         // contract; identical `#[repr(C)]` layout.
         let cands = unsafe {
-            std::slice::from_raw_parts(replay.cast::<NpcCandidates>(), replay_rows as usize)
+            aligned_slice(
+                replay.cast::<NpcCandidates>(),
+                replay_rows as usize,
+                "replay",
+            )?
         };
         let inner = RemoteSlots::new(
             r,
@@ -1539,19 +1545,26 @@ unsafe fn think_rows<'a>(
     // SAFETY: non-null, aligned, non-overlapping and valid by contract; the
     // Ekt* row types have the same `#[repr(C)]` layout as the core types
     // (const-asserted in lib.rs).
-    let cands = unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), rows) };
-    let decs = unsafe { std::slice::from_raw_parts_mut(out_decisions.cast::<Decision>(), rows) };
+    let cands = unsafe { aligned_slice(candidates.cast::<NpcCandidates>(), rows, "candidates")? };
+    let decs =
+        unsafe { aligned_slice_mut(out_decisions.cast::<Decision>(), rows, "out_decisions")? };
     let traces: &mut [TraceEntry] = if max_traces_out == 0 {
         &mut []
     } else {
         // SAFETY: as above.
-        unsafe { std::slice::from_raw_parts_mut(out_traces.cast::<TraceEntry>(), max_traces_out) }
+        unsafe {
+            aligned_slice_mut(
+                out_traces.cast::<TraceEntry>(),
+                max_traces_out,
+                "out_traces",
+            )?
+        }
     };
     let residents: &[u32] = if residents.is_null() {
         &[]
     } else {
         // SAFETY: as above.
-        unsafe { std::slice::from_raw_parts(residents, rows) }
+        unsafe { aligned_slice(residents, rows, "residents")? }
     };
     Ok(ThinkRows {
         raw: ins[0],

@@ -22,7 +22,11 @@
 //   read-only once loaded and may be shared by thinkers on several threads.
 // * Ownership: the library never keeps a pointer the caller passed after
 //   the call returns, and never frees caller memory. Pointers it returns
-//   (ekt_status_str) are static.
+//   are static (ekt_status_str) or borrowed (the handles of ekt_slots_live,
+//   owned by the slots: never destroy them).
+// * Alignment: every pointer must be aligned for its type (a float array
+//   to 4 bytes, an EktDecision array to 4, and so on). A misaligned
+//   pointer is refused with EKT_STATUS_INVALID_ARGUMENT.
 // * Growth: structs end in reserved words that must be 0 (inputs) or are
 //   written as 0 (outputs). Later versions give them meaning with 0 as the
 //   old behaviour, so a struct never changes size. Check
@@ -300,6 +304,7 @@
 // `EktStimulus::kind`: damage taken.
 #define EKT_STIMULUS_DAMAGE 3
 
+#if !defined(EKT_CORE_H)
 // `ekt_sync_open` flag: keep only the per-tick and per-channel hashes, not
 // the record bytes (cheap enough to leave on in shipped builds; a file then
 // names the tick and channel that differ, not the entity).
@@ -433,6 +438,11 @@ typedef enum EktStatus {
   // A result was computed for a `state_version` the game has moved past.
   // It was not applied; every NPC keeps its last decision.
   EKT_STATUS_STALE_STATE = 14,
+  // The function's feature was compiled out of this library (a CPU-only
+  // build without the GPU engine or the helper process). Unlike
+  // `EKT_STATUS_NO_ADAPTER` (built in, but no device on this machine),
+  // retrying elsewhere does not help: link a library built with it.
+  EKT_STATUS_UNSUPPORTED = 15,
   // `ekt_set_allocator` came too late (the library had already allocated)
   // or a second time. Nothing changed: the allocator in use stays.
   EKT_STATUS_ALLOCATOR_LOCKED = 15,
@@ -441,6 +451,7 @@ typedef enum EktStatus {
   // code you do not know as an error.
   EKT_STATUS_RESERVED_MAX = 2147483647,
 } EktStatus;
+#endif
 
 // Graph operation codes.
 typedef enum EktOp {
@@ -466,6 +477,7 @@ typedef enum EktOp {
   EKT_OP_MAX_ALL = 8,
 } EktOp;
 
+#if !defined(EKT_CORE_H)
 // Reason why a decision was selected or vetoed by the supervisor.
 typedef enum EktTraceReason {
   // The brain's top verb was legal and confident; it won.
@@ -486,6 +498,7 @@ typedef enum EktTraceReason {
   // `variety` picked another of the most likely legal verbs than the best.
   EKT_TRACE_REASON_VARIED = 6,
 } EktTraceReason;
+#endif
 
 // What happened to one row of a thinker's last decision call
 // (`ekt_thinker_row_status`). Codes 1 to 5 fail the row: it keeps its last
@@ -512,15 +525,21 @@ typedef enum EktRowStatus {
   EKT_ROW_STATUS_NO_LEGAL_VERB = 7,
 } EktRowStatus;
 
+#if !defined(EKT_CORE_H)
 // Opaque observation-adapter handle.
 typedef struct EktAdapter EktAdapter;
+#endif
 
+#if !defined(EKT_CORE_H)
 // Opaque NPC role brain handle.
 typedef struct EktBrain EktBrain;
+#endif
 
+#if !defined(EKT_CORE_H)
 // Opaque crowd cursor: round-robin position and adaptive row cap over one
 // population for `ekt_thinker_think_budget`.
 typedef struct EktCrowd EktCrowd;
+#endif
 
 // Opaque engine handle (device + fixed GPU ring + pipelines).
 typedef struct EktEngine EktEngine;
@@ -553,9 +572,11 @@ typedef struct EktRemote EktRemote;
 // Opaque hot-swap slots of a brain in the host.
 typedef struct EktRemoteSlots EktRemoteSlots;
 
+#if !defined(EKT_CORE_H)
 // Opaque replay log: a fixed ring of recorded CPU decision calls for one
 // brain + adapter pair.
 typedef struct EktReplay EktReplay;
+#endif
 
 // Opaque share table: one tick budget split across brains by weight, the
 // split set as data at init.
@@ -568,11 +589,13 @@ typedef struct EktSlots EktSlots;
 // Opaque squad table: who follows whom in one population.
 typedef struct EktSquads EktSquads;
 
+#if !defined(EKT_CORE_H)
 // Opaque sync log: per-tick hashes and records of the game's own state.
 typedef struct EktSyncLog EktSyncLog;
 
 // Opaque deterministic CPU thinker handle.
 typedef struct EktThinker EktThinker;
+#endif
 
 // Opaque training log: a fixed ring of decided rows with their rewards, for
 // the out-of-band training job.
@@ -629,6 +652,7 @@ typedef struct EktSliceOptions {
   uint64_t reserved_tail[4];
 } EktSliceOptions;
 
+#if !defined(EKT_CORE_H)
 // Read-only view of caller memory holding `len` floats.
 typedef struct EktTensorView {
   // Pointer to `len` contiguous floats (may be NULL only if `len == 0`).
@@ -636,6 +660,7 @@ typedef struct EktTensorView {
   // Number of floats.
   size_t len;
 } EktTensorView;
+#endif
 
 // Writable view of caller memory holding `len` floats.
 typedef struct EktTensorViewMut {
@@ -692,6 +717,7 @@ typedef struct EktTickReport {
   uint32_t reserved_tail[8];
 } EktTickReport;
 
+#if !defined(EKT_CORE_H)
 // Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
 typedef struct EktNpcCandidates {
   // Game-side NPC identifier.
@@ -767,7 +793,9 @@ typedef struct EktNpcCandidates {
   // for a later version is never silently misread.
   uint32_t reserved[1];
 } EktNpcCandidates;
+#endif
 
+#if !defined(EKT_CORE_H)
 // Three-ID decision output for one NPC row.
 typedef struct EktDecision {
   // Index into this row's legal list (`0..legal_count`): the verb is
@@ -787,6 +815,7 @@ typedef struct EktDecision {
   // Confidence of the chosen verb among the legal verbs (`0.0..=1.0`).
   float score;
 } EktDecision;
+#endif
 
 // Everything behind one verb's score (`ekt_explain_row`).
 typedef struct EktExplainVerb {
@@ -897,6 +926,7 @@ typedef struct EktModeState {
   uint32_t reserved_tail[4];
 } EktModeState;
 
+#if !defined(EKT_CORE_H)
 // One sampled decision trace record stored in the fixed trace buffer.
 typedef struct EktTraceEntry {
   // Game-supplied NPC identifier.
@@ -940,7 +970,9 @@ typedef struct EktTraceEntry {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[1];
 } EktTraceEntry;
+#endif
 
+#if !defined(EKT_CORE_H)
 // Summary of one `ekt_thinker_think_cpu` call, including self-timed CPU nanoseconds.
 typedef struct EktThinkReport {
   // Rows that received a new decision.
@@ -963,6 +995,7 @@ typedef struct EktThinkReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[8];
 } EktThinkReport;
+#endif
 
 // One NPC's squad state for `ekt_thinker_think_squad`: the game keeps one
 // per NPC beside its `EktDecision` and passes it back every pulse. Start
@@ -1186,6 +1219,7 @@ typedef struct EktCutoffReport {
   uint32_t reserved_tail[8];
 } EktCutoffReport;
 
+#if !defined(EKT_CORE_H)
 // What one `ekt_thinker_think_budget` frame did.
 typedef struct EktBudgetReport {
   // NPCs considered this frame (`rows_processed + rows_failed + rows_no_legal`).
@@ -1224,6 +1258,7 @@ typedef struct EktBudgetReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[7];
 } EktBudgetReport;
+#endif
 
 // Where a share table's current frame stands (`ekt_shares_report`).
 typedef struct EktSharesReport {
@@ -1260,6 +1295,7 @@ typedef struct EktFollowReport {
   uint32_t reserved_tail[8];
 } EktFollowReport;
 
+#if !defined(EKT_CORE_H)
 // What `ekt_replay_check_file` found.
 typedef struct EktReplayReport {
   // Records in the file.
@@ -1294,6 +1330,7 @@ typedef struct EktReplayReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[4];
 } EktReplayReport;
+#endif
 
 // What `ekt_train_file` did.
 typedef struct EktTrainReport {
@@ -1634,8 +1671,10 @@ typedef struct EktRemoteOptions {
   // killed, ns.
   uint64_t heartbeat_timeout_ns;
   // NUL-terminated path of the `ekt-host` executable, or NULL for
-  // `$EKT_HOST_PATH`, else `ekt-host` next to the executable or in its
-  // parent directory.
+  // `ekt-host` next to the executable or in its parent directory. A debug
+  // build of the library looks at `$EKT_HOST_PATH` first; a release build
+  // ignores it (unless built with the `host-path-env` feature), so the
+  // environment cannot choose the executable a shipped game starts.
   const char *host_path;
   // `EKT_REMOTE_GPU_REQUIRED` (0, the default: no adapter fails
   // `ekt_remote_create` with `EKT_STATUS_NO_ADAPTER`),
@@ -1796,9 +1835,10 @@ uint32_t ekt_abi_version(void);
 const char *ekt_status_str(int32_t status);
 
 // Copy the calling thread's last error message into `buf` (NUL-terminated,
-// truncated to `buf_len - 1` bytes). Returns the full message length in bytes
-// excluding the NUL, so a caller can retry with a larger buffer. `buf` may be
-// NULL when `buf_len == 0`. The message is UTF-8. Every ekt call that returns
+// truncated to at most `buf_len - 1` bytes, never inside a character).
+// Returns the full message length in bytes excluding the NUL, so a caller
+// can retry with a larger buffer. `buf` may be NULL when `buf_len == 0`.
+// The message is UTF-8. Every ekt call that returns
 // a `EktStatus` replaces it (a successful call clears it to ""), so read it
 // right after the failing call, on the same thread. 0 means no message.
 //
@@ -2108,7 +2148,9 @@ enum EktStatus ekt_engine_tick(struct EktEngine *engine,
 // valid for a pointer write.
 enum EktStatus ekt_brain_load(const uint8_t *bytes, size_t len, struct EktBrain **out);
 
-// Destroy a brain handle. NULL is a no-op.
+// Destroy a brain handle. NULL is a no-op. Never pass a handle from
+// `ekt_slots_live`: it is borrowed (a debug build refuses it and sets the
+// last error).
 //
 // # Safety
 // `brain` must be NULL or a live handle from `ekt_brain_load` that is not
@@ -2364,7 +2406,9 @@ enum EktStatus ekt_adapter_load_text(const char *text,
 // `path` must be a valid NUL-terminated string; `brain` a live handle.
 enum EktStatus ekt_adapter_check_file(const char *path, const struct EktBrain *brain);
 
-// Destroy an observation adapter handle. NULL is a no-op.
+// Destroy an observation adapter handle. NULL is a no-op. Never pass a
+// handle from `ekt_slots_live`: it is borrowed (a debug build refuses it
+// and sets the last error).
 //
 // # Safety
 // `adapter` must be NULL or a live handle from `ekt_adapter_load_*`.
@@ -3049,8 +3093,10 @@ enum EktStatus ekt_slots_flip(struct EktSlots *slots, uint32_t *out_flipped);
 
 // The live brain and adapter handles (pass them to `ekt_thinker_think_*`)
 // and, if `out_generation` is not NULL, the number of flips so far. The
-// handles stay valid until the next `ekt_slots_stage_*` call or
-// `ekt_slots_destroy`; do not free them.
+// handles are borrowed: the slots own them, they stay valid until the next
+// `ekt_slots_stage_*` call or `ekt_slots_destroy`, and they must never be
+// passed to `ekt_brain_destroy` / `ekt_adapter_destroy` (a debug build of
+// the library refuses that and sets the last error).
 //
 // # Safety
 // `slots` must be a live handle; `out_brain` and `out_adapter` valid for a

@@ -17,6 +17,13 @@ path = "src/bin/ekt-host.rs"
 # built with the GPU engine for now; a CPU-only host is a follow-up.)
 default = ["gpu"]
 gpu = ["ekit-core/gpu"]
+# Honour $EKT_HOST_PATH (the `ekt-host` to spawn) in release builds too.
+# Debug builds always do; a shipped game should not let its environment
+# pick the executable it starts.
+host-path-env = []
+# Let `ekt-host` obey $EKT_HOST_FAULT=panic|abort|hang (crash tests). Never
+# in a shipping helper; this crate's own tests turn it on (dev-dependency).
+test-fault = []
 
 [dependencies]
 ekit-core = { path = "../ekit-core", features = ["gpu"] }
@@ -25,3 +32,7 @@ ekit-core = { path = "../ekit-core", features = ["gpu"] }
 # (untrusted) process needs.
 memmap2 = "0.9.12"
 thiserror.workspace = true
+
+[dev-dependencies]
+# The crash tests need a helper that obeys $EKT_HOST_FAULT.
+ekit-remote = { path = ".", features = ["test-fault"] }
