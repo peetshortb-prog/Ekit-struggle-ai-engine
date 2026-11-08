@@ -4969,10 +4969,10 @@ enum EktStatus ekt_sync_first_divergence(const uint8_t *a,
 // 'physics' differs first, field 'vy' (A 1.5 (0x3fc00000), B 1.25
 // (0x3fa00000))`), then the tick, channel, record, entity, byte, both
 // values and every channel by its first divergent tick. Copied into `buf`
-// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`);
-// `*out_len`, if non-NULL, is the full length excluding NUL (call with
-// `buf` NULL and `buf_len` 0 to ask it). Allocates (a tool, not a per-tick
-// call).
+// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`, never
+// cut inside a character); `*out_len`, if non-NULL, is the full length
+// excluding NUL (call with `buf` NULL and `buf_len` 0 to ask it).
+// Allocates (a tool, not a per-tick call).
 //
 // # Safety
 // `a` valid for `a_len` reads, `b` for `b_len`; `buf` valid for `buf_len`

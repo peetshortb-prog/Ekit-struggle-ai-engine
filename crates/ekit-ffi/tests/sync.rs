@@ -527,3 +527,40 @@ fn describe_errors_say_why() {
         assert_eq!(s, EktStatus::InvalidArgument);
     }
 }
+
+#[test]
+fn a_short_report_buffer_never_splits_a_character() {
+    let file = |v: u32| {
+        let log = Log::open(1 << 12, 0, 0);
+        // SAFETY: live handle and locals.
+        unsafe {
+            ok(ekt_sync_name_channel(
+                log.0,
+                1,
+                c"Lebensenergie-ü€".as_ptr(),
+            ));
+            ok(ekt_sync_begin_tick(log.0, 0));
+            ok(ekt_sync_record_u32(log.0, 1, 1, v));
+            ok(ekt_sync_end_tick(log.0, ptr::null_mut()));
+        }
+        log.bytes()
+    };
+    let (a, b) = (file(1), file(2));
+    for size in 1..400usize {
+        let mut buf = vec![0xaau8; size];
+        // SAFETY: locals.
+        ok(unsafe {
+            ekt_sync_report(
+                a.as_ptr(),
+                a.len(),
+                b.as_ptr(),
+                b.len(),
+                buf.as_mut_ptr().cast(),
+                size,
+                ptr::null_mut(),
+            )
+        });
+        let end = buf.iter().position(|&c| c == 0).unwrap();
+        assert!(std::str::from_utf8(&buf[..end]).is_ok(), "size {size}");
+    }
+}

@@ -4,6 +4,7 @@
 //! `ekt_sync_record_decisions` touches Ekit's decision rows.
 
 use std::ffi::{c_char, c_void, CStr};
+use std::ptr;
 
 use ekit_core::Decision;
 use ekit_sync::{
@@ -887,10 +888,10 @@ fn compare(ba: &[u8], bb: &[u8]) -> Result<(SyncFile, SyncFile, Divergence), Ekt
 /// 'physics' differs first, field 'vy' (A 1.5 (0x3fc00000), B 1.25
 /// (0x3fa00000))`), then the tick, channel, record, entity, byte, both
 /// values and every channel by its first divergent tick. Copied into `buf`
-/// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`);
-/// `*out_len`, if non-NULL, is the full length excluding NUL (call with
-/// `buf` NULL and `buf_len` 0 to ask it). Allocates (a tool, not a per-tick
-/// call).
+/// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`, never
+/// cut inside a character); `*out_len`, if non-NULL, is the full length
+/// excluding NUL (call with `buf` NULL and `buf_len` 0 to ask it).
+/// Allocates (a tool, not a per-tick call).
 ///
 /// # Safety
 /// `a` valid for `a_len` reads, `b` for `b_len`; `buf` valid for `buf_len`
@@ -911,7 +912,17 @@ pub unsafe extern "C" fn ekt_sync_report(
         let (ba, bb) = unsafe { (elems(a, a_len, "a")?, elems(b, b_len, "b")?) };
         let (fa, fb, d) = compare(ba, bb)?;
         let text = d.to_text(&fa, &fb, "first file", "second file");
+        // A short buffer gets whole characters only.
+        let mut n = text.len().min(buf_len.saturating_sub(1));
+        while !text.is_char_boundary(n) {
+            n -= 1;
+        }
         // SAFETY: by contract.
-        unsafe { super::census::write_text(&text, buf, buf_len, out_len) }
+        unsafe { super::census::write_text(&text[..n], buf, buf_len, ptr::null_mut())? };
+        if !out_len.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_len.write(text.len()) };
+        }
+        Ok(())
     })
 }

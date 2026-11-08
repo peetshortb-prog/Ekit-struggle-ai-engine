@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Sync tracer: host-state channels and plain verdicts.
+  `ekt_sync_describe_channel` / `SyncLog::describe_channel` give a channel
+  a role (`EKT_SYNC_ROLE_HOST` game state, `_INPUT`, `_AI`) and field names
+  for its elements; no hash changes. The first-divergence report opens with
+  a verdict (`not the AI: game state channel 'physics' differs first, field
+  'vy' (A 1.5, B 1.25)`, `not the AI: inputs differ first`, `the AI:
+  decision channel 'ai' differs first, entity 7, field 'action'`);
+  undescribed channels are inferred and the report says so.
+  `EktSyncDivergence.reserved` is now `culprit` (`EKT_SYNC_CULPRIT_*`, 0 as
+  before); `ekt_sync_report` returns the text report. A log with a described
+  channel writes `.ekitsync` version 2 (roles and fields in the channel
+  table); other logs still write version 1, byte for byte. New
+  EKIT-SYNC-TEXT 1 interchange and a dependency-free `ekit-sync` command
+  line (`diff`, `import`, `text`) to bring in GGRS, Tickwise and Photon
+  Quantum checksums; `examples/ggrs_adapter.rs`.
+
 - Renamed reserved fields that shrank; layout unchanged.
   `EktBudgetReport.reserved_tail` -> `reserved_tail2` (`[7]`),
   `EktNpcCandidates.reserved` -> `reserved2` (`[1]`),
