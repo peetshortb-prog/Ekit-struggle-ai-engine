@@ -439,7 +439,7 @@ fn malformed_args_are_refused_before_anything_is_decided() {
         "struct_size without out_decisions",
     );
     a = base;
-    a.reserved[3] = 1;
+    a.reserved2[3] = 1;
     check(&a, EktStatus::InvalidArgument, "reserved word");
     a = base;
     a.input_format = 9;
@@ -511,7 +511,7 @@ fn malformed_args_are_refused_before_anything_is_decided() {
     let mut fresh = vec![EktDecision::default(); 4];
     let a = args(&h, &raw, &cands, &mut fresh);
     let mut bad = a;
-    bad.reserved[0] = 1;
+    bad.reserved2[0] = 1;
     check(&bad, EktStatus::InvalidArgument, "reserved again");
     assert_eq!(fresh, untouched);
     // A bigger struct from a newer header: fine while its new bytes are 0.
@@ -559,16 +559,16 @@ fn an_older_smaller_args_struct_reads_the_missing_fields_as_0() {
     a.candidate_count = list.len();
     a.outcomes = outcomes.as_ptr();
     a.flags = EKT_THINK_UNCHECKED;
-    a.reserved[0] = 1;
+    a.reserved2[0] = 1;
     a.struct_size = std::mem::offset_of!(EktThinkArgs, input_format) as u32;
     // `flags` reads as 0: the checks are on, and the tick did not advance.
     assert_eq!(status(th, &a), EktStatus::TickNotAdvancing);
     // So does a header that ended just before `flags`.
-    a.reserved[0] = 0;
+    a.reserved2[0] = 0;
     a.struct_size = std::mem::offset_of!(EktThinkArgs, flags) as u32;
     assert_eq!(status(th, &a), EktStatus::TickNotAdvancing);
     // On a fresh thinker the same short call decides as the plain one.
-    a.reserved[0] = 1;
+    a.reserved2[0] = 1;
     a.struct_size = std::mem::offset_of!(EktThinkArgs, input_format) as u32;
     let th2 = thinker(&h, 64);
     assert_eq!(status(th2, &a), EktStatus::Ok);
@@ -577,7 +577,7 @@ fn an_older_smaller_args_struct_reads_the_missing_fields_as_0() {
     assert_eq!(got_rep.rows_processed, want_rep.rows_processed);
     // The full size reads them all: `flags` lets the same tick through,
     // and the options make a different call.
-    a.reserved[0] = 0;
+    a.reserved2[0] = 0;
     a.struct_size = std::mem::size_of::<EktThinkArgs>() as u32;
     assert_eq!(status(th2, &a), EktStatus::Ok);
     assert_ne!(got, want);
