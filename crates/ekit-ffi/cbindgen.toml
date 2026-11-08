@@ -200,6 +200,16 @@ EKT_LAYOUT(offsetof(EktFollowReport, kept) == 8);
 EKT_LAYOUT(offsetof(EktFollowReport, reserved) == 12);
 EKT_LAYOUT(offsetof(EktFollowReport, reserved_tail) == 16);
 
+EKT_LAYOUT(sizeof(EktSquadRow) == 32);
+EKT_LAYOUT64(EKT_ALIGNOF(EktSquadRow) == 4);
+EKT_LAYOUT(offsetof(EktSquadRow, squad_id) == 0);
+EKT_LAYOUT(offsetof(EktSquadRow, role_id) == 4);
+EKT_LAYOUT(offsetof(EktSquadRow, role_age_pulses) == 8);
+EKT_LAYOUT(offsetof(EktSquadRow, token_id) == 12);
+EKT_LAYOUT(offsetof(EktSquadRow, target_id) == 16);
+EKT_LAYOUT(offsetof(EktSquadRow, target_age_pulses) == 20);
+EKT_LAYOUT(offsetof(EktSquadRow, reserved) == 24);
+
 EKT_LAYOUT(sizeof(EktReplayReport) == 64);
 EKT_LAYOUT64(EKT_ALIGNOF(EktReplayReport) == 8);
 EKT_LAYOUT(offsetof(EktReplayReport, records) == 0);
@@ -209,7 +219,11 @@ EKT_LAYOUT(offsetof(EktReplayReport, first_mismatch_record) == 12);
 EKT_LAYOUT(offsetof(EktReplayReport, first_mismatch_row) == 16);
 EKT_LAYOUT(offsetof(EktReplayReport, dropped_before) == 20);
 EKT_LAYOUT(offsetof(EktReplayReport, wall_ns) == 24);
-EKT_LAYOUT(offsetof(EktReplayReport, reserved_tail) == 32);
+EKT_LAYOUT(offsetof(EktReplayReport, first_mismatch_kind) == 32);
+EKT_LAYOUT(offsetof(EktReplayReport, life_records) == 36);
+EKT_LAYOUT(offsetof(EktReplayReport, unrecorded_life_records) == 40);
+EKT_LAYOUT(offsetof(EktReplayReport, first_unrecorded_life_record) == 44);
+EKT_LAYOUT(offsetof(EktReplayReport, reserved_tail) == 48);
 
 EKT_LAYOUT(sizeof(EktTrainReport) == 64);
 EKT_LAYOUT64(EKT_ALIGNOF(EktTrainReport) == 4);
@@ -370,6 +384,27 @@ EKT_LAYOUT(offsetof(EktModeState, from_mode_id) == 8);
 EKT_LAYOUT(offsetof(EktModeState, transition) == 12);
 EKT_LAYOUT(offsetof(EktModeState, reserved_tail) == 16);
 
+EKT_LAYOUT(sizeof(EktLifePlanInfo) == 48);
+EKT_LAYOUT64(EKT_ALIGNOF(EktLifePlanInfo) == 8);
+EKT_LAYOUT(offsetof(EktLifePlanInfo, facts) == 0);
+EKT_LAYOUT(offsetof(EktLifePlanInfo, plan_facts) == 8);
+EKT_LAYOUT(offsetof(EktLifePlanInfo, planned_pulse) == 16);
+EKT_LAYOUT(offsetof(EktLifePlanInfo, status) == 24);
+EKT_LAYOUT(offsetof(EktLifePlanInfo, why) == 28);
+EKT_LAYOUT(offsetof(EktLifePlanInfo, cost) == 32);
+EKT_LAYOUT(offsetof(EktLifePlanInfo, nodes_expanded) == 36);
+EKT_LAYOUT(offsetof(EktLifePlanInfo, hit_node_cap) == 40);
+EKT_LAYOUT(offsetof(EktLifePlanInfo, reserved) == 44);
+
+EKT_LAYOUT(sizeof(EktPlannerReport) == 24);
+EKT_LAYOUT64(EKT_ALIGNOF(EktPlannerReport) == 4);
+EKT_LAYOUT(offsetof(EktPlannerReport, plans_made) == 0);
+EKT_LAYOUT(offsetof(EktPlannerReport, plans_failed) == 4);
+EKT_LAYOUT(offsetof(EktPlannerReport, plans_deferred) == 8);
+EKT_LAYOUT(offsetof(EktPlannerReport, nodes_expanded) == 12);
+EKT_LAYOUT(offsetof(EktPlannerReport, node_budget) == 16);
+EKT_LAYOUT(offsetof(EktPlannerReport, reserved) == 20);
+
 EKT_LAYOUT(sizeof(EktMemoryConfig) == 128);
 EKT_LAYOUT64(EKT_ALIGNOF(EktMemoryConfig) == 4);
 EKT_LAYOUT(offsetof(EktMemoryConfig, vision_range) == 0);
@@ -462,6 +497,27 @@ EKT_LAYOUT(offsetof(EktStimulus, strength) == 20);
 EKT_LAYOUT(offsetof(EktStimulus, age_pulses) == 24);
 EKT_LAYOUT(offsetof(EktStimulus, reserved) == 28);
 
+EKT_LAYOUT(sizeof(EktRoutineRow) == 80);
+EKT_LAYOUT64(EKT_ALIGNOF(EktRoutineRow) == 4);
+EKT_LAYOUT(offsetof(EktRoutineRow, needs) == 0);
+EKT_LAYOUT(offsetof(EktRoutineRow, group_id) == 32);
+EKT_LAYOUT(offsetof(EktRoutineRow, lead_group_id) == 36);
+EKT_LAYOUT(offsetof(EktRoutineRow, block_id) == 40);
+EKT_LAYOUT(offsetof(EktRoutineRow, order_code) == 44);
+EKT_LAYOUT(offsetof(EktRoutineRow, order_issuer) == 48);
+EKT_LAYOUT(offsetof(EktRoutineRow, order_ignored) == 52);
+EKT_LAYOUT(offsetof(EktRoutineRow, issued_code) == 56);
+EKT_LAYOUT(offsetof(EktRoutineRow, reserved) == 60);
+
+EKT_LAYOUT(sizeof(EktOrderSlot) == 32);
+EKT_LAYOUT64(EKT_ALIGNOF(EktOrderSlot) == 8);
+EKT_LAYOUT(offsetof(EktOrderSlot, order_code) == 0);
+EKT_LAYOUT(offsetof(EktOrderSlot, priority) == 4);
+EKT_LAYOUT(offsetof(EktOrderSlot, issuer) == 8);
+EKT_LAYOUT(offsetof(EktOrderSlot, reserved) == 12);
+EKT_LAYOUT(offsetof(EktOrderSlot, issued_pulse) == 16);
+EKT_LAYOUT(offsetof(EktOrderSlot, expires_pulse) == 24);
+
 EKT_LAYOUT64(sizeof(EktRemoteOptions) == 200);
 EKT_LAYOUT64(EKT_ALIGNOF(EktRemoteOptions) == 8);
 EKT_LAYOUT64(offsetof(EktRemoteOptions, ring) == 0);
@@ -474,6 +530,87 @@ EKT_LAYOUT64(offsetof(EktRemoteOptions, heartbeat_timeout_ns) == 144);
 EKT_LAYOUT64(offsetof(EktRemoteOptions, host_path) == 152);
 EKT_LAYOUT64(offsetof(EktRemoteOptions, gpu_mode) == 160);
 EKT_LAYOUT64(offsetof(EktRemoteOptions, reserved_tail) == 168);
+
+EKT_LAYOUT(sizeof(EktSyncStats) == 88);
+EKT_LAYOUT64(EKT_ALIGNOF(EktSyncStats) == 8);
+EKT_LAYOUT(offsetof(EktSyncStats, ticks_begun) == 0);
+EKT_LAYOUT(offsetof(EktSyncStats, ticks_stored) == 8);
+EKT_LAYOUT(offsetof(EktSyncStats, ticks_dropped) == 16);
+EKT_LAYOUT(offsetof(EktSyncStats, ticks_truncated) == 24);
+EKT_LAYOUT(offsetof(EktSyncStats, bytes_used) == 32);
+EKT_LAYOUT(offsetof(EktSyncStats, capacity_bytes) == 40);
+EKT_LAYOUT(offsetof(EktSyncStats, channels) == 48);
+EKT_LAYOUT(offsetof(EktSyncStats, tick_open) == 52);
+EKT_LAYOUT(offsetof(EktSyncStats, reserved_tail) == 56);
+
+EKT_LAYOUT(sizeof(EktSyncDivergence) == 152);
+EKT_LAYOUT64(EKT_ALIGNOF(EktSyncDivergence) == 8);
+EKT_LAYOUT(offsetof(EktSyncDivergence, found) == 0);
+EKT_LAYOUT(offsetof(EktSyncDivergence, what) == 4);
+EKT_LAYOUT(offsetof(EktSyncDivergence, tick) == 8);
+EKT_LAYOUT(offsetof(EktSyncDivergence, channel_id) == 16);
+EKT_LAYOUT(offsetof(EktSyncDivergence, record_index) == 20);
+EKT_LAYOUT(offsetof(EktSyncDivergence, entity_a) == 24);
+EKT_LAYOUT(offsetof(EktSyncDivergence, entity_b) == 32);
+EKT_LAYOUT(offsetof(EktSyncDivergence, kind_a) == 40);
+EKT_LAYOUT(offsetof(EktSyncDivergence, kind_b) == 44);
+EKT_LAYOUT(offsetof(EktSyncDivergence, byte_offset) == 48);
+EKT_LAYOUT(offsetof(EktSyncDivergence, element_index) == 52);
+EKT_LAYOUT(offsetof(EktSyncDivergence, bits_a) == 56);
+EKT_LAYOUT(offsetof(EktSyncDivergence, bits_b) == 64);
+EKT_LAYOUT(offsetof(EktSyncDivergence, count_a) == 72);
+EKT_LAYOUT(offsetof(EktSyncDivergence, count_b) == 76);
+EKT_LAYOUT(offsetof(EktSyncDivergence, common_ticks) == 80);
+EKT_LAYOUT(offsetof(EktSyncDivergence, ticks_agreeing) == 88);
+EKT_LAYOUT(offsetof(EktSyncDivergence, only_a) == 96);
+EKT_LAYOUT(offsetof(EktSyncDivergence, only_b) == 104);
+EKT_LAYOUT(offsetof(EktSyncDivergence, channels_differing) == 112);
+EKT_LAYOUT(offsetof(EktSyncDivergence, reserved) == 116);
+EKT_LAYOUT(offsetof(EktSyncDivergence, reserved_tail) == 120);
+
+EKT_LAYOUT(sizeof(EktCensusBuffers) == 96);
+EKT_LAYOUT64(EKT_ALIGNOF(EktCensusBuffers) == 8);
+EKT_LAYOUT(offsetof(EktCensusBuffers, npc_ids) == 0);
+EKT_LAYOUT(offsetof(EktCensusBuffers, style_ids) == 8);
+EKT_LAYOUT(offsetof(EktCensusBuffers, archetype_ids) == 16);
+EKT_LAYOUT(offsetof(EktCensusBuffers, params) == 24);
+EKT_LAYOUT(offsetof(EktCensusBuffers, param_feature_ids) == 32);
+EKT_LAYOUT(offsetof(EktCensusBuffers, names) == 40);
+EKT_LAYOUT(offsetof(EktCensusBuffers, names_capacity) == 48);
+EKT_LAYOUT(offsetof(EktCensusBuffers, row_capacity) == 56);
+EKT_LAYOUT(offsetof(EktCensusBuffers, param_stride) == 60);
+EKT_LAYOUT(offsetof(EktCensusBuffers, reserved_tail) == 64);
+
+EKT_LAYOUT(sizeof(EktCensusInfo) == 80);
+EKT_LAYOUT64(EKT_ALIGNOF(EktCensusInfo) == 8);
+EKT_LAYOUT(offsetof(EktCensusInfo, population) == 0);
+EKT_LAYOUT(offsetof(EktCensusInfo, param_count) == 4);
+EKT_LAYOUT(offsetof(EktCensusInfo, style_count) == 8);
+EKT_LAYOUT(offsetof(EktCensusInfo, archetype_count) == 12);
+EKT_LAYOUT(offsetof(EktCensusInfo, seed) == 16);
+EKT_LAYOUT(offsetof(EktCensusInfo, digest) == 24);
+EKT_LAYOUT(offsetof(EktCensusInfo, names_bytes) == 32);
+EKT_LAYOUT(offsetof(EktCensusInfo, unfilled_rules) == 40);
+EKT_LAYOUT(offsetof(EktCensusInfo, unfilled_npcs) == 44);
+EKT_LAYOUT(offsetof(EktCensusInfo, reserved_tail) == 48);
+
+EKT_LAYOUT(sizeof(EktAllocator) == 64);
+EKT_LAYOUT64(EKT_ALIGNOF(EktAllocator) == 8);
+EKT_LAYOUT(offsetof(EktAllocator, malloc_fn) == 0);
+EKT_LAYOUT(offsetof(EktAllocator, realloc_fn) == 8);
+EKT_LAYOUT(offsetof(EktAllocator, free_fn) == 16);
+EKT_LAYOUT(offsetof(EktAllocator, user) == 24);
+EKT_LAYOUT(offsetof(EktAllocator, reserved_tail) == 32);
+
+EKT_LAYOUT(sizeof(EktMemoryStats) == 72);
+EKT_LAYOUT64(EKT_ALIGNOF(EktMemoryStats) == 8);
+EKT_LAYOUT(offsetof(EktMemoryStats, bytes_live) == 0);
+EKT_LAYOUT(offsetof(EktMemoryStats, bytes_peak) == 8);
+EKT_LAYOUT(offsetof(EktMemoryStats, allocations) == 16);
+EKT_LAYOUT(offsetof(EktMemoryStats, frees) == 24);
+EKT_LAYOUT(offsetof(EktMemoryStats, custom_allocator) == 32);
+EKT_LAYOUT(offsetof(EktMemoryStats, reserved) == 36);
+EKT_LAYOUT(offsetof(EktMemoryStats, reserved_tail) == 40);
 
 #undef EKT_LAYOUT64
 #undef EKT_ALIGNOF
