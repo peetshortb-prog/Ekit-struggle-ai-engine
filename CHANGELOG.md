@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+- **One think call: `ekt_think(thinker, &args)`.** `EktThinkArgs` holds
+  every input and output of a decision call and starts with `struct_size`
+  (so it can grow) and ends in reserved words. It covers what
+  `ekt_thinker_think_cpu` and `ekt_thinker_think_life` do (the life table
+  is an optional pointer) and four new options, each off when left 0/NULL
+  (the decisions are then bit-identical to the old calls; goldens
+  unchanged, `DECISION_MATH_VERSION` stays 3):
+  - **candidate scoring**: per NPC a run of game-supplied `EktCandidate`s
+    (up to 1,024, optionally for one verb) scored by the brain's `target`
+    lines and curves like target slots; `out_candidate` returns the
+    winning index. No brain-language change and no format bump: candidates
+    reuse `target_features` and `target` lines;
+  - **action outcome feedback**: `outcomes` (`EKT_OUTCOME_RUNNING`,
+    `_SUCCEEDED`, `_FAILED`); succeeded or failed ends the current verb
+    (no `min_commit` hold, no switch cost or keep bonus, `cooldown`
+    starts), and a failed verb is not retried the same pulse unless it is
+    the only legal one;
+  - **fixed-point rows**: Q16.16 `int32` and raw Q48.16 `int64` inputs,
+    converted exactly (round to nearest even, then `* 2^-16`);
+  - **why snapshot**: a fixed-size, versioned `EktWhy` per row (top 4
+    verbs, logit parts, largest terms, vetoes and their kind, mode, style,
+    reason; source-span slots stay 0 until brains carry source maps).
+  `ekt_think_range(thinker, &args, first_row, row_count)` decides one range
+  so a job system can split a batch: any split, in any order, writes the
+  same bits. Both are allocation-free with every option on. Rust:
+  `CpuThinker::think(&brain, ThinkArgs, ThinkOut)` and `think_range`.
+- `ekt_think` and `ekt_think_range` take the core slot reserved for them
+  (37 of 40 functions). `ekt_thinker_think_cpu` and
+  `ekt_thinker_think_life` leave the core list for `ekt_experimental.h`;
+  with `ekt_thinker_think_budget` and `ekt_thinker_think_compact` they are
+  **deprecated** (still declared, unchanged signatures, the same path).
+- New C example `think_args.c` (built and run in CI); `core_smoke.c` uses
+  `ekt_think`. Conformance suite 2.3.0 adds 6 `ekt_think` vectors
+  (candidates, outcomes, Q16.16, Q48.16, all together); its runner needs
+  `ekt_think`. Spec: decision-math-v3 r3 section 14a, brain-v1 r3.
+
 - **1.0 core header.** `ekt_core.h` is now the 1.0 core: the 37 functions
   covered by the ABI freeze (list and reasons in `docs/api-1.0.md`, names in
   `docs/api-1.0-core.txt`, capped at 40 by `scripts/check-core-api.py` in

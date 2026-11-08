@@ -108,15 +108,77 @@ ekt_brain_load_file("soldier.brain", &brain);
 ekt_adapter_load_file("soldier.adapter", brain, &adapter);
 ekt_thinker_create(brain, 512, 32, 1, &thinker);  /* max_batch, max_trace, 1 thread */
 /* each frame: fill rows and candidates, then */
-ekt_thinker_think_cpu(thinker, brain, state_version, adapter, rows, fields,
-                      candidates, n, fresh, traces, 32, &report);
+EktThinkArgs a;
+memset(&a, 0, sizeof a);              /* every option off */
+a.struct_size = sizeof a;
+a.batch_rows = n;
+a.brain = brain;
+a.adapter = adapter;
+a.inputs = rows;                      /* n * fields raw game floats */
+a.row_stride = fields;
+a.npcs = candidates;
+a.out_decisions = fresh;
+a.out_traces = traces;
+a.max_traces_out = 32;
+a.out_report = &report;
+a.state_version = state_version;
+ekt_think(thinker, &a);
 ekt_decisions_apply(&report, state_version, fresh, live, n);
 ```
 
 Here `rows` is an `EktTensorView` over `n * fields` raw game floats (or
 features), `candidates` an array of `n` `EktNpcCandidates`, `fresh` and
-`live` arrays of `n` `EktDecision`. The full walk-through, run in CI on all
-three platforms, is `crates/ekit-ffi/examples/c/think_cpu.c`.
+`live` arrays of `n` `EktDecision`. `ekt_think` is the one think call of the
+1.0 core: everything is in `EktThinkArgs`, which starts with `struct_size`
+so it can grow; any field left 0 or NULL is an option left off. The options
+(life table, candidate scoring, action outcomes, fixed-point rows, the why
+snapshot) are below and in [api-1.0.md](api-1.0.md#ekt_think-one-call-an-args-struct-that-can-grow);
+`crates/ekit-ffi/examples/c/think_args.c` uses each of them, and
+`core_smoke.c` the plain call. The older `ekt_thinker_think_cpu` (same
+arguments as the fields above) and `ekt_thinker_think_life` are deprecated
+wrappers over the same path; `crates/ekit-ffi/examples/c/think_cpu.c`, the
+long walk-through run in CI on all three platforms, still uses them.
+
+**Options of `ekt_think`.**
+
+- **Life:** `life`, `residents` (one resident index per row) and `pulse`
+  (section on goals below): what `ekt_thinker_think_life` did.
+- **Candidate scoring** (an EQS-style query): instead of the 32 target
+  slots, give each row a run of `EktCandidate`s (`candidate_runs[r] =
+  {first, count}` into one flat `candidate_list`, up to
+  `EKT_MAX_RUN_CANDIDATES` per row). Each candidate has your `id`, an
+  optional `action_id` (only that verb may pick it; `EKT_NO_ID` for any),
+  your own `score` and its `features` in the brain's `target_features`
+  order. The brain's `target` lines (with their curves) score every
+  candidate for every legal verb, exactly as target slots; the decision's
+  `target_id` is the winner's `id` and `out_candidate[r]` (optional) its
+  index in the run.
+- **Action outcomes:** `outcomes[r]` is `EKT_OUTCOME_RUNNING`,
+  `_SUCCEEDED` or `_FAILED` for the action the NPC is doing
+  (`last_verb_id`), as your behaviour tree, StateTree task or animation
+  reports it. Succeeded or failed ends that verb this pulse: `min_commit`
+  stops holding it, no switch cost or keep bonus applies, and its
+  `cooldown` starts. A failed verb is also not legal this pulse unless it is
+  the only one, so an NPC never loops on a failing action. `0`
+  (`EKT_OUTCOME_NONE`) is the old behaviour; a code above 3 fails the row.
+- **Fixed-point rows:** a game that keeps its numbers in fixed point sets
+  `input_format = EKT_INPUT_Q16_16` (`int32_t`) or `EKT_INPUT_Q48_16`
+  (`int64_t`, Photon Quantum's `FP.RawValue`), points `fixed_inputs` at the
+  rows (`fixed_input_len` values) and leaves `inputs` empty. Each value is
+  rounded to the nearest float (ties to even) and scaled by 2^-16: exact for
+  values up to 256 in magnitude, the same bits on every machine.
+- **Why:** `out_why` (one `EktWhy` per row, `why_size = sizeof(EktWhy)`)
+  receives the top 4 verbs with probability and logit split into bias,
+  target, switch cost, mode bias and the rest; each verb's largest feature
+  or consideration terms; every veto that fired and its kind (mode, routine,
+  consider, `min_commit`, `cooldown`, failed outcome); mode, style and
+  reason. Fixed size and allocation-free: draw it in an in-game debugger
+  every tick. Source spans are 0 until brains carry source maps.
+- **Splitting a batch:** `ekt_think_range(thinker, &a, first_row,
+  row_count)` decides one range of the same args. Give each worker its own
+  thinker and its own copy of the args (with its own `out_report` /
+  `out_traces`); any split, in any order, writes the same bits as one call.
+  A life batch is decided by one `ekt_think`.
 
 **At load** (off the frame): `ekt_brain_load_file`, `ekt_adapter_load_file`,
 `ekt_brain_lint` (log what it says; section 13 of the designer guide), and
@@ -163,7 +225,7 @@ compact call on a thinker allocates its expansion buffer once. Rust:
 
 ### Decisions out: `EktDecision`
 
-`ekt_thinker_think_cpu` returns `verb_id`, `action_id`, `target_id`,
+`ekt_think` returns `verb_id`, `action_id`, `target_id`,
 `waypoint_id` and `score` per NPC. `verb_id` is the index into that row's
 legal list (`action_id` is the brain's id), so a verb the game did not send
 cannot come back. Every legal verb is scored against every legal target,
