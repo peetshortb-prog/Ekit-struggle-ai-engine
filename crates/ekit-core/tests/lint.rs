@@ -24,7 +24,7 @@ fn the_example_brains_are_clean_apart_from_life_lines() {
         "../../examples/diplomat.brain",
         "../../examples/showcase_soldier.brain",
         "../../examples/roles/guard_params.brain",
-        "../../examples/roles/sniper.brain",
+        "../../examples/sniper.brain",
         "../../examples/considerations_soldier.brain",
         "../../examples/stealth_guard_perception.brain",
         "../../examples/companion_perception.brain",
@@ -46,6 +46,13 @@ fn an_unused_event_is_named() {
         .collect();
     assert_eq!(f.len(), 1);
     assert!(f[0].message.contains("'door_opened'"), "{f:?}");
+}
+
+#[test]
+fn the_squad_example_is_clean_apart_from_the_squad_note() {
+    for f in findings("../../examples/squad_tokens.brain") {
+        assert!(f.starts_with("squad-only: "), "{f}");
+    }
 }
 
 /// A clean utility brain with declared ranges. Lines: 9 `action hold`,

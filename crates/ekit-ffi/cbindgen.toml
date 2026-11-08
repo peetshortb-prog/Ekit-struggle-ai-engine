@@ -42,6 +42,9 @@ after_includes = """
 // * Determinism: the CPU thinker decides bit-identically on every platform
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
+// * Memory and output: every heap allocation goes through the callbacks
+//   given to ekt_set_allocator (set first, once) when there are any. The
+//   library never prints; messages go to ekt_set_log_callback.
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC."""
 
 trailer = """
@@ -163,7 +166,8 @@ EKT_LAYOUT(offsetof(EktBudgetReport, overrun) == 36);
 EKT_LAYOUT(offsetof(EktBudgetReport, budget_ns) == 40);
 EKT_LAYOUT(offsetof(EktBudgetReport, spent_ns) == 48);
 EKT_LAYOUT(offsetof(EktBudgetReport, state_version) == 56);
-EKT_LAYOUT(offsetof(EktBudgetReport, reserved_tail) == 64);
+EKT_LAYOUT(offsetof(EktBudgetReport, wall_clock) == 64);
+EKT_LAYOUT(offsetof(EktBudgetReport, reserved_tail) == 68);
 
 EKT_LAYOUT(sizeof(EktCutoffReport) == 216);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCutoffReport) == 8);

@@ -2,16 +2,27 @@
 
 Thank you for helping. A few rules keep the engine shippable:
 
-- **Sign off every commit** (Developer Certificate of Origin,
-  <https://developercertificate.org>): `git commit -s` adds
-  `Signed-off-by: Your Name <you@example.com>`. It says you wrote the change or
-  have the right to submit it under the project's licence (MIT OR Apache-2.0).
+- **Sign the CLA once** ([CLA.md](CLA.md), a Contributor License Agreement).
+  You keep the copyright in your work; the CLA gives the project owner a
+  licence to use it and confirms you have the right to contribute it (it is
+  your own work, and your employer agrees if it has rights in it). It lets the
+  project keep its licence options open, so a future version can change
+  licence without tracking down every contributor. On your first pull request
+  a bot asks you to sign: post a comment that reads exactly
+  `I have read the CLA Document and I hereby sign the CLA`. That covers all
+  your later pull requests too. Contributing for a company? See
+  [CLA-entity.md](CLA-entity.md). No `Signed-off-by` line is needed.
 - **The C ABI is frozen at 1.** No struct changes size and no function changes
   signature. New functions and new meanings for reserved words (0 = old
   behaviour) are welcome.
 - **Determinism is a contract.** A change that alters decisions must bump
   `DECISION_MATH_VERSION` and re-record the golden battle (see
   `crates/ekit-core/tests/golden.rs`).
+- **Nothing allocates on the pulse.** Thinkers, rings and logs allocate when
+  they are created; a think, record or tick call must not allocate or free
+  (`crates/ekit-core/tests/thinker_alloc.rs` and `tick_alloc.rs` count).
+- **Every change is a pull request into `main`;** the owner approves each
+  merge.
 - **Before a pull request:** `cargo fmt --all`, `cargo clippy --workspace
   --all-targets -- -D warnings`, `cargo test --workspace`, and the C examples
   in `crates/ekit-ffi/examples/c`. The C header `include/ekt.h` is

@@ -8,14 +8,20 @@
 //! population is whatever the game sized its arrays for; the budget only
 //! decides how many of them think this frame.
 //!
-//! The row cap adapts from measured time: a frame that overruns its budget
-//! shrinks the next frame's cap, a frame that finishes early raises it. Within
-//! a frame the filler also stops before a chunk that would not fit.
+//! A new cursor decides a fixed number of NPCs per frame
+//! ([`DEFAULT_FIXED_ROWS`], or [`CrowdCursor::set_fixed_rows`]): every frame
+//! decides exactly that many, round-robin, whatever the time, so the same
+//! inputs give the same NPCs and the same decisions on every run.
 //!
-//! Budgeted frames depend on timing, so which NPCs think in a given frame is
-//! not repeatable. A game that needs repeatable results sets a fixed row count
-//! ([`CrowdCursor::set_fixed_rows`]): every frame then decides exactly that
-//! many NPCs, round-robin, whatever the time.
+//! The wall-clock budget is an explicit opt-in
+//! ([`CrowdCursor::with_wall_clock_budget`],
+//! [`CrowdCursor::set_wall_clock_budget`]): the row cap then adapts from
+//! measured time (a frame that overruns its budget shrinks the next frame's
+//! cap, a frame that finishes early raises it) and within a frame the filler
+//! stops before a chunk that would not fit. Which NPCs think in such a frame
+//! depends on the machine's speed and load, so it is not repeatable; the
+//! frame's [`BudgetReport::wall_clock`] is `1`. Lockstep games and replays
+//! keep the fixed default.
 //!
 //! Priority mode ([`CrowdCursor::with_priority`]) replaces the round-robin
 //! walk: the game gives each NPC a priority (camera, combat, quest ...), and
@@ -43,6 +49,9 @@ const NS_ALPHA: f64 = 0.25;
 const BUDGET_SHARE: f64 = 0.9;
 /// Row cap of the first budgeted frame, before anything is measured.
 pub const FIRST_FRAME_ROWS: u32 = 256;
+/// NPCs per frame of a new cursor (at most its population): fixed, not
+/// timed.
+pub const DEFAULT_FIXED_ROWS: u32 = FIRST_FRAME_ROWS;
 
 /// Round-robin position and adaptive row cap for one population (one brain's
 /// NPCs). Sized at creation; never allocates.
@@ -111,8 +120,12 @@ pub struct BudgetReport {
     pub spent_ns: u64,
     /// The game's `state_version`, echoed for `apply_decisions`.
     pub state_version: u64,
+    /// `1` if measured time chose how many NPCs this frame decided (a
+    /// wall-clock budget cursor): the frame is not repeatable. `0` for a
+    /// fixed-rows frame. (Was the first reserved word, always 0.)
+    pub wall_clock: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 8],
+    pub reserved_tail: [u32; 7],
 }
 
 /// `n` copies of `v`, or `None` if the memory is not there.
@@ -223,8 +236,10 @@ pub fn apply_budget(
 }
 
 impl CrowdCursor {
-    /// A cursor over `population` NPCs (at least 1), starting at NPC 0, in
-    /// budgeted mode.
+    /// A cursor over `population` NPCs (at least 1), starting at NPC 0,
+    /// deciding [`DEFAULT_FIXED_ROWS`] (at most `population`) NPCs per frame
+    /// whatever the time: repeatable. See [`Self::with_wall_clock_budget`]
+    /// for a timed cursor.
     pub fn new(population: u32) -> Result<Self> {
         if population == 0 {
             return Err(CoreError::InvalidShape("crowd population must be >= 1"));
@@ -233,12 +248,32 @@ impl CrowdCursor {
             population,
             next: 0,
             row_cap: FIRST_FRAME_ROWS.min(population),
-            fixed_rows: 0,
+            fixed_rows: DEFAULT_FIXED_ROWS,
             ns_per_row: 0.0,
             overruns: 0,
             frames: 0,
             priority: None,
         })
+    }
+
+    /// A cursor over `population` NPCs whose frames decide as many NPCs as
+    /// fit the frame's `budget_ns`, measured with the wall clock (see the
+    /// module docs). Not repeatable: use it only where a frame-rate budget
+    /// matters more than identical runs.
+    pub fn with_wall_clock_budget(population: u32) -> Result<Self> {
+        let mut c = Self::new(population)?;
+        c.set_wall_clock_budget();
+        Ok(c)
+    }
+
+    /// Switch to the wall-clock budget ([`Self::with_wall_clock_budget`]).
+    pub fn set_wall_clock_budget(&mut self) {
+        self.fixed_rows = 0;
+    }
+
+    /// Whether frames are sized by the wall clock (not repeatable).
+    pub fn is_wall_clock(&self) -> bool {
+        self.fixed_rows == 0
     }
 
     /// A cursor in priority mode (see the module docs): at most `max_rows`
@@ -387,7 +422,7 @@ impl CrowdCursor {
 
     /// Priority mode, filler building block: pick this frame's `n` rows
     /// (`n <= max_rows`) by `priority + boost * age`, ties by lower index, in
-    /// decreasing score. Nothing is aged yet; see [`Self::finish_selected`].
+    /// decreasing score. Nothing is aged yet; see [`Self::scatter`].
     /// Outside priority mode: no-op.
     pub fn select(&mut self, n: usize) {
         let Some(p) = self.priority.as_mut() else {
@@ -508,14 +543,16 @@ impl CrowdCursor {
         self.row_cap
     }
 
-    /// `0` = budgeted (the default). `n > 0` = decide exactly
-    /// `min(n, population)` NPCs per frame, round-robin, ignoring time: same
-    /// inputs, same NPCs, same decisions, every run.
+    /// `n > 0` = decide exactly `min(n, population)` NPCs per frame,
+    /// round-robin, ignoring time: same inputs, same NPCs, same decisions,
+    /// every run (a new cursor has [`DEFAULT_FIXED_ROWS`]). `0` switches to
+    /// the wall-clock budget, like [`Self::set_wall_clock_budget`] (kept so
+    /// `ekt_crowd_set_fixed_rows(crowd, 0)` keeps its meaning in the C ABI).
     pub fn set_fixed_rows(&mut self, rows: u32) {
         self.fixed_rows = rows;
     }
 
-    /// The fixed row count (`0` = budgeted).
+    /// The fixed row count (`0` = wall-clock budget).
     pub fn fixed_rows(&self) -> u32 {
         self.fixed_rows
     }
@@ -635,7 +672,7 @@ mod tests {
 
     #[test]
     fn overrun_shrinks_and_early_finish_grows_the_cap() {
-        let mut c = CrowdCursor::new(10_000).unwrap();
+        let mut c = CrowdCursor::with_wall_clock_budget(10_000).unwrap();
         assert_eq!(c.plan_rows(), FIRST_FRAME_ROWS);
         // 256 rows in 100 us against a 1 ms budget: grows, at most double.
         assert!(!c.finish(256, 256, 1_000_000, 100_000));
@@ -646,7 +683,7 @@ mod tests {
         assert_eq!(c.row_cap(), 230);
         assert_eq!(c.overruns(), 1);
         // Never past the population, and the walk wraps.
-        let mut c = CrowdCursor::new(300).unwrap();
+        let mut c = CrowdCursor::with_wall_clock_budget(300).unwrap();
         c.finish(256, 256, 1_000_000, 1);
         assert_eq!(c.row_cap(), 300);
         c.finish(300, 300, 1_000_000, 1);
@@ -657,5 +694,20 @@ mod tests {
         assert!(!c.finish(7, 7, 0, 99_999_999));
         assert_eq!(c.row_cap(), 300);
         assert!(CrowdCursor::new(0).is_err());
+    }
+
+    #[test]
+    fn a_new_cursor_is_fixed_and_the_wall_clock_is_opt_in() {
+        let c = CrowdCursor::new(10_000).unwrap();
+        assert!(!c.is_wall_clock());
+        assert_eq!(c.fixed_rows(), DEFAULT_FIXED_ROWS);
+        assert_eq!(c.plan_rows(), DEFAULT_FIXED_ROWS);
+        assert_eq!(CrowdCursor::new(9).unwrap().plan_rows(), 9);
+        let mut c = CrowdCursor::with_wall_clock_budget(10_000).unwrap();
+        assert!(c.is_wall_clock());
+        c.set_fixed_rows(12);
+        assert!(!c.is_wall_clock());
+        c.set_fixed_rows(0);
+        assert!(c.is_wall_clock());
     }
 }

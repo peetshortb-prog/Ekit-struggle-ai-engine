@@ -296,7 +296,7 @@ impl TrainLog {
     /// Write [`Self::to_bytes`] to `path` (off the pulse).
     pub fn write(&self, path: &Path) -> Result<()> {
         std::fs::write(path, self.to_bytes())
-            .map_err(|e| CoreError::Replay(format!("training write {}: {e}", path.display())))
+            .map_err(|e| CoreError::file("training log", path, e.kind(), "cannot be written"))
     }
 }
 
@@ -540,12 +540,12 @@ pub fn train_file(
     opts: TrainOptions,
 ) -> Result<TrainReport> {
     let bytes = std::fs::read(log_path)
-        .map_err(|e| CoreError::Replay(format!("training read {}: {e}", log_path.display())))?;
+        .map_err(|e| CoreError::file("training log", log_path, e.kind(), "cannot be read"))?;
     let file = TrainFile::from_bytes(&bytes)?;
     let brain = Brain::load_path(brain_path)?;
     let (new, rep) = train(&brain, &file, opts)?;
     let text = new.to_text()?;
     std::fs::write(out_path, text)
-        .map_err(|e| CoreError::Replay(format!("brain write {}: {e}", out_path.display())))?;
+        .map_err(|e| CoreError::file("brain file", out_path, e.kind(), "cannot be written"))?;
     Ok(rep)
 }

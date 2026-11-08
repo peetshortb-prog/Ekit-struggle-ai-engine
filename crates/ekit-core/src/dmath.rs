@@ -101,6 +101,117 @@ fn pow2(k: i32) -> f32 {
     f32::from_bits(((k + 127) as u32) << 23)
 }
 
+// ---------------------------------------------------------------------------
+// f64 helpers for the census generator (`crate::census`). Not on the
+// decision path: a decision never calls them, so DECISION_MATH_VERSION does
+// not cover them. Same rules as `exp` above: only `+ - * /`, `sqrt`,
+// comparisons, conversions, `round` and integer bit manipulation, no fused
+// multiply-add, so every IEEE 754 platform gets the same bits.
+
+const LOG2E_64: f64 = std::f64::consts::LOG2_E;
+// ln(2) split as in fdlibm: LN2_HI_64 has its low 32 mantissa bits clear,
+// so `k * LN2_HI_64` is exact for every |k| < 2^20.
+const LN2_HI_64: f64 = f64::from_bits(0x3fe6_2e42_fee0_0000); // 6.93147180369123816490e-01
+const LN2_LO_64: f64 = f64::from_bits(0x3dea_39ef_3579_3c76); // 1.90821492927058770002e-10
+/// Above this, `e^x` overflows f64.
+const EXP64_MAX: f64 = 709.782_712_893_384;
+/// Below this, `e^x` is under f64's smallest normal; [`exp64`] returns 0.
+const EXP64_MIN: f64 = -708.396_418_532_264;
+
+/// `e^x` in f64, the same bits on every IEEE 754 platform (census sampling;
+/// see `docs/census.md`). `x = k ln2 + r` with `k = round(x log2(e))`
+/// (Cody and Waite, ln2 split into [`LN2_HI_64`] + [`LN2_LO_64`]), `e^r` by
+/// its Taylor series to `r^13 / 13!` in Horner form, then scaled by `2^k`
+/// through the exponent bits. Within a few ulp of the true value; `+inf`
+/// above `709.78`, `0` below `-708.39`, `NaN` for `NaN`.
+pub fn exp64(x: f64) -> f64 {
+    if x.is_nan() {
+        return x;
+    }
+    if x > EXP64_MAX {
+        return f64::INFINITY;
+    }
+    if x < EXP64_MIN {
+        return 0.0;
+    }
+    let kf = (x * LOG2E_64).round();
+    let r = (x - kf * LN2_HI_64) - kf * LN2_LO_64;
+    let mut p = 1.0 / 6_227_020_800.0; // 1/13!
+    for d in [
+        479_001_600.0, // 12!
+        39_916_800.0,
+        3_628_800.0,
+        362_880.0,
+        40_320.0,
+        5_040.0,
+        720.0,
+        120.0,
+        24.0,
+        6.0,
+        2.0,
+        1.0,
+        1.0, // 0!
+    ] {
+        p = p * r + 1.0 / d;
+    }
+    // k is in -1022..=1024 here; split the extremes so every power of two
+    // used is a normal number.
+    let k = kf as i32;
+    if k > 1023 {
+        p * pow2_64(1023) * 2.0
+    } else if k < -1021 {
+        p * pow2_64(k + 64) * pow2_64(-64)
+    } else {
+        p * pow2_64(k)
+    }
+}
+
+/// Natural logarithm in f64, the same bits on every IEEE 754 platform
+/// (census sampling). `x = m 2^e` with `m` in `[sqrt(1/2), sqrt(2))` from the
+/// bits, `ln m = 2 atanh(s)`, `s = (m - 1) / (m + 1)` (`|s| <= 0.1716`), by
+/// its series to `s^23 / 23` in Horner form, plus `e ln2` (split). Within a
+/// few ulp; `-inf` for `0`, `+inf` for `+inf`, NaN for negative or NaN.
+pub fn ln64(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return f64::from_bits(0x7ff8_0000_0000_0000);
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x == f64::INFINITY {
+        return x;
+    }
+    let mut bits = x.to_bits();
+    let mut e: i64 = 0;
+    if bits >> 52 == 0 {
+        // Subnormal: scale into the normal range (exact).
+        bits = (x * pow2_64(54)).to_bits();
+        e = -54;
+    }
+    e += ((bits >> 52) & 0x7ff) as i64 - 1023;
+    let mut m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | (1023u64 << 52));
+    if m > std::f64::consts::SQRT_2 {
+        m *= 0.5;
+        e += 1;
+    }
+    let s = (m - 1.0) / (m + 1.0);
+    let s2 = s * s;
+    let mut p = 1.0 / 23.0;
+    for d in [21.0, 19.0, 17.0, 15.0, 13.0, 11.0, 9.0, 7.0, 5.0, 3.0] {
+        p = p * s2 + 1.0 / d;
+    }
+    // 2 atanh(s) = 2s + 2s * s2 * p
+    let lnm = 2.0 * s + 2.0 * s * (s2 * p);
+    let ef = e as f64;
+    ef * LN2_HI_64 + (lnm + ef * LN2_LO_64)
+}
+
+/// `2^k` for `k` in `-1022..=1023`, exactly.
+#[inline]
+fn pow2_64(k: i32) -> f64 {
+    f64::from_bits(((k + 1023) as u64) << 52)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,5 +307,82 @@ mod tests {
                 exp(x).to_bits()
             );
         }
+    }
+
+    #[test]
+    fn exp64_and_ln64_are_close_to_the_true_values() {
+        let mut worst_e = 0.0f64;
+        let mut worst_l = 0.0f64;
+        let mut x = -700.0f64;
+        while x < 700.0 {
+            let got = exp64(x);
+            let want = x.exp();
+            worst_e = worst_e.max((got - want).abs() / (f64::EPSILON * want));
+            x += 0.137_31;
+        }
+        let mut x = 1e-300f64;
+        while x < 1e300 {
+            let got = ln64(x);
+            let want = x.ln();
+            let ulp = f64::EPSILON * want.abs().max(f64::MIN_POSITIVE);
+            worst_l = worst_l.max((got - want).abs() / ulp);
+            x *= 1.000_731_3;
+            if x > 0.5 && x < 2.0 {
+                x *= 1.000_01;
+            }
+        }
+        // Near 1, where ln is small: absolute error.
+        let mut x = 0.5f64;
+        while x < 2.0 {
+            assert!(
+                (ln64(x) - x.ln()).abs() <= 4.0 * f64::EPSILON * x.ln().abs(),
+                "ln64({x})"
+            );
+            x += 0.000_377;
+        }
+        assert!(worst_e <= 4.0, "exp64 worst {worst_e} ulp");
+        assert!(worst_l <= 4.0, "ln64 worst {worst_l} ulp");
+        assert_eq!(exp64(0.0), 1.0);
+        assert_eq!(ln64(1.0), 0.0);
+        assert_eq!(exp64(1000.0), f64::INFINITY);
+        assert_eq!(exp64(-1000.0), 0.0);
+        assert_eq!(ln64(0.0), f64::NEG_INFINITY);
+        assert!(ln64(-1.0).is_nan());
+        assert!((ln64(f64::MIN_POSITIVE / 8.0) - (f64::MIN_POSITIVE / 8.0).ln()).abs() < 1e-12);
+    }
+
+    /// Exact bits, fixed once (see `the_same_bits_on_every_platform`).
+    #[test]
+    fn exp64_and_ln64_give_the_same_bits_on_every_platform() {
+        let e: [(f64, u64); 6] = [
+            (-30.0, 0x3d3a_56e0_c2ac_7f75),
+            (-1.0, 0x3fd7_8b56_362c_ef38),
+            (0.5, 0x3ffa_6129_8e1e_069c),
+            (1.0, 0x4005_bf0a_8b14_576a),
+            (3.25, 0x4039_ca53_b781_114b),
+            (-708.0, 0x0017_c8ab_2288_c9ac),
+        ];
+        let l: [(f64, u64); 6] = [
+            (1e-310, 0xc086_4e69_394d_9508),
+            (0.1, 0xc002_6bb1_bbb5_5515),
+            (0.999_999, 0xbeb0_c6f8_2d74_d230),
+            (2.0, 0x3fe6_2e42_fefa_39ef),
+            (10.0, 0x4002_6bb1_bbb5_5516),
+            (1e300, 0x4085_9634_47f8_7fb5),
+        ];
+        let got: Vec<String> = e
+            .iter()
+            .map(|&(x, _)| format!("exp64({x:?}) = {:#018x}", exp64(x).to_bits()))
+            .chain(
+                l.iter()
+                    .map(|&(x, _)| format!("ln64({x:?}) = {:#018x}", ln64(x).to_bits())),
+            )
+            .collect();
+        let want: Vec<String> = e
+            .iter()
+            .map(|&(x, b)| format!("exp64({x:?}) = {b:#018x}"))
+            .chain(l.iter().map(|&(x, b)| format!("ln64({x:?}) = {b:#018x}")))
+            .collect();
+        assert_eq!(got, want);
     }
 }

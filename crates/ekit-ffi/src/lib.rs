@@ -60,12 +60,39 @@
     allow(unused_imports, dead_code, clippy::needless_return)
 )]
 
+#[cfg(all(feature = "console", any(feature = "gpu", feature = "remote")))]
+compile_error!(
+    "the `console` feature is the CPU-only build: use `--no-default-features --features console`"
+);
+
+mod buffers;
+mod console;
 mod remote;
+pub use buffers::*;
+pub use console::*;
 pub use remote::*;
+mod sync;
+pub use sync::*;
 
 use std::cell::RefCell;
+mod census;
+pub use census::*;
+
+/// Every heap allocation of the library goes through here: the game's
+/// allocator once `ekt_set_allocator` installed it, the system's otherwise
+/// (see the `console` module). Only with the `alloc-hooks` feature (the C
+/// libraries), so a Rust program linking the crate keeps its own.
+#[cfg(feature = "alloc-hooks")]
+#[global_allocator]
+static EKT_GLOBAL_ALLOC: console::EktGlobalAlloc = console::EktGlobalAlloc;
+
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, CStr};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::AssertUnwindSafe;
+
+// Marks the thread as inside the library, so a caught panic is logged, not
+// printed.
+use console::catch_unwind;
 use std::path::Path;
 use std::ptr;
 use std::time::Duration;
@@ -78,8 +105,8 @@ use ekit_core::gpu::{
 };
 use ekit_core::{
     Brain, BrainSlots, BudgetShares, CoreError, CpuThinker, CrowdCursor, Decision, Graph,
-    LifeTable, NpcCandidates, ObservationAdapter, ReplayLog, Shape, Squads, StageReport, TrainLog,
-    TrainOptions, ValueId, MAX_RANK,
+    LifeTable, NpcCandidates, ObservationAdapter, OrderBoard, OrderSlot, ReplayLog, RoutineRow,
+    Shape, Squads, StageReport, TrainLog, TrainOptions, ValueId, MAX_RANK,
 };
 
 /// Maximum number of inputs or outputs `ekt_plan_run` accepts per call
@@ -123,6 +150,34 @@ pub const EKT_PLAN_LEN: usize = 8;
 /// Fixed number of remembered events per resident.
 pub const EKT_MEMORY_LEN: usize = 8;
 
+/// `u32` words of one resident's whole state as `ekt_life_save_rows` copies
+/// it (goal, plan, clocks, the goal an interrupt saved, the event ring, the
+/// planner state). The words are opaque: a replay record carries them
+/// (replay format 11; 34 words without the planner state in formats 8 to
+/// 10) and only the engine reads them.
+pub const EKT_LIFE_ROW_WORDS: usize = 45;
+
+/// `EktReplayReport::first_mismatch_kind`: nothing differed.
+pub const EKT_REPLAY_MISMATCH_NONE: u32 = 0;
+/// `EktReplayReport::first_mismatch_kind`: a decision differed.
+pub const EKT_REPLAY_MISMATCH_DECISION: u32 = 1;
+/// `EktReplayReport::first_mismatch_kind`: the call's report differed.
+pub const EKT_REPLAY_MISMATCH_REPORT: u32 = 2;
+/// `EktReplayReport::first_mismatch_kind`: a row's mode after the call.
+pub const EKT_REPLAY_MISMATCH_MODE: u32 = 3;
+/// `EktReplayReport::first_mismatch_kind`: a recorded perceive call wrote
+/// other features.
+pub const EKT_REPLAY_MISMATCH_PERCEPTION: u32 = 4;
+/// `EktReplayReport::first_mismatch_kind`: a resident's state after the call
+/// (goal, plan step, progress, memory ...): life re-ran differently.
+pub const EKT_REPLAY_MISMATCH_RESIDENT: u32 = 5;
+/// `EktReplayReport::first_mismatch_kind`: a row's squad state after the
+/// call (role, token, target or their ages).
+pub const EKT_REPLAY_MISMATCH_SQUAD: u32 = 6;
+/// `EktReplayReport::first_mismatch_kind`: a row's routine state after the
+/// call (needs, schedule block or order fields).
+pub const EKT_REPLAY_MISMATCH_ROUTINE: u32 = 7;
+
 /// `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
 pub const EKT_NAME_FEATURE: u32 = 0;
 /// `ekt_brain_name` kinds: verbs (actions), by brain action id.
@@ -141,6 +196,53 @@ pub const EKT_NAME_INPUT: u32 = 6;
 /// `ekt_brain_name` kinds: modes (`modes = ...`), by mode id; 0 names for a
 /// brain without modes.
 pub const EKT_NAME_MODE: u32 = 7;
+/// `ekt_brain_name` kinds: token pools (`token <name> max <n>` lines), by
+/// the id `EktSquadRow::token_id` carries.
+pub const EKT_NAME_TOKEN: u32 = 8;
+/// `ekt_brain_name` kinds: squad roles (`role <name>` lines), by the id
+/// `EktSquadRow::role_id` carries.
+pub const EKT_NAME_ROLE: u32 = 9;
+/// `ekt_brain_name` kinds: needs (`need <name> decay ...`), by need id (the
+/// index into `EktRoutineRow::needs`).
+pub const EKT_NAME_NEED: u32 = 10;
+/// `ekt_brain_name` kinds: schedule blocks, by block id
+/// (`EktRoutineRow::block_id`).
+pub const EKT_NAME_BLOCK: u32 = 11;
+/// Floats in `EktRoutineRow::needs`: the most needs a brain may declare.
+pub const EKT_MAX_NEEDS: usize = 8;
+/// `EktRoutineRow::order_code` / `EktOrderSlot::order_code` value meaning
+/// "no order".
+pub const EKT_NO_ORDER: u32 = 0;
+/// `ekt_brain_name` kinds: planner facts (`facts = ...`), by fact id (bit
+/// `k` of the word `ekt_life_set_facts` takes); 0 names for a brain without
+/// a planner.
+pub const EKT_NAME_FACT: u32 = 12;
+/// Most planner facts one brain may declare: one 64-bit word per resident.
+pub const EKT_MAX_FACTS: usize = 64;
+/// Largest `plan_nodes` (planner expansions per search) a brain may set.
+pub const EKT_MAX_PLAN_NODES: u32 = 1024;
+
+/// `EktLifePlanInfo::status`: the goal is not `plan auto` (or none).
+pub const EKT_PLANNER_NONE: u32 = 0;
+/// `EktLifePlanInfo::status`: the plan in the resident's plan slots is current.
+pub const EKT_PLANNER_READY: u32 = 1;
+/// `EktLifePlanInfo::status`: a plan is needed and not made yet (the goal
+/// just changed, or the call's planner node budget ran out); the plan slots
+/// keep the previous plan.
+pub const EKT_PLANNER_PENDING: u32 = 2;
+/// `EktLifePlanInfo::status`: the last search found no plan; it is retried
+/// when the facts change.
+pub const EKT_PLANNER_FAILED: u32 = 3;
+/// `EktLifePlanInfo::why`: no plan was made yet.
+pub const EKT_PLANNER_WHY_NONE: u32 = 0;
+/// `EktLifePlanInfo::why`: the goal was picked, interrupted into or resumed.
+pub const EKT_PLANNER_WHY_GOAL_SET: u32 = 1;
+/// `EktLifePlanInfo::why`: the next step's `pre` no longer held.
+pub const EKT_PLANNER_WHY_STEP_FAILED: u32 = 2;
+/// `EktLifePlanInfo::why`: a fact the plan read (a later step's `pre` or a
+/// `want`) was not what the plan expected, or a failed search's facts
+/// changed.
+pub const EKT_PLANNER_WHY_FACT_CHANGED: u32 = 3;
 
 /// `EktResidentInfo::deadline_pulse` value meaning "no deadline".
 pub const EKT_NO_DEADLINE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -263,6 +365,9 @@ pub enum EktStatus {
     /// `EKT_STATUS_NO_ADAPTER` (built in, but no device on this machine),
     /// retrying elsewhere does not help: link a library built with it.
     Unsupported = 15,
+    /// `ekt_set_allocator` came too late (the library had already allocated)
+    /// or a second time. Nothing changed: the allocator in use stays.
+    AllocatorLocked = 15,
     /// Never returned. It fixes the enum at 32 bits on every compiler (even
     /// with `-fshort-enums`), so codes added after the freeze fit; treat any
     /// code you do not know as an error.
@@ -682,8 +787,13 @@ pub struct EktBudgetReport {
     pub spent_ns: u64,
     /// The game's `state_version`, echoed for `ekt_budget_apply`.
     pub state_version: u64,
+    /// `1` if measured time chose how many NPCs this frame decided (a crowd
+    /// set to the wall-clock budget with `ekt_crowd_set_fixed_rows(crowd,
+    /// 0)`): the frame is not repeatable. `0` for a fixed-rows frame. (Was
+    /// the first reserved word, always 0.)
+    pub wall_clock: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 8],
+    pub reserved_tail: [u32; 7],
 }
 
 /// What `ekt_engine_measure_cutoff` measured on this machine. Index
@@ -754,6 +864,37 @@ pub struct EktFollowReport {
     pub reserved_tail: [u32; 8],
 }
 
+/// One NPC's squad state for `ekt_thinker_think_squad`: the game keeps one
+/// per NPC beside its `EktDecision` and passes it back every pulse. Start
+/// each with `ekt_squad_row_default` (every id `EKT_NO_ID`, every age 0)
+/// and set `squad_id`; after that the engine writes every field but
+/// `squad_id`. A zeroed row is not the default: it says role 0, token 0 and
+/// target 0.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EktSquadRow {
+    /// Input: the squad this NPC belongs to this pulse (any game number).
+    /// Rows of one batch with the same `squad_id` share out the brain's
+    /// roles. `EKT_NO_ID`: no squad, so no role.
+    pub squad_id: u32,
+    /// In/out: the role held (`EKT_NAME_ROLE` id), or `EKT_NO_ID`.
+    pub role_id: u32,
+    /// In/out: pulses `role_id` has been held (`0` = since this pulse).
+    pub role_age_pulses: u32,
+    /// In/out: the token pool this NPC holds a token of (`EKT_NAME_TOKEN`
+    /// id), or `EKT_NO_ID`. A holder keeps it next pulse first, while it
+    /// still wants the pool (per target: at the same target).
+    pub token_id: u32,
+    /// In/out: the target aimed at (the decision's `target_id`), or
+    /// `EKT_NO_ID`; what the brain's target hysteresis keeps the NPC on.
+    pub target_id: u32,
+    /// In/out: pulses `target_id` has been aimed at (`0` = since this pulse).
+    pub target_age_pulses: u32,
+    /// Reserved, must be 0: a row with a non-zero word fails (it keeps its
+    /// decision and squad state).
+    pub reserved: [u32; 2],
+}
+
 /// What `ekt_replay_check_file` found.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -774,8 +915,22 @@ pub struct EktReplayReport {
     pub dropped_before: u32,
     /// Wall-clock nanoseconds of the replay.
     pub wall_ns: u64,
+    /// What differed first: `EKT_REPLAY_MISMATCH_*` (`_NONE` when nothing
+    /// did).
+    pub first_mismatch_kind: u32,
+    /// Records of calls on the life path (replay format 8 and later).
+    pub life_records: u32,
+    /// Life records whose residents started from a state the previous
+    /// records and the recorded life events do not explain: the table
+    /// changed between calls without being recorded (`ekt_life_push_event`
+    /// instead of `ekt_life_push_event_recorded`), or calls are missing in
+    /// between (a live buffer with gaps). Not a mismatch: each call
+    /// re-decides from the state it carries.
+    pub unrecorded_life_records: u32,
+    /// The first such record (`UINT32_MAX` if none).
+    pub first_unrecorded_life_record: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 8],
+    pub reserved_tail: [u32; 4],
 }
 
 /// What `ekt_train_file` did.
@@ -1215,11 +1370,65 @@ pub struct EktModeState {
     pub reserved_tail: [u32; 4],
 }
 
+/// One resident's planner state (`ekt_life_plan_info`), as the last life
+/// call left it. The plan itself is `EktResidentInfo.plan` / `plan_step`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EktLifePlanInfo {
+    /// The facts the game last reported (`ekt_life_set_facts`).
+    pub facts: u64,
+    /// The facts the current plan (or failed search) started from.
+    pub plan_facts: u64,
+    /// The pulse the plan was made.
+    pub planned_pulse: u64,
+    /// `EKT_PLANNER_*` status.
+    pub status: u32,
+    /// `EKT_PLANNER_WHY_*`: why the plan was (last) made.
+    pub why: u32,
+    /// The plan's cost: its steps' costs summed in step order.
+    pub cost: f32,
+    /// Nodes the search that made it expanded.
+    pub nodes_expanded: u32,
+    /// Non-zero when that search stopped at `plan_nodes` without a plan.
+    pub hit_node_cap: u32,
+    /// Written as 0.
+    pub reserved: u32,
+}
+
+/// What the planner did in a thinker's last life call
+/// (`ekt_thinker_planner_report`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EktPlannerReport {
+    /// Searches that found a plan.
+    pub plans_made: u32,
+    /// Searches that found none (none within `plan_len` steps, or
+    /// `plan_nodes` was hit).
+    pub plans_failed: u32,
+    /// Rows that needed a plan but were left for a later call because the
+    /// node budget left could not pay a full search; they keep their
+    /// previous plan.
+    pub plans_deferred: u32,
+    /// Nodes expanded by every search of the call.
+    pub nodes_expanded: u32,
+    /// The call's node budget (`0` = none).
+    pub node_budget: u32,
+    /// Written as 0.
+    pub reserved: u32,
+}
+
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+    /// A static message (`fail_static`): read before `LAST_ERROR`. No heap
+    /// and no destructor, so setting it never allocates.
+    static LAST_ERROR_STATIC: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
 fn set_last_error(msg: &str) {
+    LAST_ERROR_STATIC.with(|s| s.set(None));
+    if !msg.is_empty() {
+        console::log_message(EKT_LOG_DEBUG, msg);
+    }
     LAST_ERROR.with(|e| {
         let mut e = e.borrow_mut();
         e.clear();
@@ -1239,16 +1448,25 @@ fn map_err(e: CoreError) -> EktStatus {
         | CoreError::InvalidBrain(_)
         | CoreError::InvalidAdapter(_)
         | CoreError::FileSyntax { .. }
+        | CoreError::File { .. }
         | CoreError::Replay(_) => EktStatus::InvalidArgument,
         CoreError::StaleState { .. } => EktStatus::StaleState,
         CoreError::InvalidRow { .. } => EktStatus::InvalidArgument,
+        #[cfg(feature = "gpu")]
         CoreError::StaleTicket => EktStatus::InvalidTicket,
+        #[cfg(feature = "gpu")]
         CoreError::Busy => EktStatus::Busy,
+        #[cfg(feature = "gpu")]
         CoreError::NotReady => EktStatus::NotReady,
+        #[cfg(feature = "gpu")]
         CoreError::NoAdapter(_) => EktStatus::NoAdapter,
+        #[cfg(feature = "gpu")]
         CoreError::DeviceRequest(_) | CoreError::Device(_) | CoreError::Map(_) => {
             EktStatus::DeviceError
         }
+        // `CoreError` is non-exhaustive; a variant added later is a bad
+        // argument until it gets its own status.
+        _ => EktStatus::InvalidArgument,
     }
 }
 
@@ -1265,6 +1483,14 @@ fn not_built_gpu() -> EktStatus {
 
 fn fail(status: EktStatus, msg: &str) -> EktStatus {
     set_last_error(msg);
+    status
+}
+
+/// `fail` that allocates nothing, for calls that must not allocate before
+/// the game's allocator is in (`ekt_set_allocator`, `ekt_memory_stats`): an
+/// allocation there would lock the system allocator in for good. Not logged.
+fn fail_static(status: EktStatus, msg: &'static str) -> EktStatus {
+    LAST_ERROR_STATIC.with(|s| s.set(Some(msg)));
     status
 }
 
@@ -1367,6 +1593,7 @@ pub extern "C" fn ekt_status_str(status: i32) -> *const c_char {
         13 => b"helper process protocol error\0",
         14 => b"stale state_version: result not applied\0",
         15 => b"not supported by this build\0",
+        15 => b"allocator locked: ekt_set_allocator must come first, once\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()
@@ -1403,7 +1630,9 @@ pub unsafe extern "C" fn ekt_last_error_message(buf: *mut c_char, buf_len: usize
     catch_unwind(|| {
         LAST_ERROR.with(|e| {
             let e = e.borrow();
-            let bytes = e.as_bytes();
+            let bytes = LAST_ERROR_STATIC
+                .with(Cell::get)
+                .map_or(e.as_bytes(), str::as_bytes);
             if !buf.is_null() && buf_len > 0 {
                 let n = utf8_fit(bytes, buf_len - 1);
                 // SAFETY: `buf` is non-null and valid for `buf_len` bytes by
@@ -3271,6 +3500,29 @@ fn brain_names(b: &Brain, kind: u32) -> Result<std::borrow::Cow<'_, [String]>, E
         EKT_NAME_GOAL => Cow::Owned(b.goals().iter().map(|g| g.name.clone()).collect()),
         EKT_NAME_INPUT => Cow::Owned((0..b.input_count()).map(|c| b.input_label(c)).collect()),
         EKT_NAME_MODE => Cow::Owned(b.mode_names()),
+        EKT_NAME_TOKEN => Cow::Owned(
+            b.coordination()
+                .tokens
+                .iter()
+                .map(|t| t.name.clone())
+                .collect(),
+        ),
+        EKT_NAME_ROLE => Cow::Owned(
+            b.coordination()
+                .roles
+                .iter()
+                .map(|r| r.name.clone())
+                .collect(),
+        ),
+        EKT_NAME_NEED => Cow::Owned(b.routine().needs.iter().map(|n| n.name.clone()).collect()),
+        EKT_NAME_BLOCK => Cow::Owned(
+            b.routine()
+                .schedule
+                .iter()
+                .flat_map(|s| s.blocks.iter().map(|x| x.name.clone()))
+                .collect(),
+        ),
+        EKT_NAME_FACT => Cow::Borrowed(&b.planner().facts),
         _ => return Err(fail(EktStatus::InvalidArgument, "unknown name kind")),
     })
 }
@@ -4107,6 +4359,92 @@ pub unsafe extern "C" fn ekt_thinker_think_cpu(
 }
 
 /// `ekt_thinker_think_cpu` with long-term life.
+/// `ekt_thinker_think_cpu` for a squad (brain format 16): the brain's
+/// `token`, `role` and target hysteresis lines coordinate the rows of this
+/// batch. `squad_rows` (`batch_rows` entries, in/out) is each row's
+/// `EktSquadRow`, kept by the game beside its decision.
+///
+/// Roles are shared out per `squad_id` (role lines in order, the role's
+/// `prefer` feature, last pulse's holder counting `role_switch_cost`
+/// extra, then `npc_id`), and `role_bias` / `only_role` apply. Each verb's
+/// target choice favours last pulse's target (`target_keep_bonus +
+/// target_switch_cost`) and holds it for `target_min_commit` pulses. After
+/// every row has picked, each token pool grants at most `max` tokens (per
+/// target with `per_target`): last pulse's holders that still want it,
+/// then by score, the verb's `token_priority` feature and `npc_id`; a row
+/// left without one picks again without that verb. A row that keeps its
+/// decision keeps its token while that decision needs it.
+///
+/// No result depends on row order (give each NPC of a batch its own
+/// `npc_id`). A failed row keeps its decision and its squad row. CPU only,
+/// on the caller's thread; allocates nothing. A brain without squad lines
+/// decides exactly as with `ekt_thinker_think_cpu`.
+///
+/// # Safety
+/// As `ekt_thinker_think_cpu`; `squad_rows` valid for `batch_rows` reads
+/// and writes and not overlapping `candidates` or `out_decisions`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_thinker_think_squad(
+    thinker: *mut EktThinker,
+    brain: *const EktBrain,
+    state_version: u64,
+    adapter: *const EktAdapter,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    candidates: *const EktNpcCandidates,
+    squad_rows: *mut EktSquadRow,
+    batch_rows: u32,
+    out_decisions: *mut EktDecision,
+    out_traces: *mut EktTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut EktThinkReport,
+) -> EktStatus {
+    // SAFETY: forwarded caller contract.
+    guard(|| unsafe {
+        think_common(
+            thinker,
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+            ThinkPath::Squad(squad_rows),
+        )
+    })
+}
+
+/// Fill `out` with the starting `EktSquadRow`: `squad_id` as given, every
+/// other id `EKT_NO_ID`, every age 0.
+///
+/// # Safety
+/// `out` must be valid for a write of `EktSquadRow` (NULL is refused).
+#[no_mangle]
+pub unsafe extern "C" fn ekt_squad_row_default(squad_id: u32, out: *mut EktSquadRow) -> EktStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        if !out.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out is misaligned"));
+        }
+        let d = ekit_core::SquadRow {
+            squad_id,
+            ..ekit_core::SquadRow::default()
+        };
+        // SAFETY: non-null, aligned, valid for a write by contract; same layout.
+        unsafe { out.cast::<ekit_core::SquadRow>().write(d) };
+        Ok(())
+    })
+}
+
+/// `ekt_thinker_think_cpu` with long-term life (build-order step 3).
 ///
 /// `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
 /// resident at most once per batch (not checked). For every valid row with at
@@ -4344,8 +4682,13 @@ pub unsafe extern "C" fn ekt_thinker_reserve_compact(
 /// Which thinker runs a `think_common` call.
 enum ThinkPath {
     Cpu,
+    /// `ekt_thinker_think_squad`: the rows' squad state (in/out).
+    Squad(*mut EktSquadRow),
     /// `ekt_thinker_think_life`: the life table, the rows' residents, the pulse.
     Life(*mut EktLife, *const u32, u64),
+    /// `ekt_thinker_think_routine`: the routine rows, the order board
+    /// (NULL = none), the pulse.
+    Routine(*mut EktRoutineRow, *mut EktOrderBoard, u64),
     /// `ekt_thinker_think_gpu`: the engine and the prepared GPU thinker.
     #[cfg(feature = "gpu")]
     Gpu(*mut EktEngine, *mut EktGpuThinker),
@@ -4467,6 +4810,39 @@ unsafe fn think_common(
             unsafe { aligned_slice_mut(out_decisions.cast::<Decision>(), b, "out_decisions")? };
 
         let rep = match path {
+            ThinkPath::Squad(rows) => {
+                if rows.is_null() {
+                    return Err(fail(EktStatus::NullPointer, "squad_rows is NULL"));
+                }
+                if !rows.is_aligned() {
+                    return Err(fail(EktStatus::InvalidArgument, "squad_rows is misaligned"));
+                }
+                let sq_range =
+                    byte_range(rows as usize, b * (std::mem::size_of::<EktSquadRow>() / 4))?;
+                if overlaps(sq_range, dec_range) || overlaps(sq_range, cand_range) {
+                    return Err(fail(
+                        EktStatus::InvalidArgument,
+                        "squad_rows overlaps out_decisions or candidates",
+                    ));
+                }
+                // SAFETY: non-null, aligned, non-overlapping, valid for `b`
+                // reads/writes by contract; `EktSquadRow` and `SquadRow`
+                // share their `#[repr(C)]` layout.
+                let sq: &mut [ekit_core::SquadRow] = unsafe {
+                    std::slice::from_raw_parts_mut(rows.cast::<ekit_core::SquadRow>(), b)
+                };
+                th.inner.think_squad(
+                    &br.inner,
+                    state_version,
+                    ad,
+                    ins[0],
+                    row_stride,
+                    cands,
+                    sq,
+                    decs,
+                    batch_rows,
+                )
+            }
             ThinkPath::Cpu => th.inner.think_batch(
                 &br.inner,
                 state_version,
@@ -4520,6 +4896,49 @@ unsafe fn think_common(
                     &br.inner,
                     &mut lt.inner,
                     res,
+                    pulse,
+                    state_version,
+                    ad,
+                    ins[0],
+                    row_stride,
+                    cands,
+                    decs,
+                    batch_rows,
+                )
+            }
+            ThinkPath::Routine(rows, board, pulse) => {
+                if rows.is_null() {
+                    return Err(fail(EktStatus::NullPointer, "routine_rows is NULL"));
+                }
+                if !rows.is_aligned() {
+                    return Err(fail(
+                        EktStatus::InvalidArgument,
+                        "routine_rows is misaligned",
+                    ));
+                }
+                let rows_range = byte_range(
+                    rows as usize,
+                    b * (std::mem::size_of::<EktRoutineRow>() / 4),
+                )?;
+                if overlaps(rows_range, dec_range)
+                    || overlaps(rows_range, cand_range)
+                    || overlaps(rows_range, raw_range)
+                {
+                    return Err(fail(
+                        EktStatus::InvalidArgument,
+                        "routine_rows overlaps candidates, out_decisions or raw_or_features",
+                    ));
+                }
+                // SAFETY: NULL allowed (no board); liveness/exclusivity is
+                // caller contract.
+                let bd = unsafe { board.as_mut() }.map(|x| &mut x.inner);
+                // SAFETY: non-null, aligned, valid for `b` reads and writes by
+                // contract; `EktRoutineRow` and `RoutineRow` share their layout.
+                let rr = unsafe { std::slice::from_raw_parts_mut(rows.cast::<RoutineRow>(), b) };
+                th.inner.think_batch_routine(
+                    &br.inner,
+                    rr,
+                    bd,
                     pulse,
                     state_version,
                     ad,
@@ -4805,6 +5224,117 @@ pub unsafe extern "C" fn ekt_life_clear(life: *mut EktLife, resident: u32) -> Ek
     })
 }
 
+/// `ekt_life_push_event`, recorded: the event goes into `replay` first (a
+/// life event; the file becomes replay format 11), then into the table, so
+/// the replay runs life forward through it. A game that records life calls
+/// (`ekt_replay_record_life`) should push every event this way: the next
+/// life record of the resident carries its state with the event anyway, but
+/// an event pushed unrecorded shows up in the replay report's
+/// `unrecorded_life_records`. On error nothing is recorded or changed.
+/// Allocates nothing.
+///
+/// # Safety
+/// `life` and `replay` must be live handles.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_push_event_recorded(
+    life: *mut EktLife,
+    replay: *mut EktReplay,
+    resident: u32,
+    event_id: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let l =
+            unsafe { life.as_mut() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        // SAFETY: as above.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        l.inner
+            .push_event_recorded(&mut r.inner, resident, event_id)
+            .map_err(map_err)
+    })
+}
+
+/// `ekt_life_clear`, recorded (see `ekt_life_push_event_recorded`).
+///
+/// # Safety
+/// `life` and `replay` must be live handles.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_clear_recorded(
+    life: *mut EktLife,
+    replay: *mut EktReplay,
+    resident: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let l =
+            unsafe { life.as_mut() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        // SAFETY: as above.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        l.inner
+            .clear_recorded(&mut r.inner, resident)
+            .map_err(map_err)
+    })
+}
+
+/// Copy the whole state of the `count` residents in `residents` into
+/// `out_words`, `EKT_LIFE_ROW_WORDS` opaque words each, in order
+/// (`out_len` words in all, at least `count * EKT_LIFE_ROW_WORDS`). Call it
+/// right before `ekt_thinker_think_life` with the call's residents: that is
+/// the `life_before` of `ekt_replay_record_life` (and of a live-stream life
+/// record). Allocates nothing.
+///
+/// # Safety
+/// `life` must be a live handle; `residents` valid for `count` reads;
+/// `out_words` valid for `out_len` writes.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_save_rows(
+    life: *const EktLife,
+    residents: *const u32,
+    count: u32,
+    out_words: *mut u32,
+    out_len: usize,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        // SAFETY: valid for `count` reads by contract.
+        let rs = unsafe { ffi_slice::<u32, u32>(residents, count as usize, "residents is NULL") }?;
+        let need = rs.len() * EKT_LIFE_ROW_WORDS;
+        if out_len < need {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "out_words holds fewer than count * EKT_LIFE_ROW_WORDS words",
+            ));
+        }
+        if need == 0 {
+            return Ok(());
+        }
+        if out_words.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_words is NULL"));
+        }
+        if !out_words.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out_words is misaligned"));
+        }
+        // Check every resident before writing anything.
+        if rs.iter().any(|&r| r >= l.inner.max_residents()) {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "resident index out of range",
+            ));
+        }
+        // SAFETY: non-null, aligned, valid for `out_len >= need` writes.
+        let out = unsafe { std::slice::from_raw_parts_mut(out_words, need) };
+        for (k, &r) in rs.iter().enumerate() {
+            let w = l.inner.row_words(r).map_err(map_err)?;
+            out[k * EKT_LIFE_ROW_WORDS..(k + 1) * EKT_LIFE_ROW_WORDS].copy_from_slice(&w);
+        }
+        Ok(())
+    })
+}
+
 /// Read one resident's goal, plan, progress and memory.
 ///
 /// # Safety
@@ -4905,6 +5435,209 @@ pub unsafe extern "C" fn ekt_life_copy(dst: *mut EktLife, src: *const EktLife) -
         let s =
             unsafe { src.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "src is NULL"))?;
         d.inner.copy_from(&s.inner).map_err(map_err)
+    })
+}
+
+/// Report `resident`'s world facts for the planner: bit `k` is fact `k` of
+/// the brain's `facts = ...` (`ekt_brain_name` with `EKT_NAME_FACT`). Set
+/// them before `ekt_thinker_think_life`; they stay until set again
+/// (`ekt_life_clear` zeroes them). A resident whose goal is `plan auto`
+/// plans from them: its plan is made again when the next step's `pre`
+/// fails or a fact the plan reads is not what it expected. Copied by
+/// `ekt_life_copy` and hashed by `ekt_life_hash`. Replay: every life record
+/// carries each resident's facts before and after the call (replay format
+/// 11); set them with `ekt_life_set_facts_recorded` so the replay also sees
+/// them between calls.
+///
+/// # Safety
+/// `life` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_set_facts(
+    life: *mut EktLife,
+    resident: u32,
+    facts: u64,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let l =
+            unsafe { life.as_mut() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        l.inner.set_facts(resident, facts).map_err(map_err)
+    })
+}
+
+/// `ekt_life_set_facts`, recorded (see `ekt_life_push_event_recorded`): the
+/// facts go into `replay` first (a life event; the file becomes replay
+/// format 11), then into the table. On error nothing is recorded or
+/// changed. Allocates nothing.
+///
+/// # Safety
+/// `life` and `replay` must be live handles.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_set_facts_recorded(
+    life: *mut EktLife,
+    replay: *mut EktReplay,
+    resident: u32,
+    facts: u64,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let l =
+            unsafe { life.as_mut() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        // SAFETY: as above.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        l.inner
+            .set_facts_recorded(&mut r.inner, resident, facts)
+            .map_err(map_err)
+    })
+}
+
+/// Read one resident's planner state: its facts, the facts its plan started
+/// from, status, why the plan was made, cost, nodes and pulse.
+///
+/// # Safety
+/// `life` must be a live handle; `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_plan_info(
+    life: *const EktLife,
+    resident: u32,
+    out: *mut EktLifePlanInfo,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        if !out.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out is misaligned"));
+        }
+        let i = l.inner.plan_info(resident).map_err(map_err)?;
+        let o = EktLifePlanInfo {
+            facts: i.facts,
+            plan_facts: i.plan_facts,
+            planned_pulse: i.planned_pulse,
+            status: i.status,
+            why: i.why,
+            cost: i.cost,
+            nodes_expanded: i.nodes_expanded,
+            hit_node_cap: i.hit_node_cap,
+            reserved: 0,
+        };
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out.write(o) };
+        Ok(())
+    })
+}
+
+/// Why `resident` follows its plan, as plain lines: its goal and wants,
+/// the facts, the plan (steps, next step, cost, nodes, the pulse it was
+/// made and why), or why there is none (nothing within `plan_len`, the node
+/// cap, the call's node budget). `brain` is the brain the table was last
+/// decided with. Writes the text into `buf` (up to `buf_len` bytes, always
+/// NUL-terminated when `buf_len > 0`); `*out_len` (may be NULL) is its full
+/// length. Tools use: it allocates.
+///
+/// # Safety
+/// `brain` and `life` live handles; `buf` valid for `buf_len` writes (NULL
+/// allowed when `buf_len == 0`); `out_len` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_explain_plan(
+    brain: *const EktBrain,
+    life: *const EktLife,
+    resident: u32,
+    buf: *mut c_char,
+    buf_len: usize,
+    out_len: *mut usize,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: as above.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        let text = ekit_core::explain::plan_text(&b.inner, &l.inner, resident).map_err(map_err)?;
+        let bytes = text.as_bytes();
+        if !out_len.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_len.write(bytes.len()) };
+        }
+        if buf_len > 0 {
+            if buf.is_null() {
+                return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+            }
+            let n = bytes.len().min(buf_len - 1);
+            // SAFETY: `buf` is non-null and valid for `buf_len` writes.
+            unsafe {
+                ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
+                buf.add(n).write(0);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Cap the planner's node expansions per `ekt_thinker_think_life` call,
+/// across all rows (`0`, the default, = no cap): a budget like a time
+/// budget, but clock-free. Rows plan in batch order; a row that needs a
+/// plan when less than its brain's `plan_nodes` is left is deferred
+/// (`EKT_PLANNER_PENDING`): it keeps its previous plan and plans in a later
+/// call. A row that does plan gets exactly the plan it would without a
+/// budget. Which rows plan depends on the batch order: keep it fixed for
+/// lockstep.
+///
+/// # Safety
+/// `thinker` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_set_planner_budget(
+    thinker: *mut EktThinker,
+    nodes: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let t = unsafe { thinker.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        t.inner.set_plan_budget(nodes);
+        Ok(())
+    })
+}
+
+/// What the planner did in the thinker's last decision call: plans made,
+/// failed and deferred, nodes expanded, and the budget (only the budget is
+/// non-zero after a call that is not `ekt_thinker_think_life`, or for a
+/// brain without a planner).
+///
+/// # Safety
+/// `thinker` must be a live handle; `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_planner_report(
+    thinker: *const EktThinker,
+    out: *mut EktPlannerReport,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        if !out.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out is misaligned"));
+        }
+        let r = t.inner.plan_report();
+        let o = EktPlannerReport {
+            plans_made: r.plans_made,
+            plans_failed: r.plans_failed,
+            plans_deferred: r.plans_deferred,
+            nodes_expanded: r.nodes_expanded,
+            node_budget: r.node_budget,
+            reserved: 0,
+        };
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out.write(o) };
+        Ok(())
     })
 }
 
@@ -5400,7 +6133,7 @@ pub unsafe extern "C" fn ekt_gpu_thinker_destroy(gpu_thinker: *mut EktGpuThinker
     if gpu_thinker.is_null() {
         return;
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: from Box::into_raw; released once by contract.
         drop(unsafe { Box::from_raw(gpu_thinker) });
     }));
@@ -5511,9 +6244,13 @@ pub unsafe extern "C" fn ekt_thinker_think_gpu(
 }
 
 /// Create a crowd cursor over `population` NPCs (at least 1) for
-/// `ekt_thinker_think_budget`: the round-robin position (starting at NPC 0)
-/// and the adaptive row cap. There is no population cap: the population is
-/// whatever the game sized its arrays for.
+/// `ekt_thinker_think_budget`: the round-robin position (starting at NPC 0).
+/// There is no population cap: the population is whatever the game sized its
+/// arrays for. Every frame decides a fixed `min(256, population)` NPCs whatever
+/// the time, so frames are repeatable; change the count with
+/// `ekt_crowd_set_fixed_rows`. A wall-clock budget (frames sized by measured
+/// time, not repeatable) is an explicit opt-in: `ekt_crowd_set_fixed_rows(crowd,
+/// 0)`.
 ///
 /// # Safety
 /// `out` valid for a pointer write.
@@ -5718,9 +6455,11 @@ pub unsafe extern "C" fn ekt_crowd_destroy(crowd: *mut EktCrowd) {
     }));
 }
 
-/// `rows = 0` (the default): budgeted frames. `rows > 0`: every frame decides
-/// exactly `min(rows, population)` NPCs round-robin and ignores time, so a
-/// strategy game's daily pulse is repeatable.
+/// `rows > 0`: every frame decides exactly `min(rows, population)` NPCs
+/// round-robin and ignores time, so a strategy game's daily pulse is repeatable
+/// (a new crowd has 256). `rows = 0`: opt in to the wall-clock budget: each
+/// frame decides as many NPCs as fit its `budget_ns` by measured time, which is
+/// not repeatable (`EktBudgetReport.wall_clock` is 1).
 ///
 /// # Safety
 /// `crowd` must be a live handle.
@@ -5789,8 +6528,9 @@ pub unsafe extern "C" fn ekt_crowd_state(
     })
 }
 
-/// Decide as many of the crowd's NPCs as fit in `budget_ns`, starting where
-/// the last frame stopped, and return. `raw_or_features`,
+/// Decide the crowd's next frame of NPCs (its fixed row count, or with a
+/// wall-clock crowd as many as fit in `budget_ns`), starting where the last
+/// frame stopped, and return. `raw_or_features`,
 /// `candidates` and `decisions` hold the whole population (`population` rows,
 /// laid out as for `ekt_thinker_think_cpu`); `decisions` is in/out, and NPCs
 /// not reached this frame keep their entry. The walk wraps at the end of the
@@ -5802,9 +6542,11 @@ pub unsafe extern "C" fn ekt_crowd_state(
 /// `out_report->first_row`) go to `out_traces`; `out_report->trace_count` is
 /// how many were written there (at most `max_traces_out`).
 ///
-/// With `ekt_crowd_set_fixed_rows` the frame ignores time (`budget_ns` may be
-/// `0`) and decides exactly that many NPCs. A budgeted cursor needs
-/// `budget_ns > 0` (`EKT_STATUS_SHAPE_MISMATCH` otherwise). Several brains
+/// A fixed-rows crowd (the default) ignores time (`budget_ns` may be `0`) and
+/// decides exactly its row count. A wall-clock crowd
+/// (`ekt_crowd_set_fixed_rows(crowd, 0)`) needs `budget_ns > 0`
+/// (`EKT_STATUS_SHAPE_MISMATCH` otherwise) and sets the report's `wall_clock`
+/// to 1; the time checks above apply to it only. Several brains
 /// share one frame budget by subtracting each report's `spent_ns` before the
 /// next brain's call. Allocates nothing.
 ///
@@ -6152,7 +6894,7 @@ pub unsafe extern "C" fn ekt_shares_destroy(shares: *mut EktShares) {
     if shares.is_null() {
         return;
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: from Box::into_raw; released once by contract.
         drop(unsafe { Box::from_raw(shares) });
     }));
@@ -6639,6 +7381,222 @@ pub unsafe extern "C" fn ekt_replay_record_modes(
     })
 }
 
+/// Record one `ekt_thinker_think_squad` call: as `ekt_replay_record`, plus
+/// each row's `EktSquadRow` before the call (`squad_before`, what was
+/// passed in) and after it (`squad_after`, what it wrote), so
+/// `ekt_replay_check_file` re-decides the tokens, roles and target
+/// hysteresis bit for bit (replay format 9). Allocates nothing.
+///
+/// # Safety
+/// As `ekt_replay_record`; `squad_before` and `squad_after` valid for
+/// `batch_rows` reads.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_replay_record_squad(
+    replay: *mut EktReplay,
+    state_version: u64,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    candidates: *const EktNpcCandidates,
+    batch_rows: u32,
+    before: *const EktDecision,
+    after: *const EktDecision,
+    squad_before: *const EktSquadRow,
+    squad_after: *const EktSquadRow,
+    report: *const EktThinkReport,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        if candidates.is_null()
+            || before.is_null()
+            || after.is_null()
+            || squad_before.is_null()
+            || squad_after.is_null()
+            || report.is_null()
+        {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "candidates, before, after, squad_before, squad_after or report is NULL",
+            ));
+        }
+        if !candidates.is_aligned()
+            || !before.is_aligned()
+            || !after.is_aligned()
+            || !squad_before.is_aligned()
+            || !squad_after.is_aligned()
+            || !report.is_aligned()
+        {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "a row array is misaligned",
+            ));
+        }
+        if batch_rows == 0 {
+            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let n = batch_rows as usize;
+        // SAFETY: non-null, aligned, valid for `n` reads by contract; the C and
+        // core structs share their `#[repr(C)]` layout.
+        let (cands, bef, aft, sb, sa, rep) = unsafe {
+            (
+                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
+                std::slice::from_raw_parts(before.cast::<Decision>(), n),
+                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                std::slice::from_raw_parts(squad_before.cast::<ekit_core::SquadRow>(), n),
+                std::slice::from_raw_parts(squad_after.cast::<ekit_core::SquadRow>(), n),
+                ptr::read(report.cast::<ekit_core::ThinkReport>()),
+            )
+        };
+        r.inner
+            .record_squad(
+                state_version,
+                ins[0],
+                row_stride,
+                cands,
+                bef,
+                aft,
+                sb,
+                sa,
+                &rep,
+            )
+            .map_err(map_err)
+    })
+}
+
+/// Record one `ekt_thinker_think_life` call (replay format 11): what
+/// `ekt_replay_record` stores, each row's mode after the call (`modes`,
+/// `batch_rows` long from `ekt_thinker_modes`, or NULL for a brain without
+/// modes), the call's `pulse` and `residents`, each row's resident state
+/// before the call (`life_before`, `batch_rows * EKT_LIFE_ROW_WORDS` words
+/// that `ekt_life_save_rows` copied right before the think call) and after
+/// it (read from `life` now). `ekt_replay_check_file` re-decides the call
+/// from `life_before` and checks the decisions, the modes and every
+/// resident's state after the call bit for bit; it needs nothing recorded
+/// before the call, so a trimmed window or a stream that dropped calls
+/// re-decides too. Push events with `ekt_life_push_event_recorded` and
+/// forget residents with `ekt_life_clear_recorded` so the replay also sees
+/// them between calls. Allocates nothing.
+///
+/// # Safety
+/// As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
+/// `residents` valid for `batch_rows` reads; `life_before` valid for
+/// `batch_rows * EKT_LIFE_ROW_WORDS` reads; `life` a live handle.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_replay_record_life(
+    replay: *mut EktReplay,
+    state_version: u64,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    candidates: *const EktNpcCandidates,
+    batch_rows: u32,
+    before: *const EktDecision,
+    after: *const EktDecision,
+    report: *const EktThinkReport,
+    modes: *const EktModeState,
+    pulse: u64,
+    residents: *const u32,
+    life_before: *const u32,
+    life: *const EktLife,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        // SAFETY: as above.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        if candidates.is_null() || before.is_null() || after.is_null() || report.is_null() {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "candidates, before, after or report is NULL",
+            ));
+        }
+        if !candidates.is_aligned()
+            || !before.is_aligned()
+            || !after.is_aligned()
+            || !report.is_aligned()
+            || !modes.is_aligned()
+        {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "a row array is misaligned",
+            ));
+        }
+        if batch_rows == 0 {
+            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let n = batch_rows as usize;
+        // SAFETY: valid by contract.
+        let rs = unsafe { ffi_slice::<u32, u32>(residents, n, "residents is NULL") }?;
+        // SAFETY: as above.
+        let lb = unsafe {
+            ffi_slice::<u32, u32>(life_before, n * EKT_LIFE_ROW_WORDS, "life_before is NULL")
+        }?;
+        // SAFETY: non-null, aligned, valid for `n` reads by contract; the C and
+        // core structs share their `#[repr(C)]` layout.
+        let (cands, bef, aft, rep) = unsafe {
+            (
+                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
+                std::slice::from_raw_parts(before.cast::<Decision>(), n),
+                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                ptr::read(report.cast::<ekit_core::ThinkReport>()),
+            )
+        };
+        let ms = if modes.is_null() {
+            None
+        } else {
+            // SAFETY: non-null, aligned, valid for `n` reads by contract.
+            Some(unsafe { std::slice::from_raw_parts(modes.cast::<ekit_core::ModeState>(), n) })
+        };
+        r.inner
+            .record_life(
+                state_version,
+                ins[0],
+                row_stride,
+                cands,
+                bef,
+                aft,
+                &rep,
+                ms,
+                pulse,
+                rs,
+                lb,
+                &l.inner,
+            )
+            .map_err(map_err)
+    })
+}
+
+/// The planner node budget the life calls recorded from now on ran with:
+/// pass the thinker's (`ekt_thinker_set_planner_budget`) so the replay
+/// defers the same rows (replay format 11 stores it in each life record).
+/// `0`, the default, = none.
+///
+/// # Safety
+/// `replay` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_replay_set_planner_budget(
+    replay: *mut EktReplay,
+    nodes: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        r.inner.set_plan_budget(nodes);
+        Ok(())
+    })
+}
+
 /// Records held, and records dropped because the ring was full. Either
 /// output may be NULL.
 ///
@@ -6694,10 +7652,87 @@ pub unsafe extern "C" fn ekt_replay_write(
     })
 }
 
+/// `ekt_replay_write` of the last `keep_calls` recorded calls only, with
+/// the perception and life events recorded before each of them: what a
+/// crash dump that keeps the last seconds writes (count the calls in the
+/// window, pass that). The calls left out count as dropped before the file
+/// was written. Every record re-decides without the ones before it (a life
+/// record carries its residents' state), so the window re-decides exactly
+/// as the whole recording would. Off the pulse: it allocates the file image.
+///
+/// # Safety
+/// `replay` must be a live handle; `path` a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_replay_write_last(
+    replay: *const EktReplay,
+    keep_calls: u64,
+    path: *const c_char,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let r = unsafe { replay.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        // SAFETY: NUL-terminated by contract.
+        let s = unsafe { path_arg(path) }?;
+        r.inner
+            .write_last(Path::new(s), keep_calls)
+            .map_err(map_err)
+    })
+}
+
+/// Trim a replay file: write `path`'s last `keep_calls` calls to
+/// `out_path` (they may be the same file), as `ekt_replay_write_last`
+/// does for a live log. Any replay format reads; the window keeps the
+/// file's format. A file that does not decode is refused
+/// (`EKT_STATUS_INVALID_ARGUMENT`) and nothing is written.
+///
+/// # Safety
+/// `path` and `out_path` valid NUL-terminated strings.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_replay_trim_file(
+    path: *const c_char,
+    keep_calls: u64,
+    out_path: *const c_char,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NUL-terminated by contract.
+        let i = unsafe { path_arg(path) }?;
+        // SAFETY: as above.
+        let o = unsafe { path_arg(out_path) }?;
+        let bytes = std::fs::read(i)
+            .map_err(|e| fail(EktStatus::InvalidArgument, &format!("replay read {i}: {e}")))?;
+        let out = ekit_core::trim_replay(&bytes, keep_calls).map_err(map_err)?;
+        std::fs::write(o, out).map_err(|e| {
+            fail(
+                EktStatus::InvalidArgument,
+                &format!("replay write {o}: {e}"),
+            )
+        })
+    })
+}
+
+/// A path argument as UTF-8.
+///
+/// # Safety
+/// `p` NULL or a valid NUL-terminated string.
+unsafe fn path_arg<'a>(p: *const c_char) -> Result<&'a str, EktStatus> {
+    if p.is_null() {
+        return Err(fail(EktStatus::NullPointer, "path is NULL"));
+    }
+    // SAFETY: non-null NUL-terminated string by contract.
+    unsafe { CStr::from_ptr(p) }
+        .to_str()
+        .map_err(|_| fail(EktStatus::InvalidArgument, "path is not valid UTF-8"))
+}
+
 /// Open a replay file, re-decide every record with the brain and adapter it
 /// carries on the deterministic CPU thinker, and compare bit for bit
-/// (decisions; the report's counts and `state_version`). The first mismatch
-/// is named in `*out_report`. A file that cannot be read or decoded returns
+/// (decisions; the report's counts and `state_version`; recorded modes and
+/// perceived features; for a life record, every resident's state after the
+/// call, and its state before the call against what the previous records
+/// and the recorded life events left, counted in `unrecorded_life_records`).
+/// The first mismatch is named in `*out_report`, with its kind
+/// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 11 reads. A file that cannot be read or decoded returns
 /// `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 ///
 /// # Safety
@@ -6733,8 +7768,12 @@ pub unsafe extern "C" fn ekt_replay_check_file(
 /// `ekt_replay_check_file`, and the digest of every decision it re-decided:
 /// FNV-1a 64 over each decision's `verb_id`, `action_id`, `target_id`,
 /// `waypoint_id` and the score's bits (4 little-endian bytes each), oldest
-/// record first. Two machines that re-decide a replay to the same digest
-/// decided every row to the same bits; the desync-check kit
+/// record first; after a life record's decisions (replay format 8) also the
+/// `ekt_life_hash` (seed 0) of its residents after the call, as 8
+/// little-endian bytes, so a goal, plan step or memory that diverged changes
+/// it (files without life digest as before). Two machines that re-decide a
+/// replay to the same digest decided every row to the same bits; the
+/// desync-check kit
 /// (`examples/c/desync_check.c`) compares it with the committed golden
 /// digests. `*out_digest` is written 0 on failure.
 ///
@@ -7833,6 +8872,40 @@ pub unsafe extern "C" fn ekt_memory_known_target(
     })
 }
 
+/// EKIT-AIHASH v1 of every row's perception memory, from `seed`: the part
+/// of the AI's state that later perceive calls and decisions depend on, for
+/// a lockstep or rollback checksum next to `ekt_decisions_hash` and
+/// `ekt_life_hash` (pass the previous hash as `seed` to get one number per
+/// tick). Allocates nothing. The word order is in `docs/lockstep.md`.
+/// `*out_hash` is written 0 on failure.
+///
+/// # Safety
+/// `memory` must be a live handle; `out_hash` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_hash(
+    memory: *const EktMemory,
+    seed: u64,
+    out_hash: *mut u64,
+) -> EktStatus {
+    guard(|| {
+        if out_hash.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_hash is NULL"));
+        }
+        if !out_hash.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out_hash is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out_hash.write(0) };
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let m = unsafe { memory.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        let h = m.inner.state_hash(seed);
+        // SAFETY: as above.
+        unsafe { out_hash.write(h) };
+        Ok(())
+    })
+}
+
 /// Static, NUL-terminated name of perception output `output`
 /// (`EKT_PERCEPTION_*`: `"suspicion"`, ...), the part after `perceive.` in
 /// an adapter field; NULL for an unknown index.
@@ -7907,6 +8980,485 @@ mirror!(
         memory_len,
         reserved
     }
+/// One NPC's routine state (brain format 17: needs and orders), kept by the
+/// game beside the NPC's decision and passed to
+/// `ekt_thinker_think_routine` every pulse; the call updates it in place.
+/// Start a fresh NPC from `ekt_routine_row_default` (needs 0, no groups)
+/// and set its groups. 80 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EktRoutineRow {
+    /// In/out: need values in `[0, 1]` (0 = satisfied, 1 = desperate), by
+    /// need id (`EKT_NAME_NEED`). Each decided pulse a need rises by its
+    /// `decay` and falls by the chosen verb's `satisfied_by` amount. Slots
+    /// past the brain's needs pass through unchanged.
+    pub needs: [f32; EKT_MAX_NEEDS],
+    /// In: the group whose orders this NPC follows, or `EKT_NO_ID`.
+    pub group_id: u32,
+    /// In: the group this NPC's `issue` lines post to, or `EKT_NO_ID`.
+    pub lead_group_id: u32,
+    /// Out: the schedule block the row was decided in (`EKT_NAME_BLOCK`),
+    /// or `EKT_NO_ID`.
+    pub block_id: u32,
+    /// Out: the order active for this NPC this pulse (`ekt_order_code`),
+    /// or `EKT_NO_ORDER`.
+    pub order_code: u32,
+    /// Out: the `npc_id` that issued it, or `EKT_NO_ID`.
+    pub order_issuer: u32,
+    /// Out: 1 when the brain's `ignore_orders` held, so the order's `legal`
+    /// list did not bind (its other verbs paid the cost instead).
+    pub order_ignored: u32,
+    /// Out: the order this NPC posted this pulse, or `EKT_NO_ORDER`.
+    pub issued_code: u32,
+    /// Reserved for fields added later. Must be 0: a row with a non-zero
+    /// word fails (it keeps its decision and its state).
+    pub reserved: [u32; 5],
+}
+
+/// One group's order on an `EktOrderBoard`. 32 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EktOrderSlot {
+    /// `ekt_order_code` of the order, or `EKT_NO_ORDER` for an empty slot.
+    pub order_code: u32,
+    /// Its priority (`issue ... priority <n>`).
+    pub priority: u32,
+    /// The `npc_id` that issued it.
+    pub issuer: u32,
+    /// Reserved, 0.
+    pub reserved: u32,
+    /// The pulse it was issued in.
+    pub issued_pulse: u64,
+    /// The last pulse it is active in (`issued_pulse + expires`).
+    pub expires_pulse: u64,
+}
+
+/// Opaque order board: one order slot per group of a chain of command,
+/// sized at creation.
+pub struct EktOrderBoard {
+    inner: OrderBoard,
+}
+
+/// Write a fresh NPC's routine row to `*out`: needs 0, `group_id` and
+/// `lead_group_id` `EKT_NO_ID`, the out fields empty.
+///
+/// # Safety
+/// `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_routine_row_default(out: *mut EktRoutineRow) -> EktStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract; same layout.
+        unsafe { out.cast::<RoutineRow>().write(RoutineRow::default()) };
+        Ok(())
+    })
+}
+
+/// The code an order travels under (`EktRoutineRow::order_code`,
+/// `EktOrderSlot::order_code`): FNV-1a 32 of the NUL-terminated `name`
+/// (never `EKT_NO_ORDER`). Brains agree on an order by its name.
+///
+/// # Safety
+/// `name` a valid NUL-terminated string; `out_code` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_order_code(name: *const c_char, out_code: *mut u32) -> EktStatus {
+    guard(|| {
+        if name.is_null() || out_code.is_null() {
+            return Err(fail(EktStatus::NullPointer, "name or out_code is NULL"));
+        }
+        // SAFETY: non-null NUL-terminated string by contract.
+        let s = unsafe { CStr::from_ptr(name) }
+            .to_str()
+            .map_err(|_| fail(EktStatus::InvalidArgument, "name is not valid UTF-8"))?;
+        // SAFETY: non-null and writable by contract.
+        unsafe { out_code.write(ekit_core::order_code(s)) };
+        Ok(())
+    })
+}
+
+/// Create an order board for groups `0..max_groups` (at least 1), all
+/// empty. One board serves one chain of command (or one side); pass it to
+/// every `ekt_thinker_think_routine` call of that chain.
+///
+/// # Safety
+/// `out` valid for a pointer write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_order_board_create(
+    max_groups: u32,
+    out: *mut *mut EktOrderBoard,
+) -> EktStatus {
+    guard(|| {
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        // SAFETY: non-null and writable by contract.
+        unsafe { out.write(ptr::null_mut()) };
+        let b = OrderBoard::new(max_groups).map_err(map_err)?;
+        let h = Box::into_raw(Box::new(EktOrderBoard { inner: b }));
+        // SAFETY: as above.
+        unsafe { out.write(h) };
+        Ok(())
+    })
+}
+
+/// Destroy an order board. NULL is a no-op.
+///
+/// # Safety
+/// `board` must be NULL or a live handle from `ekt_order_board_create`.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_order_board_destroy(board: *mut EktOrderBoard) {
+    if board.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: pointer came from Box::into_raw; ownership returned once.
+        drop(unsafe { Box::from_raw(board) });
+    }));
+}
+
+/// Copy every group's slot (for a save game or `ekt_replay_record_routine`)
+/// into `out_slots`, up to `max_slots`; `*out_count` (may be NULL) is the
+/// board's group count.
+///
+/// # Safety
+/// `board` a live handle; `out_slots` valid for `max_slots` writes (NULL
+/// allowed when `max_slots == 0`); `out_count` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_order_board_slots(
+    board: *const EktOrderBoard,
+    out_slots: *mut EktOrderSlot,
+    max_slots: u32,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { board.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "board is NULL"))?;
+        let slots = b.inner.slots();
+        if !out_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_count.write(slots.len() as u32) };
+        }
+        let n = slots.len().min(max_slots as usize);
+        if n > 0 {
+            if out_slots.is_null() {
+                return Err(fail(EktStatus::NullPointer, "out_slots is NULL"));
+            }
+            if !out_slots.is_aligned() {
+                return Err(fail(EktStatus::InvalidArgument, "out_slots is misaligned"));
+            }
+            // SAFETY: valid for `max_slots >= n` writes by contract; same layout.
+            unsafe {
+                ptr::copy_nonoverlapping(slots.as_ptr().cast::<EktOrderSlot>(), out_slots, n)
+            };
+        }
+        Ok(())
+    })
+}
+
+/// Set group `group`'s slot (loading a save game, a scripted order). An
+/// all-zero slot empties it. `EKT_STATUS_INVALID_ARGUMENT` for a group past
+/// the board.
+///
+/// # Safety
+/// `board` a live handle; `slot` valid for a read.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_order_board_set(
+    board: *mut EktOrderBoard,
+    group: u32,
+    slot: *const EktOrderSlot,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let b = unsafe { board.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "board is NULL"))?;
+        if slot.is_null() {
+            return Err(fail(EktStatus::NullPointer, "slot is NULL"));
+        }
+        // SAFETY: non-null and readable by contract; same layout.
+        let s = unsafe { ptr::read_unaligned(slot.cast::<OrderSlot>()) };
+        b.inner.set(group, s).map_err(map_err)
+    })
+}
+
+/// Empty every slot of `board`.
+///
+/// # Safety
+/// `board` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_order_board_clear(board: *mut EktOrderBoard) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let b = unsafe { board.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "board is NULL"))?;
+        b.inner.clear();
+        Ok(())
+    })
+}
+
+/// `ekt_thinker_think_cpu` with routines (brain format 17): needs and
+/// orders, on the caller's thread.
+///
+/// `routine_rows` (`batch_rows` entries, in/out) is each row's
+/// `EktRoutineRow`; `board` the order board of the rows' groups (NULL: no
+/// order is read or posted); `pulse` the game's pulse counter. For every
+/// row whose features and routine row are valid: the schedule block and
+/// the active order of its `group_id` (as the board was when the call
+/// started) narrow the legal verbs, unless `ignore_orders` holds (the
+/// order's left-out verbs pay its cost instead); the block's and the
+/// order's `bias` lines and each need term (`weight * curve(need)`) are
+/// added; a decided row's needs take one step with the chosen verb, and the
+/// chosen verb's `issue` line posts its order to the row's `lead_group_id`.
+/// The posts are committed after every row: visible from `pulse + 1` on,
+/// resolved by priority, then issuer `npc_id`, never by row order. A row
+/// with a non-zero reserved word, a need of the brain's outside `[0, 1]`,
+/// or a group past the board fails (keeps its decision and its needs).
+/// Plain calls (`ekt_thinker_think_cpu`) apply the schedule but read every
+/// need as 0 and no order. Allocates nothing.
+///
+/// # Safety
+/// As `ekt_thinker_think_cpu`; `routine_rows` valid for `batch_rows` reads
+/// and writes and not overlapping the other arrays; `board` NULL or a live
+/// handle used by one thread.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_thinker_think_routine(
+    thinker: *mut EktThinker,
+    brain: *const EktBrain,
+    routine_rows: *mut EktRoutineRow,
+    board: *mut EktOrderBoard,
+    pulse: u64,
+    state_version: u64,
+    adapter: *const EktAdapter,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    candidates: *const EktNpcCandidates,
+    batch_rows: u32,
+    out_decisions: *mut EktDecision,
+    out_traces: *mut EktTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut EktThinkReport,
+) -> EktStatus {
+    // SAFETY: forwarded caller contract.
+    guard(|| unsafe {
+        think_common(
+            thinker,
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            batch_rows,
+            out_decisions,
+            out_traces,
+            max_traces_out,
+            out_report,
+            ThinkPath::Routine(routine_rows, board, pulse),
+        )
+    })
+}
+
+/// Record one `ekt_thinker_think_routine` call: what
+/// `ekt_replay_record_modes` stores (`modes` from `ekt_thinker_modes`, or
+/// NULL for a brain without modes), plus `pulse`, every row's routine row
+/// before (`rows_in`) and after (`rows_out`) the call, and the order board
+/// as it was before the call (`board_before`, `board_groups` slots from
+/// `ekt_order_board_slots`; NULL and 0 for a call without a board).
+/// `ekt_replay_check_file` restores the board and re-decides decisions,
+/// modes and routine rows bit for bit (replay format 10).
+///
+/// # Safety
+/// As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
+/// `rows_in` and `rows_out` valid for `batch_rows` reads; `board_before`
+/// valid for `board_groups` reads (NULL allowed when 0).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_replay_record_routine(
+    replay: *mut EktReplay,
+    state_version: u64,
+    pulse: u64,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    candidates: *const EktNpcCandidates,
+    batch_rows: u32,
+    before: *const EktDecision,
+    after: *const EktDecision,
+    report: *const EktThinkReport,
+    modes: *const EktModeState,
+    rows_in: *const EktRoutineRow,
+    rows_out: *const EktRoutineRow,
+    board_before: *const EktOrderSlot,
+    board_groups: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        if candidates.is_null()
+            || before.is_null()
+            || after.is_null()
+            || report.is_null()
+            || rows_in.is_null()
+            || rows_out.is_null()
+            || (board_groups > 0 && board_before.is_null())
+        {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "candidates, before, after, report, rows_in, rows_out or board_before is NULL",
+            ));
+        }
+        if !candidates.is_aligned()
+            || !before.is_aligned()
+            || !after.is_aligned()
+            || !report.is_aligned()
+            || !rows_in.is_aligned()
+            || !rows_out.is_aligned()
+            || (!modes.is_null() && !modes.is_aligned())
+            || (board_groups > 0 && !board_before.is_aligned())
+        {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "a row array is misaligned",
+            ));
+        }
+        if batch_rows == 0 {
+            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let n = batch_rows as usize;
+        let zero_modes = vec![ekit_core::ModeState::default(); if modes.is_null() { n } else { 0 }];
+        // SAFETY: non-null, aligned, valid for their counts by contract; the C
+        // and core structs share their `#[repr(C)]` layout.
+        let (cands, bef, aft, rep, ms, ri, ro, bd) = unsafe {
+            (
+                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
+                std::slice::from_raw_parts(before.cast::<Decision>(), n),
+                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                ptr::read(report.cast::<ekit_core::ThinkReport>()),
+                if modes.is_null() {
+                    &zero_modes[..]
+                } else {
+                    std::slice::from_raw_parts(modes.cast::<ekit_core::ModeState>(), n)
+                },
+                std::slice::from_raw_parts(rows_in.cast::<RoutineRow>(), n),
+                std::slice::from_raw_parts(rows_out.cast::<RoutineRow>(), n),
+                if board_groups == 0 {
+                    &[][..]
+                } else {
+                    std::slice::from_raw_parts(
+                        board_before.cast::<OrderSlot>(),
+                        board_groups as usize,
+                    )
+                },
+            )
+        };
+        r.inner
+            .record_routine(
+                state_version,
+                pulse,
+                ins[0],
+                row_stride,
+                cands,
+                bef,
+                aft,
+                &rep,
+                ms,
+                ri,
+                ro,
+                bd,
+            )
+            .map_err(map_err)
+    })
+}
+
+/// Lint the brains of one chain of command together (`brains`, `count`
+/// live handles): `order-unread` (an order some brain issues that no brain
+/// reads with a `when order` line) and `order-never-issued` (a `when order`
+/// line for an order no brain issues). Writes one `code: message` line per
+/// finding into `buf` like `ekt_brain_lint` (`*out_len` the full length,
+/// `*out_count` the findings; either may be NULL).
+///
+/// # Safety
+/// `brains` valid for `count` reads of live handles; `buf` valid for
+/// `buf_len` writes (NULL allowed when `buf_len == 0`); `out_len` and
+/// `out_count` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_lint_orders(
+    brains: *const *const EktBrain,
+    count: u32,
+    buf: *mut c_char,
+    buf_len: usize,
+    out_len: *mut usize,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        if brains.is_null() && count > 0 {
+            return Err(fail(EktStatus::NullPointer, "brains is NULL"));
+        }
+        let mut list: Vec<&Brain> = Vec::with_capacity(count as usize);
+        for i in 0..count as usize {
+            // SAFETY: valid for `count` reads by contract.
+            let p = unsafe { *brains.add(i) };
+            // SAFETY: NULL rejected; liveness is caller contract.
+            let b = unsafe { p.as_ref() }
+                .ok_or_else(|| fail(EktStatus::NullPointer, "a brain is NULL"))?;
+            list.push(&b.inner);
+        }
+        let found = ekit_core::lint::lint_orders(&list);
+        let mut text = String::new();
+        for w in &found {
+            text.push_str(w.code);
+            text.push_str(": ");
+            text.push_str(&w.message);
+            text.push('\n');
+        }
+        let bytes = text.as_bytes();
+        if !out_len.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_len.write(bytes.len()) };
+        }
+        if !out_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_count.write(found.len() as u32) };
+        }
+        if buf_len > 0 {
+            if buf.is_null() {
+                return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+            }
+            let n = bytes.len().min(buf_len - 1);
+            // SAFETY: `buf` is non-null and valid for `buf_len` writes.
+            unsafe {
+                ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
+                buf.add(n).write(0);
+            }
+        }
+        Ok(())
+    })
+}
+
+const _: () = assert!(
+    std::mem::size_of::<EktRoutineRow>() == std::mem::size_of::<RoutineRow>()
+        && std::mem::size_of::<EktRoutineRow>() == 80
+        && std::mem::offset_of!(EktRoutineRow, reserved)
+            == std::mem::offset_of!(RoutineRow, reserved)
+        && std::mem::size_of::<EktOrderSlot>() == std::mem::size_of::<OrderSlot>()
+        && std::mem::size_of::<EktOrderSlot>() == 32
+        && std::mem::offset_of!(EktOrderSlot, expires_pulse)
+            == std::mem::offset_of!(OrderSlot, expires_pulse)
+        && EKT_MAX_NEEDS == ekit_core::MAX_NEEDS
+        && EKT_NO_ORDER == ekit_core::NO_ORDER
+);
+
+const _: () = assert!(std::mem::size_of::<EktDecision>() == std::mem::size_of::<Decision>());
+const _: () =
+    assert!(std::mem::size_of::<EktTrainReport>() == std::mem::size_of::<ekit_core::TrainReport>());
+const _: () = assert!(
+    std::mem::size_of::<EktReplayReport>() == std::mem::size_of::<ekit_core::ReplayReport>()
 );
 mirror!(
     EktBudgetReport = ekit_core::crowd::BudgetReport {
@@ -7923,6 +9475,7 @@ mirror!(
         budget_ns,
         spent_ns,
         state_version,
+        wall_clock,
         reserved_tail
     }
 );
@@ -7938,6 +9491,13 @@ mirror!(
         gpu_ns,
         reserved_tail
     }
+const _: () = assert!(
+    std::mem::size_of::<EktSquadRow>() == std::mem::size_of::<ekit_core::SquadRow>()
+        && std::mem::offset_of!(EktSquadRow, reserved)
+            == std::mem::offset_of!(ekit_core::SquadRow, reserved)
+);
+const _: () = assert!(
+    std::mem::size_of::<EktCutoffReport>() == std::mem::size_of::<ekit_core::gpu::CutoffReport>()
 );
 mirror!(
     EktSharesReport = ekit_core::shares::SharesReport {
@@ -8193,6 +9753,41 @@ const _: () = assert!(
     std::mem::size_of::<EktModeState>() == 32 && std::mem::size_of::<EktCompactRow>() == 96
 );
 // Codes match the core enum.
+const _: () =
+    assert!(EKT_PLAN_LEN == ekit_core::PLAN_LEN && EKT_MEMORY_LEN == ekit_core::MEMORY_LEN);
+const _: () = assert!(
+    EKT_LIFE_ROW_WORDS == ekit_core::LIFE_ROW_WORDS
+        && std::mem::offset_of!(EktReplayReport, first_mismatch_kind)
+            == std::mem::offset_of!(ekit_core::ReplayReport, first_mismatch_kind)
+        && std::mem::offset_of!(EktReplayReport, life_records)
+            == std::mem::offset_of!(ekit_core::ReplayReport, life_records)
+        && EKT_REPLAY_MISMATCH_DECISION == ekit_core::replay::mismatch::DECISION
+        && EKT_REPLAY_MISMATCH_REPORT == ekit_core::replay::mismatch::REPORT
+        && EKT_REPLAY_MISMATCH_MODE == ekit_core::replay::mismatch::MODE
+        && EKT_REPLAY_MISMATCH_PERCEPTION == ekit_core::replay::mismatch::PERCEPTION
+        && EKT_REPLAY_MISMATCH_RESIDENT == ekit_core::replay::mismatch::RESIDENT
+        && EKT_REPLAY_MISMATCH_SQUAD == ekit_core::replay::mismatch::SQUAD
+        && EKT_REPLAY_MISMATCH_ROUTINE == ekit_core::replay::mismatch::ROUTINE
+        && std::mem::offset_of!(EktReplayReport, first_unrecorded_life_record)
+            == std::mem::offset_of!(ekit_core::ReplayReport, first_unrecorded_life_record)
+);
+const _: () = assert!(
+    std::mem::size_of::<EktLifePlanInfo>() == std::mem::size_of::<ekit_core::PlanInfo>()
+        && std::mem::size_of::<EktLifePlanInfo>() == 48
+        && std::mem::offset_of!(EktLifePlanInfo, status)
+            == std::mem::offset_of!(ekit_core::PlanInfo, status)
+        && std::mem::size_of::<EktPlannerReport>() == std::mem::size_of::<ekit_core::PlanReport>()
+        && std::mem::size_of::<EktPlannerReport>() == 24
+        && EKT_MAX_FACTS == ekit_core::MAX_FACTS
+        && EKT_MAX_PLAN_NODES == ekit_core::MAX_PLAN_NODES
+        && EKT_PLANNER_FAILED == ekit_core::PlanStatus::Failed as u32
+        && EKT_PLANNER_PENDING == ekit_core::PlanStatus::Pending as u32
+        && EKT_PLANNER_WHY_FACT_CHANGED == ekit_core::PlanWhy::FactChanged as u32
+);
+const _: () =
+    assert!(std::mem::size_of::<EktNpcCandidates>() == std::mem::size_of::<NpcCandidates>());
+const _: () =
+    assert!(std::mem::size_of::<EktTraceEntry>() == std::mem::size_of::<ekit_core::TraceEntry>());
 const _: () = assert!(
     EktRowStatus::Ok as u32 == ekit_core::RowStatus::Ok as u32
         && EktRowStatus::BadObservation as u32 == ekit_core::RowStatus::BadObservation as u32

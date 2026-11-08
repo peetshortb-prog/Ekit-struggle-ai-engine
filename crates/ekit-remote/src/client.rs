@@ -1457,6 +1457,7 @@ impl RemoteEngine {
                 cursor.next_row()
             },
             budget_ns: if fixed { 0 } else { budget_ns },
+            wall_clock: u32::from(!fixed),
             state_version,
             ..BudgetReport::default()
         };

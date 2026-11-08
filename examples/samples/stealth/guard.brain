@@ -1,0 +1,154 @@
+# Ekit sample - a stealth game's guard (examples/samples/stealth/).
+#
+# Alert levels are modes: every guard starts unaware, grows suspicious
+# when something does not add up, searches when it is sure something is
+# there, goes alert when it clearly sees the intruder, and walks back to
+# its post when the search comes up empty. Each mode allows its own verbs,
+# so what a guard does says which level it is at.
+#
+#   mode        verbs                                    leaves when
+#   unaware     patrol, idle_look                        suspicion >= 0.3 (or a clear sighting, or the alarm)
+#   suspicious  investigate, look_toward                 suspicion < 0.1 for 8 pulses; >= 0.65; a sighting; the alarm
+#   searching   search                                   a sighting; searched out; nothing for 150 pulses
+#   alert       raise_alarm, chase, shoot, flee          the intruder unseen for 8 pulses (min_stay 6)
+#   returning   return_post                              back at the post; suspicion >= 0.5
+#
+# Every feature but hp_ratio, alarm and post_dist comes from the engine's
+# perception and memory helpers (docs/perception.md): the level hands the
+# memory table what each guard sees (its own raycast decides 'occluded'),
+# hears and suffers, and ekt_memory_write_features fills the columns the
+# adapter names perceive.<output> (guard.adapter):
+#
+#   suspicion        0..1 meter: rises with what the guard sees and hears, decays
+#   seen             how clearly the guard sees the intruder this pulse, 0..1
+#   seen_player      1 on a real sighting (seen >= the memory's seen_threshold)
+#   last_seen_age    pulses since the last-known position was set
+#   last_seen_dist   metres from the guard to the last-known position
+#   heard_noise      loudest noise this pulse, 0..1
+#   searched_nearby  how much of the area around the last-known spot is searched, 0..1
+#
+# The level sends hp_ratio, alarm (1 while the base alarm rings) and
+# post_dist (metres to the guard's post / 20). Target: the intruder, with
+# its distance and the memory's threat.
+#
+# Hysteresis: a guard turns suspicious at 0.3 but calms down only below
+# 0.1, and not before it has been suspicious for 8 pulses, so a guard on
+# the edge does not flicker between the two (the sample's .checks file
+# tests exactly that).
+
+brain_version = 1
+schema_version = 1
+min_format = 15
+waypoint_slots = 8
+confidence_threshold = 0.10
+switch_cost = 0.3
+safe_action = idle_look
+survive_action = flee
+features = suspicion, seen, seen_player, last_seen_age, last_seen_dist, heard_noise, searched_nearby, hp_ratio, alarm, post_dist
+range suspicion 0 1
+range seen 0 1
+range seen_player 0 1
+range last_seen_age 0 600
+range last_seen_dist 0 60
+range heard_noise 0 1
+range searched_nearby 0 1
+range hp_ratio 0 1
+range alarm 0 1
+range post_dist 0 1
+target_features = distance, threat
+target_range distance 0 60
+target_range threat 0 1
+styles = calm, alert
+modes = unaware, suspicious, searching, alert, returning
+
+# unaware
+action patrol
+  bias 1.0
+  feature suspicion -2.0
+
+action idle_look
+  bias 0.4
+  feature heard_noise 2.0                 # a small noise: stop and glance
+
+# suspicious
+action investigate
+  bias 0.6
+  feature suspicion 1.5
+  feature heard_noise 0.5
+
+action look_toward
+  bias 0.5
+  feature seen 2.5                        # a shape in the dark: stop and stare
+  feature last_seen_dist -0.02
+
+# searching
+action search
+  bias 1.0
+  feature searched_nearby -0.5
+
+# alert
+action raise_alarm
+  bias 0.5
+  consider alarm curve points 0:1 0.5:1 0.6:0     # the alarm already rings: never
+  cooldown 30
+
+action chase
+  bias 1.0
+  feature seen -1.5                       # unseen: run to where it was
+  feature hp_ratio 0.5
+  target distance -0.02
+  target threat 1.0
+
+action shoot
+  feature seen 3.0 curve step at=0.5
+  feature hp_ratio 0.5
+  target distance -0.05
+  target threat 1.5
+  consider seen curve step at=0.35        # cannot shoot what it cannot see
+
+action flee
+  bias -1.0
+  feature hp_ratio -3.0
+
+# returning
+action return_post
+  bias 1.0
+  feature post_dist 0.5
+
+style alert
+  chase bias 1.3
+  shoot bias 0.3
+
+# Alert levels. The first transition that applies fires (one per pulse).
+transition * -> alert when interrupt
+transition unaware -> alert when seen >= 0.6 and suspicion >= 0.3
+transition unaware -> searching when alarm >= 1 and last_seen_age <= 2
+transition unaware -> suspicious when suspicion >= 0.3
+transition suspicious -> alert when seen_player >= 1 and suspicion >= 0.5
+transition suspicious -> searching when alarm >= 1 and last_seen_age <= 2
+transition suspicious -> searching when suspicion >= 0.65
+transition suspicious -> unaware when suspicion < 0.1 after 8 pulses
+transition searching -> alert when seen_player >= 1 and seen >= 0.5
+transition searching -> returning when searched_nearby >= 0.75 and last_seen_age >= 60
+transition searching -> returning when last_seen_age >= 150
+transition alert -> searching when seen_player < 1 and last_seen_age >= 8 and not interrupt
+transition returning -> suspicious when suspicion >= 0.5
+transition returning -> unaware when post_dist < 0.05
+
+mode unaware
+  legal patrol idle_look
+
+mode suspicious
+  legal investigate look_toward
+
+mode searching
+  legal search
+
+mode alert
+  legal raise_alarm chase shoot flee
+  style alert
+  bias raise_alarm 5.0
+  min_stay 6
+
+mode returning
+  legal return_post

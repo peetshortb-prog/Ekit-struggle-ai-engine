@@ -53,17 +53,17 @@ pub enum MatmulKernel {
     Tiled,
 }
 
-/// Options for [`GpuEngine::prepare_with`].
+/// Options for `GpuEngine::prepare_with`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PlanOptions {
     /// Kernel used for every matmul node (default: tiled).
     pub matmul: MatmulKernel,
 }
 
-/// Work caps for [`GpuEngine::prepare_sliced`]: how finely a plan is cut
-/// into dispatches so that [`GpuEngine::tick`] can spread it over frames.
+/// Work caps for `GpuEngine::prepare_sliced`: how finely a plan is cut
+/// into dispatches so that `GpuEngine::tick` can spread it over frames.
 ///
-/// A dispatch is the unit [`GpuEngine::tick`] cannot interrupt, so these
+/// A dispatch is the unit `GpuEngine::tick` cannot interrupt, so these
 /// bound how far one tick can overshoot its budget. Smaller caps mean finer
 /// budgeting but more dispatches (each costs a uniform record, see
 /// [`RingConfig::max_dispatches`], and some per-dispatch GPU overhead).
@@ -77,7 +77,7 @@ pub struct SliceOptions {
     /// of the block with rows and columns rounded up to whole output tiles
     /// (64x64 for the tiled kernel, 8x8 for the naive one) and the depth to
     /// whole K-steps (16 tiled, 1 naive). Blocks split rows first, then
-    /// columns, then K (see [`GpuEngine::prepare_capped`]); a block is never
+    /// columns, then K (see `GpuEngine::prepare_capped`); a block is never
     /// smaller than one tile and one K-step (0 means that minimum).
     pub max_matmul_macs: u64,
 }
@@ -95,17 +95,17 @@ impl Default for SliceOptions {
     }
 }
 
-/// Default GPU time budget for one [`GpuEngine::tick`] call.
+/// Default GPU time budget for one `GpuEngine::tick` call.
 pub const DEFAULT_TICK_BUDGET: Duration = Duration::from_millis(1);
 
-/// Default per-dispatch time cap of [`GpuEngine::prepare_sliced`] (2 ms).
+/// Default per-dispatch time cap of `GpuEngine::prepare_sliced` (2 ms).
 pub const DEFAULT_DISPATCH_CAP: Duration = Duration::from_millis(2);
 
-/// Largest cap [`GpuEngine::prepare_capped`] accepts (100 ms): a hard
+/// Largest cap `GpuEngine::prepare_capped` accepts (100 ms): a hard
 /// ceiling far below the 2 s default GPU timeout (TDR) of Windows.
 pub const MAX_DISPATCH_CAP: Duration = Duration::from_millis(100);
 
-/// What one [`GpuEngine::tick`] did.
+/// What one `GpuEngine::tick` did.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TickReport {
     /// Dispatches submitted by this tick (0 when idle or waiting).
@@ -126,25 +126,25 @@ pub struct TickReport {
     /// Budgeted jobs that still have dispatches left after this tick.
     pub jobs_pending: u32,
     /// Longest single dispatch of the previous slice, attributed from its
-    /// measured GPU time (see [`GpuEngine::cap_overruns`]). Exact when the
+    /// measured GPU time (see `GpuEngine::cap_overruns`). Exact when the
     /// slice had one dispatch; `None` when the slice was not timed.
     pub previous_slice_max_dispatch_ns: Option<f64>,
     /// Engine total of dispatches whose attributed GPU time exceeded the
-    /// dispatch cap of their plan ([`GpuEngine::cap_overruns`]).
+    /// dispatch cap of their plan (`GpuEngine::cap_overruns`).
     pub cap_overruns: u64,
     /// Engine-wide longest attributed dispatch time of capped plans so far
-    /// ([`GpuEngine::worst_dispatch_ns`]).
+    /// (`GpuEngine::worst_dispatch_ns`).
     pub worst_dispatch_ns: Option<f64>,
 }
 
-/// Number of warmup graphs [`GpuEngine::warmup`] runs; the index of each in
+/// Number of warmup graphs `GpuEngine::warmup` runs; the index of each in
 /// [`WarmupReport::first_run_ns`] (`WARMUP_GRAPHS..8` are `0`):
 /// 0 add, 1 mul, 2 matmul (naive), 3 matmul (tiled), 4 relu, 5 row sum
 /// (`reduce_main`), 6 softmax (row max, exp-sum and normalise). Together they
 /// dispatch every kernel pipeline at least once.
 pub const WARMUP_GRAPHS: usize = 7;
 
-/// What [`GpuEngine::warmup`] ran, with wall-clock times so a log can show
+/// What `GpuEngine::warmup` ran, with wall-clock times so a log can show
 /// where a first-dispatch hitch went (a driver may compile a pipeline at its
 /// first dispatch: on Windows WARP the tiled matmul's first dispatch has
 /// taken tens of seconds).
@@ -165,10 +165,10 @@ pub struct WarmupReport {
     pub second_run_ns: [u64; 8],
 }
 
-/// Batch sizes [`GpuEngine::measure_cutoff`] times, at most.
+/// Batch sizes `GpuEngine::measure_cutoff` times, at most.
 pub const CUTOFF_SIZES: usize = 8;
 
-/// What [`GpuEngine::measure_cutoff`] measured on this machine, at load.
+/// What `GpuEngine::measure_cutoff` measured on this machine, at load.
 /// Index `i < sizes_measured` of the arrays is one batch size.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -189,7 +189,7 @@ pub struct CutoffReport {
     pub rows: [u32; CUTOFF_SIZES],
     /// Median nanoseconds of one CPU `think_batch` of `rows[i]` rows.
     pub cpu_ns: [u64; CUTOFF_SIZES],
-    /// Median nanoseconds of one [`super::GpuThinker::think_batch`] of
+    /// Median nanoseconds of one `GpuThinker::think_batch` of
     /// `rows[i]` rows (the layers on the GPU: upload, dispatches, readback;
     /// the CPU decision on the logits), one style present.
     pub gpu_ns: [u64; CUTOFF_SIZES],
@@ -197,7 +197,7 @@ pub struct CutoffReport {
     pub reserved_tail: [u32; 8],
 }
 
-/// The tick cost model's current estimates (see [`GpuEngine::tick`]).
+/// The tick cost model's current estimates (see `GpuEngine::tick`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TickCostModel {
     /// Element-wise add, ns per element.
@@ -226,7 +226,7 @@ pub struct TickCostModel {
     /// matmul, relu, reduce sum, reduce max, softmax exp-sum and softmax
     /// norm, in that order ([`TICK_KERNELS`] entries; padded units, see
     /// [`SliceOptions::max_matmul_macs`]): what
-    /// [`GpuEngine::prepare_capped`] sizes dispatches with, on top of
+    /// `GpuEngine::prepare_capped` sizes dispatches with, on top of
     /// `dispatch_overhead_ns`. The larger of a decaying peak of observed
     /// rates and 1.5x their moving average, both net of the fixed
     /// per-dispatch overhead (so they can be below the mean rates above,
@@ -242,14 +242,14 @@ pub struct TickCostModel {
 /// [`TickCostModel::conservative_ns_per_unit`]).
 pub const TICK_KERNELS: usize = 9;
 
-/// Options for [`GpuEngine::new_with`].
+/// Options for `GpuEngine::new_with`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EngineOptions {
     /// Measure GPU-only time of each frame's compute pass with timestamp
     /// queries (default `false`). Takes effect only if the context has
     /// `TIMESTAMP_QUERY` enabled (see
-    /// [`ContextOptions::timestamp_queries`](crate::gpu::ContextOptions));
-    /// otherwise it is silently off and [`GpuEngine::gpu_timing`] is `false`.
+    /// `ContextOptions::timestamp_queries`);
+    /// otherwise it is silently off and `GpuEngine::gpu_timing` is `false`.
     pub gpu_timing: bool,
     /// Cap the size of each storage-binding window (bytes) below the
     /// device's `max_storage_buffer_binding_size` (default `None`: the device

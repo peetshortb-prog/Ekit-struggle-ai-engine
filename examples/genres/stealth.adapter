@@ -1,0 +1,13 @@
+# Ekit Observation Adapter v1 - for examples/genres/stealth.brain.
+#
+# perceive.<output> fields are written by ekt_memory_write_features (the
+# binding comes from ekt_memory_bind); the game fills health and alarm.
+schema_version = 1
+map perceive.suspicion -> suspicion scale=1 bias=0 default=0
+map perceive.seen -> seen scale=1 bias=0 default=0
+map perceive.seen_player -> seen_player scale=1 bias=0 default=0
+map perceive.last_seen_age -> last_seen_age scale=1 bias=0 default=600
+map perceive.heard_noise -> heard_noise scale=1 bias=0 default=0
+map perceive.searched_nearby -> searched_nearby scale=1 bias=0 default=0
+map health -> hp_ratio scale=0.01 bias=0 default=1
+map alarm -> alarm_raised scale=1 bias=0 default=0

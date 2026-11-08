@@ -1,0 +1,12 @@
+# Ekit Observation Adapter v1 - for examples/genres/fighting-rollback.brain.
+# Built from the simulation's fixed-point state: distance in subpixels over
+# the stage width, health and meter in integer units.
+schema_version = 1
+map distance -> distance scale=1 bias=0 default=0.5
+map opp_attacking -> opp_attacking scale=1 bias=0 default=0
+map opp_airborne -> opp_airborne scale=1 bias=0 default=0
+map opp_recovering -> opp_recovering scale=1 bias=0 default=0
+map meter -> meter scale=0.001 bias=0 default=0
+map health -> own_hp scale=0.001 bias=0 default=1
+map opp_health -> opp_hp scale=0.001 bias=0 default=1
+map cornered -> cornered scale=1 bias=0 default=0

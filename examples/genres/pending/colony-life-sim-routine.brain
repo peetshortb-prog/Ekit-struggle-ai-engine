@@ -1,0 +1,82 @@
+# Ekit Brain - the colonist of examples/genres/colony-life-sim.brain with
+# needs and a schedule in the brain. NEEDS PR #86
+# (schedules-needs-hierarchy, brain format 16); it does not load on main
+# yet, so tests/genres.rs skips the pending/ folder.
+#
+# Needs live in the game's EktRoutineRow (needs[0..8], 0 = satisfied,
+# 1 = desperate); the engine steps them every decided pulse
+# (v' = min(1, max(0, v + decay - satisfied_by[chosen]))) in
+# ekt_thinker_think_routine, and the game saves them with the colonist.
+# The schedule reads the hour and a per-colonist offset (a night-shift
+# colonist sends shift_offset = 12) and works on every think call.
+#
+# Features:
+#   hour            0..24
+#   shift_offset    hours this colonist's day is shifted by, 0..24
+#   work_waiting    jobs within reach, 0..1
+#   friends_near    0..1
+#   danger          0..1
+#   industry, sociability   per-colonist parameters, 0..2
+
+brain_version = 1
+schema_version = 1
+min_format = 16
+waypoint_slots = 4
+confidence_threshold = 0.0
+switch_cost = 0.3
+safe_action = idle
+survive_action = flee
+features = hour, shift_offset, work_waiting, friends_near, danger, industry, sociability
+range hour 0 24
+range shift_offset 0 24
+range work_waiting 0 1
+range friends_near 0 1
+range danger 0 1
+range industry 0 2
+range sociability 0 2
+styles = day_person, night_owl
+
+need hunger decay 0.02 satisfied_by eat 0.25
+need fatigue decay 0.01 satisfied_by sleep 0.06 relax 0.02
+need boredom decay 0.015 satisfied_by socialize 0.1 relax 0.05
+
+action work
+  bias 1.0
+  feature work_waiting 1.5 times industry
+  need fatigue -1.5
+
+action eat
+  bias -0.5
+  need hunger 5.0 curve logistic mid=0.4 k=10
+
+action sleep
+  bias -0.5
+  need fatigue 4.0 curve logistic mid=0.5 k=10
+
+action socialize
+  bias -0.4
+  feature friends_near 1.0 times sociability
+  need boredom 3.0
+
+action relax
+  bias -0.2
+  need boredom 1.0
+  need fatigue 1.0
+
+action idle
+  bias -0.8
+
+action flee
+  bias -2.0
+  feature danger 6.0
+
+style night_owl
+  sleep bias -1.0
+  socialize bias 0.2
+
+schedule hour period 24 offset shift_offset
+block 13..14 siesta legal relax, sleep, flee; for night_owl
+block 6..9 morning bias eat 1.5; bias socialize 0.5
+block 9..17 work legal work, relax, socialize, eat, flee
+block 17..22 evening bias socialize 1.0; bias eat 0.5; bias relax 0.5
+block 22..6 night legal sleep, relax, idle, flee; bias sleep 1.0
