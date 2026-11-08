@@ -63,7 +63,7 @@ action advance
 | line | what it does |
 |---|---|
 | `brain_version = 1`, `schema_version = 1` | versions of your file and of the game's field layout. A hot-swap refuses a brain with another `schema_version`. |
-| `min_format = 11` | the oldest brain format this file needs (was `min_abi`). |
+| `min_format = 11` | the oldest brain format the file works with; an engine that only knows older formats refuses it. Set it to the highest format any line you use needs (sections below name it). |
 | `features = a, b, c` | the inputs, in the order the adapter fills them. |
 | `target_features = distance, threat` | per-target inputs, up to 4 (section 5). |
 | `waypoint_slots = 8` | waypoints the game nominates per NPC (at most 8). |
@@ -132,8 +132,8 @@ action flee
 The same feature may appear plain and curved under one action, and a curve
 works on style override lines and in goal blocks. At most 64 curves per
 brain. A brain without curves scores bit for bit as it did before curves
-existed. Traces name the game's feature, never an internal column. Brain
-format 8.
+existed. Traces name the game's feature, never an internal column. Needs
+`min_format = 8`.
 
 *For programmers:* inside the brain every distinct `(feature, curve)` pair is
 one extra input column after the game's features (`Brain::input_count()`):
@@ -164,7 +164,7 @@ Each distinct `(feature, curve, times)` is one derived column and counts
 toward the 64 curves, so scoring stays one matrix multiply, training learns
 its weight like any other, and an explained row lists it under the feature it
 reads. A missing (NaN) parameter fails that row only. See
-`examples/roles/guard_params.brain`. Brain format 13.
+`examples/roles/guard_params.brain`. Needs `min_format = 13`.
 
 ## 3. Vetoes and commitment
 
@@ -189,7 +189,7 @@ A gate of exactly 1 changes nothing, bit for bit. At most 256 considers.
 
 ### Bounded scoring (`scoring = considerations`)
 
-Brain format 14. By default a verb's score is `bias + sum(weight *
+Needs `min_format = 14`. By default a verb's score is `bias + sum(weight *
 feature)` fed to a softmax: weights are unbounded and relative, so raising
 one verb's weight lowers every other verb's chance, and tuning a role feels
 like tuning a neural net. `scoring = considerations` (in the header; `scoring = utility` is the
@@ -257,8 +257,7 @@ The rest of the language keeps its meaning:
   `weight` and `temperature` are refused in a utility brain, and
   `ekt_explain_row` lists each verb's considerations as its terms (the
   response, the compensated factor and the product; see
-  `EktExplainTerm`). Brains in format 13 and older load as utility
-  brains. `examples/considerations_soldier.brain` is the sample rifleman
+  `EktExplainTerm`). `examples/considerations_soldier.brain` is the sample rifleman
   in this mode, with its own golden replay.
 
 *Which mode?* Pick `considerations` when designers tune the role by hand
@@ -296,7 +295,7 @@ These read the game's verb clock, two row fields: `verb_age_pulses` (pulses
 on the current verb, `0` the pulse it started) and `prev_verb_id` (the verb
 before it). A brain without these lines ignores both fields, so a game that
 does not track them loses nothing. Ask your programmer whether the game sends
-them before relying on these lines. (Added in pre-release C ABI 10.)
+them before relying on these lines.
 
 ## 4. The supervisor
 
@@ -355,8 +354,7 @@ action flank
 `target <name> <weight> curve <kind> ...` reshapes a target feature before
 it is weighed, so "threat above 1 does not matter more" is
 `target threat -1.0 curve clamp lo=0 hi=1` (action target lines only; a
-goal's target line stays plain). Brain format 10; format-9 binaries still
-load (and format 10 under format 11).
+goal's target line stays plain). Needs `min_format = 10`.
 
 The game also nominates up to 8 waypoints with a cost each; the decision
 carries the chosen one.
@@ -386,6 +384,12 @@ decision). A batch of one style costs what it did without styles.
 
 ## 7. Goals and plans
 
+> **What this is.** A goal is a long-lived bias: while it is
+> active it adds to some verbs' scores. A plan is a **fixed sequence** of up
+> to 8 verbs written in the file. Ekit does not search for a plan, has no
+> preconditions or effects, and does not re-plan when the world changes. It
+> is not a GOAP planner. If you need a planner, run it in the game and feed
+> its next step to Ekit as a legal verb or a feature.
 > **What this is, honestly.** A goal is a long-lived bias: while it is
 > active it adds to some verbs' scores. A plan is either a **fixed
 > sequence** of up to 8 verbs written in the file, or, with `plan auto`, a
@@ -585,11 +589,11 @@ jumpier than one shot long ago. Event ids are in the order of the `events`
 line (`ekt_brain_event_id` looks one up for the game). Read by
 `ekt_thinker_think_life` only (the resident table holds the memory); a plain
 `ekt_thinker_think_cpu` call ignores these lines. Up to 64 events and 256
-`remember` lines. Brain format 11.
+`remember` lines. Needs `min_format = 11`.
 
 ## 9. Modes: alert levels and other states
 
-Brain format 15. A stealth guard is not one utility function: unaware it patrols, suspicious it
+Needs `min_format = 15`. A stealth guard is not one utility function: unaware it patrols, suspicious it
 looks around, searching it sweeps the area, alert it fights, and when it
 gives up it walks back to its post. `modes = ...` in the header names
 such states (the first is where every NPC starts), `transition` lines
@@ -681,8 +685,7 @@ row's mode (`transition 5 (line 108) -> searching: fired; noise = 0.8 >
 0.6 yes`, `held: min_stay 6 of alert`, `waiting: after 6 pulses`,
 `conditions not met`). `EKT_NAME_MODE` names modes,
 `ekt_brain_mode_id` looks one up. `ekt_replay_record_modes` records each
-row's mode too (replay format 6; files without them, and format 5 and
-older, still load), so `ekt_replay_check_file` re-decides modes bit for
+row's mode too, so `ekt_replay_check_file` re-decides modes bit for
 bit; CI re-decides a recorded squad of guards
 (`tests/golden/battle-modes.ekreplay`) on every platform. A hot-swap
 keeps mode names and order (rows hold mode ids); transitions and mode
