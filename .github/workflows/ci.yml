@@ -267,8 +267,9 @@ jobs:
           cargo clippy -p ekit-ffi --no-default-features --features console --all-targets -- -D warnings
           cargo test -p ekit-ffi --no-default-features --features console
           # `console` refuses the GPU engine and the helper process.
-          if cargo check -p ekit-ffi --features console 2> console_gpu.log; then
-            echo "::error::--features console with the default features must not build"
+          # (The default features are CPU-only now, so ask for gpu and remote.)
+          if cargo check -p ekit-ffi --features console,gpu,remote 2> console_gpu.log; then
+            echo "::error::--features console with gpu and remote must not build"
             exit 1
           fi
           grep -q 'the `console` feature is the CPU-only build' console_gpu.log
