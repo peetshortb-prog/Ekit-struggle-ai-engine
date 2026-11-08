@@ -1,0 +1,29 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "replay/format7-perception",
+  "kind": "replay",
+  "description": "A guard scenario recorded with ekt_memory_perceive_recorded: each RECP record holds the memory tuning, the binding, the rows' memory before the call, the inputs and the noises; the check re-runs perception, writes the features into the recorded rows and compares them bit for bit before re-deciding.",
+  "covers": ["replay format 7", "replay perception", "perception"],
+  "file": "format7-perception.uaereplay",
+  "bytes": 55656,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 8,
+      "rows": 24,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 7,
+    "math_version": 3,
+    "records": 8,
+    "mode_records": 0,
+    "perception_records": 8,
+    "after_digest_fnv1a64": "0x85b8ff9e9b9106e1"
+  }
+}

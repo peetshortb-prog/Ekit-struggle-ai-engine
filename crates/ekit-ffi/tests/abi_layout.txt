@@ -386,3 +386,17 @@ struct EktRemoteOptions size=200 align=8
   EktRemoteOptions.host_path @152
   EktRemoteOptions.gpu_mode @160
   EktRemoteOptions.reserved_tail @168
+struct EktAllocator size=64 align=8
+  EktAllocator.malloc_fn @0
+  EktAllocator.realloc_fn @8
+  EktAllocator.free_fn @16
+  EktAllocator.user @24
+  EktAllocator.reserved_tail @32
+struct EktMemoryStats size=72 align=8
+  EktMemoryStats.bytes_live @0
+  EktMemoryStats.bytes_peak @8
+  EktMemoryStats.allocations @16
+  EktMemoryStats.frees @24
+  EktMemoryStats.custom_allocator @32
+  EktMemoryStats.reserved @36
+  EktMemoryStats.reserved_tail @40
