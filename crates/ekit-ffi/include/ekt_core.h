@@ -3,16 +3,17 @@
 
 /* Generated from include/ekt.h by crates/ekit-ffi/tests/core_header.rs. Do not edit by hand. */
 
-// Ekit core tier: the 24 functions an integration needs to load a brain and
-// an adapter, decide a batch or a budgeted crowd frame, read names, errors
-// and the ABI version, and record and check a replay. Every declaration
-// here is a byte-for-byte copy of the one in ekt.h (a test enforces it), so
-// both headers describe the same library: link libekt as usual.
+// Ekit 1.0 core: the 37 functions covered by the ABI freeze (docs/api-1.0.md,
+// list in docs/api-1.0-core.txt). Load and check a brain and an adapter,
+// decide a batch (with or without a life table), hash decisions, life and
+// memory, explain a row, record, read and check a replay, record a sync
+// trace, and read errors and the ABI version. Every declaration here is a
+// byte-for-byte copy of the one in ekt.h (a test enforces it), so the
+// headers describe the same library: link libekt as usual.
 //
-// ekt.h is the full API (life tables, squads, shares, hot-swap slots,
-// training logs, explain, the GPU engine and the helper process). The two
-// mix in either order: after ekt.h this header adds nothing, and ekt.h
-// after this header skips the types defined here.
+// ekt.h is the full API: this header plus ekt_experimental.h (NOT covered
+// by the ABI freeze). They mix in any order: after ekt.h this header adds
+// nothing, and ekt.h after this header skips the types defined here.
 
 #ifndef EKT_H
 
@@ -44,11 +45,12 @@
 //   written as 0 (outputs). Later versions give them meaning with 0 as the
 //   old behaviour, so a struct never changes size. Check
 //   ekt_abi_version() == EKT_ABI_VERSION at startup.
-// * Stability: the CPU decision core (brains, adapters, thinker, crowds,
-//   life, squads, shares, hot-swap slots, replay and training logs) is
-//   stable. The GPU engine (ekt_engine_*, ekt_graph_*, ekt_plan_*, tickets),
-//   the GPU thinker and the helper process (ekt_remote_*) are experimental:
-//   signatures are frozen, behaviour may still change.
+// * Stability: the functions and types of ekt_core.h are the 1.0 core,
+//   covered by the ABI freeze (docs/api-1.0.md). Everything else in ekt.h
+//   is also in ekt_experimental.h and is experimental: NOT covered by the
+//   ABI freeze. It may change or be removed in a later release (always
+//   announced in CHANGELOG.md). ekt.h declares both, so code that includes
+//   it keeps compiling.
 // * Determinism: the CPU thinker decides bit-identically on every platform
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
@@ -86,6 +88,34 @@
 // that slot. Never one of the game's own ids.
 #define EKT_NO_ID 4294967295u
 
+// `EktReplayReport::first_mismatch_kind`: nothing differed.
+#define EKT_REPLAY_MISMATCH_NONE 0
+
+// `EktReplayReport::first_mismatch_kind`: a decision differed.
+#define EKT_REPLAY_MISMATCH_DECISION 1
+
+// `EktReplayReport::first_mismatch_kind`: the call's report differed.
+#define EKT_REPLAY_MISMATCH_REPORT 2
+
+// `EktReplayReport::first_mismatch_kind`: a row's mode after the call.
+#define EKT_REPLAY_MISMATCH_MODE 3
+
+// `EktReplayReport::first_mismatch_kind`: a recorded perceive call wrote
+// other features.
+#define EKT_REPLAY_MISMATCH_PERCEPTION 4
+
+// `EktReplayReport::first_mismatch_kind`: a resident's state after the call
+// (goal, plan step, progress, memory ...): life re-ran differently.
+#define EKT_REPLAY_MISMATCH_RESIDENT 5
+
+// `EktReplayReport::first_mismatch_kind`: a row's squad state after the
+// call (role, token, target or their ages).
+#define EKT_REPLAY_MISMATCH_SQUAD 6
+
+// `EktReplayReport::first_mismatch_kind`: a row's routine state after the
+// call (needs, schedule block or order fields).
+#define EKT_REPLAY_MISMATCH_ROUTINE 7
+
 // `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
 #define EKT_NAME_FEATURE 0
 
@@ -107,6 +137,34 @@
 // `ekt_brain_name` kinds: input columns as a brain file writes them: the
 // features, then each curve or `times` column (`threat_level curve step at=0.5`).
 #define EKT_NAME_INPUT 6
+
+// `ekt_sync_open` flag: keep only the per-tick and per-channel hashes, not
+// the record bytes (cheap enough to leave on in shipped builds; a file then
+// names the tick and channel that differ, not the entity).
+#define EKT_SYNC_HASH_ONLY 1
+
+// `ekt_sync_open` flag: hash and store every NaN of a typed float record as
+// the canonical NaN (`0x7fc00000`, `0x7ff8000000000000`), so NaN payloads
+// (which differ between x86 and ARM) do not count.
+#define EKT_SYNC_CANONICAL_NAN 2
+
+// `entity_id` of a record that belongs to no entity (an RNG state, a frame
+// counter).
+#define EKT_SYNC_NO_ENTITY 18446744073709551615ull
+
+// The most channels one log holds.
+#define EKT_SYNC_MAX_CHANNELS 256
+
+// The longest channel name, in UTF-8 bytes.
+#define EKT_SYNC_MAX_NAME_LEN 63
+
+// The `.ekitsync` container version this library writes and reads.
+#define EKT_SYNC_FORMAT_VERSION 1
+
+// `ekt_sync_record_decisions` flag: record one EKIT-AIHASH v1 of the rows
+// (the `ekt_decisions_hash` of the open tick, seeded with the tick number)
+// instead of one record per row.
+#define EKT_SYNC_DECISIONS_AIHASH 1
 
 // Result code of every C entry point.
 typedef enum EktStatus {
@@ -187,13 +245,20 @@ typedef struct EktAdapter EktAdapter;
 // Opaque NPC role brain handle.
 typedef struct EktBrain EktBrain;
 
-// Opaque crowd cursor: round-robin position and adaptive row cap over one
-// population for `ekt_thinker_think_budget`.
-typedef struct EktCrowd EktCrowd;
+// Opaque resident table for long-term life.
+typedef struct EktLife EktLife;
+
+// Opaque perception memory table: per-NPC suspicion, last-known position,
+// recent stimuli, searched spots and known characters, for a fixed number
+// of rows (`ekt_memory_create`).
+typedef struct EktMemory EktMemory;
 
 // Opaque replay log: a fixed ring of recorded CPU decision calls for one
 // brain + adapter pair.
 typedef struct EktReplay EktReplay;
+
+// Opaque sync log: per-tick hashes and records of the game's own state.
+typedef struct EktSyncLog EktSyncLog;
 
 // Opaque deterministic CPU thinker handle.
 typedef struct EktThinker EktThinker;
@@ -302,6 +367,115 @@ typedef struct EktDecision {
   float score;
 } EktDecision;
 
+// Everything behind one verb's score (`ekt_explain_row`).
+typedef struct EktExplainVerb {
+  // Brain action id.
+  uint32_t action_id;
+  // 1 if the verb was in the row's legal list.
+  uint32_t legal;
+  // The target this verb aims at, or `EKT_NO_ID`.
+  uint32_t target_id;
+  // 1 if `min_commit` or `cooldown` removed the verb this pulse.
+  uint32_t timing_veto;
+  // The verb's bias, in the row's style (under `scoring =
+  // considerations`, its `weight`).
+  float bias;
+  // The best target's term (game score plus target-feature weights).
+  float target_term;
+  // Goal term (`goal_weight * advance` + plan bonus); 0 without a life table.
+  float goal_term;
+  // `remember` lines that fired; 0 without a life table.
+  float memory_term;
+  // `- switch_cost` or `+ keep_bonus`.
+  float switch_term;
+  // Product of the verb's `consider` factors (1 without any; 0 vetoes).
+  // Under `scoring = considerations`, the product of all its factors,
+  // and `logit` is `bias * consider` plus the goal, memory and switch
+  // terms: the verb's score.
+  float consider;
+  // The score the terms add up to (before the mask and the softmax).
+  float logit;
+  // The engine's probability for this verb (0 if it could not win).
+  float probability;
+  // Index of the verb's first term in the terms array.
+  uint32_t first_term;
+  // Number of the verb's terms there.
+  uint32_t term_count;
+  // The row's mode's `bias` line for this verb, included in `logit` (0
+  // without one).
+  float mode_term;
+  // Written as 0.
+  uint32_t reserved_tail[3];
+} EktExplainVerb;
+
+// One input column times its weight, for one verb (`ekt_explain_row`).
+//
+// Under `scoring = considerations` a verb has no weighted columns: each
+// term is one of its considerations, in the order the engine multiplies
+// them. `input` is the feature id of a `consider` line, or `EKT_NO_ID` for
+// a target line (then `feature` is the target feature id and `value` the
+// chosen target's); `weight` is the curve's response clamped to 0..1 and
+// `contribution` the compensated factor that multiplies the score.
+typedef struct EktExplainTerm {
+  // Input column: a feature id, or `feature_count + i` for the brain's
+  // `i`-th curve column.
+  uint32_t input;
+  // The feature the column reads (a curve column's feature).
+  uint32_t feature;
+  // The column's value for this row (after the adapter and the curve).
+  float value;
+  // The verb's weight on it, in the row's style.
+  float weight;
+  // `value * weight`.
+  float contribution;
+  // Written as 0.
+  uint32_t reserved;
+} EktExplainTerm;
+
+// Summary of `ekt_explain_row`.
+typedef struct EktExplainReport {
+  // The engine's decision for the row.
+  struct EktDecision decision;
+  // The supervisor's reason (`EktTraceReason`).
+  uint32_t reason;
+  // The style the row was scored with.
+  uint32_t style_id;
+  // Verbs written (the brain's action count).
+  uint32_t verb_count;
+  // Terms written in all.
+  uint32_t term_count;
+  // The mode the row was decided in (0 without modes). Its legal list
+  // narrows each verb's `legal`.
+  uint32_t mode_id;
+  // The mode before this pulse (`mode_id` when no transition fired).
+  uint32_t mode_from_id;
+  // The transition that fired, from 1 in file order; 0 = none.
+  // `ekt_explain_mode` says why.
+  uint32_t mode_transition;
+  // Pulses in `mode_id`, this one included.
+  uint32_t mode_age_pulses;
+  // Written as 0.
+  uint32_t reserved_tail[4];
+} EktExplainReport;
+
+// One NPC row's mode after a think call (`ekt_thinker_modes`). Store it
+// and send `mode_id` and `mode_age_pulses` back in the NPC's next
+// `EktNpcCandidates`. A failed row keeps what it sent; all zero for a
+// brain without modes.
+typedef struct EktModeState {
+  // The mode the row was decided in (after any transition).
+  uint32_t mode_id;
+  // Pulses decided in `mode_id`, this one included (1 on the pulse a
+  // transition entered it).
+  uint32_t mode_age_pulses;
+  // The mode before this pulse (`mode_id` when no transition fired).
+  uint32_t from_mode_id;
+  // The transition that fired, counted from 1 in file order; 0 = none.
+  uint32_t transition;
+  // Written as 0.
+  uint32_t reserved_tail[4];
+} EktModeState;
+
 // One sampled decision trace record stored in the fixed trace buffer.
 typedef struct EktTraceEntry {
   // Game-supplied NPC identifier.
@@ -368,45 +542,6 @@ typedef struct EktThinkReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[8];
 } EktThinkReport;
-
-// What one `ekt_thinker_think_budget` frame did.
-typedef struct EktBudgetReport {
-  // NPCs considered this frame (`rows_processed + rows_failed + rows_no_legal`).
-  uint32_t rows_decided;
-  // Rows that received a new decision.
-  uint32_t rows_processed;
-  // Rows with bad observation data (kept their decision).
-  uint32_t rows_failed;
-  // Rows with no legal verb (kept their decision).
-  uint32_t rows_no_legal;
-  // Sampled trace entries recorded this frame (row order from `first_row`).
-  uint32_t trace_count;
-  // Index of the first NPC decided this frame (the walk wraps at the population).
-  uint32_t first_row;
-  // Index the next frame starts at.
-  uint32_t next_row;
-  // Row cap the next budgeted frame plans with.
-  uint32_t next_row_cap;
-  // Thinker calls this frame (more than one when the walk wraps or the
-  // frame is split to fit the budget or `max_batch`).
-  uint32_t chunks;
-  // `1` if this frame took longer than its budget, else `0`.
-  uint32_t overrun;
-  // The budget this frame was given (`0` in fixed-rows mode).
-  uint64_t budget_ns;
-  // Measured time this frame took. Subtract it from a shared frame budget
-  // before the next brain's call.
-  uint64_t spent_ns;
-  // The game's `state_version`, echoed for `ekt_budget_apply`.
-  uint64_t state_version;
-  // `1` if measured time chose how many NPCs this frame decided (a crowd
-  // set to the wall-clock budget with `ekt_crowd_set_fixed_rows(crowd,
-  // 0)`): the frame is not repeatable. `0` for a fixed-rows frame. (Was
-  // the first reserved word, always 0.)
-  uint32_t wall_clock;
-  // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail2[7];
-} EktBudgetReport;
 
 // What `ekt_replay_check_file` found.
 typedef struct EktReplayReport {
@@ -494,6 +629,13 @@ void ekt_brain_destroy(struct EktBrain *brain);
 // `path` must be a valid NUL-terminated string; `out` valid for a pointer write.
 enum EktStatus ekt_brain_load_file(const char *path, struct EktBrain **out);
 
+// Check a brain file on disk without replacing any live state. On failure,
+// `ekt_last_error_message` holds the plain validation error.
+//
+// # Safety
+// `path` must be a valid NUL-terminated string.
+enum EktStatus ekt_brain_check_file(const char *path);
+
 // Look up the action/verb ID (`0..action_count`) by its NUL-terminated `name`
 // from the loaded brain file. Returns `EKT_STATUS_INVALID_ARGUMENT` if `name`
 // is not an action in `brain`.
@@ -573,6 +715,44 @@ enum EktStatus ekt_thinker_create(const struct EktBrain *brain,
                                   uint32_t threads,
                                   struct EktThinker **out);
 
+// Explain one NPC row: per verb, the bias, every feature or curve term
+// (value x weight), the best target's term, the goal and memory terms (with
+// `life`), the switch cost or keep bonus, the `consider` factor, any timing
+// veto, the logit they add up to, and the engine's probability; plus the
+// engine's decision and the supervisor's reason. This is the data a
+// decision debugger draws. It runs the CPU thinker on this one row (on a
+// copy of the life table: `life` is not changed); the terms add up to the
+// logit within float rounding, the probability and the decision are the
+// engine's own. One-layer (text) brains only. Debug and tools use: it
+// allocates.
+//
+// `raw` holds the row's raw fields (`raw_len` = the adapter's field count)
+// or, with `adapter` NULL, its features. `prev` is the row's live decision.
+// `life` NULL skips goals and memory; otherwise `resident` and `pulse` are
+// the row's. `verbs` takes the brain's action count, `terms` every non-zero
+// term; with too little room the counts are still written to
+// `out_report` and `EKT_STATUS_CAPACITY_EXCEEDED` is returned.
+//
+// # Safety
+// `brain` live; `adapter` and `life` NULL or live; `raw` valid for
+// `raw_len` floats; `cand` valid; `verbs` valid for `max_verbs` and
+// `terms` for `max_terms` writes (either may be NULL with 0); `out_report`
+// valid for a write.
+enum EktStatus ekt_explain_row(const struct EktBrain *brain,
+                               const struct EktAdapter *adapter,
+                               const float *raw,
+                               size_t raw_len,
+                               const struct EktNpcCandidates *cand,
+                               struct EktDecision prev,
+                               const struct EktLife *life,
+                               uint32_t resident,
+                               uint64_t pulse,
+                               struct EktExplainVerb *verbs,
+                               size_t max_verbs,
+                               struct EktExplainTerm *terms,
+                               size_t max_terms,
+                               struct EktExplainReport *out_report);
+
 // Destroy a CPU thinker handle. NULL is a no-op.
 //
 // # Safety
@@ -617,93 +797,84 @@ enum EktStatus ekt_thinker_think_cpu(struct EktThinker *thinker,
                                      size_t max_traces_out,
                                      struct EktThinkReport *out_report);
 
-// Create a crowd cursor over `population` NPCs (at least 1) for
-// `ekt_thinker_think_budget`: the round-robin position (starting at NPC 0).
-// There is no population cap: the population is whatever the game sized its
-// arrays for. Every frame decides a fixed `min(256, population)` NPCs whatever
-// the time, so frames are repeatable; change the count with
-// `ekt_crowd_set_fixed_rows`. A wall-clock budget (frames sized by measured
-// time, not repeatable) is an explicit opt-in: `ekt_crowd_set_fixed_rows(crowd,
-// 0)`.
+// `ekt_thinker_think_cpu` with long-term life.
+//
+// `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
+// resident at most once per batch (not checked). For every valid row with at
+// least one legal verb the due life-goal
+// clock runs (no goal, goal complete, deadline passed, or the row's
+// `interrupt` flag started or cleared), every verb gets the active goal's
+// `goal_weight * advance` (+ `plan_bonus` for the plan's next step), and the
+// chosen verb advances the goal. When an interrupt clears, the saved goal is
+// active again with its progress; that pulse's trace says
+// `EKT_TRACE_REASON_RESUMED_GOAL` unless the reason is `INTERRUPT` or
+// `SUPERVISOR_VETO`. Rows with no legal verb do not touch their resident. The
+// trace's goal fields come from `life` when the brain has goals.
+// `pulse` is the game's sim pulse counter (drives deadlines). CPU only;
+// allocates nothing.
+//
+// # Safety
+// As `ekt_thinker_think_cpu`; `life` a live handle used by one thread;
+// `residents` valid for `batch_rows` reads and not overlapping `out_decisions`.
+enum EktStatus ekt_thinker_think_life(struct EktThinker *thinker,
+                                      const struct EktBrain *brain,
+                                      struct EktLife *life,
+                                      const uint32_t *residents,
+                                      uint64_t pulse,
+                                      uint64_t state_version,
+                                      const struct EktAdapter *adapter,
+                                      struct EktTensorView raw_or_features,
+                                      size_t row_stride,
+                                      const struct EktNpcCandidates *candidates,
+                                      uint32_t batch_rows,
+                                      struct EktDecision *out_decisions,
+                                      struct EktTraceEntry *out_traces,
+                                      size_t max_traces_out,
+                                      struct EktThinkReport *out_report);
+
+// Per-tick AI state hash for lockstep and rollback games (EKIT-AIHASH v1):
+// one `uint64_t` over `rows` decisions, from `seed`. Every field of every
+// row counts, in row order, the score by its exact bits; a single differing
+// row always changes the hash. Pure integer arithmetic on the field values
+// (the same on every OS, CPU, endianness and float mode), no allocation,
+// well under a nanosecond a row. Pass the tick number as `seed` to key the
+// hash by tick, or the previous hash to chain ticks; `ekt_life_hash` adds
+// the long-term life state. The algorithm is written out in
+// `docs/lockstep.md` and never changes. `rows == 0` is valid (`decisions`
+// may then be NULL). `*out_hash` is written 0 on failure.
+//
+// # Safety
+// `decisions` valid for `rows` reads (or NULL when `rows == 0`);
+// `out_hash` valid for a write.
+enum EktStatus ekt_decisions_hash(const struct EktDecision *decisions,
+                                  uint32_t rows,
+                                  uint64_t seed,
+                                  uint64_t *out_hash);
+
+// Create the fixed resident table for `max_residents` residents (sized from
+// the game's own RAM budget; nothing grows later).
 //
 // # Safety
 // `out` valid for a pointer write.
-enum EktStatus ekt_crowd_create(uint32_t population, struct EktCrowd **out);
+enum EktStatus ekt_life_create(uint32_t max_residents, struct EktLife **out);
 
-// Destroy a crowd cursor. NULL is a no-op.
+// Destroy a resident table. NULL is a no-op.
 //
 // # Safety
-// `crowd` must be NULL or a live handle from `ekt_crowd_create`.
-void ekt_crowd_destroy(struct EktCrowd *crowd);
+// `life` must be NULL or a live handle from `ekt_life_create`.
+void ekt_life_destroy(struct EktLife *life);
 
-// `rows > 0`: every frame decides exactly `min(rows, population)` NPCs
-// round-robin and ignores time, so a strategy game's daily pulse is repeatable
-// (a new crowd has 256). `rows = 0`: opt in to the wall-clock budget: each
-// frame decides as many NPCs as fit its `budget_ns` by measured time, which is
-// not repeatable (`EktBudgetReport.wall_clock` is 1).
+// EKIT-AIHASH v1 of every resident's long-term life (goal, target, plan,
+// step, progress, pulses, deadline, interrupt, the goal saved by an
+// interrupt, and the memory oldest first), from `seed`: the part of the AI's
+// state that the next decisions depend on, for a lockstep checksum next to
+// `ekt_decisions_hash` (pass that hash as `seed` to get one number per
+// tick). Allocates nothing. The word order is in `docs/lockstep.md`.
+// `*out_hash` is written 0 on failure.
 //
 // # Safety
-// `crowd` must be a live handle.
-enum EktStatus ekt_crowd_set_fixed_rows(struct EktCrowd *crowd, uint32_t rows);
-
-// Decide the crowd's next frame of NPCs (its fixed row count, or with a
-// wall-clock crowd as many as fit in `budget_ns`), starting where the last
-// frame stopped, and return. `raw_or_features`,
-// `candidates` and `decisions` hold the whole population (`population` rows,
-// laid out as for `ekt_thinker_think_cpu`); `decisions` is in/out, and NPCs
-// not reached this frame keep their entry. The walk wraps at the end of the
-// population. A frame always decides at least one NPC, splits its rows into
-// calls of at most the thinker's `max_batch` (so worker threads apply), and
-// stops before a call the measured rate says would not fit. A frame that
-// overruns shrinks the next frame's row cap; one that finishes its rows early
-// raises it. The traces of the frame's rows (first `max_trace`, row order from
-// `out_report->first_row`) go to `out_traces`; `out_report->trace_count` is
-// how many were written there (at most `max_traces_out`).
-//
-// A fixed-rows crowd (the default) ignores time (`budget_ns` may be `0`) and
-// decides exactly its row count. A wall-clock crowd
-// (`ekt_crowd_set_fixed_rows(crowd, 0)`) needs `budget_ns > 0`
-// (`EKT_STATUS_SHAPE_MISMATCH` otherwise) and sets the report's `wall_clock`
-// to 1; the time checks above apply to it only. Several brains
-// share one frame budget by subtracting each report's `spent_ns` before the
-// next brain's call. Allocates nothing.
-//
-// # Safety
-// `thinker`, `brain` and `crowd` must be live handles; `adapter` NULL or a
-// live handle; `raw_or_features` valid for its `len` float reads;
-// `candidates` valid for `population` reads; `decisions` valid for
-// `population` reads and writes; `out_traces` NULL (when `max_traces_out ==
-// 0`) or valid for `max_traces_out` writes; `out_report` NULL or valid for a
-// write.
-enum EktStatus ekt_thinker_think_budget(struct EktThinker *thinker,
-                                        const struct EktBrain *brain,
-                                        struct EktCrowd *crowd,
-                                        uint64_t budget_ns,
-                                        uint64_t state_version,
-                                        const struct EktAdapter *adapter,
-                                        struct EktTensorView raw_or_features,
-                                        size_t row_stride,
-                                        const struct EktNpcCandidates *candidates,
-                                        struct EktDecision *decisions,
-                                        struct EktTraceEntry *out_traces,
-                                        size_t max_traces_out,
-                                        struct EktBudgetReport *out_report);
-
-// Copy the NPCs a budgeted frame decided (`report->first_row`, wrapping, for
-// `report->rows_decided` rows) from `fresh` into `live` (both `rows` long,
-// the population), only while the game is still at `report->state_version`;
-// the other NPCs' entries in `live` are untouched. Returns
-// `EKT_STATUS_STALE_STATE` and copies nothing when the versions differ, and
-// `EKT_STATUS_SHAPE_MISMATCH` for a report that does not fit `rows`.
-//
-// # Safety
-// `report` valid for a read; `fresh` and `live` valid for `rows` reads /
-// writes and not overlapping.
-enum EktStatus ekt_budget_apply(const struct EktBudgetReport *report,
-                                uint64_t current_state_version,
-                                const struct EktDecision *fresh,
-                                struct EktDecision *live,
-                                uint32_t rows);
+// `life` must be a live handle; `out_hash` valid for a write.
+enum EktStatus ekt_life_hash(const struct EktLife *life, uint64_t seed, uint64_t *out_hash);
 
 // Create a replay log for `brain` + `adapter`: a ring
 // of `capacity_bytes` (at most 1 GiB) that must fit one record of
@@ -747,6 +918,39 @@ enum EktStatus ekt_replay_record(struct EktReplay *replay,
                                  const struct EktDecision *after,
                                  const struct EktThinkReport *report);
 
+// Record one `ekt_thinker_think_life` call (replay format 11): what
+// `ekt_replay_record` stores, each row's mode after the call (`modes`,
+// `batch_rows` long from `ekt_thinker_modes`, or NULL for a brain without
+// modes), the call's `pulse` and `residents`, each row's resident state
+// before the call (`life_before`, `batch_rows * EKT_LIFE_ROW_WORDS` words
+// that `ekt_life_save_rows` copied right before the think call) and after
+// it (read from `life` now). `ekt_replay_check_file` re-decides the call
+// from `life_before` and checks the decisions, the modes and every
+// resident's state after the call bit for bit; it needs nothing recorded
+// before the call, so a trimmed window or a stream that dropped calls
+// re-decides too. Push events with `ekt_life_push_event_recorded` and
+// forget residents with `ekt_life_clear_recorded` so the replay also sees
+// them between calls. Allocates nothing.
+//
+// # Safety
+// As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
+// `residents` valid for `batch_rows` reads; `life_before` valid for
+// `batch_rows * EKT_LIFE_ROW_WORDS` reads; `life` a live handle.
+enum EktStatus ekt_replay_record_life(struct EktReplay *replay,
+                                      uint64_t state_version,
+                                      struct EktTensorView raw_or_features,
+                                      size_t row_stride,
+                                      const struct EktNpcCandidates *candidates,
+                                      uint32_t batch_rows,
+                                      const struct EktDecision *before,
+                                      const struct EktDecision *after,
+                                      const struct EktThinkReport *report,
+                                      const struct EktModeState *modes,
+                                      uint64_t pulse,
+                                      const uint32_t *residents,
+                                      const uint32_t *life_before,
+                                      const struct EktLife *life);
+
 // Write the log to `path` as one self-contained file: the brain, the
 // adapter and the recorded calls, oldest first. Call it off the pulse (it
 // allocates the file image). This file is the bug report: `ekt_replay_check_file`
@@ -770,6 +974,127 @@ enum EktStatus ekt_replay_write(const struct EktReplay *replay, const char *path
 // `path` a valid NUL-terminated string; `out_report` valid for a write.
 enum EktStatus ekt_replay_check_file(const char *path,
                                      struct EktReplayReport *out_report);
+
+// `ekt_replay_check_file`, and the digest of every decision it re-decided:
+// FNV-1a 64 over each decision's `verb_id`, `action_id`, `target_id`,
+// `waypoint_id` and the score's bits (4 little-endian bytes each), oldest
+// record first; after a life record's decisions (replay format 8) also the
+// `ekt_life_hash` (seed 0) of its residents after the call, as 8
+// little-endian bytes, so a goal, plan step or memory that diverged changes
+// it (files without life digest as before). Two machines that re-decide a
+// replay to the same digest decided every row to the same bits; the
+// desync-check kit
+// (`examples/c/desync_check.c`) compares it with the committed golden
+// digests. `*out_digest` is written 0 on failure.
+//
+// # Safety
+// `path` a valid NUL-terminated string; `out_report` and `out_digest`
+// valid for a write.
+enum EktStatus ekt_replay_digest_file(const char *path,
+                                      struct EktReplayReport *out_report,
+                                      uint64_t *out_digest);
+
+// EKIT-AIHASH v1 of every row's perception memory, from `seed`: the part
+// of the AI's state that later perceive calls and decisions depend on, for
+// a lockstep or rollback checksum next to `ekt_decisions_hash` and
+// `ekt_life_hash` (pass the previous hash as `seed` to get one number per
+// tick). Allocates nothing. The word order is in `docs/lockstep.md`.
+// `*out_hash` is written 0 on failure.
+//
+// # Safety
+// `memory` must be a live handle; `out_hash` valid for a write.
+enum EktStatus ekt_memory_hash(const struct EktMemory *memory, uint64_t seed, uint64_t *out_hash);
+
+// Open a sync log: a recorder of the game's own per-tick state (positions,
+// RNG, entity counts, physics), independent of brains and thinkers.
+// `capacity_bytes` (at least 256) of storage is allocated here and nothing
+// is allocated per tick afterwards. A tick takes 32 bytes, 16 per channel
+// it touched and, unless `EKT_SYNC_HASH_ONLY`, 20 per record plus its data.
+// `ring_ticks` 0 keeps the first ticks until the storage is full (then
+// keeps hashing without storing); N > 0 keeps the last N ticks (fewer if
+// the storage fills first), for always-on desync and crash capture.
+// `flags`: `EKT_SYNC_HASH_ONLY`, `EKT_SYNC_CANONICAL_NAN`; other bits must
+// be 0. Close with `ekt_sync_close`.
+//
+// # Safety
+// `out` valid for a write.
+enum EktStatus ekt_sync_open(uint64_t capacity_bytes,
+                             uint32_t ring_ticks,
+                             uint32_t flags,
+                             struct EktSyncLog **out);
+
+// Close a sync log. NULL is a no-op.
+//
+// # Safety
+// `log` NULL or a handle from `ekt_sync_open` not closed before.
+void ekt_sync_close(struct EktSyncLog *log);
+
+// Begin tick `tick`; every record until `ekt_sync_end_tick` belongs to it.
+// Tick numbers must increase (a rollback game records confirmed ticks).
+//
+// # Safety
+// `log` live.
+enum EktStatus ekt_sync_begin_tick(struct EktSyncLog *log, uint64_t tick);
+
+// Record `len` raw bytes for `entity_id` (`EKT_SYNC_NO_ENTITY` for none) on
+// channel `channel_id`, hashed and kept as given. A struct with padding
+// hashes its padding: zero it, or record the fields with the typed
+// functions. Record in a canonical order (by entity id), never in the
+// order of a hash map. `bytes` may be NULL when `len == 0`.
+//
+// # Safety
+// `log` live; `bytes` valid for `len` reads.
+enum EktStatus ekt_sync_record(struct EktSyncLog *log,
+                               uint32_t channel_id,
+                               uint64_t entity_id,
+                               const void *bytes,
+                               size_t len);
+
+// Put this tick's Ekit decisions on channel `channel_id`, so the AI and
+// the game state share one timeline. `flags` 0: one record per row (kind
+// decision: verb, action, target, waypoint, score), for `entity_ids[r]`,
+// or row index `r` when `entity_ids` is NULL. `EKT_SYNC_DECISIONS_AIHASH`:
+// one record, the rows' `ekt_decisions_hash` seeded with the open tick's
+// number, for `EKT_SYNC_NO_ENTITY`. `decisions` may be NULL when
+// `rows == 0`.
+//
+// # Safety
+// `log` live; `decisions` valid for `rows` reads; `entity_ids` NULL or
+// valid for `rows` reads.
+enum EktStatus ekt_sync_record_decisions(struct EktSyncLog *log,
+                                         uint32_t channel_id,
+                                         const struct EktDecision *decisions,
+                                         uint32_t rows,
+                                         const uint64_t *entity_ids,
+                                         uint32_t flags);
+
+// End the open tick and write its hash (EKIT-SYNCHASH v1, the same on
+// every machine for the same records) to `*out_hash` (may be NULL): send
+// it to the peers; on a mismatch, save the log with `ekt_sync_write_file`.
+//
+// # Safety
+// `log` live; `out_hash` NULL or valid for a write.
+enum EktStatus ekt_sync_end_tick(struct EktSyncLog *log, uint64_t *out_hash);
+
+// Write the `.ekitsync` file (every ended tick in storage) into `buf`.
+// `*out_len` is the file's length; when `buf_len` is smaller, nothing is
+// written and the call returns `EKT_STATUS_CAPACITY_EXCEEDED` (call with
+// `buf` NULL and `buf_len` 0 to ask the size). Allocates nothing, so it is
+// safe in a crash handler that cannot allocate.
+//
+// # Safety
+// `log` live; `buf` NULL or valid for `buf_len` writes; `out_len` valid
+// for a write.
+enum EktStatus ekt_sync_write(const struct EktSyncLog *log,
+                              uint8_t *buf,
+                              size_t buf_len,
+                              size_t *out_len);
+
+// Write the `.ekitsync` file to `path` (created or replaced).
+//
+// # Safety
+// `log` live; `path` NUL-terminated.
+enum EktStatus ekt_sync_write_file(const struct EktSyncLog *log, const char *path);
 
 #ifdef __cplusplus
 }  // extern "C"
@@ -796,24 +1121,6 @@ EKT_LAYOUT64(sizeof(EktTensorView) == 16);
 EKT_LAYOUT64(EKT_ALIGNOF(EktTensorView) == 8);
 EKT_LAYOUT64(offsetof(EktTensorView, data) == 0);
 EKT_LAYOUT64(offsetof(EktTensorView, len) == 8);
-
-EKT_LAYOUT(sizeof(EktBudgetReport) == 96);
-EKT_LAYOUT64(EKT_ALIGNOF(EktBudgetReport) == 8);
-EKT_LAYOUT(offsetof(EktBudgetReport, rows_decided) == 0);
-EKT_LAYOUT(offsetof(EktBudgetReport, rows_processed) == 4);
-EKT_LAYOUT(offsetof(EktBudgetReport, rows_failed) == 8);
-EKT_LAYOUT(offsetof(EktBudgetReport, rows_no_legal) == 12);
-EKT_LAYOUT(offsetof(EktBudgetReport, trace_count) == 16);
-EKT_LAYOUT(offsetof(EktBudgetReport, first_row) == 20);
-EKT_LAYOUT(offsetof(EktBudgetReport, next_row) == 24);
-EKT_LAYOUT(offsetof(EktBudgetReport, next_row_cap) == 28);
-EKT_LAYOUT(offsetof(EktBudgetReport, chunks) == 32);
-EKT_LAYOUT(offsetof(EktBudgetReport, overrun) == 36);
-EKT_LAYOUT(offsetof(EktBudgetReport, budget_ns) == 40);
-EKT_LAYOUT(offsetof(EktBudgetReport, spent_ns) == 48);
-EKT_LAYOUT(offsetof(EktBudgetReport, state_version) == 56);
-EKT_LAYOUT(offsetof(EktBudgetReport, wall_clock) == 64);
-EKT_LAYOUT(offsetof(EktBudgetReport, reserved_tail2) == 68);
 
 EKT_LAYOUT(sizeof(EktReplayReport) == 64);
 EKT_LAYOUT64(EKT_ALIGNOF(EktReplayReport) == 8);
@@ -893,6 +1200,55 @@ EKT_LAYOUT(offsetof(EktThinkReport, reserved) == 20);
 EKT_LAYOUT(offsetof(EktThinkReport, measured_cpu_ns) == 24);
 EKT_LAYOUT(offsetof(EktThinkReport, state_version) == 32);
 EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail) == 40);
+
+EKT_LAYOUT(sizeof(EktExplainTerm) == 24);
+EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTerm) == 4);
+EKT_LAYOUT(offsetof(EktExplainTerm, input) == 0);
+EKT_LAYOUT(offsetof(EktExplainTerm, feature) == 4);
+EKT_LAYOUT(offsetof(EktExplainTerm, value) == 8);
+EKT_LAYOUT(offsetof(EktExplainTerm, weight) == 12);
+EKT_LAYOUT(offsetof(EktExplainTerm, contribution) == 16);
+EKT_LAYOUT(offsetof(EktExplainTerm, reserved) == 20);
+
+EKT_LAYOUT(sizeof(EktExplainVerb) == 72);
+EKT_LAYOUT64(EKT_ALIGNOF(EktExplainVerb) == 4);
+EKT_LAYOUT(offsetof(EktExplainVerb, action_id) == 0);
+EKT_LAYOUT(offsetof(EktExplainVerb, legal) == 4);
+EKT_LAYOUT(offsetof(EktExplainVerb, target_id) == 8);
+EKT_LAYOUT(offsetof(EktExplainVerb, timing_veto) == 12);
+EKT_LAYOUT(offsetof(EktExplainVerb, bias) == 16);
+EKT_LAYOUT(offsetof(EktExplainVerb, target_term) == 20);
+EKT_LAYOUT(offsetof(EktExplainVerb, goal_term) == 24);
+EKT_LAYOUT(offsetof(EktExplainVerb, memory_term) == 28);
+EKT_LAYOUT(offsetof(EktExplainVerb, switch_term) == 32);
+EKT_LAYOUT(offsetof(EktExplainVerb, consider) == 36);
+EKT_LAYOUT(offsetof(EktExplainVerb, logit) == 40);
+EKT_LAYOUT(offsetof(EktExplainVerb, probability) == 44);
+EKT_LAYOUT(offsetof(EktExplainVerb, first_term) == 48);
+EKT_LAYOUT(offsetof(EktExplainVerb, term_count) == 52);
+EKT_LAYOUT(offsetof(EktExplainVerb, mode_term) == 56);
+EKT_LAYOUT(offsetof(EktExplainVerb, reserved_tail) == 60);
+
+EKT_LAYOUT(sizeof(EktExplainReport) == 68);
+EKT_LAYOUT64(EKT_ALIGNOF(EktExplainReport) == 4);
+EKT_LAYOUT(offsetof(EktExplainReport, decision) == 0);
+EKT_LAYOUT(offsetof(EktExplainReport, reason) == 20);
+EKT_LAYOUT(offsetof(EktExplainReport, style_id) == 24);
+EKT_LAYOUT(offsetof(EktExplainReport, verb_count) == 28);
+EKT_LAYOUT(offsetof(EktExplainReport, term_count) == 32);
+EKT_LAYOUT(offsetof(EktExplainReport, mode_id) == 36);
+EKT_LAYOUT(offsetof(EktExplainReport, mode_from_id) == 40);
+EKT_LAYOUT(offsetof(EktExplainReport, mode_transition) == 44);
+EKT_LAYOUT(offsetof(EktExplainReport, mode_age_pulses) == 48);
+EKT_LAYOUT(offsetof(EktExplainReport, reserved_tail) == 52);
+
+EKT_LAYOUT(sizeof(EktModeState) == 32);
+EKT_LAYOUT64(EKT_ALIGNOF(EktModeState) == 4);
+EKT_LAYOUT(offsetof(EktModeState, mode_id) == 0);
+EKT_LAYOUT(offsetof(EktModeState, mode_age_pulses) == 4);
+EKT_LAYOUT(offsetof(EktModeState, from_mode_id) == 8);
+EKT_LAYOUT(offsetof(EktModeState, transition) == 12);
+EKT_LAYOUT(offsetof(EktModeState, reserved_tail) == 16);
 
 #undef EKT_LAYOUT64
 #undef EKT_ALIGNOF

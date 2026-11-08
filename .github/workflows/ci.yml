@@ -63,15 +63,17 @@ jobs:
             fi
             exit 1
           }
-      - name: ekt.h and ekt_core.h mix in either order (C99, C11, C++11)
+      - name: 1.0 core API is the allowlist, at most 40 functions
+        run: python3 scripts/check-core-api.py
+      - name: ekt.h, ekt_core.h and ekt_experimental.h mix in any order (C99, C11, C++11)
         working-directory: crates/ekit-ffi
         run: |
-          for def in "" -DEKT_FULL_FIRST; do
+          for order in 0 1 2 3 4 5 6; do
             for std in c99 c11; do
-              cc -std=$std -Wall -Wextra -Werror -pedantic -I include $def \
+              cc -std=$std -Wall -Wextra -Werror -pedantic -I include -DEKT_ORDER=$order \
                 -fsyntax-only examples/c/mixed_headers.c
             done
-            c++ -std=c++11 -Wall -Wextra -Werror -I include $def \
+            c++ -std=c++11 -Wall -Wextra -Werror -I include -DEKT_ORDER=$order \
               -fsyntax-only -x c++ examples/c/mixed_headers.c
           done
       - name: cargo doc (broken links fail)
@@ -495,9 +497,10 @@ jobs:
         run: cbindgen --config cbindgen.toml --crate ekit-ffi --output include/ekt.h
       - name: Fail if header changed
         run: git diff --exit-code -- crates/ekit-ffi/include/ekt.h
-      - name: ekt_core.h is byte-identical to its declarations in ekt.h
-        # The core tier is generated from the (just regenerated) full header;
-        # this fails on any drift and names the declarations that differ.
+      - name: ekt_core.h and ekt_experimental.h are byte-identical to their declarations in ekt.h
+        # Both are generated from the (just regenerated) full header and
+        # docs/api-1.0-core.txt; this fails on any drift and names the
+        # declarations that differ.
         run: cargo test --locked -p ekit-ffi --no-default-features --test core_header
 
   msrv:

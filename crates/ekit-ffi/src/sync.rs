@@ -61,6 +61,7 @@ pub const EKT_SYNC_WHAT_VALUE: u32 = 6;
 pub const EKT_SYNC_WHAT_HASH_ONLY: u32 = 7;
 
 /// Opaque sync log: per-tick hashes and records of the game's own state.
+#[cfg(not(ekt_core_h))]
 pub struct EktSyncLog {
     inner: SyncLog,
 }

@@ -22,8 +22,8 @@ name: Release
 #   ekit-VERSION-wasm32-unknown-unknown-cpu.tar.gz
 #   ekit-VERSION.cdx.json                    CycloneDX SBOM of ekit-ffi
 #   SHA256SUMS                               of every file above
-# Each archive: include/ekt.h, include/ekt_core.h, lib/, bin/ (full builds),
-# README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE, CHANGELOG.md (this
+# Each archive: include/ekt.h, ekt_core.h and ekt_experimental.h, lib/,
+# bin/ (full builds), README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE, CHANGELOG.md (this
 # version's section), BUILD-INFO.txt, docs/ and the C examples with the
 # sample brains. Every file also gets a build-provenance attestation (where
 # the repository's plan supports attestations; see docs/releasing.md).

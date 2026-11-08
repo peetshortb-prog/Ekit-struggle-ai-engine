@@ -34,11 +34,12 @@ after_includes = """
 //   written as 0 (outputs). Later versions give them meaning with 0 as the
 //   old behaviour, so a struct never changes size. Check
 //   ekt_abi_version() == EKT_ABI_VERSION at startup.
-// * Stability: the CPU decision core (brains, adapters, thinker, crowds,
-//   life, squads, shares, hot-swap slots, replay and training logs) is
-//   stable. The GPU engine (ekt_engine_*, ekt_graph_*, ekt_plan_*, tickets),
-//   the GPU thinker and the helper process (ekt_remote_*) are experimental:
-//   signatures are frozen, behaviour may still change.
+// * Stability: the functions and types of ekt_core.h are the 1.0 core,
+//   covered by the ABI freeze (docs/api-1.0.md). Everything else in ekt.h
+//   is also in ekt_experimental.h and is experimental: NOT covered by the
+//   ABI freeze. It may change or be removed in a later release (always
+//   announced in CHANGELOG.md). ekt.h declares both, so code that includes
+//   it keeps compiling.
 // * Determinism: the CPU thinker decides bit-identically on every platform
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.

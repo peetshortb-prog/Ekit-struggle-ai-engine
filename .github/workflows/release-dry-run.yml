@@ -70,7 +70,7 @@ jobs:
             mkdir -p "$RUNNER_TEMP/$kind" && tar -xzf "dist/ekit-$VERSION-$kind.tar.gz" -C "$RUNNER_TEMP/$kind"
             (
               cd "$RUNNER_TEMP/$kind/ekit-$VERSION-$kind" && mkdir -p target
-              test -f include/ekt.h && test -f include/ekt_core.h && test -f LICENSE-MIT && test -f BUILD-INFO.txt
+              test -f include/ekt.h && test -f include/ekt_core.h && test -f include/ekt_experimental.h && test -f LICENSE-MIT && test -f BUILD-INFO.txt
               for ex in think_cpu core_smoke; do
                 cc -std=c99 -Wall -Wextra -Werror -I include "examples/c/$ex.c" lib/libekt.a -lpthread -ldl -lm -o "target/$ex"
                 "./target/$ex" | tee "target/$ex.log"
