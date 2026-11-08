@@ -160,7 +160,7 @@ for the "Ekit Verified" mark.
 
 - [`spec/brain-v1.md`](spec/brain-v1.md): the text brain language (grammar, keywords, considerations scoring, modes, limits, errors, `min_format`, `include` / `const` / `override`)
 - [`spec/decision-math-v3.md`](spec/decision-math-v3.md): how a decision is computed, operation by operation
-- [`spec/replay-v7.md`](spec/replay-v7.md): the replay file and the binary brain, byte by byte
+- [`spec/replay-v11.md`](spec/replay-v11.md): the replay file and the binary brain, byte by byte
 - [`spec/perception-v1.md`](spec/perception-v1.md): the perception and memory helpers
 - [`spec/aihash-v1.md`](spec/aihash-v1.md): the lockstep hash (EKIT-AIHASH v1)
 

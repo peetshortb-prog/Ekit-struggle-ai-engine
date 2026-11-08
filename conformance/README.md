@@ -9,9 +9,10 @@ language, conforms to a suite version when it passes every vector of it.
 Suite 2.2.0: **211 vectors**, for brain feature level 18 (binary brain
 format 18), decision math 3, replay formats 1 to 7, perception 1 and
 AIHASH 1, as the reference engine writes them at brain format 18 / replay
-format 11. The [specifications](../spec/README.md) are at revision 2 and do
-not yet describe brain formats 16 to 18 or replay formats 8 to 11 (squad,
-routine and planner lines, life records).
+format 11. The [specifications](../spec/README.md) describe these formats
+([brain-v1](../spec/brain-v1.md) revision 3,
+[replay-v11](../spec/replay-v11.md) revision 3). No vector yet covers the
+squad, routine or planner lines or replay formats 8 to 11.
 
 | Kind | Vectors | Checks | Reachable through the C ABI |
 |---|---|---|---|
@@ -344,5 +345,6 @@ EKT_WRITE_CONFORMANCE=1 cargo test -p ekit-ffi --test conformance
 
 Bump `SUITE_VERSION` (in `suite.rs`) whenever the vector
 set changes. The `the_spec_replay_encoder_writes_what_the_engine_writes`
-test checks the generator's own encoder of `spec/replay-v7.md` against the
+test checks the generator's own encoder of the format-7 layouts
+(`spec/replay-v7.md`, repeated in `spec/replay-v11.md`) against the
 engine's `ReplayLog::to_bytes` for plain, mode and perception records.
