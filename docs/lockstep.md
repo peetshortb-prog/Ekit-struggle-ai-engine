@@ -13,6 +13,12 @@ This page says what the game has to do so it stays that way, what to
 snapshot for rollback, and how to check it every tick with the AI state hash.
 The demo in `examples/lockstep/` does all of it with 200 units and 4 peers.
 
+The AI state hash covers what passes through the decision engine. Most
+desyncs start in the game's own simulation (positions, RNG, entity counts,
+physics): record those with the sync tracer ([sync-tracer.md](sync-tracer.md)),
+put the AI's decisions on a channel of the same log, and compare two peers'
+`.ekitsync` files down to the tick, channel, entity and byte.
+
 ## The demo
 
 ```text
@@ -114,6 +120,12 @@ saved goal | saved target << 32,  saved step | saved progress << 32,
 saved pulses,  saved pulses left,  memory_len,
 memory[0] | memory[1] << 32, ..., memory[6] | memory[7] << 32     (oldest first, EKT_NO_ID past memory_len)
 ```
+
+A resident with planner state (non-zero facts, plan facts or plan status:
+a brain with `facts = ...` and `ekt_life_set_facts`) adds three more words
+right after its 17: `facts`, `plan_facts`, `plan_status`
+(`EktLifePlanInfo`). A table that never saw the planner hashes exactly as
+before, so every test vector below still holds.
 
 Test vectors (from `crates/ekit-core/src/statehash.rs`, which an
 independent implementation of the text above reproduced): no rows, seed 0:

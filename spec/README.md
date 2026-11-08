@@ -1,0 +1,94 @@
+# Ekit specifications
+
+Ekit (to be renamed Fatelock) decides what game characters do: one text
+**brain** per role, the same decision bits on every machine, behind a C ABI.
+These documents specify everything another implementation needs to make the
+same decisions as this engine, bit for bit:
+
+| Document | What it fixes | Version of the thing | Revision |
+|---|---|---|---|
+| [brain-v1.md](brain-v1.md) | The text brain language: lexical rules, grammar (EBNF), every keyword, considerations scoring, modes and transitions, declared ranges, limits, errors, `min_format`, composition (`include`, `const`, `override action`), the observation adapter (with its `perceive.` fields) | Brain language 1, feature level (`min_format`) 15 | 2 |
+| [decision-math-v3.md](decision-math-v3.md) | How a decision is computed: the mode step, scores (utility logits and considerations), curves, the engine's `exp` (bit-exact), softmax, targets, waypoints, the supervisor, variety, ties, NaN (the canonical NaN) and infinity, the life path (goals, plans, memory), traces, float-mode requirements | Decision math 3 (`DECISION_MATH_VERSION`) | 2 |
+| [replay-v7.md](replay-v7.md) | Byte layouts: the replay file (`UAEREPL1`, formats 1 to 7: decision, mode and perception records) and its re-check, the binary brain (`UAEBRN01`, formats 9 to 15), compatibility rules | Replay format 7, binary brain format 15 | 2 (was `replay-v5.md`) |
+| [perception-v1.md](perception-v1.md) | The perception and memory helpers (`ekt_memory_*`): their structures word by word, vision, hearing, the suspicion meter, the rings, the outputs and how they are written into rows | Perception 1 | 1 |
+| [aihash-v1.md](aihash-v1.md) | EKIT-AIHASH v1, the lockstep hash of a tick's decisions (`ekt_decisions_hash`) and of the life table (`ekt_life_hash`) | AIHASH 1 (frozen) | 1 |
+
+The [conformance suite](../conformance/README.md) turns these documents into
+test vectors: inputs and the reference engine's exact outputs. An
+implementation conforms when it passes every vector of the suite version it
+claims (`certify` runs them and writes a report). Suite **2.1.0** goes with
+the revisions in the table above.
+
+## Status and authority
+
+This repository's engine is the **reference implementation**. Where a
+document and the reference engine disagree, the disagreement is a bug in one
+of them and is fixed by a new document revision or suite version; until then
+the reference engine's behaviour, as captured in the conformance vectors, is
+normative. Ekit maintains the specifications, the conformance suite and the
+"Ekit Verified" mark (see the [conformance README](../conformance/README.md#the-verified-mark));
+anyone may implement them.
+
+## Conventions
+
+* **MUST**, **MUST NOT**, **SHOULD** and **MAY** are used as in RFC 2119.
+* `f32` is IEEE 754 binary32 and `f64` binary64. Every `f32` operation is
+  rounded to nearest, ties to even, unless a document says otherwise.
+* Integers are unsigned unless stated; `u32` arithmetic that cannot overflow
+  is written plainly, wrapping and saturating arithmetic is called out.
+* `NO_ID` is `0xFFFFFFFF` (`u32::MAX`, `EKT_NO_ID`): "no verb / target /
+  waypoint / goal / mode".
+* Byte layouts are little-endian.
+* Pseudo-code is Rust-like. `a[i..j]` is a half-open range; loops run in
+  increasing index order, and **that order is normative wherever floats are
+  accumulated**.
+* "The reference engine" is `ekit-core` and the `ekt` C library of this
+  repository at the version that publishes the suite.
+
+## Versioning
+
+Two numbers are kept apart:
+
+* **The version of the thing a document fixes** is part of the file name:
+  `brain-v1` is brain language 1, `decision-math-v3` decision math 3,
+  `replay-v7` replay file format 7 (with binary brain format 15),
+  `perception-v1`, `aihash-v1`. When the thing gets a new
+  version that changes how existing input is read or decided, the document
+  gets a new file (the old one stays as long as readers must support the old
+  version). When the thing only grows (a new keyword at a higher feature
+  level, a new replay format that readers add to the ones they read), the
+  file is renamed only if its name carries the format number, as `replay-v5`
+  became `replay-v7`.
+* **The document revision** counts edits of one document. Each document
+  ends with a revision history table naming the suite version each revision
+  goes with. Revision 2 of every older document goes with suite 2.0.0;
+  suite 2.1.0 changed no document.
+
+What each version means:
+
+* **Brain language** (`brain-v1`): a new keyword raises the feature level a
+  brain declares with `min_format` (now 15); the language version changes
+  only if existing text changes meaning (it has not).
+* **Decision math** (`decision-math-v3`): bumped whenever any change could
+  alter a decision's bits for the same inputs. It is written into every
+  replay file. Considerations scoring and modes did not bump it: a brain
+  without them decides exactly as before.
+* **Replay format** (`replay-v7`) and **binary brain format** (15): bumped
+  when bytes change. Readers keep reading the older formats listed.
+* **Perception** (`perception-v1`) and **AIHASH** (`aihash-v1`, frozen).
+* **Conformance suite** (`suite_version` in `conformance/manifest.json`):
+  semantic versioning; a new vector is a minor bump, a changed expected
+  output follows a decision-math bump, a change of the vector format (new
+  fields an implementation must check) is a major bump. 2.0.0 changed the
+  vector format (candidate rows carry the mode fields, traces the mode
+  fields, think calls the expected modes, new kinds `hash` and
+  `perception`). 2.1.0 removed the `checks` kind (the Workbench's `.checks`
+  vectors moved to the Workbench).
+
+## Revision history (this README)
+
+| Revision | Suite | Changes |
+|---|---|---|
+| 1 | 1.0.0 | Brain-v1 r1, decision-math-v3 r1, replay-v5 r1; an appendix listed the engine pull requests not yet specified (#72 considerations, #75 desync kit, #76 semantic lint, #78 modes, #79 per-tick hash, #80 perception and memory). |
+| 2 | 2.0.0 | Every pending extension is merged in the engine and now specified: #72 and #78 in brain-v1 r2 and decision-math-v3 r2, #76 (declared ranges, lint codes) in brain-v1 r2, #80 in perception-v1 and replay-v7 (format 7), #79 in aihash-v1, #75's replay digest in replay-v7 section 1.4. The appendix is gone. Not specified: engine features with no effect on decisions or files (the console hooks, release packaging), and anything not yet merged on the reference engine. |
+| 3 | 2.1.0 | The Workbench's `.checks` language is no longer specified here: the Workbench is a separate product, and its checks vectors moved to the Workbench. The engine documents are unchanged. |

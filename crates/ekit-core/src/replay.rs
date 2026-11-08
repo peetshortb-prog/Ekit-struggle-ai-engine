@@ -18,12 +18,15 @@ use std::path::Path;
 
 use crate::brain::Brain;
 use crate::brain::NO_ID;
+use crate::coord::SquadRow;
 use crate::error::{CoreError, Result};
+use crate::life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS, LIFE_ROW_WORDS_V8};
 use crate::modes::ModeState;
 use crate::perception::{
     from_words, words_of, MemoryConfig, MemoryTable, NoiseEvent, PerceiveInput, PerceptionBinding,
     BINDING_WORDS, CONFIG_WORDS, INPUT_WORDS, NOISE_WORDS, ROW_WORDS,
 };
+use crate::routine::{OrderBoard, OrderSlot, RoutineRow};
 use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
 
 /// File magic: `UAEREPL1`. Frozen: the pre-rename name stays so every
@@ -43,8 +46,39 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// once reserved words), so a format-5 file reads as format 6 without
 /// recorded modes. Version 7 (perception and memory) may hold perception
 /// records ([`crate::MemoryTable::perceive_recorded`]) before a decision
-/// call; a log without any is still written as format 6.
-pub const REPLAY_FORMAT_VERSION: u32 = 7;
+/// call; a log without any is still written as format 6. Version 8 (life)
+/// may hold life records ([`ReplayLog::record_life`]): a decision call on
+/// the life path with each row's resident, the game's pulse and every touched
+/// resident's whole state ([`LifeTable::row_words`]) before and after the
+/// call, and life events ([`LifeTable::push_event_recorded`],
+/// [`LifeTable::clear_recorded`]) between calls. Every life record carries
+/// the state it starts from, so any window of records re-decides on its own
+/// (a trimmed crash dump, a live stream that dropped frames); a log without
+/// life is still written as format 7 or 6. Version 9 (squad coordination)
+/// may hold squad records ([`ReplayLog::record_squad`]): each row's
+/// [`SquadRow`] before and after the call, re-decided with
+/// [`CpuThinker::think_squad`]; only a log that holds one is written as
+/// format 9. Version 10 (routines, brain format 17) may hold routine
+/// records ([`ReplayLog::record_routine`]): the call's pulse, every row's
+/// [`RoutineRow`] before and after, the order board before the call and
+/// each row's mode; only a log that holds one is written as format 10.
+/// Version 11 (the planner, brain format 18) widens life records: each
+/// resident's state carries the planner words too ([`LIFE_ROW_WORDS`]; 34
+/// words in formats 8 to 10, read with the planner words 0), a life record
+/// carries the planner node budget the call ran with
+/// ([`ReplayLog::set_plan_budget`]), and a life event may set a resident's
+/// facts ([`LifeTable::set_facts_recorded`]). A log with life records or
+/// events is written as format 11.
+pub const REPLAY_FORMAT_VERSION: u32 = 11;
+/// Format written when the log holds a routine record.
+pub const REPLAY_FORMAT_ROUTINE: u32 = 10;
+/// First replay format that may hold life records and events.
+const LIFE_FORMAT: u32 = 8;
+/// First replay format that may hold squad records.
+const SQUAD_FORMAT: u32 = 9;
+/// First replay format whose life records carry the planner words and the
+/// node budget, and whose life events may set facts.
+const LIFE_PLAN_FORMAT: u32 = 11;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
@@ -68,11 +102,85 @@ const RECORD_MARKER: u32 = 0x5245_4344; // "RECD"
 const RECORD_MARKER_MODES: u32 = 0x5245_434d; // "RECM"
 /// Words of one recorded [`ModeState`]: its fields before `reserved_tail`.
 const MODE_WORDS: usize = 4;
+/// A squad record: each row's [`SquadRow`] before and after (format 9).
+const RECORD_MARKER_SQUAD: u32 = 0x5245_4353; // "RECS"
+/// Words of one recorded [`SquadRow`]: its fields before `reserved`.
+const SQUAD_WORDS: usize = 6;
+const _: () = assert!(std::mem::offset_of!(SquadRow, reserved) == SQUAD_WORDS * 4);
 /// A perception record (format 7): one perceive call's inputs and the
 /// memory of its rows before it, for the decision call that follows.
 const RECORD_MARKER_PERCEPTION: u32 = 0x5245_4350; // "RECP"
 /// Perception record header words: marker, inputs, noises, first_row.
 const PHEAD_WORDS: usize = 4;
+/// A decision call on the life path (format 8): the plain record's fields,
+/// then the call's flags and pulse, each row's resident and every row's
+/// resident state before and after the call.
+const RECORD_MARKER_LIFE: u32 = 0x5245_434c; // "RECL"
+/// Life record header words: the plain header, flags, pulse (2), planner
+/// node budget (format 11).
+const LHEAD_WORDS: usize = HEAD_WORDS + 4;
+/// Life record header words in formats 8 to 10 (no node budget).
+const LHEAD_WORDS_V8: usize = HEAD_WORDS + 3;
+/// Life record flag: each row's [`ModeState`] follows the decisions.
+const LIFE_FLAG_MODES: u32 = 1;
+/// A life event between calls (format 8): marker, op, resident, value
+/// (and, for [`OP_SET_FACTS`], the facts' high word).
+const RECORD_MARKER_LIFE_OP: u32 = 0x5245_434f; // "RECO"
+const OP_WORDS: usize = 4;
+pub(crate) const OP_REMEMBER: u32 = 1;
+pub(crate) const OP_FORGET: u32 = 2;
+/// Set a resident's facts (format 11): five words, the facts low then high.
+pub(crate) const OP_SET_FACTS: u32 = 3;
+
+/// Words of a life event with op `op`.
+fn op_words(op: u32) -> usize {
+    if op == OP_SET_FACTS {
+        OP_WORDS + 1
+    } else {
+        OP_WORDS
+    }
+}
+
+/// What differed first in a replay ([`ReplayReport::first_mismatch_kind`]).
+pub mod mismatch {
+    /// Nothing differed.
+    pub const NONE: u32 = 0;
+    /// A decision (verb, action, target, waypoint or score bits).
+    pub const DECISION: u32 = 1;
+    /// The call's report (counts or `state_version`).
+    pub const REPORT: u32 = 2;
+    /// A row's mode after the call.
+    pub const MODE: u32 = 3;
+    /// The features a recorded perceive call wrote.
+    pub const PERCEPTION: u32 = 4;
+    /// A resident's state after the call (goal, plan step, progress,
+    /// memory ...): life re-ran differently.
+    pub const RESIDENT: u32 = 5;
+    /// A row's squad state after the call (role, token, target or their
+    /// ages).
+    pub const SQUAD: u32 = 6;
+    /// A row's routine state after the call (needs, block, order fields).
+    pub const ROUTINE: u32 = 7;
+}
+
+/// Where a life record's after-states come from.
+#[derive(Clone, Copy)]
+enum LifeAfterSrc<'a> {
+    /// Read each resident from the game's table.
+    Table(&'a LifeTable),
+    /// Given as words, `LIFE_ROW_WORDS` per row.
+    Words(&'a [u32]),
+}
+
+/// Words of a life record of `rows` rows, `raw_len` raw floats, with or
+/// without modes.
+fn life_record_words(rows: usize, raw_len: usize, modes: bool) -> usize {
+    let mw = if modes { MODE_WORDS } else { 0 };
+    LHEAD_WORDS
+        + raw_len
+        + rows * (CAND_WORDS + 2 * DEC_WORDS + mw + 1 + 2 * LIFE_ROW_WORDS)
+        + REPORT_WORDS
+}
 
 /// Words of a perception record of `inputs` inputs and `noises` noises.
 fn perception_words(inputs: usize, noises: usize) -> usize {
@@ -81,6 +189,86 @@ fn perception_words(inputs: usize, noises: usize) -> usize {
         + BINDING_WORDS
         + inputs * (ROW_WORDS + INPUT_WORDS)
         + noises * NOISE_WORDS
+}
+
+/// A routine record (format 10): pulse, board, routine rows and modes.
+const RECORD_MARKER_ROUTINE: u32 = 0x5245_4352; // "RECR"
+/// Extra header words of a routine record: pulse (2), board groups.
+const ROUTINE_HEAD_WORDS: usize = 3;
+/// Words of one [`RoutineRow`].
+const RROW_WORDS: usize = std::mem::size_of::<RoutineRow>() / 4;
+/// Words of one [`OrderSlot`].
+const SLOT_WORDS: usize = std::mem::size_of::<OrderSlot>() / 4;
+const _: () = assert!(RROW_WORDS == 20 && SLOT_WORDS == 8);
+
+/// Words of a routine record of `rows` rows, `raw_len` raw floats and a
+/// board of `groups` slots.
+fn routine_record_words(rows: usize, raw_len: usize, groups: usize) -> usize {
+    HEAD_WORDS
+        + ROUTINE_HEAD_WORDS
+        + raw_len
+        + rows * (CAND_WORDS + 2 * DEC_WORDS + MODE_WORDS + 2 * RROW_WORDS)
+        + groups * SLOT_WORDS
+        + REPORT_WORDS
+}
+
+fn rrow_words(r: &RoutineRow) -> &[u32] {
+    // SAFETY: `RoutineRow` is `#[repr(C)]` of 4-byte `f32`/`u32` fields only
+    // (no padding), so its bytes are valid `u32`s, 4-aligned.
+    unsafe { std::slice::from_raw_parts((r as *const RoutineRow).cast::<u32>(), RROW_WORDS) }
+}
+
+fn rrow_from_words(w: &[u32]) -> RoutineRow {
+    let mut r = RoutineRow::default();
+    // SAFETY: as `rrow_words`, writing every word; any bits are valid.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            w[..RROW_WORDS].as_ptr(),
+            (&mut r as *mut RoutineRow).cast::<u32>(),
+            RROW_WORDS,
+        );
+    }
+    r
+}
+
+fn slot_words(s: &OrderSlot) -> [u32; SLOT_WORDS] {
+    [
+        s.order_code,
+        s.priority,
+        s.issuer,
+        s.reserved,
+        s.issued_pulse as u32,
+        (s.issued_pulse >> 32) as u32,
+        s.expires_pulse as u32,
+        (s.expires_pulse >> 32) as u32,
+    ]
+}
+
+fn slot_from_words(w: &[u32]) -> OrderSlot {
+    OrderSlot {
+        order_code: w[0],
+        priority: w[1],
+        issuer: w[2],
+        reserved: w[3],
+        issued_pulse: u64::from(w[4]) | (u64::from(w[5]) << 32),
+        expires_pulse: u64::from(w[6]) | (u64::from(w[7]) << 32),
+    }
+}
+
+/// What a routine record adds: pulse, rows before and after, board before.
+type RoutineIn<'a> = (u64, &'a [RoutineRow], &'a [RoutineRow], &'a [OrderSlot]);
+
+/// The routine part of a recorded call (format 10).
+#[derive(Clone, Debug)]
+pub struct RoutineRecord {
+    /// The call's pulse.
+    pub pulse: u64,
+    /// The order board when the call started (empty: the call had none).
+    pub board: Vec<OrderSlot>,
+    /// Every row's routine state as sent.
+    pub rows_in: Vec<RoutineRow>,
+    /// Every row's routine state after the call.
+    pub rows_out: Vec<RoutineRow>,
 }
 
 /// Fixed ring of recorded decision calls for one brain + adapter pair.
@@ -98,6 +286,17 @@ pub struct ReplayLog {
     dropped: u64,
     /// Perception records held (they are not counted in `records`).
     perceptions: u64,
+    /// Squad records held (the file is format 9 only with one).
+    squad_records: u64,
+    /// Routine records held (the file is format 10 only with one).
+    routines: u64,
+    /// The planner node budget life records are stored with
+    /// ([`Self::set_plan_budget`]).
+    plan_budget: u32,
+    /// Life records held (counted in `records` too) and life events held
+    /// (not counted in `records`).
+    lives: u64,
+    life_ops: u64,
 }
 
 /// What [`replay_file`] found.
@@ -119,8 +318,23 @@ pub struct ReplayReport {
     pub dropped_before: u32,
     /// Wall-clock nanoseconds of the replay.
     pub wall_ns: u64,
+    /// What differed first ([`mismatch`]: decision, report, mode,
+    /// perception or resident state after the call); [`mismatch::NONE`] when
+    /// nothing did.
+    pub first_mismatch_kind: u32,
+    /// Life records in the file (decision calls on the life path).
+    pub life_records: u32,
+    /// Life records whose residents started from a state the previous
+    /// records and the recorded life events do not explain: the game changed
+    /// the table between calls without recording it (`push_event` instead
+    /// of `push_event_recorded`), or calls are missing in between (a live
+    /// buffer with gaps). Not a mismatch: each call re-decides from the
+    /// state it carries.
+    pub unrecorded_life_records: u32,
+    /// The first such record (`u32::MAX` if none).
+    pub first_unrecorded_life_record: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 8],
+    pub reserved_tail: [u32; 4],
 }
 
 impl ReplayLog {
@@ -155,7 +369,19 @@ impl ReplayLog {
             records: 0,
             dropped: 0,
             perceptions: 0,
+            squad_records: 0,
+            routines: 0,
+            plan_budget: 0,
+            lives: 0,
+            life_ops: 0,
         })
+    }
+
+    /// The planner node budget the life calls recorded from now on ran with:
+    /// set it to the thinker's ([`CpuThinker::set_plan_budget`]) so the
+    /// replay defers the same rows. `0` (the default) = none.
+    pub fn set_plan_budget(&mut self, nodes: u32) {
+        self.plan_budget = nodes;
     }
 
     /// Records held now.
@@ -197,6 +423,9 @@ impl ReplayLog {
             after,
             report,
             None,
+            None,
+            None,
+            None,
         )
     }
 
@@ -230,7 +459,257 @@ impl ReplayLog {
             after,
             report,
             Some(modes),
+            None,
+            None,
+            None,
         )
+    }
+
+    /// [`Self::record`] for a [`CpuThinker::think_squad`] call: also each
+    /// row's squad state before and after it, so the replay re-decides the
+    /// tokens, roles and target hysteresis bit for bit. Allocates nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_squad(
+        &mut self,
+        state_version: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        squad_before: &[SquadRow],
+        squad_after: &[SquadRow],
+        report: &ThinkReport,
+    ) -> Result<()> {
+        let rows = candidates.len();
+        if squad_before.len() != rows || squad_after.len() != rows {
+            return Err(CoreError::LengthMismatch {
+                expected: rows,
+                got: squad_before.len().min(squad_after.len()),
+            });
+        }
+        self.record_impl(
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            None,
+            Some((squad_before, squad_after)),
+            None,
+            None,
+        )
+    }
+
+    /// Record one [`CpuThinker::think_batch_routine`] call: what
+    /// [`Self::record_modes`] stores, plus the `pulse`, the order board as
+    /// it was when the call started (`board_before`, every slot; empty for
+    /// a call without a board) and every row's [`RoutineRow`] before
+    /// (`rows_in`) and after (`rows_out`). The replay restores the board
+    /// and re-decides decisions, modes and routine rows bit for bit.
+    /// Writes the file as format 10.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_routine(
+        &mut self,
+        state_version: u64,
+        pulse: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        report: &ThinkReport,
+        modes: &[ModeState],
+        rows_in: &[RoutineRow],
+        rows_out: &[RoutineRow],
+        board_before: &[OrderSlot],
+    ) -> Result<()> {
+        let rows = candidates.len();
+        for n in [modes.len(), rows_in.len(), rows_out.len()] {
+            if n != rows {
+                return Err(CoreError::LengthMismatch {
+                    expected: rows,
+                    got: n,
+                });
+            }
+        }
+        if board_before.len() > u32::MAX as usize {
+            return Err(CoreError::InvalidShape("order board too large to record"));
+        }
+        self.record_impl(
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            Some(modes),
+            None,
+            None,
+            Some((pulse, rows_in, rows_out, board_before)),
+        )
+    }
+
+    /// Record one decision call on the life path
+    /// ([`CpuThinker::think_batch_life`]) after it ran: what
+    /// [`Self::record`] stores, each row's mode after the call (`modes`, for
+    /// a brain with modes, else `None`), the call's `pulse` and `residents`,
+    /// and each row's resident state before the call (`life_before`,
+    /// [`LIFE_ROW_WORDS`] words per row from [`LifeTable::row_words`], taken
+    /// before the think call) and after it (read from `life` now). The replay
+    /// re-decides the call from `life_before` and checks the decisions, the
+    /// modes and every resident's state after the call bit for bit, so the
+    /// record needs nothing before it: a window that starts here re-decides.
+    /// Allocates nothing. The file becomes replay format 11.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_life(
+        &mut self,
+        state_version: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        report: &ThinkReport,
+        modes: Option<&[ModeState]>,
+        pulse: u64,
+        residents: &[u32],
+        life_before: &[u32],
+        life: &LifeTable,
+    ) -> Result<()> {
+        let rows = candidates.len();
+        if let Some(m) = modes {
+            if m.len() != rows {
+                return Err(CoreError::LengthMismatch {
+                    expected: rows,
+                    got: m.len(),
+                });
+            }
+        }
+        if residents.len() != rows {
+            return Err(CoreError::LengthMismatch {
+                expected: rows,
+                got: residents.len(),
+            });
+        }
+        if life_before.len() != rows * LIFE_ROW_WORDS {
+            return Err(CoreError::LengthMismatch {
+                expected: rows * LIFE_ROW_WORDS,
+                got: life_before.len(),
+            });
+        }
+        if residents.iter().any(|&r| r >= life.max_residents()) {
+            return Err(CoreError::InvalidId("resident index out of range"));
+        }
+        self.record_impl(
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            modes,
+            None,
+            Some((pulse, residents, life_before, LifeAfterSrc::Table(life))),
+            None,
+        )
+    }
+
+    /// [`Self::record_life`] with the residents' state after the call given
+    /// as words too (`life_after`, [`LIFE_ROW_WORDS`] per row) instead of
+    /// read from a table: for tools that re-encode or stream a recorded call
+    /// ([`ReplayRecord::life`] holds both). Allocates nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_life_words(
+        &mut self,
+        state_version: u64,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        before: &[Decision],
+        after: &[Decision],
+        report: &ThinkReport,
+        modes: Option<&[ModeState]>,
+        pulse: u64,
+        residents: &[u32],
+        life_before: &[u32],
+        life_after: &[u32],
+    ) -> Result<()> {
+        let rows = candidates.len();
+        if let Some(m) = modes {
+            if m.len() != rows {
+                return Err(CoreError::LengthMismatch {
+                    expected: rows,
+                    got: m.len(),
+                });
+            }
+        }
+        if residents.len() != rows {
+            return Err(CoreError::LengthMismatch {
+                expected: rows,
+                got: residents.len(),
+            });
+        }
+        for w in [life_before, life_after] {
+            if w.len() != rows * LIFE_ROW_WORDS {
+                return Err(CoreError::LengthMismatch {
+                    expected: rows * LIFE_ROW_WORDS,
+                    got: w.len(),
+                });
+            }
+        }
+        self.record_impl(
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            modes,
+            None,
+            Some((
+                pulse,
+                residents,
+                life_before,
+                LifeAfterSrc::Words(life_after),
+            )),
+            None,
+        )
+    }
+
+    /// Store one life event (see [`LifeTable::push_event_recorded`] and
+    /// [`LifeTable::clear_recorded`], which have checked it). Allocates
+    /// nothing.
+    pub(crate) fn record_life_op(&mut self, op: u32, resident: u32, value: u64) -> Result<()> {
+        let cap = self.ring.len();
+        let n = op_words(op);
+        if n > cap {
+            return Err(CoreError::CapacityExceeded(
+                "a life event is larger than the replay ring",
+            ));
+        }
+        while cap - self.len < n {
+            self.drop_oldest();
+        }
+        let pos = (self.head + self.len) % cap;
+        let words = [
+            RECORD_MARKER_LIFE_OP,
+            op,
+            resident,
+            value as u32,
+            (value >> 32) as u32,
+        ];
+        for (k, &v) in words[..n].iter().enumerate() {
+            self.ring[(pos + k) % cap] = v;
+        }
+        self.len += n;
+        self.life_ops += 1;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -244,6 +723,9 @@ impl ReplayLog {
         after: &[Decision],
         report: &ThinkReport,
         modes: Option<&[ModeState]>,
+        squad: Option<(&[SquadRow], &[SquadRow])>,
+        life: Option<(u64, &[u32], &[u32], LifeAfterSrc<'_>)>,
+        routine: Option<RoutineIn<'_>>,
     ) -> Result<()> {
         let rows = candidates.len();
         if before.len() != rows || after.len() != rows {
@@ -255,11 +737,20 @@ impl ReplayLog {
         if rows == 0 || rows > u32::MAX as usize || row_stride > u32::MAX as usize {
             return Err(CoreError::InvalidShape("replay record of 0 rows"));
         }
-        let mode_words = if modes.is_some() { MODE_WORDS } else { 0 };
-        let need = HEAD_WORDS
-            + raw.len()
-            + rows * (CAND_WORDS + 2 * DEC_WORDS + mode_words)
-            + REPORT_WORDS;
+        let mode_words = if modes.is_some() {
+            MODE_WORDS
+        } else if squad.is_some() {
+            2 * SQUAD_WORDS
+        } else {
+            0
+        };
+        let need = if let Some(rt) = routine {
+            routine_record_words(rows, raw.len(), rt.3.len())
+        } else if life.is_some() {
+            life_record_words(rows, raw.len(), modes.is_some())
+        } else {
+            HEAD_WORDS + raw.len() + rows * (CAND_WORDS + 2 * DEC_WORDS + mode_words) + REPORT_WORDS
+        };
         let cap = self.ring.len();
         if need > cap {
             return Err(CoreError::CapacityExceeded(
@@ -274,16 +765,29 @@ impl ReplayLog {
             self.ring[pos] = v;
             pos = (pos + 1) % cap;
         };
-        put(if modes.is_some() {
-            RECORD_MARKER_MODES
-        } else {
-            RECORD_MARKER
+        put(match (&life, modes.is_some(), squad.is_some()) {
+            _ if routine.is_some() => RECORD_MARKER_ROUTINE,
+            (Some(_), ..) => RECORD_MARKER_LIFE,
+            (None, true, _) => RECORD_MARKER_MODES,
+            (None, false, true) => RECORD_MARKER_SQUAD,
+            (None, false, false) => RECORD_MARKER,
         });
         put(rows as u32);
         put(row_stride as u32);
         put(raw.len() as u32);
         put(state_version as u32);
         put((state_version >> 32) as u32);
+        if let Some((pulse, _, _, board)) = routine {
+            put(pulse as u32);
+            put((pulse >> 32) as u32);
+            put(board.len() as u32);
+        }
+        if let Some((pulse, ..)) = life {
+            put(if modes.is_some() { LIFE_FLAG_MODES } else { 0 });
+            put(pulse as u32);
+            put((pulse >> 32) as u32);
+            put(self.plan_budget);
+        }
         for &f in raw {
             put(f.to_bits());
         }
@@ -303,11 +807,56 @@ impl ReplayLog {
             put(m.from_mode_id);
             put(m.transition);
         }
+        if let Some((_, rows_in, rows_out, board)) = routine {
+            for r in rows_in.iter().chain(rows_out) {
+                for &w in rrow_words(r) {
+                    put(w);
+                }
+            }
+            for sl in board {
+                for w in slot_words(sl) {
+                    put(w);
+                }
+            }
+        }
+        if let Some((sb, sa)) = squad {
+            for q in sb.iter().chain(sa) {
+                for w in [
+                    q.squad_id,
+                    q.role_id,
+                    q.role_age_pulses,
+                    q.token_id,
+                    q.target_id,
+                    q.target_age_pulses,
+                ] {
+                    put(w);
+                }
+            }
+        }
+        if let Some((_, residents, life_before, src)) = life {
+            residents.iter().for_each(|&r| put(r));
+            life_before.iter().for_each(|&w| put(w));
+            match src {
+                LifeAfterSrc::Table(table) => {
+                    for &r in residents {
+                        // Checked by `record_life`: every resident is in range.
+                        let w = table.row_words(r).unwrap_or([0; LIFE_ROW_WORDS]);
+                        w.iter().for_each(|&v| put(v));
+                    }
+                }
+                LifeAfterSrc::Words(w) => w.iter().for_each(|&v| put(v)),
+            }
+        }
         for &w in report_words(report) {
             put(w);
         }
         self.len += need;
         self.records += 1;
+        self.squad_records += u64::from(squad.is_some());
+        self.routines += u64::from(routine.is_some());
+        if life.is_some() {
+            self.lives += 1;
+        }
         Ok(())
     }
 
@@ -359,6 +908,33 @@ impl ReplayLog {
 
     fn drop_oldest(&mut self) {
         let cap = self.ring.len();
+        if self.ring[self.head] == RECORD_MARKER_LIFE_OP {
+            let n = op_words(self.ring[(self.head + 1) % cap]);
+            self.head = (self.head + n) % cap;
+            self.len -= n;
+            self.life_ops -= 1;
+            return;
+        }
+        if self.ring[self.head] == RECORD_MARKER_LIFE {
+            let at = |k: usize| self.ring[(self.head + k) % cap] as usize;
+            let n = life_record_words(at(1), at(3), at(HEAD_WORDS) as u32 & LIFE_FLAG_MODES != 0);
+            self.head = (self.head + n) % cap;
+            self.len -= n;
+            self.records -= 1;
+            self.lives -= 1;
+            self.dropped += 1;
+            return;
+        }
+        if self.ring[self.head] == RECORD_MARKER_ROUTINE {
+            let at = |k: usize| self.ring[(self.head + k) % cap] as usize;
+            let n = routine_record_words(at(1), at(3), at(HEAD_WORDS + 2));
+            self.head = (self.head + n) % cap;
+            self.len -= n;
+            self.records -= 1;
+            self.routines -= 1;
+            self.dropped += 1;
+            return;
+        }
         if self.ring[self.head] == RECORD_MARKER_PERCEPTION {
             let n = perception_words(
                 self.ring[(self.head + 1) % cap] as usize,
@@ -369,11 +945,13 @@ impl ReplayLog {
             self.perceptions -= 1;
             return;
         }
-        let mode_words = if self.ring[self.head] == RECORD_MARKER_MODES {
-            MODE_WORDS
-        } else {
-            0
+        let marker = self.ring[self.head];
+        let mode_words = match marker {
+            RECORD_MARKER_MODES => MODE_WORDS,
+            RECORD_MARKER_SQUAD => 2 * SQUAD_WORDS,
+            _ => 0,
         };
+        self.squad_records -= u64::from(marker == RECORD_MARKER_SQUAD);
         let rows = self.ring[(self.head + 1) % cap] as usize;
         let raw_len = self.ring[(self.head + 3) % cap] as usize;
         let n =
@@ -389,10 +967,18 @@ impl ReplayLog {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + self.brain.len() + self.adapter.len() + self.len * 4);
         out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
-        // Format 7 only when it holds perception records: older readers
-        // still read every other log.
-        let version = if self.perceptions > 0 {
-            REPLAY_FORMAT_VERSION
+        // Format 11 when it holds life records or events (their rows carry
+        // the planner words), else 10 only with routine records, 9 only with
+        // squad records, 7 only with perception records: older readers still
+        // read every other log.
+        let version = if self.lives > 0 || self.life_ops > 0 {
+            LIFE_PLAN_FORMAT
+        } else if self.routines > 0 {
+            REPLAY_FORMAT_ROUTINE
+        } else if self.squad_records > 0 {
+            SQUAD_FORMAT
+        } else if self.perceptions > 0 {
+            7
         } else {
             6
         };
@@ -415,6 +1001,21 @@ impl ReplayLog {
     /// Write [`Self::to_bytes`] to `path`.
     pub fn write(&self, path: &Path) -> Result<()> {
         std::fs::write(path, self.to_bytes())
+            .map_err(|e| CoreError::Replay(format!("replay write {}: {e}", path.display())))
+    }
+
+    /// [`Self::to_bytes`] of the last `keep_calls` decision calls only
+    /// ([`trim_replay`]): what a crash dump that keeps the last seconds
+    /// writes. Call it off the pulse.
+    pub fn to_bytes_last(&self, keep_calls: u64) -> Vec<u8> {
+        let all = self.to_bytes();
+        // The ring always walks: trimming its own image cannot fail.
+        trim_replay(&all, keep_calls).unwrap_or(all)
+    }
+
+    /// Write [`Self::to_bytes_last`] to `path`.
+    pub fn write_last(&self, path: &Path, keep_calls: u64) -> Result<()> {
+        std::fs::write(path, self.to_bytes_last(keep_calls))
             .map_err(|e| CoreError::Replay(format!("replay write {}: {e}", path.display())))
     }
 }
@@ -549,6 +1150,236 @@ pub struct ReplayRecord {
     pub modes: Option<Vec<ModeState>>,
     /// The perceive calls recorded before this call, in order (format 7).
     pub perception: Vec<PerceptionRecord>,
+    /// A squad record's [`SquadRow`]s before and after the call (`None`
+    /// for any other record, format 9).
+    pub squad: Option<(Vec<SquadRow>, Vec<SquadRow>)>,
+    /// The routine part, when the record stored it
+    /// ([`ReplayLog::record_routine`], format 10).
+    pub routine: Option<RoutineRecord>,
+    /// The call's life inputs and resident states, for a call on the life
+    /// path ([`ReplayLog::record_life`], format 8).
+    pub life: Option<LifeCall>,
+    /// The life events recorded since the previous call, in order
+    /// (format 8).
+    pub life_ops: Vec<LifeOp>,
+}
+
+impl ReplayRecord {
+    /// Re-decide this call with `brain` the way it was made: on the life
+    /// path from the residents' recorded starting state when it was a life
+    /// call ([`LifeCall::table_before`]), else plainly. `raw`, `row_stride`
+    /// and `candidates` are the call's inputs as the caller wants them
+    /// decided (the recorded ones, or adapted or translated copies);
+    /// `decisions` starts as the decisions the call started from. Returns
+    /// the report and, for a life call, the table it ran in.
+    #[allow(clippy::too_many_arguments)]
+    pub fn think(
+        &self,
+        th: &mut CpuThinker,
+        brain: &Brain,
+        adapter: Option<&ObservationAdapter>,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        decisions: &mut [Decision],
+    ) -> Result<(ThinkReport, Option<LifeRun>)> {
+        let rows = candidates.len() as u32;
+        match &self.life {
+            Some(l) => {
+                let (mut table, local) = l.table_before()?;
+                // The planner defers the rows the recorded budget deferred.
+                th.set_plan_budget(l.plan_budget);
+                let rep = th.think_batch_life(
+                    brain,
+                    &mut table,
+                    &local,
+                    l.pulse,
+                    self.state_version,
+                    adapter,
+                    raw,
+                    row_stride,
+                    candidates,
+                    decisions,
+                    rows,
+                )?;
+                Ok((rep, Some(LifeRun { table, local })))
+            }
+            None => th
+                .think_batch(
+                    brain,
+                    self.state_version,
+                    adapter,
+                    raw,
+                    row_stride,
+                    candidates,
+                    decisions,
+                    rows,
+                )
+                .map(|r| (r, None)),
+        }
+    }
+}
+
+/// The resident table a life call was re-decided in ([`ReplayRecord::think`]).
+#[derive(Clone, Debug)]
+pub struct LifeRun {
+    table: LifeTable,
+    local: Vec<u32>,
+}
+
+impl LifeRun {
+    /// Row `row`'s resident state after the re-decided call (opaque words).
+    pub fn row_words(&self, row: usize) -> Result<[u32; LIFE_ROW_WORDS]> {
+        let l = *self
+            .local
+            .get(row)
+            .ok_or(CoreError::InvalidId("row out of range"))?;
+        self.table.row_words(l)
+    }
+
+    /// Row `row`'s resident after the re-decided call, readable.
+    pub fn info(&self, row: usize) -> Result<ResidentInfo> {
+        let l = *self
+            .local
+            .get(row)
+            .ok_or(CoreError::InvalidId("row out of range"))?;
+        self.table.info(l)
+    }
+
+    /// The table, and each row's index in it (for `explain`).
+    pub fn table(&self) -> (&LifeTable, &[u32]) {
+        (&self.table, &self.local)
+    }
+}
+
+/// The life side of one recorded call ([`ReplayLog::record_life`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LifeCall {
+    /// The game's sim pulse the call was made with.
+    pub pulse: u64,
+    /// Each row's resident index in the game's table.
+    pub residents: Vec<u32>,
+    /// Each row's resident state before the call ([`LIFE_ROW_WORDS`] words
+    /// per row, [`LifeTable::row_words`]).
+    pub before: Vec<u32>,
+    /// Each row's resident state after the call, as the game's table held it.
+    pub after: Vec<u32>,
+    /// The planner node budget the call ran with
+    /// ([`ReplayLog::set_plan_budget`]; 0 = none, and before format 11).
+    pub plan_budget: u32,
+}
+
+impl LifeCall {
+    /// A resident table holding this call's residents as they were before
+    /// it, and each row's index in it (a resident twice in the batch gets
+    /// one index): what [`CpuThinker::think_batch_life`] re-decides the call
+    /// with. Allocates.
+    pub fn table_before(&self) -> Result<(LifeTable, Vec<u32>)> {
+        let mut index = std::collections::HashMap::with_capacity(self.residents.len());
+        let mut local = Vec::with_capacity(self.residents.len());
+        let mut firsts = Vec::new();
+        for (i, &r) in self.residents.iter().enumerate() {
+            let next = index.len() as u32;
+            let l = *index.entry(r).or_insert_with(|| {
+                firsts.push(i);
+                next
+            });
+            local.push(l);
+        }
+        let mut table = LifeTable::new(firsts.len().max(1) as u32)?;
+        for (l, &i) in firsts.iter().enumerate() {
+            table.set_row_words(l as u32, self.row_before(i))?;
+        }
+        Ok((table, local))
+    }
+
+    /// The first row whose resident came out of `run` (the call re-decided,
+    /// [`ReplayRecord::think`]) other than the game recorded, bit for bit.
+    pub fn first_resident_mismatch(&self, run: &LifeRun) -> Option<usize> {
+        (0..self.residents.len()).find(|&k| {
+            run.row_words(k)
+                .map_or(true, |w| w[..] != *self.row_after(k))
+        })
+    }
+
+    /// Row `i`'s resident state before the call (opaque words).
+    pub fn row_before(&self, i: usize) -> &[u32] {
+        &self.before[i * LIFE_ROW_WORDS..(i + 1) * LIFE_ROW_WORDS]
+    }
+
+    /// Row `i`'s resident state after the call (opaque words).
+    pub fn row_after(&self, i: usize) -> &[u32] {
+        &self.after[i * LIFE_ROW_WORDS..(i + 1) * LIFE_ROW_WORDS]
+    }
+
+    /// Row `i`'s resident before the call, readable (goal, plan, plan step,
+    /// progress, memory ...).
+    pub fn info_before(&self, i: usize) -> Result<ResidentInfo> {
+        resident_info(self.row_before(i))
+    }
+
+    /// Row `i`'s resident after the call, readable.
+    pub fn info_after(&self, i: usize) -> Result<ResidentInfo> {
+        resident_info(self.row_after(i))
+    }
+}
+
+/// Read resident state words ([`LifeTable::row_words`]) as a
+/// [`ResidentInfo`].
+pub fn resident_info(words: &[u32]) -> Result<ResidentInfo> {
+    let mut t = LifeTable::new(1)?;
+    t.set_row_words(0, words)?;
+    t.info(0)
+}
+
+/// One life event recorded between calls (format 8; `SetFacts` format 11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LifeOp {
+    /// [`LifeTable::push_event_recorded`]: the game reported `event` for
+    /// `resident`.
+    Remember {
+        /// Resident index in the game's table.
+        resident: u32,
+        /// The event id.
+        event: u32,
+    },
+    /// [`LifeTable::clear_recorded`]: the resident left the game.
+    Forget {
+        /// Resident index in the game's table.
+        resident: u32,
+    },
+    /// [`LifeTable::set_facts_recorded`]: the game reported `resident`'s
+    /// facts for the planner.
+    SetFacts {
+        /// Resident index in the game's table.
+        resident: u32,
+        /// The facts word.
+        facts: u64,
+    },
+}
+
+impl LifeOp {
+    /// The resident it changed.
+    pub fn resident(&self) -> u32 {
+        match *self {
+            LifeOp::Remember { resident, .. }
+            | LifeOp::Forget { resident }
+            | LifeOp::SetFacts { resident, .. } => resident,
+        }
+    }
+
+    /// Apply the event to one resident's state words.
+    fn apply(&self, words: &mut [u32; LIFE_ROW_WORDS]) -> Result<()> {
+        let mut t = LifeTable::new(1)?;
+        t.set_row_words(0, words)?;
+        match *self {
+            LifeOp::Remember { event, .. } => t.push_event(0, event)?,
+            LifeOp::Forget { .. } => t.clear(0)?,
+            LifeOp::SetFacts { facts, .. } => t.set_facts(0, facts)?,
+        }
+        *words = t.row_words(0)?;
+        Ok(())
+    }
 }
 
 /// One recorded perceive call ([`MemoryTable::perceive_recorded`]).
@@ -613,6 +1444,53 @@ impl PerceptionRecord {
     }
 }
 
+/// Where [`ReplayFile::decode`] found the records.
+struct Layout {
+    /// Byte offset of the header's record count (then dropped, then words).
+    counts: usize,
+    /// Byte offset of the first record word.
+    body: usize,
+    /// Body word where each decision record's group starts.
+    starts: Vec<usize>,
+}
+
+/// A replay file without its oldest decision calls: the last `keep_calls`
+/// calls with the perception and life-event records that came before each
+/// of them since the previous call; the calls left out count as dropped
+/// before the file was written. Every record of every format re-decides
+/// without the records before it (a life record carries the state its
+/// residents started from), so the window re-decides exactly as it did in
+/// the whole file. A file with no more calls than `keep_calls` comes back
+/// unchanged. Malformed files are refused as [`ReplayFile::from_bytes`]
+/// refuses them.
+pub fn trim_replay(buf: &[u8], keep_calls: u64) -> Result<Vec<u8>> {
+    let (file, lay) = ReplayFile::decode(buf)?;
+    let n = file.records.len();
+    if keep_calls >= n as u64 {
+        return Ok(buf.to_vec());
+    }
+    let drop = n - keep_calls as usize;
+    // Records dropped: the first `drop` groups; the body restarts at the
+    // first kept call's group (or ends, when none is kept).
+    let total_words = (buf.len() - lay.body) / 4;
+    let cut = lay.starts.get(drop).copied().unwrap_or(total_words);
+    let mut out = Vec::with_capacity(buf.len() - cut * 4);
+    out.extend_from_slice(&buf[..lay.body]);
+    out.extend_from_slice(&buf[lay.body + cut * 4..]);
+    let put = |out: &mut Vec<u8>, at: usize, v: u32| {
+        out[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    put(&mut out, lay.counts, keep_calls as u32);
+    let dropped = u64::from(file.dropped_before) + drop as u64;
+    put(
+        &mut out,
+        lay.counts + 4,
+        dropped.min(u64::from(u32::MAX)) as u32,
+    );
+    put(&mut out, lay.counts + 8, (total_words - cut) as u32);
+    Ok(out)
+}
+
 /// A replay file, decoded: the pair and the records, oldest first.
 #[derive(Clone, Debug)]
 pub struct ReplayFile {
@@ -634,6 +1512,14 @@ impl ReplayFile {
     /// Decode a replay file. Truncated, trailing or malformed bytes are
     /// refused with a plain error, never a panic.
     pub fn from_bytes(buf: &[u8]) -> Result<Self> {
+        Ok(Self::decode(buf)?.0)
+    }
+
+    /// Decode, and say where the records are: the byte offset of the
+    /// header's counts (records, dropped, words) and of the body, and the
+    /// body word where each decision record's group (its perception and
+    /// life-event records, then itself) starts.
+    fn decode(buf: &[u8]) -> Result<(Self, Layout)> {
         let bad = |m: &'static str| CoreError::Replay(format!("replay file: {m}"));
         if buf.len() < 32 {
             return Err(bad("too short"));
@@ -649,7 +1535,7 @@ impl ReplayFile {
             2 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V2),
             3 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V3),
             4 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS_V4),
-            5..=7 if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
+            5..=REPLAY_FORMAT_VERSION if buf.len() >= 36 => (u32_at(12), 16, CAND_WORDS),
             _ => return Err(bad("unsupported format version")),
         };
         let brain_len = u32_at(h) as usize;
@@ -683,11 +1569,34 @@ impl ReplayFile {
             .iter()
             .map(|c| u32::from_le_bytes(*c))
             .collect();
+        let version = u32_at(8);
         let mut records = Vec::with_capacity(n_records.min(1 << 20));
+        let mut starts = Vec::with_capacity(n_records.min(1 << 20));
+        let mut group = 0usize;
         let mut p = 0usize;
         let mut pending: Vec<PerceptionRecord> = Vec::new();
+        let mut pending_ops: Vec<LifeOp> = Vec::new();
         while p < w.len() {
-            if w[p] == RECORD_MARKER_PERCEPTION && u32_at(8) >= 7 {
+            if w[p] == RECORD_MARKER_LIFE_OP && version >= LIFE_FORMAT {
+                let op = *w.get(p + 1).ok_or_else(|| bad("life event cut short"))?;
+                let n = op_words(op);
+                let rec = w.get(p..p + n).ok_or_else(|| bad("life event cut short"))?;
+                pending_ops.push(match op {
+                    OP_REMEMBER => LifeOp::Remember {
+                        resident: rec[2],
+                        event: rec[3],
+                    },
+                    OP_FORGET => LifeOp::Forget { resident: rec[2] },
+                    OP_SET_FACTS if version >= LIFE_PLAN_FORMAT => LifeOp::SetFacts {
+                        resident: rec[2],
+                        facts: u64::from(rec[3]) | (u64::from(rec[4]) << 32),
+                    },
+                    _ => return Err(bad("unknown life event")),
+                });
+                p += n;
+                continue;
+            }
+            if w[p] == RECORD_MARKER_PERCEPTION && version >= 7 {
                 let head = w
                     .get(p..p + PHEAD_WORDS)
                     .ok_or_else(|| bad("perception record cut short"))?;
@@ -731,11 +1640,60 @@ impl ReplayFile {
             let head = w
                 .get(p..p + HEAD_WORDS)
                 .ok_or_else(|| bad("record header cut short"))?;
-            let with_modes = head[0] == RECORD_MARKER_MODES && u32_at(8) >= 6;
-            if head[0] != RECORD_MARKER && !with_modes {
+            let is_life = head[0] == RECORD_MARKER_LIFE && version >= LIFE_FORMAT;
+            let with_squad = head[0] == RECORD_MARKER_SQUAD && version >= SQUAD_FORMAT;
+            let with_routine = head[0] == RECORD_MARKER_ROUTINE && version >= REPLAY_FORMAT_ROUTINE;
+            let mut with_modes = (head[0] == RECORD_MARKER_MODES && version >= 6) || with_routine;
+            if head[0] != RECORD_MARKER && !with_modes && !is_life && !with_squad {
                 return Err(bad("record marker missing"));
             }
-            let mw = if with_modes { MODE_WORDS } else { 0 };
+            let mut q = HEAD_WORDS;
+            let mut pulse = 0u64;
+            let mut groups = 0usize;
+            if with_routine {
+                let x = w
+                    .get(p + HEAD_WORDS..p + HEAD_WORDS + ROUTINE_HEAD_WORDS)
+                    .ok_or_else(|| bad("record header cut short"))?;
+                pulse = u64::from(x[0]) | (u64::from(x[1]) << 32);
+                groups = x[2] as usize;
+                q = HEAD_WORDS + ROUTINE_HEAD_WORDS;
+            }
+            // Life rows: 34 words before format 11, then with the planner
+            // words (and the node budget in the header).
+            let (lhead, lrw) = if version >= LIFE_PLAN_FORMAT {
+                (LHEAD_WORDS, LIFE_ROW_WORDS)
+            } else {
+                (LHEAD_WORDS_V8, LIFE_ROW_WORDS_V8)
+            };
+            let mut plan_budget = 0u32;
+            if is_life {
+                let lh = w
+                    .get(p..p + lhead)
+                    .ok_or_else(|| bad("life record header cut short"))?;
+                if lh[HEAD_WORDS] & !LIFE_FLAG_MODES != 0 {
+                    return Err(bad("unknown life record flags"));
+                }
+                with_modes = lh[HEAD_WORDS] & LIFE_FLAG_MODES != 0;
+                pulse = u64::from(lh[HEAD_WORDS + 1]) | (u64::from(lh[HEAD_WORDS + 2]) << 32);
+                if lhead > LHEAD_WORDS_V8 {
+                    plan_budget = lh[HEAD_WORDS + 3];
+                }
+                q = lhead;
+            }
+            let mw = if with_modes {
+                MODE_WORDS
+            } else if with_squad {
+                2 * SQUAD_WORDS
+            } else {
+                0
+            };
+            let lw = if is_life {
+                1 + 2 * lrw
+            } else if with_routine {
+                2 * RROW_WORDS
+            } else {
+                0
+            };
             let rows = head[1] as usize;
             let row_stride = head[2] as usize;
             let raw_len = head[3] as usize;
@@ -744,15 +1702,15 @@ impl ReplayFile {
                 return Err(bad("record of 0 rows"));
             }
             let total = rows
-                .checked_mul(cw + 2 * DEC_WORDS + mw)
-                .and_then(|n| n.checked_add(HEAD_WORDS + REPORT_WORDS))
+                .checked_mul(cw + 2 * DEC_WORDS + mw + lw)
+                .and_then(|n| n.checked_add(q + REPORT_WORDS))
                 .and_then(|n| n.checked_add(raw_len))
+                .and_then(|n| n.checked_add(groups.checked_mul(SLOT_WORDS)?))
                 .ok_or_else(|| bad("record cut short"))?;
             let rec = p
                 .checked_add(total)
                 .and_then(|e| w.get(p..e))
                 .ok_or_else(|| bad("record cut short"))?;
-            let mut q = HEAD_WORDS;
             let raw: Vec<f32> = rec[q..q + raw_len]
                 .iter()
                 .map(|&b| f32::from_bits(b))
@@ -784,7 +1742,71 @@ impl ReplayFile {
                     })
                     .collect()
             });
+            let squad = with_squad.then(|| {
+                let row = |i: usize| {
+                    let m = &rec[q + i * SQUAD_WORDS..];
+                    SquadRow {
+                        squad_id: m[0],
+                        role_id: m[1],
+                        role_age_pulses: m[2],
+                        token_id: m[3],
+                        target_id: m[4],
+                        target_age_pulses: m[5],
+                        reserved: [0; 2],
+                    }
+                };
+                (
+                    (0..rows).map(row).collect(),
+                    (rows..2 * rows).map(row).collect(),
+                )
+            });
             q += rows * mw;
+            let life = is_life.then(|| {
+                let residents = rec[q..q + rows].to_vec();
+                let b = q + rows;
+                let a = b + rows * lrw;
+                // Older rows widen with the planner words 0 (no planner state).
+                let widen = |words: &[u32]| -> Vec<u32> {
+                    if lrw == LIFE_ROW_WORDS {
+                        return words.to_vec();
+                    }
+                    let mut v = vec![0u32; rows * LIFE_ROW_WORDS];
+                    for (dst, src) in v
+                        .chunks_exact_mut(LIFE_ROW_WORDS)
+                        .zip(words.chunks_exact(lrw))
+                    {
+                        dst[..lrw].copy_from_slice(src);
+                    }
+                    v
+                };
+                LifeCall {
+                    pulse,
+                    residents,
+                    before: widen(&rec[b..a]),
+                    after: widen(&rec[a..a + rows * lrw]),
+                    plan_budget,
+                }
+            });
+            let routine = with_routine.then(|| {
+                let rows_in: Vec<RoutineRow> = (0..rows)
+                    .map(|i| rrow_from_words(&rec[q + i * RROW_WORDS..]))
+                    .collect();
+                let q2 = q + rows * RROW_WORDS;
+                let rows_out: Vec<RoutineRow> = (0..rows)
+                    .map(|i| rrow_from_words(&rec[q2 + i * RROW_WORDS..]))
+                    .collect();
+                let q3 = q2 + rows * RROW_WORDS;
+                let board = (0..groups)
+                    .map(|g| slot_from_words(&rec[q3 + g * SLOT_WORDS..]))
+                    .collect();
+                RoutineRecord {
+                    pulse,
+                    board,
+                    rows_in,
+                    rows_out,
+                }
+            });
+            q += rows * lw + groups * SLOT_WORDS;
             let report = report_from_words(&rec[q..q + REPORT_WORDS]);
             records.push(ReplayRecord {
                 state_version,
@@ -795,25 +1817,45 @@ impl ReplayFile {
                 after,
                 report,
                 modes,
+                squad,
+                routine,
                 perception: std::mem::take(&mut pending),
+                life,
+                life_ops: std::mem::take(&mut pending_ops),
             });
+            starts.push(group);
             p += total;
+            group = p;
         }
         if records.len() != n_records {
             return Err(bad("record count does not match the header"));
         }
-        Ok(Self {
-            brain,
-            adapter,
-            records,
-            dropped_before,
-            math_version,
-        })
+        Ok((
+            Self {
+                brain,
+                adapter,
+                records,
+                dropped_before,
+                math_version,
+            },
+            Layout {
+                counts: h + 8,
+                body: buf.len() - words * 4,
+                starts,
+            },
+        ))
     }
 
     /// Re-decide every record with the embedded pair and compare bit for bit
     /// (decisions, and the report's counts and `state_version`; the measured
-    /// time is not compared). The first mismatch is named in the report.
+    /// time is not compared), and for recorded modes, perception and life the
+    /// modes, the perceived features and every resident's state after the
+    /// call. A life record re-decides from the resident states it carries;
+    /// the replay also runs life forward from record to record (with the
+    /// life events between them) and counts the records whose starting state
+    /// is not what the previous calls left
+    /// ([`ReplayReport::unrecorded_life_records`]). The first mismatch is
+    /// named in the report, with its kind.
     pub fn replay(&self) -> Result<ReplayReport> {
         self.replay_with_digest().map(|(rep, _)| rep)
     }
@@ -821,7 +1863,13 @@ impl ReplayFile {
     /// [`Self::replay`], and the [`decisions_digest`] of every decision it
     /// re-decided, oldest record first. When the report has no mismatch this
     /// is also the digest of the file's recorded decisions; the desync-check
-    /// kit compares it with the committed golden digest.
+    /// kit compares it with the committed golden digest. After a life
+    /// record's decisions (replay format 8 and later) the digest also takes, as 8
+    /// little-endian bytes, the EKIT-AIHASH v1 life hash
+    /// ([`LifeTable::state_hash`], seed 0) of the record's residents after
+    /// the call, each resident once in the order the call first named it: a
+    /// goal, plan step or memory that differs changes the digest even when
+    /// every decision agrees. Files without life records digest as before.
     pub fn replay_with_digest(&self) -> Result<(ReplayReport, u64)> {
         let t0 = crate::clock::Instant::now();
         let mut digest = Digest::new();
@@ -829,6 +1877,7 @@ impl ReplayFile {
             records: self.records.len() as u32,
             first_mismatch_record: u32::MAX,
             first_mismatch_row: u32::MAX,
+            first_unrecorded_life_record: u32::MAX,
             dropped_before: self.dropped_before,
             ..ReplayReport::default()
         };
@@ -839,21 +1888,42 @@ impl ReplayFile {
             .max()
             .unwrap_or(1) as u32;
         let mut th = CpuThinker::new(&self.brain, max_rows, 0)?;
+        let mut forward = LifeForward::default();
         for (i, r) in self.records.iter().enumerate() {
             let rows = r.candidates.len() as u32;
             rep.rows += rows;
             let mut dec = r.before.clone();
+            // Each row's first difference, by kind; the earliest row wins.
+            let mut first: Option<(usize, u32)> = None;
+            let mut note = |row: Option<usize>, kind: u32| {
+                if let Some(row) = row {
+                    if first.is_none_or(|(r0, _)| row < r0) {
+                        first = Some((row, kind));
+                    }
+                }
+            };
+            // Life between calls: the events since the last call, then the
+            // states this call starts from against what life left.
+            forward.apply_ops(&r.life_ops);
+            if let Some(l) = &r.life {
+                rep.life_records += 1;
+                if forward.check_before(l).is_some() {
+                    rep.unrecorded_life_records += 1;
+                    if rep.first_unrecorded_life_record == u32::MAX {
+                        rep.first_unrecorded_life_record = i as u32;
+                    }
+                }
+            }
             // Perception first: re-run each recorded perceive call and
             // write its outputs the way the game did; they must come out
             // the same bits as the recorded rows.
             let mut raw = std::borrow::Cow::Borrowed(&r.raw[..]);
             let mut cands = std::borrow::Cow::Borrowed(&r.candidates[..]);
-            let mut bad_perception = None;
             if !r.perception.is_empty() {
                 let (rw, cw) = (raw.to_mut(), cands.to_mut());
                 for p in &r.perception {
                     if p.apply(rw, r.row_stride, cw).is_err() {
-                        bad_perception = Some(0);
+                        note(Some(0), mismatch::PERCEPTION);
                     }
                 }
                 let stride = r.row_stride.max(1);
@@ -868,21 +1938,65 @@ impl ReplayFile {
                         .zip(&b.target_features)
                         .any(|(x, y)| x.to_bits() != y.to_bits())
                 });
-                bad_perception = [bad_perception, raw_row, cand_row]
-                    .into_iter()
-                    .flatten()
-                    .min();
+                note(raw_row, mismatch::PERCEPTION);
+                note(cand_row, mismatch::PERCEPTION);
             }
-            let got = th.think_batch(
-                &self.brain,
-                r.state_version,
-                Some(&self.adapter),
-                &raw,
-                r.row_stride,
-                &cands,
-                &mut dec,
-                rows,
-            );
+            let mut squad = r.squad.as_ref().map(|(b, _)| b.clone());
+            let mut rt_rows = Vec::new();
+            let got = match (squad.as_mut(), &r.routine) {
+                (None, Some(rt)) => {
+                    let mut board = if rt.board.is_empty() {
+                        None
+                    } else {
+                        let mut b = OrderBoard::new(rt.board.len() as u32)?;
+                        for (g, sl) in rt.board.iter().enumerate() {
+                            b.set(g as u32, *sl)?;
+                        }
+                        Some(b)
+                    };
+                    rt_rows = rt.rows_in.clone();
+                    th.think_batch_routine(
+                        &self.brain,
+                        &mut rt_rows,
+                        board.as_mut(),
+                        rt.pulse,
+                        r.state_version,
+                        Some(&self.adapter),
+                        &raw,
+                        r.row_stride,
+                        &cands,
+                        &mut dec,
+                        rows,
+                    )
+                    .map(|g| (g, None))
+                }
+                (Some(sq), _) => th
+                    .think_squad(
+                        &self.brain,
+                        r.state_version,
+                        Some(&self.adapter),
+                        &raw,
+                        r.row_stride,
+                        &cands,
+                        sq,
+                        &mut dec,
+                        rows,
+                    )
+                    .map(|g| (g, None)),
+                (None, None) => r.think(
+                    &mut th,
+                    &self.brain,
+                    Some(&self.adapter),
+                    &raw,
+                    r.row_stride,
+                    &cands,
+                    &mut dec,
+                ),
+            };
+            let (got, life_run) = match got {
+                Ok((g, run)) => (Ok(g), run),
+                Err(e) => (Err(e), None),
+            };
             let same_report = match got {
                 Ok(g) => {
                     g.rows_processed == r.report.rows_processed
@@ -893,25 +2007,56 @@ impl ReplayFile {
                 Err(_) => false,
             };
             dec.iter().for_each(|d| digest.eat(d));
-            let mut first_row = dec.iter().zip(&r.after).position(|(a, b)| !same_bits(a, b));
-            first_row = [first_row, bad_perception].into_iter().flatten().min();
+            note(
+                dec.iter().zip(&r.after).position(|(a, b)| !same_bits(a, b)),
+                mismatch::DECISION,
+            );
             // Recorded modes must come out the same too.
             if let Some(m) = &r.modes {
                 let got = th.row_modes();
-                let bad_mode = (0..m.len()).find(|&i| got.get(i) != Some(&m[i]));
-                first_row = match (first_row, bad_mode) {
-                    (Some(x), Some(y)) => Some(x.min(y)),
-                    (x, y) => x.or(y),
-                };
+                note(
+                    (0..m.len()).find(|&i| got.get(i) != Some(&m[i])),
+                    mismatch::MODE,
+                );
             }
-            if !same_report || first_row.is_some() {
+            // A squad record's squad state must come out the same too.
+            if let (Some(got), Some((_, want))) = (&squad, &r.squad) {
+                note(
+                    got.iter().zip(want).position(|(a, b)| a != b),
+                    mismatch::SQUAD,
+                );
+            }
+            // And recorded routine rows, word for word.
+            if let Some(rt) = &r.routine {
+                note(
+                    (0..rt.rows_out.len()).find(|&i| {
+                        rt_rows.get(i).map(rrow_words) != Some(rrow_words(&rt.rows_out[i]))
+                    }),
+                    mismatch::ROUTINE,
+                );
+            }
+            // And every resident's state after the call.
+            if let Some(l) = &r.life {
+                let bad_row = match &life_run {
+                    Some(run) => l.first_resident_mismatch(run),
+                    None => Some(0),
+                };
+                note(bad_row, mismatch::RESIDENT);
+                // The digest covers life too: the call's residents after it,
+                // as the lockstep life hash sees them.
+                if let Some(run) = &life_run {
+                    digest.eat_u64(run.table.state_hash(0));
+                }
+                // Go on from the recorded states: one bad call is one mismatch.
+                forward.take_after(l);
+            }
+            if !same_report || first.is_some() {
                 rep.mismatched_records += 1;
                 if rep.first_mismatch_record == u32::MAX {
                     rep.first_mismatch_record = i as u32;
-                    rep.first_mismatch_row = if same_report {
-                        first_row.map_or(u32::MAX, |r| r as u32)
-                    } else {
-                        u32::MAX
+                    (rep.first_mismatch_row, rep.first_mismatch_kind) = match first {
+                        Some((row, kind)) if same_report => (row as u32, kind),
+                        _ => (u32::MAX, mismatch::REPORT),
                     };
                 }
             }
@@ -938,6 +2083,13 @@ impl Digest {
         Self(0xcbf2_9ce4_8422_2325)
     }
 
+    fn eat_u64(&mut self, v: u64) {
+        for b in v.to_le_bytes() {
+            self.0 ^= u64::from(b);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
     fn eat(&mut self, d: &Decision) {
         for w in [
             d.verb_id,
@@ -950,6 +2102,44 @@ impl Digest {
                 self.0 ^= u64::from(b);
                 self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
             }
+        }
+    }
+}
+
+/// Life run forward through a replay: each resident's state after the last
+/// call that held it, with the life events since applied. A resident is
+/// known from the first call that holds it, so a window that starts
+/// anywhere checks from there on.
+#[derive(Default)]
+struct LifeForward {
+    rows: std::collections::HashMap<u32, [u32; LIFE_ROW_WORDS]>,
+}
+
+impl LifeForward {
+    fn apply_ops(&mut self, ops: &[LifeOp]) {
+        for op in ops {
+            if let Some(w) = self.rows.get_mut(&op.resident()) {
+                if op.apply(w).is_err() {
+                    self.rows.remove(&op.resident());
+                }
+            }
+        }
+    }
+
+    /// The first row whose starting state differs from life run forward.
+    fn check_before(&self, l: &LifeCall) -> Option<usize> {
+        (0..l.residents.len()).find(|&k| {
+            self.rows
+                .get(&l.residents[k])
+                .is_some_and(|w| w[..] != *l.row_before(k))
+        })
+    }
+
+    fn take_after(&mut self, l: &LifeCall) {
+        for (k, &r) in l.residents.iter().enumerate() {
+            let mut w = [0u32; LIFE_ROW_WORDS];
+            w.copy_from_slice(l.row_after(k));
+            self.rows.insert(r, w);
         }
     }
 }

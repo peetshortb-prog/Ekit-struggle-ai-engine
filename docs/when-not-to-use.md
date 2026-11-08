@@ -27,6 +27,13 @@ guard alert levels. Full search behaviour and navigation stay in the game:
 Ekit does no raycasting or pathfinding and searches only among the spots the
 game nominates, and an authored investigation sequence still belongs in a
 tree.
+Ekit's optional perception helpers ([perception.md](perception.md)) turn
+the game's raycasts, light and noises into suspicion, last-known-position
+and searched-area features the same way on every machine, and modes give a
+guard alert levels ([genres/stealth.md](genres/stealth.md)). It does no
+raycasting or pathfinding and searches only among the spots the game
+nominates: the game still owns the world, and an authored investigation
+sequence still belongs in a tree.
 
 **Heavy sequencing, animation or timing logic.** Multi-step choreography
 (vault, land, turn, aim), cover-to-cover traversal, synchronised takedowns,
@@ -35,11 +42,14 @@ machine, a behaviour tree or a StateTree. Ekit decides on whole pulses: it
 has `min_commit` and `cooldown`, but no sub-pulse timing, no waiting on an
 animation, no parallel branches.
 
-**Real planning.** Ekit's goals carry a **fixed plan**: a list of up to 8
-verbs written in the brain file, nudged one step at a time. There is no
-search, no preconditions or effects, no re-planning. If your NPCs must work
-out "to open the door I need the key, which is in the other room", use a
-GOAP or HTN planner.
+**Long or open-ended planning.** Ekit's goals carry a fixed plan, or with
+`plan auto` a plan its bounded planner finds over up to 64 boolean facts:
+at most 8 steps and a fixed node cap, so "open the door, fetch the medkit,
+come back, heal" works and stays bit-identical. It has no numeric state, no
+variables over objects ("any key that fits any door"), no hierarchy and no
+long horizons. If your NPCs plan dozens of steps, reason over many objects
+or need HTN-style methods, use a full GOAP or HTN planner in the game and
+feed its next step to Ekit as a legal verb or a feature.
 
 **Pathfinding and movement.** Ekit picks one of up to 8 waypoints the game
 nominates; it does not build paths, steer or avoid obstacles.

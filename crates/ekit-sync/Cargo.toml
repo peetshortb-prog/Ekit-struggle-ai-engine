@@ -1,0 +1,21 @@
+[package]
+name = "ekit-sync"
+description = "Ekit sync tracer: per-tick, per-channel hashes of any game state and the first divergence between two machines. No dependency on brains or thinkers; no_std + alloc."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+# Plain `main`, no test harness: a process-wide counting allocator would
+# charge libtest's own threads to the tracer.
+[[test]]
+name = "sync_alloc"
+harness = false
+
+# Two simulated lockstep machines, one iterating a hash map in another
+# order: the tracer names the tick, channel and entity where they part ways.
+[[example]]
+name = "two_machines"

@@ -1,0 +1,125 @@
+# Ekit Brain - starter colonist for a colony or life sim
+# (docs/genres/colony-life-sim.md).
+#
+# Works on main today: the game keeps each colonist's needs and sends them
+# as features (0 = satisfied, 1 = desperate); the hour is a feature too.
+# Personality is per-colonist parameters (industry, sociability: 0..2,
+# 1 = the file's plain weight) multiplied in with 'times', and the
+# day_person / night_owl style. Goals with plans give the day a shape;
+# events the game pushes (was_insulted, shared_meal) colour the mood.
+# Goals and remember lines are read on the life path only
+# (ekt_thinker_think_life with a resident table).
+#
+# PR #86 moves needs and schedules into the brain:
+# examples/genres/pending/colony-life-sim-routine.brain.
+#
+# Features:
+#   hunger, fatigue, boredom   needs, 0..1
+#   night                      1 between 22:00 and 6:00, 0 by day, ramped at dusk and dawn
+#   work_waiting               jobs on the colony's board within reach, 0..1
+#   friends_near               friends within talking range, 0..1
+#   danger                     raiders or fire nearby, 0..1
+#   industry, sociability      per-colonist parameters, 0..2
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+waypoint_slots = 4
+confidence_threshold = 0.15
+switch_cost = 0.4
+safe_action = idle
+survive_action = flee
+goal_weight = 1.0
+plan_bonus = 0.8
+plan_len = 4
+interrupt_goal = stay_safe
+features = hunger, fatigue, boredom, night, work_waiting, friends_near, danger, industry, sociability
+range hunger 0 1
+range fatigue 0 1
+range boredom 0 1
+range night 0 1
+range work_waiting 0 1
+range friends_near 0 1
+range danger 0 1
+range industry 0 2
+range sociability 0 2
+styles = day_person, night_owl
+events = was_insulted, shared_meal
+
+action work
+  bias 0.3
+  feature work_waiting 2.0 times industry      # a hard worker goes for the board
+  feature night -1.5
+  feature fatigue -1.0
+  min_commit 4                                 # a job is worked for a while
+
+action eat
+  bias -0.5
+  feature hunger 4.0 curve logistic mid=0.6 k=10
+  cooldown 6
+
+action sleep
+  bias -1.0
+  feature fatigue 3.0 curve logistic mid=0.7 k=10
+  feature night 1.5
+  keep_bonus 1.0                               # do not wake for nothing
+
+action socialize
+  bias -0.4
+  feature friends_near 1.5 times sociability
+  feature boredom 1.5
+  feature night -0.5
+  remember was_insulted -1.0 fade              # sulks for a while
+  remember shared_meal 0.5 fade
+  cooldown 3
+
+action relax
+  bias -0.2
+  feature boredom 2.0
+  remember was_insulted 0.8 fade
+
+action idle
+  bias 0.6
+  feature work_waiting -1.0
+
+action flee
+  bias -1.0
+  feature danger 6.0 curve logistic mid=0.5 k=10
+  switch_cost 0.1
+
+style night_owl
+  sleep feature night -1.0
+  work feature night 1.0
+  socialize feature night 0.8
+
+goal work_day
+  bias 0.3
+  feature night -2.0
+  feature work_waiting 1.0
+  advance work 1.0
+  advance eat 0.3
+  plan work work eat work
+  complete_at 4.0
+  deadline 40
+
+goal evening
+  bias -0.2
+  feature boredom 1.5
+  feature friends_near 0.5
+  advance socialize 1.0
+  advance relax 0.5
+  plan eat socialize relax
+  complete_at 2.0
+  deadline 20
+
+goal rest
+  feature fatigue 2.0
+  feature night 1.0
+  advance sleep 1.0
+  plan sleep sleep
+  complete_at 3.0
+  deadline 60
+
+goal stay_safe
+  advance flee 2.0
+  complete_at 1000000

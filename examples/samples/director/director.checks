@@ -1,0 +1,55 @@
+# Ekit Workbench checks for the AI director sample: the pacing rhythm as
+# time rules (see the workbench README, "Time rules").
+#
+#   cargo run -p ekit-core --example director -- --out director.ekreplay
+#   ekit-check --checks examples/samples/director/director.checks director.ekreplay
+#
+# The director is one row ("npc 0") decided every pulse (2 pulses = 1 s).
+# The rules say the same as crates/ekit-core/tests/director.rs.
+#
+# The modes (build_up, peak, relax) are not named here: on workbench main a
+# `where` does not take a mode yet (workbench PR #35 adds that). The rules
+# read the phase from the verbs instead (only the peak mode allows `peak`;
+# relax allows only relax, reward and hold) and from the since_peak
+# feature: the game resets it on every peak pulse, so it reads under 15 s
+# exactly while the peak runs and through the first 30 pulses after it,
+# which relax's min_stay 30 holds.
+
+# At least one peak comes round: never more than 150 pulses (75 s) without
+# one, the level's start included.
+check a_peak_comes_round
+  every npc gets peak within 150 pulses
+
+# A peak is a burst: at most 24 pulses (12 s).
+check peaks_do_not_drag
+  never peak for more than 24 pulses
+
+# Each peak is followed by a breather within 24 pulses of its start: the
+# first verb after it is a relax-mode verb, never another spawn.
+check relax_follows_each_peak
+  within 24 pulses after peak expect relax or reward or hold
+
+# Peaks are spaced: peak (12+) + relax (30+) + build_up (20+) is at least 62
+# pulses from one peak's start to the next.
+check peaks_are_spaced
+  at most 1 times in 60 pulses: peak
+
+# No spawn while the squad relaxes: from each peak's start, 42 pulses (the
+# shortest peak plus the shortest relax) with no spawn_wave, spawn_special
+# or build_up.
+check no_spawn_from_peak_through_relax
+  stays verb in peak, relax, reward, hold for at least 42 pulses once peak
+
+# The same from the clock: no spawn order in the 15 s after a peak.
+check no_spawn_while_the_peak_is_recent
+  never verb in spawn_wave, spawn_special and since_peak < 15 for more than 0 pulses
+  min_rows 0
+
+# Every relax stretch actually relaxes (not only drops supplies).
+check every_relax_relaxes
+  during since_peak > 0 and since_peak < 15 expect relax
+
+# A wave is committed (min_commit 2): it runs at least 2 pulses once
+# started.
+check waves_are_committed
+  stays spawn_wave for at least 2 pulses once entered
