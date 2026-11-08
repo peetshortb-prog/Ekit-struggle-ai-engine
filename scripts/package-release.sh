@@ -14,7 +14,7 @@
 #   OUTDIR   where the archive goes
 #
 # Writes OUTDIR/ekit-VERSION-TARGET.tar.gz (OUTDIR/...zip for windows-*) with:
-#   include/ekt.h, include/ekt_core.h
+#   include/ekt.h, include/ekt_core.h, include/ekt_experimental.h
 #   lib/<the libraries>          bin/ekt-host (full builds)
 #   README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE, SECURITY.md
 #   CHANGELOG.md                 the section for VERSION (else Unreleased)
@@ -44,9 +44,11 @@ d="$stage/$name"
 mkdir -p "$d/include" "$d/lib" "$d/examples/c"
 
 cp "$root/crates/ekit-ffi/include/ekt.h" "$d/include/"
-if [ -f "$root/crates/ekit-ffi/include/ekt_core.h" ]; then
-  cp "$root/crates/ekit-ffi/include/ekt_core.h" "$d/include/"
-fi
+for h in ekt_core.h ekt_experimental.h; do
+  if [ -f "$root/crates/ekit-ffi/include/$h" ]; then
+    cp "$root/crates/ekit-ffi/include/$h" "$d/include/"
+  fi
+done
 
 found=0
 for f in libekt.so libekt.a libekt.dylib ekt.dll ekt.dll.lib ekt.lib ekt.pdb ekt.wasm; do
@@ -101,7 +103,7 @@ const() { sed -n "s/^pub const $2: u32 = \([0-9]*\);/\1/p" "$root/$1"; }
   echo "decision math:  $(const crates/ekit-core/src/dmath.rs DECISION_MATH_VERSION)"
   case "$target" in
     *-cpu) echo "build:          CPU-only (cargo build -p ekit-ffi --release --no-default-features)" ;;
-    *) echo "build:          full (GPU engine + ekt-host helper; cargo build -p ekit-ffi -p ekit-remote --release)" ;;
+    *) echo "build:          full (GPU engine + ekt-host helper; cargo build -p ekit-ffi -p ekit-remote --release --features ekit-ffi/gpu,ekit-ffi/remote)" ;;
   esac
   echo
   echo "files (SHA-256):"

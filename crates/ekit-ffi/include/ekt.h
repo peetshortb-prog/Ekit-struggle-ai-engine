@@ -31,11 +31,12 @@
 //   written as 0 (outputs). Later versions give them meaning with 0 as the
 //   old behaviour, so a struct never changes size. Check
 //   ekt_abi_version() == EKT_ABI_VERSION at startup.
-// * Stability: the CPU decision core (brains, adapters, thinker, crowds,
-//   life, squads, shares, hot-swap slots, replay and training logs) is
-//   stable. The GPU engine (ekt_engine_*, ekt_graph_*, ekt_plan_*, tickets),
-//   the GPU thinker and the helper process (ekt_remote_*) are experimental:
-//   signatures are frozen, behaviour may still change.
+// * Stability: the functions and types of ekt_core.h are the 1.0 core,
+//   covered by the ABI freeze (docs/api-1.0.md). Everything else in ekt.h
+//   is also in ekt_experimental.h and is experimental: NOT covered by the
+//   ABI freeze. It may change or be removed in a later release (always
+//   announced in CHANGELOG.md). ekt.h declares both, so code that includes
+//   it keeps compiling.
 // * Determinism: the CPU thinker decides bit-identically on every platform
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
@@ -578,11 +579,9 @@ typedef struct EktAdapter EktAdapter;
 typedef struct EktBrain EktBrain;
 #endif
 
-#if !defined(EKT_CORE_H)
 // Opaque crowd cursor: round-robin position and adaptive row cap over one
 // population for `ekt_thinker_think_budget`.
 typedef struct EktCrowd EktCrowd;
-#endif
 
 // Opaque engine handle (device + fixed GPU ring + pipelines).
 typedef struct EktEngine EktEngine;
@@ -594,13 +593,17 @@ typedef struct EktGpuThinker EktGpuThinker;
 // Opaque graph-builder handle.
 typedef struct EktGraph EktGraph;
 
+#if !defined(EKT_CORE_H)
 // Opaque resident table for long-term life.
 typedef struct EktLife EktLife;
+#endif
 
+#if !defined(EKT_CORE_H)
 // Opaque perception memory table: per-NPC suspicion, last-known position,
 // recent stimuli, searched spots and known characters, for a fixed number
 // of rows (`ekt_memory_create`).
 typedef struct EktMemory EktMemory;
+#endif
 
 // Opaque order board: one order slot per group of a chain of command,
 // sized at creation.
@@ -632,8 +635,10 @@ typedef struct EktSlots EktSlots;
 // Opaque squad table: who follows whom in one population.
 typedef struct EktSquads EktSquads;
 
+#if !defined(EKT_CORE_H)
 // Opaque sync log: per-tick hashes and records of the game's own state.
 typedef struct EktSyncLog EktSyncLog;
+#endif
 
 #if !defined(EKT_CORE_H)
 // Opaque deterministic CPU thinker handle.
@@ -860,6 +865,7 @@ typedef struct EktDecision {
 } EktDecision;
 #endif
 
+#if !defined(EKT_CORE_H)
 // Everything behind one verb's score (`ekt_explain_row`).
 typedef struct EktExplainVerb {
   // Brain action id.
@@ -900,7 +906,9 @@ typedef struct EktExplainVerb {
   // Written as 0.
   uint32_t reserved_tail[3];
 } EktExplainVerb;
+#endif
 
+#if !defined(EKT_CORE_H)
 // One input column times its weight, for one verb (`ekt_explain_row`).
 //
 // Under `scoring = considerations` a verb has no weighted columns: each
@@ -924,7 +932,9 @@ typedef struct EktExplainTerm {
   // Written as 0.
   uint32_t reserved;
 } EktExplainTerm;
+#endif
 
+#if !defined(EKT_CORE_H)
 // Summary of `ekt_explain_row`.
 typedef struct EktExplainReport {
   // The engine's decision for the row.
@@ -950,7 +960,9 @@ typedef struct EktExplainReport {
   // Written as 0.
   uint32_t reserved_tail[4];
 } EktExplainReport;
+#endif
 
+#if !defined(EKT_CORE_H)
 // One NPC row's mode after a think call (`ekt_thinker_modes`). Store it
 // and send `mode_id` and `mode_age_pulses` back in the NPC's next
 // `EktNpcCandidates`. A failed row keeps what it sent; all zero for a
@@ -968,6 +980,7 @@ typedef struct EktModeState {
   // Written as 0.
   uint32_t reserved_tail[4];
 } EktModeState;
+#endif
 
 #if !defined(EKT_CORE_H)
 // One sampled decision trace record stored in the fixed trace buffer.
@@ -1262,7 +1275,6 @@ typedef struct EktCutoffReport {
   uint32_t reserved_tail[8];
 } EktCutoffReport;
 
-#if !defined(EKT_CORE_H)
 // What one `ekt_thinker_think_budget` frame did.
 typedef struct EktBudgetReport {
   // NPCs considered this frame (`rows_processed + rows_failed + rows_no_legal`).
@@ -1301,7 +1313,6 @@ typedef struct EktBudgetReport {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail2[7];
 } EktBudgetReport;
-#endif
 
 // Where a share table's current frame stands (`ekt_shares_report`).
 typedef struct EktSharesReport {

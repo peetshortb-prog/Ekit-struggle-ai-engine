@@ -661,12 +661,12 @@ fn grow_compact(buf: &mut Vec<NpcCandidates>, rows: usize) -> Result<(), EktStat
 
 /// Opaque crowd cursor: round-robin position and adaptive row cap over one
 /// population for `ekt_thinker_think_budget`.
-#[cfg(not(ekt_core_h))]
 pub struct EktCrowd {
     inner: CrowdCursor,
 }
 
 /// Opaque resident table for long-term life.
+#[cfg(not(ekt_core_h))]
 pub struct EktLife {
     inner: LifeTable,
 }
@@ -674,6 +674,7 @@ pub struct EktLife {
 /// Opaque perception memory table: per-NPC suspicion, last-known position,
 /// recent stimuli, searched spots and known characters, for a fixed number
 /// of rows (`ekt_memory_create`).
+#[cfg(not(ekt_core_h))]
 pub struct EktMemory {
     inner: ekit_core::MemoryTable,
 }
@@ -755,7 +756,6 @@ pub struct EktWarmupReport {
 /// What one `ekt_thinker_think_budget` frame did.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg(not(ekt_core_h))]
 pub struct EktBudgetReport {
     /// NPCs considered this frame (`rows_processed + rows_failed + rows_no_legal`).
     pub rows_decided: u32,
@@ -1261,6 +1261,7 @@ pub struct EktThinkReport {
 /// `contribution` the compensated factor that multiplies the score.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktExplainTerm {
     /// Input column: a feature id, or `feature_count + i` for the brain's
     /// `i`-th curve column.
@@ -1280,6 +1281,7 @@ pub struct EktExplainTerm {
 /// Everything behind one verb's score (`ekt_explain_row`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktExplainVerb {
     /// Brain action id.
     pub action_id: u32,
@@ -1323,6 +1325,7 @@ pub struct EktExplainVerb {
 /// Summary of `ekt_explain_row`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktExplainReport {
     /// The engine's decision for the row.
     pub decision: EktDecision,
@@ -1354,6 +1357,7 @@ pub struct EktExplainReport {
 /// brain without modes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub struct EktModeState {
     /// The mode the row was decided in (after any transition).
     pub mode_id: u32,

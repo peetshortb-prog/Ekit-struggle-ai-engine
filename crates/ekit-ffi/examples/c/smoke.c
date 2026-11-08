@@ -2,7 +2,7 @@
  * row ops (relu, softmax, sum/max along the last axis and over all
  * elements) on an unsliced and a finely sliced plan.
  * Build (Linux):
- *   cargo build -p ekit-ffi
+ *   cargo build -p ekit-ffi --features gpu
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
  *      crates/ekit-ffi/examples/c/smoke.c target/debug/libekt.a \
  *      -lpthread -ldl -lm -o target/ekt_smoke && ./target/ekt_smoke

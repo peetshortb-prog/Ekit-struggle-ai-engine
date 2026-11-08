@@ -93,6 +93,7 @@ pub const EKT_SYNC_CULPRIT_AI: u32 = 3;
 pub const EKT_SYNC_CULPRIT_UNKNOWN: u32 = 4;
 
 /// Opaque sync log: per-tick hashes and records of the game's own state.
+#[cfg(not(ekt_core_h))]
 pub struct EktSyncLog {
     inner: SyncLog,
 }

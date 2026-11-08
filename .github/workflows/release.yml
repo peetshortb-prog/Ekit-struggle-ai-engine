@@ -22,8 +22,8 @@ name: Release
 #   ekit-VERSION-wasm32-unknown-unknown-cpu.tar.gz
 #   ekit-VERSION.cdx.json                    CycloneDX SBOM of ekit-ffi
 #   SHA256SUMS                               of every file above
-# Each archive: include/ekt.h, include/ekt_core.h, lib/, bin/ (full builds),
-# README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE, CHANGELOG.md (this
+# Each archive: include/ekt.h, ekt_core.h and ekt_experimental.h, lib/,
+# bin/ (full builds), README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE, CHANGELOG.md (this
 # version's section), BUILD-INFO.txt, docs/ and the C examples with the
 # sample brains. Every file also gets a build-provenance attestation (where
 # the repository's plan supports attestations; see docs/releasing.md).
@@ -139,7 +139,7 @@ jobs:
         with:
           targets: ${{ matrix.triple }}
       - name: Build the full library and the helper
-        run: cargo build --locked --release -p ekit-ffi -p ekit-remote --target ${{ matrix.triple }}
+        run: cargo build --locked --release -p ekit-ffi -p ekit-remote --features ekit-ffi/gpu,ekit-ffi/remote --target ${{ matrix.triple }}
       - name: Build the CPU-only library
         # A separate target dir: the same file names, other features.
         run: cargo build --locked --release -p ekit-ffi --no-default-features --features alloc-hooks --target ${{ matrix.triple }} --target-dir target-cpu
@@ -219,7 +219,7 @@ jobs:
       - name: Build both architectures (full and CPU-only)
         run: |
           for t in x86_64-apple-darwin aarch64-apple-darwin; do
-            cargo build --locked --release -p ekit-ffi -p ekit-remote --target "$t"
+            cargo build --locked --release -p ekit-ffi -p ekit-remote --features ekit-ffi/gpu,ekit-ffi/remote --target "$t"
             cargo build --locked --release -p ekit-ffi --no-default-features --features alloc-hooks --target "$t" --target-dir target-cpu
           done
       - name: One universal binary per file (lipo)

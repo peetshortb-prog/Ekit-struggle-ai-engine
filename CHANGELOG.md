@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **1.0 core header.** `ekt_core.h` is now the 1.0 core: the 37 functions
+  covered by the ABI freeze (list and reasons in `docs/api-1.0.md`, names in
+  `docs/api-1.0-core.txt`, capped at 40 by `scripts/check-core-api.py` in
+  CI). New `ekt_experimental.h` holds every other declaration and is marked
+  as not covered by the ABI freeze. `ekt.h` still declares everything, so
+  existing code compiles unchanged; the three headers mix in any order. The
+  core gained the life think call and table, the hashes, `ekt_explain_row`,
+  `ekt_brain_check_file`, `ekt_replay_record_life`, `ekt_replay_digest_file`
+  and the sync tracer's recording calls; the budgeted crowd calls moved to
+  the experimental header (`ekt_core.h` was never released). No signature,
+  layout or decision changes.
+- **`ekit-ffi` builds CPU-only by default.** The `gpu` and `remote` features
+  are opt-in: `cargo build -p ekit-ffi` is now the CPU-only library (with
+  `alloc-hooks`). Build the full library with `--features gpu,remote`. The
+  released archives are unchanged: the release workflows pass the features
+  explicitly. A build that relied on the old default to get the GPU engine
+  now gets `EKT_STATUS_UNSUPPORTED` from the GPU and `ekt_remote_*` calls.
 - Sync tracer: host-state channels and plain verdicts.
   `ekt_sync_describe_channel` / `SyncLog::describe_channel` give a channel
   a role (`EKT_SYNC_ROLE_HOST` game state, `_INPUT`, `_AI`) and field names
