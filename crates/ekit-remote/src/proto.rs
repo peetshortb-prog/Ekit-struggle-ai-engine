@@ -1120,7 +1120,11 @@ mod tests {
             measured_cpu_ns: 1234,
             state_version: u64::MAX - 1,
         };
-        assert_eq!(report_from_bytes(&report_to_bytes(&rep)).unwrap(), rep);
+        // `ThinkReport` has no `==` (it holds a timing): compare the
+        // encodings, which carry every field.
+        let back = report_from_bytes(&report_to_bytes(&rep)).unwrap();
+        assert_eq!(report_to_bytes(&back), report_to_bytes(&rep));
+        assert_eq!(back.measured_cpu_ns, 1234);
         assert!(report_from_bytes(&[0u8; 8]).is_err());
 
         let m = LoadBrainMsg {

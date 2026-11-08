@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `ThinkReport` no longer implements `PartialEq`/`Eq`: it carries
+  `measured_cpu_ns`, so two reports of the same decisions were never equal.
+  Compare the fields you mean (replays already compare the counts and the
+  `state_version`).
 - `include` is confined to the folder of the brain being loaded and the
   folders below it: an absolute path, or one that leads above that folder
   (`..`, or a link pointing outside), is refused with a line error instead

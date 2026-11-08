@@ -503,7 +503,7 @@ impl Default for NpcCandidates {
 
 /// Summary of one [`CpuThinker::think_batch`] call, including self-timed CPU nanoseconds.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ThinkReport {
     /// Rows that received a new decision.
     pub rows_processed: u32,
