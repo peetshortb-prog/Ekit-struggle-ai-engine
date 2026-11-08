@@ -304,6 +304,25 @@
 // `EktStimulus::kind`: damage taken.
 #define EKT_STIMULUS_DAMAGE 3
 
+// Log level: logging off (`ekt_set_log_level`).
+#define EKT_LOG_OFF 0
+
+// Log level: errors, and Rust panics caught at the boundary.
+#define EKT_LOG_ERROR 1
+
+// Log level: warnings (a refused `ekt_set_allocator`, wgpu warnings).
+#define EKT_LOG_WARN 2
+
+// Log level: information (wgpu adapter and device notes).
+#define EKT_LOG_INFO 3
+
+// Log level: the message of every failing call (what
+// `ekt_last_error_message` returns), as it happens.
+#define EKT_LOG_DEBUG 4
+
+// Log level: everything, wgpu's trace output included.
+#define EKT_LOG_TRACE 5
+
 // `ekt_sync_open` flag: keep only the per-tick and per-channel hashes, not
 // the record bytes (cheap enough to leave on in shipped builds; a file then
 // names the tick and channel that differ, not the entity).
@@ -380,24 +399,6 @@
 
 // `ekt_census_name` kinds: archetypes (`0..archetype_count`; 0 is `base`).
 #define EKT_CENSUS_NAME_ARCHETYPE 2
-// Log level: logging off (`ekt_set_log_level`).
-#define EKT_LOG_OFF 0
-
-// Log level: errors, and Rust panics caught at the boundary.
-#define EKT_LOG_ERROR 1
-
-// Log level: warnings (a refused `ekt_set_allocator`, wgpu warnings).
-#define EKT_LOG_WARN 2
-
-// Log level: information (wgpu adapter and device notes).
-#define EKT_LOG_INFO 3
-
-// Log level: the message of every failing call (what
-// `ekt_last_error_message` returns), as it happens.
-#define EKT_LOG_DEBUG 4
-
-// Log level: everything, wgpu's trace output included.
-#define EKT_LOG_TRACE 5
 
 #if !defined(EKT_CORE_H)
 // Result code of every C entry point.
@@ -2658,7 +2659,6 @@ enum EktStatus ekt_thinker_think_cpu(struct EktThinker *thinker,
                                      size_t max_traces_out,
                                      struct EktThinkReport *out_report);
 
-// `ekt_thinker_think_cpu` with long-term life.
 // `ekt_thinker_think_cpu` for a squad (brain format 16): the brain's
 // `token`, `role` and target hysteresis lines coordinate the rows of this
 // batch. `squad_rows` (`batch_rows` entries, in/out) is each row's
@@ -2704,7 +2704,7 @@ enum EktStatus ekt_thinker_think_squad(struct EktThinker *thinker,
 // `out` must be valid for a write of `EktSquadRow` (NULL is refused).
 enum EktStatus ekt_squad_row_default(uint32_t squad_id, struct EktSquadRow *out);
 
-// `ekt_thinker_think_cpu` with long-term life (build-order step 3).
+// `ekt_thinker_think_cpu` with long-term life.
 //
 // `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
 // resident at most once per batch (not checked). For every valid row with at
