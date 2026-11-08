@@ -824,7 +824,11 @@ EKT_LAYOUT(offsetof(EktReplayReport, first_mismatch_record) == 12);
 EKT_LAYOUT(offsetof(EktReplayReport, first_mismatch_row) == 16);
 EKT_LAYOUT(offsetof(EktReplayReport, dropped_before) == 20);
 EKT_LAYOUT(offsetof(EktReplayReport, wall_ns) == 24);
-EKT_LAYOUT(offsetof(EktReplayReport, reserved_tail) == 32);
+EKT_LAYOUT(offsetof(EktReplayReport, first_mismatch_kind) == 32);
+EKT_LAYOUT(offsetof(EktReplayReport, life_records) == 36);
+EKT_LAYOUT(offsetof(EktReplayReport, unrecorded_life_records) == 40);
+EKT_LAYOUT(offsetof(EktReplayReport, first_unrecorded_life_record) == 44);
+EKT_LAYOUT(offsetof(EktReplayReport, reserved_tail) == 48);
 
 EKT_LAYOUT(sizeof(EktDecision) == 20);
 EKT_LAYOUT64(EKT_ALIGNOF(EktDecision) == 4);

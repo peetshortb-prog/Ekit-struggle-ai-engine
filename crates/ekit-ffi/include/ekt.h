@@ -304,7 +304,6 @@
 // `EktStimulus::kind`: damage taken.
 #define EKT_STIMULUS_DAMAGE 3
 
-#if !defined(EKT_CORE_H)
 // `ekt_sync_open` flag: keep only the per-tick and per-channel hashes, not
 // the record bytes (cheap enough to leave on in shipped builds; a file then
 // names the tick and channel that differ, not the entity).
@@ -400,6 +399,7 @@
 // Log level: everything, wgpu's trace output included.
 #define EKT_LOG_TRACE 5
 
+#if !defined(EKT_CORE_H)
 // Result code of every C entry point.
 typedef enum EktStatus {
   // Success.
@@ -589,10 +589,10 @@ typedef struct EktSlots EktSlots;
 // Opaque squad table: who follows whom in one population.
 typedef struct EktSquads EktSquads;
 
-#if !defined(EKT_CORE_H)
 // Opaque sync log: per-tick hashes and records of the game's own state.
 typedef struct EktSyncLog EktSyncLog;
 
+#if !defined(EKT_CORE_H)
 // Opaque deterministic CPU thinker handle.
 typedef struct EktThinker EktThinker;
 #endif
