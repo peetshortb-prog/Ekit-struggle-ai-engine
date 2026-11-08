@@ -1,0 +1,29 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "replay/format3-battle",
+  "kind": "replay",
+  "description": "The same calls written in replay format 3: older files are still read (narrower candidate rows are widened, missing fields read as their defaults).",
+  "covers": ["replay format 3", "replay compatibility"],
+  "file": "format3-battle.uaereplay",
+  "bytes": 12246,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 4,
+      "rows": 24,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 3,
+    "math_version": 3,
+    "records": 4,
+    "mode_records": 0,
+    "perception_records": 0,
+    "after_digest_fnv1a64": "0x5dac9b36f48e56e2"
+  }
+}

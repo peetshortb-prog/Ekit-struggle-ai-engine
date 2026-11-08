@@ -35,6 +35,9 @@
 // * Determinism: the CPU thinker decides bit-identically on every platform
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
+// * Memory and output: every heap allocation goes through the callbacks
+//   given to ekt_set_allocator (set first, once) when there are any. The
+//   library never prints; messages go to ekt_set_log_callback.
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
 
 // Maximum number of inputs or outputs `ekt_plan_run` accepts per call
@@ -256,6 +259,25 @@
 // `EktStimulus::kind`: damage taken.
 #define EKT_STIMULUS_DAMAGE 3
 
+// Log level: logging off (`ekt_set_log_level`).
+#define EKT_LOG_OFF 0
+
+// Log level: errors, and Rust panics caught at the boundary.
+#define EKT_LOG_ERROR 1
+
+// Log level: warnings (a refused `ekt_set_allocator`, wgpu warnings).
+#define EKT_LOG_WARN 2
+
+// Log level: information (wgpu adapter and device notes).
+#define EKT_LOG_INFO 3
+
+// Log level: the message of every failing call (what
+// `ekt_last_error_message` returns), as it happens.
+#define EKT_LOG_DEBUG 4
+
+// Log level: everything, wgpu's trace output included.
+#define EKT_LOG_TRACE 5
+
 // Result code of every C entry point.
 typedef enum EktStatus {
   // Success.
@@ -294,6 +316,9 @@ typedef enum EktStatus {
   // A result was computed for a `state_version` the game has moved past.
   // It was not applied; every NPC keeps its last decision.
   EKT_STATUS_STALE_STATE = 14,
+  // `ekt_set_allocator` came too late (the library had already allocated)
+  // or a second time. Nothing changed: the allocator in use stays.
+  EKT_STATUS_ALLOCATOR_LOCKED = 15,
   // Never returned. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit; treat any
   // code you do not know as an error.
@@ -1330,6 +1355,73 @@ typedef struct EktOrderSlot {
   // The last pulse it is active in (`issued_pulse + expires`).
   uint64_t expires_pulse;
 } EktOrderSlot;
+// `EktAllocator::malloc_fn`: return `size` bytes (never 0) aligned to
+// `align` (a power of two, possibly above 16), or NULL when out of memory
+// (the library then aborts the process: Rust's allocation-failure path).
+typedef void *(*EktMallocFn)(size_t size, size_t align, void *user);
+
+// `EktAllocator::realloc_fn`: grow or shrink the block at `ptr` (from this
+// allocator, `old_size` bytes, `align`) to `size` bytes with the same
+// alignment, keeping the first `min(old_size, size)` bytes; NULL when out
+// of memory (the old block is then untouched).
+typedef void *(*EktReallocFn)(void *ptr, size_t old_size, size_t size, size_t align, void *user);
+
+// `EktAllocator::free_fn`: release the block at `ptr` (never NULL), which
+// this allocator returned with this `size` and `align`.
+typedef void (*EktFreeFn)(void *ptr, size_t size, size_t align, void *user);
+
+// The game's allocator (`ekt_set_allocator`). Every heap allocation of the
+// library goes through it, from any thread the library runs on (the
+// caller's, and the thinker's own workers when `threads > 1`), so the
+// callbacks must be thread-safe. Sizes and alignments are passed back on
+// `realloc_fn` and `free_fn`, so a sized allocator needs no header.
+typedef struct EktAllocator {
+  // Required. (The fields are `*_fn`: a game's `#define malloc ...` cannot
+  // reach them.)
+  EktMallocFn malloc_fn;
+  // Optional: NULL means `malloc_fn` a new block, copy, `free_fn` the old
+  // one.
+  EktReallocFn realloc_fn;
+  // Required.
+  EktFreeFn free_fn;
+  // Passed to every callback as `user`.
+  void *user;
+  // Reserved for fields added after the ABI freeze. Must be 0.
+  uint64_t reserved_tail[4];
+} EktAllocator;
+
+// The library's heap use (`ekt_memory_stats`), counted at the allocator
+// whether or not the game's allocator is installed. Covers every Rust
+// allocation of the library; not the game's own memory, and not GPU memory
+// a driver allocates.
+typedef struct EktMemoryStats {
+  // Bytes currently allocated.
+  uint64_t bytes_live;
+  // Most bytes allocated at once since the process started.
+  uint64_t bytes_peak;
+  // Allocations so far (every new block, plus every resize).
+  uint64_t allocations;
+  // Frees so far.
+  uint64_t frees;
+  // 1 when the game's allocator (`ekt_set_allocator`) is in use, else 0.
+  uint32_t custom_allocator;
+  // Written as 0.
+  uint32_t reserved;
+  // Reserved for fields added after the ABI freeze; written as 0.
+  uint64_t reserved_tail[4];
+} EktMemoryStats;
+
+// The game's log sink: `level` is one of `EKT_LOG_ERROR` ...
+// `EKT_LOG_TRACE`, `msg` a NUL-terminated UTF-8 line (no trailing newline)
+// valid only during the call, `user` the pointer given to
+// `ekt_set_log_callback`. Called on whatever thread logs, possibly several
+// at once. It must not call back into ekt.
+typedef void (*EktLogFn)(uint32_t level, const char *msg, void *user);
+
+// The game's clock: monotonic nanoseconds (any epoch), `user` the pointer
+// given to `ekt_set_clock`. Called on the thread that runs a think call, at
+// its start and end (and per chunk of a budgeted call).
+typedef uint64_t (*EktClockFn)(void *user);
 
 // Settings for `ekt_remote_create`. Fill with `ekt_remote_options_default`.
 typedef struct EktRemoteOptions {
@@ -3551,6 +3643,143 @@ enum EktStatus ekt_lint_orders(const struct EktBrain *const *brains,
                                size_t buf_len,
                                size_t *out_len,
                                uint32_t *out_count);
+// `ekt_replay_write` into memory: the same self-contained file image (the
+// brain, the adapter and the recorded calls, oldest first), byte for byte,
+// into `buf`; the game stores it with its own file API.
+// The image's size goes to `*out_len` (when non-NULL) whether or not it
+// fits; when `buf_len` is too small nothing is written to `buf` and the call
+// returns `EKT_STATUS_CAPACITY_EXCEEDED`, so `buf` NULL with `buf_len` 0
+// asks for the size. Builds the image to answer (an allocation): call it
+// off the pulse.
+//
+// # Safety
+// `replay` must be a live handle; `buf` NULL or valid for `buf_len` writes;
+// `out_len` NULL or valid for a write.
+enum EktStatus ekt_replay_write_memory(const struct EktReplay *replay,
+                                       uint8_t *buf,
+                                       size_t buf_len,
+                                       size_t *out_len);
+
+// `ekt_replay_check_file` and `ekt_replay_digest_file` on a replay image in
+// memory (`len` bytes at `bytes`, as `ekt_replay_write_memory` or
+// `ekt_replay_write` made it): re-decide every record and compare bit for
+// bit; the first mismatch is named in `*out_report`. When `out_digest` is
+// not NULL it gets the digest `ekt_replay_digest_file` gives (0 on
+// failure). Bytes that do not decode return `EKT_STATUS_INVALID_ARGUMENT`.
+//
+// # Safety
+// `bytes` valid for `len` reads; `out_report` valid for a write;
+// `out_digest` NULL or valid for a write.
+enum EktStatus ekt_replay_check_memory(const uint8_t *bytes,
+                                       size_t len,
+                                       struct EktReplayReport *out_report,
+                                       uint64_t *out_digest);
+
+// `ekt_train_write` into memory: the same file image (the brain and the
+// rows, oldest first), byte for byte, into `buf`.
+// The image's size goes to `*out_len` (when non-NULL) whether or not it
+// fits; when `buf_len` is too small nothing is written to `buf` and the call
+// returns `EKT_STATUS_CAPACITY_EXCEEDED`, so `buf` NULL with `buf_len` 0
+// asks for the size. Builds the image to answer (an allocation): call it
+// off the pulse.
+//
+// # Safety
+// `train` must be a live handle; `buf` NULL or valid for `buf_len` writes;
+// `out_len` NULL or valid for a write.
+enum EktStatus ekt_train_write_memory(const struct EktTrain *train,
+                                      uint8_t *buf,
+                                      size_t buf_len,
+                                      size_t *out_len);
+
+// `ekt_train_file` in memory: the training log image at `log` (`log_len`
+// bytes) and the readable one-layer brain text at `brain_text`
+// (`brain_len` bytes; `include` lines need a file and are refused) give the
+// new brain as text in `out_buf` (no NUL). The text's size goes to
+// `*out_len` (when non-NULL) whether or not it fits; when `out_cap` is too
+// small nothing is written and the call returns
+// `EKT_STATUS_CAPACITY_EXCEEDED` (`out_buf` NULL with `out_cap` 0 asks for
+// the size; the training runs either way). Same settings and result as
+// `ekt_train_file`. `out_report` may be NULL.
+//
+// # Safety
+// `log` valid for `log_len` reads, `brain_text` for `brain_len` reads;
+// `out_buf` NULL or valid for `out_cap` writes; `out_len` and `out_report`
+// NULL or valid for a write.
+enum EktStatus ekt_train_memory(const uint8_t *log,
+                                size_t log_len,
+                                const char *brain_text,
+                                size_t brain_len,
+                                float learning_rate,
+                                uint32_t passes,
+                                float max_change,
+                                uint8_t *out_buf,
+                                size_t out_cap,
+                                size_t *out_len,
+                                struct EktTrainReport *out_report);
+
+// Route every heap allocation of the library through the game's allocator.
+//
+// Call it first: before any other ekt call, on one thread, while no other
+// ekt call runs. It works only while the library has allocated nothing; once
+// it has (any earlier ekt call may allocate), it returns
+// `EKT_STATUS_ALLOCATOR_LOCKED` and the system allocator stays, so no block
+// is ever freed by an allocator that did not make it. A second call returns
+// `EKT_STATUS_ALLOCATOR_LOCKED` too. `malloc_fn` and `free_fn` are required,
+// `realloc_fn` is optional, `reserved_tail` must be 0. The struct is copied;
+// the callbacks and `user` must stay valid for the life of the process.
+//
+// A refused call (NULL, a missing callback, a reserved word set) allocates
+// nothing, so a correct call after it still succeeds.
+//
+// A Rust program linking the `ekt` crate allocates in its runtime before
+// `main`, so there this always returns `EKT_STATUS_ALLOCATOR_LOCKED`; from a
+// C or C++ game that links the library, the first call succeeds. A library
+// built without the `alloc-hooks` feature always returns
+// `EKT_STATUS_ALLOCATOR_LOCKED`.
+//
+// # Safety
+// `allocator` must be NULL or valid for a read; its callbacks must behave
+// as `EktMallocFn`, `EktReallocFn` and `EktFreeFn` document.
+enum EktStatus ekt_set_allocator(const struct EktAllocator *allocator);
+
+// The library's heap use so far into `*out` (see `EktMemoryStats`). Reads
+// counters only: allocates nothing, and may be called at any time, from any
+// thread, before `ekt_set_allocator` too. All 0 in a library built without
+// the `alloc-hooks` feature.
+//
+// # Safety
+// `out` must be NULL or valid for a write.
+enum EktStatus ekt_memory_stats(struct EktMemoryStats *out);
+
+// Send the library's messages to `callback` (NULL: send them nowhere, the
+// default). Nothing is ever printed to stdout or stderr, whatever is set
+// here. Messages pass the level filter (`ekt_set_log_level`, default
+// `EKT_LOG_WARN`). Call it while no other ekt call runs; it allocates
+// nothing (so it may come right after `ekt_set_allocator`). In a build with
+// the GPU engine it also becomes the logger of wgpu's `log` output, unless
+// a Rust host program installed its own logger first.
+//
+// # Safety
+// `callback` must be NULL or behave as `EktLogFn` documents; `user` is
+// passed through untouched and must stay valid while the callback is set.
+void ekt_set_log_callback(EktLogFn callback, void *user);
+
+// Set the most verbose level sent to the log callback: `EKT_LOG_OFF` (0)
+// to `EKT_LOG_TRACE` (5); larger values mean `EKT_LOG_TRACE`. The default
+// is `EKT_LOG_WARN`. Allocates nothing.
+void ekt_set_log_level(uint32_t level);
+
+// Take time from the game's clock (NULL: back to the platform clock, or to
+// none in a `console` build). The clock only feeds `measured_cpu_ns`,
+// `wall_ns` and the time budget of `ekt_thinker_think_budget`; decisions
+// never read it. Without any clock, those read 0 and a time budget is not
+// enforced (use fixed rows). Call it while no other ekt call runs; it
+// allocates nothing.
+//
+// # Safety
+// `now_ns` must be NULL or behave as `EktClockFn` documents; `user` must
+// stay valid while it is set.
+void ekt_set_clock(EktClockFn now_ns, void *user);
 
 // Fill `out` with the defaults (16 MiB data region, 1 ms tick budget, 60 s
 // startup/request timeouts, 3 s heartbeat timeout, default ring).

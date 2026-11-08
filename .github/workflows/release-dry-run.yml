@@ -1,0 +1,97 @@
+name: Release dry run
+
+# The release workflow's Linux x86_64 leg, on pull requests that touch what
+# a release is made of: builds the full and CPU-only libraries the way
+# release.yml does, packages them with scripts/package-release.sh, links the
+# C examples against the packaged library, writes SHA256SUMS and the SBOM,
+# and keeps everything as a workflow artifact (7 days). Publishes nothing:
+# no tag, no release, no attestation.
+on:
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/*/Cargo.toml"
+      - "crates/ekit-ffi/include/**"
+      - "scripts/**"
+      - "deny.toml"
+      - "CHANGELOG.md"
+      - ".github/workflows/release*.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: release-dry-run-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TRIPLE: x86_64-unknown-linux-gnu
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux-x86_64:
+    name: package linux-x86_64 (no publish)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+      - name: Version
+        id: v
+        run: |
+          scripts/check-version.sh
+          base=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          echo "version=$base-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - name: Build (full and CPU-only, as release.yml)
+        run: |
+          cargo build --locked --release -p ekit-ffi -p ekit-remote --target "$TRIPLE"
+          cargo build --locked --release -p ekit-ffi --no-default-features --target "$TRIPLE" --target-dir target-cpu
+      - name: Package
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          r="target/$TRIPLE/release"
+          scripts/package-release.sh "$VERSION" linux-x86_64 "$r" "$r" dist
+          scripts/package-release.sh "$VERSION" linux-x86_64-cpu "target-cpu/$TRIPLE/release" dist
+      - name: The packaged libraries link and decide (C examples)
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          for kind in linux-x86_64 linux-x86_64-cpu; do
+            mkdir -p "$RUNNER_TEMP/$kind" && tar -xzf "dist/ekit-$VERSION-$kind.tar.gz" -C "$RUNNER_TEMP/$kind"
+            (
+              cd "$RUNNER_TEMP/$kind/ekit-$VERSION-$kind" && mkdir -p target
+              test -f include/ekt.h && test -f include/ekt_core.h && test -f LICENSE-MIT && test -f BUILD-INFO.txt
+              for ex in think_cpu core_smoke; do
+                cc -std=c99 -Wall -Wextra -Werror -I include "examples/c/$ex.c" lib/libekt.a -lpthread -ldl -lm -o "target/$ex"
+                "./target/$ex" | tee "target/$ex.log"
+                grep -q '^ok: ' "target/$ex.log"
+              done
+              # The shared library too, found the way a game finds it.
+              cc -std=c99 -I include examples/c/think_cpu.c -L lib -lekt -o target/think_cpu_dyn
+              LD_LIBRARY_PATH=lib ./target/think_cpu_dyn | grep -q '^ok: '
+              cat BUILD-INFO.txt
+            )
+          done
+          test -x "$RUNNER_TEMP/linux-x86_64/ekit-$VERSION-linux-x86_64/bin/ekt-host"
+      - name: SBOM and SHA256SUMS
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          cargo cyclonedx --format json --spec-version 1.5 --all-features --target all --override-filename sbom
+          cp crates/ekit-ffi/sbom.json "dist/ekit-$VERSION.cdx.json"
+          (cd dist && sha256sum -- * | LC_ALL=C sort -k 2 > "$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" . && cat SHA256SUMS && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-dry-run-linux-x86_64
+          path: dist/*
+          retention-days: 7
