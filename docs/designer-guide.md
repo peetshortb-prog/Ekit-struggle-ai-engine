@@ -23,6 +23,8 @@ Every line in this guide appears in a real, tested file:
 - `examples/diplomat.brain`: a grand-strategy court with an eight-step plan.
 - `examples/squad_tokens.brain`: a squad of six with attack tokens, a
   leader / flankers / support and target hysteresis.
+- `examples/villager_schedule.brain` and `examples/squad_orders.brain`:
+  schedules, needs and a chain of command (section 11).
 
 ## 1. The mental model
 
@@ -69,6 +71,7 @@ action advance
 | `styles = ...`, `interrupt_style = ...` | playstyles (section 6). |
 | `events = ...` | memory (section 8). |
 | `modes = ...`, `transition ...`, `mode <name>` | modes: alert levels and other states (section 9). |
+| `need <name> decay ...` | needs (section 11); `schedule`, `block`, `when order` and `ignore_orders` lines go anywhere after the actions. |
 | `goal_weight`, `plan_bonus`, `plan_len`, `interrupt_goal` | goals and plans (section 7). |
 | `variety = 3` | pick among the 3 most likely verbs (section 4). |
 
@@ -103,7 +106,7 @@ action flee
 
 An `action <name>` block is one verb. `bias` is its score when every feature
 is 0; each `feature <name> <weight>` line adds `value * weight`. A feature
-the header does not declare is an error that names the line (section 12).
+the header does not declare is an error that names the line (section 13).
 
 ### Response curves
 
@@ -709,7 +712,162 @@ like any other replay (replay format 9).
 battle with shuffled rows that every CI platform re-decides to the same
 digest.
 
-## 11. Composition: 30 roles, not 30 copies
+## 11. Schedules, needs and orders
+
+Brain format 17. Three things a role's file can say about time, the body
+and the chain of command. Each is decided bit for bit on every machine and
+recorded in replays. `examples/villager_schedule.brain` (a day of a
+villager: sleep, eat, work, socialise) and `examples/squad_orders.brain`
+(commander, squad leaders and members in one file) use every line below.
+
+### Schedules: a day in blocks
+
+```text
+features = day_hour, schedule_offset, danger, friends_near, food_near
+styles = day_person, night_owl
+
+schedule day_hour period 24 offset schedule_offset
+block 13..14 siesta legal rest, sleep, flee; for night_owl
+block 6..9 breakfast bias eat 1.5; bias talk 0.5
+block 9..17 work legal work, rest, talk, eat, flee
+block 17..22 evening bias talk 1.0; bias wander 0.5; bias eat 0.5
+block 22..6 night legal sleep, rest, idle, flee; bias sleep 1.0
+```
+
+`schedule <clock feature> [period <p>] [offset <feature>]` reads a clock
+the game sends (here the hour, `period 24` is the default) plus an
+optional per-NPC offset, and wraps the sum into `0..period`. A night
+watchman sends `schedule_offset = 12` and lives the same day twelve hours
+later: one file, every shift.
+
+`block <from>..<to> <name> [clauses]` holds the times `from <= t < to`:
+**half-open**, so 9:00 is work and 17:00 is evening, never both. A block
+whose `from` is after its `to` wraps across midnight (`22..6` holds 22:00
+to 5:59). The **first** block in file order that holds the time wins.
+Clauses, separated by `;`:
+
+- `legal <verb>, <verb> ...`: only these verbs (and only those the game
+  allows) while the block holds; at night the villager can sleep, rest,
+  idle or flee, nothing else. Keep the `survive_action` in every `legal`
+  list, or an interrupt in that block falls back to `safe_action`.
+- `bias <verb> <n>`: adds `n` to that verb's score (under `scoring =
+  considerations`, to the bounded score).
+- `for <style>, ...`: the block applies only to NPCs scored with those
+  styles. Put such a block above the general ones: here a night owl takes
+  a siesta at 13:00 while everyone else works on. That and the offset are
+  the two ways to give NPCs different schedules from one file.
+
+A time no block holds leaves the NPC unscheduled (nothing changes). A
+schedule is only features, so it works on every think call: plain, life,
+compact, threads, GPU logits and the crowd budget. The block each row was
+decided in comes back in `EktRoutineRow.block_id` on routine calls
+(`EKT_NAME_BLOCK` names it). Lint: `schedule-overlap` (a block partly
+hidden by an earlier one for the same styles), `schedule-gap` (hours no
+block holds, per style). Up to 32 blocks.
+
+### Needs: hunger, energy, company
+
+```text
+need hunger decay 0.02 satisfied_by eat 0.25
+need energy decay 0.01 satisfied_by sleep 0.06 rest 0.02
+need social decay 0.015 satisfied_by talk 0.1
+
+action eat
+  feature food_near 0.5
+  need hunger 5.0 curve logistic mid=0.4 k=10
+action talk
+  feature friends_near 1.0
+  feature need.social 3.0
+```
+
+`need <name> decay <d> [satisfied_by <verb> <amount> ...]` (in the
+header, before the first action) declares a need the NPC carries from
+pulse to pulse, The Sims / RimWorld style. Its value is an **urgency**
+from 0 (satisfied) to 1 (desperate), so a fresh NPC starts content. Every
+pulse the NPC is decided, the value rises by `decay`, and falls by the
+chosen verb's `satisfied_by` amount: exactly `min(1, max(0, (value +
+decay) - amount))` in 32-bit floats, after the row was scored with the old
+value. A villager who eats every pulse goes from hungry to full in a few
+pulses, then something else wins.
+
+An action reads a need with `need <name> <weight> [curve <kind> ...]`, or
+in the feature form `feature need.<name> <weight> [curve ...]` (the same
+line; use it when you think of needs as features): `weight *
+curve(value)` is added to the action's score (under considerations, to the
+bounded score). The curves are the ones of section 2: a logistic makes
+"eat when hunger passes 0.4" a switch rather than a slope.
+
+Where the values live: in the game's `EktRoutineRow.needs[0..8]`, by need
+id in declaration order (`EKT_NAME_NEED`), next to the NPC's decision. The
+game sends them back every pulse (`ekt_thinker_think_routine`) and saves
+them with the NPC, so a save game, a replay and a hot-swap see exactly the
+same needs; the engine keeps nothing between calls. A plain think call
+reads every need as 0. Keep the need order when you hot-swap a brain.
+Lint: `need-unsatisfied` (no `satisfied_by`: it only climbs to 1),
+`need-unread` (no action reads it), `routine-only`. Up to 8 needs, 256 need
+lines.
+
+### Orders: commander, squad leader, members
+
+```text
+action order_fall_back
+  feature enemy_strength 2.5
+  feature own_strength -2.0
+  issue fall_back priority 5 expires 8
+
+when order = attack_point bias advance 1.5; bias shoot 0.5; bias order_attack 2.5
+when order = fall_back legal retreat, take_cover, order_fall_back; bias retreat 1.0; bias order_fall_back 3.0
+when order = none bias hold 0.5
+ignore_orders when threat > 0.8 cost 2.5
+```
+
+- `issue <order> [priority <p>] [expires <n>]` inside an action: when that
+  action wins for an NPC that leads a group, the order goes to that group
+  (default `priority 0`, `expires 1`). Orders are matched **by name**
+  across brains, so a commander's brain and a rifleman's brain only need
+  to spell `fall_back` the same way (`lint_orders` checks a set of brains:
+  `order-unread`, `order-never-issued`).
+- `when order = <name> <clauses>`: what a member does while that order is
+  active for its group: `legal ...` and `bias <verb> <n>`, as in a block.
+  `when order = none` applies while no order is active.
+- `ignore_orders when <condition> [and ...] cost <c>`: a member for which
+  the conditions hold (a feature `<`, `<=`, `>`, `>=` a number, or
+  `interrupt`) may break orders: the order's `legal` list stops binding,
+  and every verb it would have left out pays `c` instead. Under direct fire
+  a rifleman ordered back may still shoot, if shooting is worth more than
+  the cost. Its biases still apply.
+
+The hierarchy is in the game's rows, not in the file: each NPC's
+`EktRoutineRow` names the group whose orders it follows (`group_id`) and
+the group it commands (`lead_group_id`). One file plays every rank:
+
+| NPC | `group_id` | `lead_group_id` | legal verbs |
+|---|---|---|---|
+| commander | none | 0 | everything |
+| squad leader *k* | 0 | 1 + *k* | everything |
+| member of squad *k* | 1 + *k* | none | no `order_*` verbs |
+
+**Timing: one pulse per rank.** An order issued at pulse P is active for
+pulses P+1 to P+`expires`. Nothing issued in a call changes a decision of
+that same call, so it does not matter in which order the rows are listed,
+how a crowd budget splits them, or whether a leader and its members are in
+the same batch: the commander orders at pulse 6, the leaders relay at 7,
+the members fall back at 8 (`tests/golden/company-orders.ekreplay`). That
+delay is the radio call; a leader that keeps choosing the same verb keeps
+its order alive.
+
+**Several orders for one group.** The board keeps one order per group.
+In a call, the issuer of the group's current order may always replace it
+(a leader can call off its own attack); another issuer's order takes the
+group only if the current one has expired or the new one ranks higher:
+higher `priority` first, then the lower issuer `npc_id`. Ties never
+depend on row order. So `fall_back priority 5` from anyone overrides
+`attack_point priority 1`, and two leaders fighting over one squad give
+the same answer on every machine. Each member's `EktRoutineRow` reports
+the order it read (`order_code`, `order_issuer`, `order_ignored`) and each
+leader's what it posted (`issued_code`).
+
+## 12. Composition: 30 roles, not 30 copies
 
 ```text
 include ../sample_role.brain
@@ -733,7 +891,7 @@ the sample rifleman with three actions changed. Errors inside an included
 file name that file and line. Includes need a file on disk (loading by
 path); `const` and `override` also work on text.
 
-## 12. Errors, lint and "why did it do that?"
+## 13. Errors, lint and "why did it do that?"
 
 **Errors name the line.** A file that does not load says why, in plain
 words: `brain line 29: unknown feature 'mana'`,
@@ -811,7 +969,7 @@ differing row. The separate, commercial Ekit Workbench is a decision viewer
 over these files, and runs designers' rules (`.checks`) as pass/fail tests
 in CI.
 
-## 13. Limits at a glance
+## 14. Limits at a glance
 
 | what | limit |
 |---|---|
@@ -826,6 +984,8 @@ in CI.
 | `min_commit` / `cooldown` | 0 to 1,000,000 pulses |
 | modes / transitions / conditions per transition | 32 / 256 / 8 |
 | token pools / roles | 16 / 16 (a pool's or role's `max`: 1 to 1,000,000) |
+| schedule blocks / needs / need lines / `when order` lines | 32 / 8 / 256 / 64 |
+| order `priority` / `expires` | 0 to 1,000,000 / 1 to 1,000,000 pulses |
 
 A text brain compiles to one linear layer. The experimental GPU path uses
 only features and the legal mask: it does not apply `target_features`,

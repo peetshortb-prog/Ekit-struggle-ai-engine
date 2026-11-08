@@ -38,6 +38,7 @@ pub mod modes;
 pub mod perception;
 mod pool;
 pub mod replay;
+pub mod routine;
 pub mod shares;
 pub mod squad;
 pub mod statehash;
@@ -74,6 +75,10 @@ pub use perception::{
 pub use replay::{
     decisions_digest, replay_file, replay_file_with_digest, resident_info, trim_replay, LifeCall,
     LifeOp, LifeRun, PerceptionRecord, ReplayFile, ReplayLog, ReplayRecord, ReplayReport,
+    RoutineRecord,
+};
+pub use routine::{
+    order_code, OrderBoard, OrderSlot, Routine, RoutineRow, MAX_BLOCKS, MAX_NEEDS, NO_ORDER,
 };
 pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};

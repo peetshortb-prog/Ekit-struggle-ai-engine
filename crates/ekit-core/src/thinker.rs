@@ -19,6 +19,11 @@ use crate::dmath;
 use crate::error::{CoreError, Result};
 use crate::life::LifeTable;
 use crate::modes::ModeState;
+use crate::routine::{OrderBoard, OrderSlot, RoutineRow, NO_ORDER};
+
+/// The routine part of a call: the game's per-row state, its order board
+/// and the pulse (see [`CpuThinker::think_batch_routine`]).
+type RoutineIo<'a> = (&'a mut [RoutineRow], Option<&'a mut OrderBoard>, u64);
 
 /// One game-field to brain-feature mapping inside an [`ObservationAdapter`].
 #[derive(Clone, Debug, PartialEq)]
@@ -641,6 +646,14 @@ pub struct CpuThinker {
     hyst: Vec<u8>,
     co_idx: Vec<u32>,
     co_tgt: Vec<u32>,
+    /// Per row of the current call: schedule block, active order code, its
+    /// issuer, the `when order` rule that applies (`NO_ID` none) and
+    /// whether `ignore_orders` held.
+    rt_block: Vec<u32>,
+    rt_code: Vec<u32>,
+    rt_issuer: Vec<u32>,
+    rt_rule: Vec<u32>,
+    rt_ignored: Vec<bool>,
 }
 
 /// Most threads [`CpuThinker::with_threads`] uses.
@@ -743,6 +756,11 @@ impl CpuThinker {
             hyst: try_filled(b, u8::MAX)?,
             co_idx: try_filled(b, 0u32)?,
             co_tgt: try_filled(b, 0u32)?,
+            rt_block: try_filled(b, NO_ID)?,
+            rt_code: try_filled(b, NO_ORDER)?,
+            rt_issuer: try_filled(b, NO_ID)?,
+            rt_rule: try_filled(b, NO_ID)?,
+            rt_ignored: try_filled(b, false)?,
         })
     }
 
@@ -920,6 +938,7 @@ impl CpuThinker {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -958,6 +977,7 @@ impl CpuThinker {
             batch_rows,
             None,
             Some(logits),
+            None,
             None,
         )
     }
@@ -1455,6 +1475,7 @@ impl CpuThinker {
             None,
             None,
             None,
+            None,
         );
         let mut first_err: Option<CoreError> = None;
         let mut rep = match mine {
@@ -1560,6 +1581,7 @@ impl CpuThinker {
             Some((life, residents, pulse)),
             None,
             None,
+            None,
         )
     }
 
@@ -1625,6 +1647,75 @@ impl CpuThinker {
             None,
             None,
             Some(squad),
+            None,
+        )
+    }
+
+    /// [`Self::think_batch`] with routines (brain format 17, see
+    /// [`crate::routine`]): needs and orders.
+    ///
+    /// `rows` holds one [`RoutineRow`] per row, kept by the game beside the
+    /// decision and passed back every pulse (start from
+    /// [`RoutineRow::default`] and set the groups). `board` is the order
+    /// channel shared by the groups (`None`: no orders are read or posted)
+    /// and `pulse` the game's pulse counter (order expiry). In this order,
+    /// for every row whose features and routine row are valid:
+    /// 1. the mode step, then the schedule block (from the features, as on
+    ///    every call) and the active order of the row's `group_id` (read from
+    ///    `board` as it was when the call started) narrow the legal verbs,
+    ///    unless `ignore_orders` holds, in which case the verbs the order
+    ///    leaves out pay its `cost`;
+    /// 2. the row is scored with the block's and the order's `bias` terms
+    ///    and each need term `weight * curve(need value)` (the values sent);
+    /// 3. a decided row's needs take one step with the chosen verb, and an
+    ///    `issue` line of the chosen verb posts its order to the row's
+    ///    `lead_group_id`;
+    /// 4. after every row, the posts are committed to `board`: visible from
+    ///    `pulse + 1` on, resolved by priority then issuer `npc_id`
+    ///    ([`OrderBoard`]), never by row order.
+    ///
+    /// A row fails (keeps its decision and its routine row, out fields
+    /// cleared) when its routine row has a non-zero reserved word, a need
+    /// value of the brain's that is not in `[0, 1]`, or a group past the
+    /// board. A row with nothing legal keeps its decision and needs and
+    /// posts nothing. `rows` is updated in place. Runs on the caller's
+    /// thread; allocates nothing. Plain calls ([`Self::think_batch`]) read
+    /// every need as 0 and no order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn think_batch_routine(
+        &mut self,
+        brain: &Brain,
+        rows: &mut [RoutineRow],
+        board: Option<&mut OrderBoard>,
+        pulse: u64,
+        state_version: u64,
+        adapter: Option<&ObservationAdapter>,
+        raw_or_features: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        out_decisions: &mut [Decision],
+        batch_rows: u32,
+    ) -> Result<ThinkReport> {
+        let _fp = crate::fpenv::FpGuard::new();
+        if rows.len() != batch_rows as usize {
+            return Err(CoreError::LengthMismatch {
+                expected: batch_rows as usize,
+                got: rows.len(),
+            });
+        }
+        self.think_impl(
+            brain,
+            state_version,
+            adapter,
+            raw_or_features,
+            row_stride,
+            candidates,
+            out_decisions,
+            batch_rows,
+            None,
+            None,
+            None,
+            Some((rows, board, pulse)),
         )
     }
 
@@ -1642,6 +1733,7 @@ impl CpuThinker {
         mut life: Option<(&mut LifeTable, &[u32], u64)>,
         given_logits: Option<&[f32]>,
         squad: Option<&mut [SquadRow]>,
+        mut routine: Option<RoutineIo<'_>>,
     ) -> Result<ThinkReport> {
         let t0 = Instant::now();
         self.scored_rows = 0;
@@ -1718,6 +1810,16 @@ impl CpuThinker {
         let interrupt_style = brain.interrupt_style();
         let mut any_bad_style = false;
         let has_modes = brain.has_modes();
+        let rt = brain.routine();
+        let need_count = rt.needs.len();
+        if let Some((rows, _, _)) = routine.as_ref() {
+            if rows.len() != b {
+                return Err(CoreError::LengthMismatch {
+                    expected: b,
+                    got: rows.len(),
+                });
+            }
+        }
         for (r, cand) in candidates.iter().enumerate() {
             let st = if cand.interrupt != 0 && interrupt_style != NO_ID {
                 interrupt_style
@@ -1770,10 +1872,25 @@ impl CpuThinker {
             } else {
                 c.mode_id == 0 && c.mode_age_pulses == 0
             };
+            let rt_ok = match routine.as_ref() {
+                None => true,
+                Some((rows, board, _)) => {
+                    let rr = &rows[r];
+                    let groups = board.as_ref().map_or(u32::MAX, |b| b.max_groups());
+                    let group_ok = |g: u32| g == NO_ID || board.is_none() || g < groups;
+                    rr.reserved == [0; 5]
+                        && rr.needs[..need_count]
+                            .iter()
+                            .all(|v| (0.0..=1.0).contains(v))
+                        && group_ok(rr.group_id)
+                        && group_ok(rr.lead_group_id)
+                }
+            };
             let ok = ok
                 && lc <= MAX_LEGAL_VERBS
                 && c.reserved == [0; 1]
                 && mode_ok
+                && rt_ok
                 && squad.as_ref().is_none_or(|sq| sq[r].reserved == [0; 2]);
             // Build the dense mask from the legal list (ids outside the brain are ignored).
             let mrow = &mut self.mask_buf[r * a..(r + 1) * a];
@@ -1823,6 +1940,69 @@ impl CpuThinker {
             }
             self.row_style[r] =
                 brain.row_style(cand.style_id, cand.interrupt != 0, st.mode_id) as u8;
+        }
+        // Routines: the schedule block (every call) and the group's active
+        // order (routine calls) narrow the legal verbs (see `crate::routine`).
+        let reads_orders = !rt.order_rules.is_empty() || rt.ignore.is_some();
+        let rt_rows = if rt.is_empty() && routine.is_none() {
+            0
+        } else {
+            b
+        };
+        for (r, cand) in candidates.iter().enumerate().take(rt_rows) {
+            self.rt_block[r] = NO_ID;
+            self.rt_code[r] = NO_ORDER;
+            self.rt_issuer[r] = NO_ID;
+            self.rt_rule[r] = NO_ID;
+            self.rt_ignored[r] = false;
+            if !self.row_valid[r] {
+                continue;
+            }
+            let feats = &self.feat_buf[r * f..r * f + fc];
+            if let Some(sc) = &rt.schedule {
+                let blk = sc.block_at(feats, u32::from(self.row_style[r]));
+                self.rt_block[r] = blk;
+                if let Some(l) = sc
+                    .blocks
+                    .get(blk as usize)
+                    .and_then(|x| x.effect.legal.as_ref())
+                {
+                    for (m, &ok) in self.mask_buf[r * a..(r + 1) * a].iter_mut().zip(l) {
+                        if !ok {
+                            *m = 0.0;
+                        }
+                    }
+                }
+            }
+            let Some((rows, board, pulse)) = routine.as_ref() else {
+                continue;
+            };
+            if let Some(slot) = board
+                .as_ref()
+                .and_then(|bd| bd.active(rows[r].group_id, *pulse))
+            {
+                self.rt_code[r] = slot.order_code;
+                self.rt_issuer[r] = slot.issuer;
+            }
+            if !reads_orders {
+                continue;
+            }
+            let ignored = self.rt_code[r] != NO_ORDER
+                && rt
+                    .ignore
+                    .as_ref()
+                    .is_some_and(|o| o.when.iter().all(|c| c.holds(feats, cand.interrupt != 0)));
+            self.rt_ignored[r] = ignored;
+            if let Some(ri) = rt.rule_for(self.rt_code[r]) {
+                self.rt_rule[r] = ri as u32;
+                if let (Some(l), false) = (rt.order_rules[ri].effect.legal.as_ref(), ignored) {
+                    for (m, &ok) in self.mask_buf[r * a..(r + 1) * a].iter_mut().zip(l) {
+                        if !ok {
+                            *m = 0.0;
+                        }
+                    }
+                }
+            }
         }
         // Squad calls: roles, and each row's last target for the hysteresis.
         let co = brain.coordination();
@@ -1950,6 +2130,50 @@ impl CpuThinker {
                 let md = &brain.modes().modes[self.modes_out[r].mode_id as usize];
                 for &(v, bv) in &md.bias {
                     self.logits[r * a + v as usize] += bv;
+                }
+            }
+        }
+        // Routine terms: the block's and the order's `bias` lines, the cost
+        // of breaking an ignored order, and each need term on the need
+        // values sent (0 on a plain call). In this order, per row.
+        if !rt.is_empty() {
+            for r in 0..b {
+                if !self.row_valid[r] {
+                    continue;
+                }
+                let row = &mut self.logits[r * a..(r + 1) * a];
+                if let Some(blk) = rt
+                    .schedule
+                    .as_ref()
+                    .and_then(|sc| sc.blocks.get(self.rt_block[r] as usize))
+                {
+                    for &(v, bv) in &blk.effect.bias {
+                        row[v as usize] += bv;
+                    }
+                }
+                if let Some(rule) = rt.order_rules.get(self.rt_rule[r] as usize) {
+                    for &(v, bv) in &rule.effect.bias {
+                        row[v as usize] += bv;
+                    }
+                    if let (Some(l), true, Some(o)) = (
+                        rule.effect.legal.as_ref(),
+                        self.rt_ignored[r],
+                        rt.ignore.as_ref(),
+                    ) {
+                        if o.cost > 0.0 {
+                            for (x, &ok) in row.iter_mut().zip(l) {
+                                if !ok {
+                                    *x -= o.cost;
+                                }
+                            }
+                        }
+                    }
+                }
+                for t in &rt.need_terms {
+                    let v = routine
+                        .as_ref()
+                        .map_or(0.0, |(rows, _, _)| rows[r].needs[t.need as usize]);
+                    row[t.action as usize] += t.term(v);
                 }
             }
         }
@@ -2387,6 +2611,46 @@ impl CpuThinker {
                     goal_age_pulses: goal_age,
                     style_id: style,
                 });
+            }
+        }
+
+        // Routines: out fields, need steps and order posts, then the board
+        // takes this call's orders (visible from the next pulse).
+        if let Some((rows, board, pulse)) = routine.as_mut() {
+            let pulse = *pulse;
+            for r in 0..b {
+                let rr = &mut rows[r];
+                rr.block_id = self.rt_block[r];
+                rr.order_code = self.rt_code[r];
+                rr.order_issuer = self.rt_issuer[r];
+                rr.order_ignored = u32::from(self.rt_ignored[r]);
+                rr.issued_code = NO_ORDER;
+                if !self.row_valid[r] {
+                    continue;
+                }
+                let v = out_decisions[r].action_id;
+                for (n, val) in rt.needs.iter().zip(rr.needs.iter_mut()) {
+                    *val = n.step(*val, v);
+                }
+                if let (Some(is), Some(bd)) = (rt.issue_of(v), board.as_mut()) {
+                    if rr.lead_group_id != NO_ID {
+                        bd.post(
+                            rr.lead_group_id,
+                            OrderSlot {
+                                order_code: is.code,
+                                priority: is.priority,
+                                issuer: candidates[r].npc_id,
+                                reserved: 0,
+                                issued_pulse: pulse,
+                                expires_pulse: pulse.saturating_add(u64::from(is.expires)),
+                            },
+                        );
+                        rr.issued_code = is.code;
+                    }
+                }
+            }
+            if let Some(bd) = board.as_mut() {
+                bd.commit(pulse);
             }
         }
         // 3d. Squad calls: each row's role, token and target for next pulse.

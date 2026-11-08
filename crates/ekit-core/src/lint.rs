@@ -66,6 +66,23 @@
 //!   over the feature's declared range.
 //! * `idle-mode-bias`: a mode's `bias` line for a verb its `legal` line
 //!   leaves out.
+//! * `routine-only`: needs and orders are read only by routine calls
+//!   (`CpuThinker::think_batch_routine`, C `ekt_thinker_think_routine`); a
+//!   plain call reads every need as 0 and no order.
+//! * `schedule-overlap`: a schedule block whose hours an earlier block
+//!   (for the same styles) already holds in part: the first block wins
+//!   there, so the later one never applies in the overlap.
+//! * `schedule-gap`: hours of the schedule's period no block holds (for
+//!   some style): a row then has no block and nothing of the schedule
+//!   applies.
+//! * `need-unsatisfied`: a need no verb satisfies (no `satisfied_by`): it
+//!   only rises and sits at 1.
+//! * `need-unread`: a need no action reads (no `need <name>` term).
+//!
+//! [`lint_orders`] checks the brains of a chain of command together:
+//! `order-unread` (an order one brain issues and no brain reads with a
+//! `when order` line) and `order-never-issued` (a `when order` line for an
+//! order no brain issues).
 //!
 //! The score checks use the declared ranges (`range <feature> <lo> <hi>`,
 //! `target_range <name> <lo> <hi>` in the header); a feature without one may
@@ -318,7 +335,40 @@ impl Ctx<'_> {
                 }
             }
         }
-        iv.add(mem).add(mode)
+        // Routine terms: a block's or an order's bias (or the cost of an
+        // ignored order) in whichever block or order applies, and each need
+        // term over the need's whole range.
+        let rt = b.routine();
+        let mut block = Iv::pt(0.0);
+        for bl in rt.schedule.iter().flat_map(|s| &s.blocks) {
+            for &(u, w) in &bl.effect.bias {
+                if u as usize == v {
+                    block = block.hull(Iv::pt(f64::from(w)));
+                }
+            }
+        }
+        let mut order = Iv::pt(0.0);
+        for r in &rt.order_rules {
+            let mut t = 0.0;
+            for &(u, w) in &r.effect.bias {
+                if u as usize == v {
+                    t += f64::from(w);
+                }
+            }
+            order = order.hull(Iv::pt(t));
+            if let (Some(l), Some(o)) = (&r.effect.legal, &rt.ignore) {
+                if !l[v] {
+                    order = order.hull(Iv::pt(t - f64::from(o.cost)));
+                }
+            }
+        }
+        let mut need = Iv::pt(0.0);
+        for t in rt.need_terms.iter().filter(|t| t.action as usize == v) {
+            let x = Iv::new(0.0, 1.0);
+            let y = t.curve.as_ref().map_or(x, |c| curve_iv(c, x));
+            need = need.add(y.scale(f64::from(t.weight)));
+        }
+        iv.add(mem).add(mode).add(block).add(order).add(need)
     }
 
     /// Utility: verb `v`'s feature terms (bias + weighted columns) in
@@ -506,12 +556,24 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
                 }
             }
         }
+        let rt = brain.routine();
+        if let Some(sc) = &rt.schedule {
+            read[sc.clock as usize] = true;
+            if sc.offset != crate::NO_ID {
+                read[sc.offset as usize] = true;
+            }
+        }
+        for c in rt.ignore.iter().flat_map(|o| &o.when) {
+            if let Condition::Feature { feature, .. } = *c {
+                read[feature as usize] = true;
+            }
+        }
         for (f, name) in brain.feature_names().iter().enumerate() {
             if !read[f] {
                 warn(
                     "unread-feature",
                     format!(
-                        "{}feature '{name}' is never read (no action, style, goal, consider, times or transition line reads it); the game still has to send it",
+                        "{}feature '{name}' is never read (no action, style, goal, consider, times, transition, schedule or ignore_orders line reads it); the game still has to send it",
                         cx.at(lines.features)
                     ),
                 );
@@ -629,6 +691,9 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
     }
     if brain.has_modes() {
         mode_checks(&cx, &mut warn);
+    }
+    if !brain.routine().is_empty() {
+        routine_checks(&cx, &mut warn);
     }
 
     for (e, name) in brain.event_names().iter().enumerate() {
@@ -989,6 +1054,205 @@ fn curve_ranges(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
             &c.kind,
         );
     }
+}
+
+/// Hours of `[0, period)` held by the blocks `blocks` (each `(lo, hi)`,
+/// wrapping when `lo > hi`), as sorted, merged intervals.
+fn covered(blocks: &[(f32, f32)], period: f32) -> Vec<(f32, f32)> {
+    let mut iv: Vec<(f32, f32)> = Vec::new();
+    for &(lo, hi) in blocks {
+        if lo < hi {
+            iv.push((lo, hi));
+        } else {
+            iv.push((lo, period));
+            iv.push((0.0, hi));
+        }
+    }
+    iv.retain(|&(a, b)| a < b);
+    iv.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for (a, b) in iv {
+        match out.last_mut() {
+            Some(l) if a <= l.1 => l.1 = l.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// The routine checks (`routine-only`, `schedule-overlap`,
+/// `schedule-gap`, `need-unsatisfied`, `need-unread`).
+fn routine_checks(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
+    let b = cx.brain;
+    let rt = b.routine();
+    let rl = &rt.lines;
+    if rt.uses_rows() {
+        let what = match (
+            rt.needs.is_empty(),
+            rt.issues.is_empty() && rt.order_rules.is_empty() && rt.ignore.is_none(),
+        ) {
+            (false, false) => "needs and orders are",
+            (false, true) => "needs are",
+            _ => "orders are",
+        };
+        let first = rl
+            .needs
+            .first()
+            .or(rl.issues.first())
+            .or(rl.order_rules.first())
+            .copied()
+            .unwrap_or(rl.ignore);
+        warn(
+            "routine-only",
+            format!(
+                "{}{what} read only by routine calls (think_batch_routine, ekt_thinker_think_routine); a plain think call reads every need as 0 and no order",
+                cx.at(first)
+            ),
+        );
+    }
+    if let Some(sc) = &rt.schedule {
+        let at = |i: usize| cx.at(rl.blocks.get(i).copied().unwrap_or(rl.schedule));
+        let styles_of = |m: u32| {
+            if m == 0 {
+                (1u32 << b.style_count()) - 1
+            } else {
+                m
+            }
+        };
+        for (j, bj) in sc.blocks.iter().enumerate() {
+            for bi in &sc.blocks[..j] {
+                // Only when the earlier block applies to every style the
+                // later one does.
+                let (si, sj) = (styles_of(bi.styles), styles_of(bj.styles));
+                if si & sj != sj {
+                    continue;
+                }
+                let a = covered(&[(bi.lo, bi.hi)], sc.period);
+                let c = covered(&[(bj.lo, bj.hi)], sc.period);
+                let overlap = a.iter().any(|x| c.iter().any(|y| x.0 < y.1 && y.0 < x.1));
+                if overlap {
+                    warn(
+                        "schedule-overlap",
+                        format!(
+                            "{}block '{}' ({:?}..{:?}) overlaps block '{}' ({:?}..{:?}) above it, which wins where both hold",
+                            at(j), bj.name, bj.lo, bj.hi, bi.name, bi.lo, bi.hi
+                        ),
+                    );
+                    break;
+                }
+            }
+        }
+        for st in 0..b.style_count() {
+            let mine: Vec<(f32, f32)> = sc
+                .blocks
+                .iter()
+                .filter(|x| x.for_style(st))
+                .map(|x| (x.lo, x.hi))
+                .collect();
+            let cov = covered(&mine, sc.period);
+            let mut gaps = Vec::new();
+            let mut t = 0.0f32;
+            for &(a, c) in &cov {
+                if a > t {
+                    gaps.push((t, a));
+                }
+                t = t.max(c);
+            }
+            if t < sc.period {
+                gaps.push((t, sc.period));
+            }
+            if !gaps.is_empty() {
+                let list: Vec<String> = gaps.iter().map(|(a, c)| format!("{a:?}..{c:?}")).collect();
+                let who = if b.style_count() > 1 {
+                    format!(" for style '{}'", b.style_names()[st as usize])
+                } else {
+                    String::new()
+                };
+                warn(
+                    "schedule-gap",
+                    format!(
+                        "{}no block holds {}{who}: a row then has no block and the schedule changes nothing",
+                        cx.at(rl.schedule),
+                        list.join(", ")
+                    ),
+                );
+            }
+        }
+    }
+    for (i, n) in rt.needs.iter().enumerate() {
+        let at = cx.at(rl.needs.get(i).copied().unwrap_or(0));
+        if n.satisfied_by.is_empty() && n.decay > 0.0 {
+            warn(
+                "need-unsatisfied",
+                format!(
+                    "{at}need '{}' has no satisfied_by verb: it only rises and stays at 1",
+                    n.name
+                ),
+            );
+        }
+        if !rt.need_terms.iter().any(|t| t.need as usize == i) {
+            warn(
+                "need-unread",
+                format!(
+                    "{at}need '{}' is read by no action (no 'need {}' line): it changes no decision",
+                    n.name, n.name
+                ),
+            );
+        }
+    }
+}
+
+/// The brains of one chain of command, checked together: an order some
+/// brain issues that no brain reads (`order-unread`), and a `when order`
+/// line for an order no brain issues (`order-never-issued`).
+pub fn lint_orders(brains: &[&Brain]) -> Vec<Warning> {
+    let mut out = Vec::new();
+    let mut issued: Vec<&str> = Vec::new();
+    for b in brains {
+        for (i, is) in b.routine().issues.iter().enumerate() {
+            if issued.contains(&is.order.as_str()) {
+                continue;
+            }
+            issued.push(&is.order);
+            let read = brains
+                .iter()
+                .any(|o| o.routine().order_rules.iter().any(|r| r.code == is.code));
+            if !read {
+                let at = b
+                    .annotations()
+                    .label(b.routine().lines.issues.get(i).copied().unwrap_or(0))
+                    .map_or(String::new(), |l| format!("{l}: "));
+                out.push(Warning {
+                    code: "order-unread",
+                    message: format!(
+                        "{at}order '{}' is issued but no brain reads it (no 'when order = {}' line): it changes no decision",
+                        is.order, is.order
+                    ),
+                });
+            }
+        }
+    }
+    for b in brains {
+        for (i, r) in b.routine().order_rules.iter().enumerate() {
+            let Some(name) = &r.order else { continue };
+            let sent = brains
+                .iter()
+                .any(|o| o.routine().issues.iter().any(|x| x.code == r.code));
+            if !sent {
+                let at = b
+                    .annotations()
+                    .label(b.routine().lines.order_rules.get(i).copied().unwrap_or(0))
+                    .map_or(String::new(), |l| format!("{l}: "));
+                out.push(Warning {
+                    code: "order-never-issued",
+                    message: format!(
+                        "{at}'when order = {name}' reads an order no brain issues (no 'issue {name}' line): it never applies"
+                    ),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The mode checks (`unreachable-mode`, `mode-no-legal`, `mode-no-exit`,

@@ -4586,3 +4586,317 @@ fn life_replay_through_c_abi() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Routines (brain format 17): a commander and two members on an order
+/// board through `ekt_thinker_think_routine`, the routine replay record,
+/// names and the chain lint.
+#[test]
+fn routines_through_c_abi() {
+    use std::ffi::CString;
+
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent().unwrap().parent().unwrap();
+    let brain_path =
+        CString::new(root.join("examples/squad_orders.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        CString::new(root.join("examples/squad_orders.adapter").to_str().unwrap()).unwrap();
+    let villager_path = CString::new(
+        root.join("examples/villager_schedule.brain")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let out_dir = std::env::temp_dir().join(format!("ekt-routine-{}", std::process::id()));
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let replay_path = CString::new(out_dir.join("squad.ekreplay").to_str().unwrap()).unwrap();
+
+    // SAFETY: driving the C ABI with valid local pointers.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(brain_path.as_ptr(), &mut br),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut vb: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(villager_path.as_ptr(), &mut vb),
+            EktStatus::Ok
+        );
+        let mut n = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(vb, EKT_NAME_NEED, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 3);
+        assert_eq!(
+            ekt_brain_name_count(vb, EKT_NAME_BLOCK, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 5);
+        let mut buf = [0 as std::ffi::c_char; 32];
+        assert_eq!(
+            ekt_brain_name(
+                vb,
+                EKT_NAME_NEED,
+                1,
+                buf.as_mut_ptr(),
+                buf.len(),
+                ptr::null_mut()
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(CStr::from_ptr(buf.as_ptr()).to_str().unwrap(), "energy");
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_NEED, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 0);
+
+        let fb = CString::new("fall_back").unwrap();
+        let mut fb_code = 0u32;
+        assert_eq!(ekt_order_code(fb.as_ptr(), &mut fb_code), EktStatus::Ok);
+        assert_ne!(fb_code, EKT_NO_ORDER);
+
+        // The chain lint: the squad brain reads every order it issues.
+        let list = [br as *const EktBrain, vb as *const EktBrain];
+        let mut count = 9u32;
+        assert_eq!(
+            ekt_lint_orders(
+                list.as_ptr(),
+                2,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                &mut count
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(count, 0);
+
+        let mut board: *mut EktOrderBoard = ptr::null_mut();
+        assert_eq!(
+            ekt_order_board_create(0, &mut board),
+            EktStatus::ShapeMismatch
+        );
+        assert_eq!(ekt_order_board_create(1, &mut board), EktStatus::Ok);
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(ekt_thinker_create(br, 3, 0, 1, &mut th), EktStatus::Ok);
+        let mut log: *mut EktReplay = ptr::null_mut();
+        assert_eq!(
+            ekt_replay_create(br, ad, 1 << 20, 3, &mut log),
+            EktStatus::Ok
+        );
+
+        let mut verbs = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_VERB, &mut verbs),
+            EktStatus::Ok
+        );
+        let mut cands: [EktNpcCandidates; 3] = std::mem::zeroed();
+        let mut rows = [EktRoutineRow {
+            needs: [1.0; EKT_MAX_NEEDS],
+            group_id: 0,
+            lead_group_id: 0,
+            block_id: 0,
+            order_code: 0,
+            order_issuer: 0,
+            order_ignored: 0,
+            issued_code: 0,
+            reserved: [0; 5],
+        }; 3];
+        for (i, (c, r)) in cands.iter_mut().zip(rows.iter_mut()).enumerate() {
+            c.npc_id = 10 + i as u32;
+            c.last_verb_id = EKT_NO_ID;
+            c.prev_verb_id = EKT_NO_ID;
+            // Members may not give orders.
+            c.legal_count = if i == 0 { verbs } else { verbs - 2 };
+            for v in 0..c.legal_count as usize {
+                c.legal_verbs[v] = v as u32;
+            }
+            assert_eq!(ekt_routine_row_default(r), EktStatus::Ok);
+            assert_eq!(r.group_id, EKT_NO_ID);
+            r.needs = [1.0; EKT_MAX_NEEDS];
+            if i == 0 {
+                r.lead_group_id = 0;
+            } else {
+                r.group_id = 0;
+            }
+        }
+        // fire, ours, enemy, cover: the commander sees a strong enemy.
+        let raw = [
+            0.0f32, 0.1, 1.0, 0.0, 0.0, 0.6, 0.4, 0.5, 0.0, 0.6, 0.4, 0.5,
+        ];
+        let mut live = [EktDecision::default(); 3];
+        for pulse in 0..3u64 {
+            let rows_in = rows;
+            let mut board_in = [EktOrderSlot::default(); 1];
+            let mut groups = 0u32;
+            assert_eq!(
+                ekt_order_board_slots(board, board_in.as_mut_ptr(), 1, &mut groups),
+                EktStatus::Ok
+            );
+            assert_eq!(groups, 1);
+            let mut fresh = live;
+            let mut rep = EktThinkReport::default();
+            assert_eq!(
+                ekt_thinker_think_routine(
+                    th,
+                    br,
+                    rows.as_mut_ptr(),
+                    board,
+                    pulse,
+                    pulse,
+                    ad,
+                    EktTensorView {
+                        data: raw.as_ptr(),
+                        len: raw.len()
+                    },
+                    4,
+                    cands.as_ptr(),
+                    3,
+                    fresh.as_mut_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut rep,
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            assert_eq!(rep.rows_processed, 3);
+            assert_eq!(
+                ekt_replay_record_routine(
+                    log,
+                    pulse,
+                    pulse,
+                    EktTensorView {
+                        data: raw.as_ptr(),
+                        len: raw.len()
+                    },
+                    4,
+                    cands.as_ptr(),
+                    3,
+                    live.as_ptr(),
+                    fresh.as_ptr(),
+                    &rep,
+                    ptr::null(),
+                    rows_in.as_ptr(),
+                    rows.as_ptr(),
+                    board_in.as_ptr(),
+                    1,
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            if pulse == 0 {
+                assert_eq!(rows[0].issued_code, fb_code);
+                assert_eq!(rows[1].order_code, EKT_NO_ORDER);
+            } else {
+                assert_eq!(rows[1].order_code, fb_code);
+                assert_eq!(rows[2].order_issuer, 10);
+            }
+            // Needs pass through: the squad brain declares none.
+            assert_eq!(rows[1].needs, [1.0; EKT_MAX_NEEDS]);
+            live = fresh;
+        }
+        let mut slot = EktOrderSlot::default();
+        let mut n_slots = 0u32;
+        assert_eq!(
+            ekt_order_board_slots(board, &mut slot, 1, &mut n_slots),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            (slot.order_code, slot.issuer, slot.priority),
+            (fb_code, 10, 5)
+        );
+        // A routine row with a reserved word set fails that row only.
+        rows[1].reserved[4] = 1;
+        let mut fresh = live;
+        let mut rep = EktThinkReport::default();
+        assert_eq!(
+            ekt_thinker_think_routine(
+                th,
+                br,
+                rows.as_mut_ptr(),
+                board,
+                3,
+                3,
+                ad,
+                EktTensorView {
+                    data: raw.as_ptr(),
+                    len: raw.len()
+                },
+                4,
+                cands.as_ptr(),
+                3,
+                fresh.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep,
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(rep.rows_failed, 1);
+        assert_eq!(
+            ekt_thinker_think_routine(
+                th,
+                br,
+                ptr::null_mut(),
+                board,
+                3,
+                3,
+                ad,
+                EktTensorView {
+                    data: raw.as_ptr(),
+                    len: raw.len()
+                },
+                4,
+                cands.as_ptr(),
+                3,
+                fresh.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep,
+            ),
+            EktStatus::NullPointer
+        );
+        assert_eq!(
+            ekt_order_board_set(board, 0, &EktOrderSlot::default()),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            ekt_order_board_set(board, 1, &slot),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!(ekt_order_board_clear(board), EktStatus::Ok);
+
+        assert_eq!(ekt_replay_write(log, replay_path.as_ptr()), EktStatus::Ok);
+        let mut check = EktReplayReport::default();
+        assert_eq!(
+            ekt_replay_check_file(replay_path.as_ptr(), &mut check),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!((check.records, check.mismatched_records), (3, 0));
+
+        ekt_replay_destroy(log);
+        ekt_thinker_destroy(th);
+        ekt_order_board_destroy(board);
+        ekt_order_board_destroy(ptr::null_mut());
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(vb);
+        ekt_brain_destroy(br);
+    }
+    let _ = std::fs::remove_dir_all(&out_dir);
+}

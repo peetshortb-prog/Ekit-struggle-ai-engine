@@ -20,3 +20,5 @@ battle-modes.ekreplay        0x6afcccb3b43af60e
 battle-perception.ekreplay   0x519a37f01373500f
 battle-life.ekreplay         0xfbf05f0878a296dd
 battle-squad.ekreplay        0x22f6bcc2c50a6d60
+village-routine.ekreplay     0x8d1a87be6225ce9e
+company-orders.ekreplay      0x09a8a68446e964d1

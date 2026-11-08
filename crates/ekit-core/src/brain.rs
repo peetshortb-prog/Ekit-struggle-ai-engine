@@ -51,11 +51,15 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// `transition` lines, see [`crate::modes`]). Version 16 added the squad
 /// lines (`token`, `needs_token`, `token_priority`, `role`, `role_bias`,
 /// `only_role`, `role_switch_cost` and the target hysteresis settings; see
-/// [`crate::coord`]).
-pub const BRAIN_FORMAT_VERSION: u32 = 16;
+/// [`crate::coord`]). Version 17 added routines (`schedule` / `block`,
+/// `need`, `issue`, `when order` and `ignore_orders` lines, see
+/// [`crate::routine`]).
+pub const BRAIN_FORMAT_VERSION: u32 = 17;
 
 /// First brain format with the squad coordination section.
 const COORD_FORMAT: u32 = 16;
+/// First brain format with the routine section (schedule, needs, orders).
+const ROUTINE_FORMAT: u32 = 17;
 
 /// Binary curve tag of a derived column without a curve (`times` only).
 const NO_CURVE_TAG: u32 = u32::MAX;
@@ -66,7 +70,7 @@ pub const MAX_STYLES: usize = 8;
 /// Highest brain `min_abi` level this build reads. It continues the
 /// pre-release C ABI numbering and is not `EKT_ABI_VERSION` (1 since 1.0):
 /// it only says which brain-file features a brain needs.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 16;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 17;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside
@@ -599,6 +603,9 @@ pub struct Brain {
     /// Declared ranges and source lines (text brains only; see
     /// [`Annotations`]).
     annotations: Annotations,
+    /// Schedule, needs and orders (brain format 17, see [`crate::routine`]);
+    /// empty for a brain without them.
+    routine: crate::routine::Routine,
 }
 
 impl Brain {
@@ -812,6 +819,7 @@ impl Brain {
             coord: Coordination::empty(action_count as usize),
             modes: Modes::default(),
             annotations: Annotations::default(),
+            routine: crate::routine::Routine::default(),
         })
     }
 
@@ -1381,6 +1389,23 @@ impl Brain {
         Ok(self)
     }
 
+    /// Schedule, needs and orders (brain format 17; empty without them).
+    pub fn routine(&self) -> &crate::routine::Routine {
+        &self.routine
+    }
+
+    /// The brain with `routine` (used by the text parser and the binary
+    /// reader; checked here: ids, names and limits).
+    pub fn with_routine(mut self, routine: crate::routine::Routine) -> Result<Self> {
+        routine.validate(
+            self.action_count() as usize,
+            self.feature_count() as usize,
+            self.style_count,
+        )?;
+        self.routine = routine;
+        Ok(self)
+    }
+
     /// The brain with `variety = n` (`1..=MAX_VARIETY`).
     pub fn with_variety(mut self, n: u32) -> Result<Self> {
         if n == 0 || n > MAX_VARIETY {
@@ -1824,6 +1849,7 @@ impl Brain {
         if self.has_modes() {
             s.push_str(&format!("modes = {}\n", mode_names.join(", ")));
         }
+        s.push_str(&self.routine.header_text(&self.action_names));
         let a = self.action_count() as usize;
         let e = self.input_count() as usize;
         let w = self.layer_weights(0).unwrap();
@@ -1913,6 +1939,7 @@ impl Brain {
                     .collect();
                 s.push_str(&format!("  only_role {}\n", names.join(" ")));
             }
+            s.push_str(&self.routine.action_text(o as u32));
         }
         for st in 1..self.style_count {
             let sw = self.layer_weights_styled(st, 0).unwrap();
@@ -2006,6 +2033,7 @@ impl Brain {
                 s.push_str(&format!("  min_stay {}\n", m.min_stay));
             }
         }
+        s.push_str(&self.routine.tail_text(self));
         Ok(s)
     }
 
@@ -2067,6 +2095,18 @@ impl Brain {
     }
 
     fn parse_text(text: &str) -> Result<Self> {
+        // Routine lines (format 16) come out first, so the rest of the
+        // parser sees exactly the text an older brain has.
+        let (rest, lines) = crate::routine::split_lines(text);
+        let mut b = Self::parse_core(&rest)?;
+        if !lines.is_empty() {
+            let r = crate::routine::parse(&lines, &b)?;
+            b = b.with_routine(r)?;
+        }
+        Ok(b)
+    }
+
+    fn parse_core(text: &str) -> Result<Self> {
         fn err(line: usize, msg: impl Into<String>) -> CoreError {
             CoreError::FileSyntax {
                 file: "brain",
@@ -4034,7 +4074,10 @@ impl Brain {
                 out.extend_from_slice(&value.to_bits().to_le_bytes());
             }
         }
+        // Format 16: the squad lines.
         self.coord.encode(&mut out);
+        // Format 17: schedule, needs and orders.
+        self.routine.write(&mut out);
         for name in &self.style_names {
             let b = name.as_bytes();
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
@@ -4426,11 +4469,17 @@ impl Brain {
                 });
             }
         }
-        // Format 15: the squad lines (older: none).
+        // Format 16: the squad lines (older: none).
         let coord = if fmt_ver >= COORD_FORMAT {
             Coordination::decode(&mut r, n_actions)?
         } else {
             Coordination::empty(n_actions)
+        };
+        // Format 17: schedule, needs and orders (older: none).
+        let routine = if fmt_ver >= ROUTINE_FORMAT {
+            crate::routine::Routine::read(&mut r, n_actions)?
+        } else {
+            crate::routine::Routine::default()
         };
         if style_count == 0 || style_count as usize > MAX_STYLES {
             return Err(CoreError::InvalidBrain("style_count out of range"));
@@ -4505,7 +4554,8 @@ impl Brain {
             )?
             .with_scoring(scoring, temperature)?
             .with_modes(modes)?
-            .with_coordination(coord)?;
+            .with_coordination(coord)?
+            .with_routine(routine)?;
         Ok(brain)
     }
 
@@ -5042,6 +5092,16 @@ fn validate_names(names: &[String], err: &'static str) -> Result<()> {
 pub(crate) struct ByteReader<'a> {
     buf: &'a [u8],
     pos: usize,
+}
+
+impl crate::routine::Reader for ByteReader<'_> {
+    fn u32(&mut self) -> Result<u32> {
+        self.read_u32()
+    }
+
+    fn name(&mut self) -> Result<String> {
+        self.read_name()
+    }
 }
 
 impl<'a> ByteReader<'a> {

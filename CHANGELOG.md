@@ -81,6 +81,45 @@
   older brains and replays load and decide exactly as before, and every
   other think call ignores the new lines, so the decision math is unchanged
   (3). Example: `examples/squad_tokens.brain`.
+- Schedules, needs and a command hierarchy (brain format 17, replay
+  format 10). **Schedules:** `schedule <clock feature> [period <p>] [offset
+  <feature>]` and `block <from>..<to> <name> [legal ...; bias <verb> <n>;
+  for <styles>]` lines: the clock plus a per-NPC offset, wrapped into the
+  period, picks the first block that holds it (half-open, `22..6` wraps
+  across midnight), which narrows the legal verbs and adds biases; `for`
+  keeps a block to some styles. Pure features: every think call applies
+  it. **Needs:** `need <name> decay <d> satisfied_by <verb> <amount> ...`
+  in the header; actions read a need with `need <name> <w> [curve ...]` or
+  `feature need.<name> <w> [curve ...]` (`w * curve(value)` added to the
+  score). Values are urgencies in `[0, 1]` the game keeps in the new
+  `EktRoutineRow.needs` (80-byte per-NPC block, in/out) and each decided
+  pulse steps `min(1, max(0, (v + decay) - satisfied))`. **Orders:**
+  `issue <order> [priority p] [expires n]` in an action posts the order to
+  the group the NPC leads (`EktRoutineRow.lead_group_id`) on an
+  `EktOrderBoard`; members (`group_id`) read it with `when order =
+  <name|none> legal ...; bias ...`, and `ignore_orders when <cond> cost
+  <c>` lets a member under fire break the order's legal list at a cost.
+  Orders take effect from the next pulse (one pulse per rank; no
+  dependence on row order, batch splits or threads) and resolve by
+  priority, then issuer `npc_id`; an issuer may replace its own order.
+  Orders match across brains by name (`ekt_order_code`, FNV-1a). New C
+  calls: `ekt_thinker_think_routine`, `ekt_routine_row_default`,
+  `ekt_order_board_create` / `_destroy` / `_slots` / `_set` / `_clear`,
+  `ekt_order_code`, `ekt_replay_record_routine` (replay format 10: pulse,
+  board, routine rows before and after; logs without routine records are
+  still written as 9 or lower), `ekt_lint_orders`; `EKT_NAME_NEED` (10),
+  `EKT_NAME_BLOCK` (11), `EKT_MAX_NEEDS`, `EKT_NO_ORDER`. New lints
+  `routine-only`, `schedule-overlap`, `schedule-gap`, `need-unsatisfied`,
+  `need-unread`, and across brains `order-unread`, `order-never-issued`.
+  `examples/villager_schedule.brain` and `examples/squad_orders.brain`
+  (with adapters), designer guide section 11, golden replays
+  `tests/golden/village-routine.ekreplay` and
+  `tests/golden/company-orders.ekreplay`. Older brains and replays load and
+  decide exactly as before (every existing golden digest unchanged); C ABI
+  stays 1 (functions and types only added); decision math unchanged (3).
+  Not yet: routine terms in `ekt_explain_row`, routine calls through
+  `ekit-remote`, and needs or orders on the life, compact, threaded or GPU
+  calls (they read every need as 0 and no order; schedules work there).
 - Specifications and a conformance suite: `spec/` writes down the brain
   language (`brain-v1`, feature level 15: considerations scoring, modes,
   declared ranges), the decision math to the bit (`decision-math-v3`,

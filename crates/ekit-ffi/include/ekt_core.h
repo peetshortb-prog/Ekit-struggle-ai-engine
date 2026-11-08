@@ -736,7 +736,7 @@ enum EktStatus ekt_replay_write(const struct EktReplay *replay, const char *path
 // call, and its state before the call against what the previous records
 // and the recorded life events left, counted in `unrecorded_life_records`).
 // The first mismatch is named in `*out_report`, with its kind
-// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 9 reads. A file that cannot be read or decoded returns
+// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 10 reads. A file that cannot be read or decoded returns
 // `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 //
 // # Safety
