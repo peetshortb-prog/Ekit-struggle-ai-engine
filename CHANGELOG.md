@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- Console hooks (docs/consoles.md). `ekt_set_allocator` routes every heap
+  allocation of the library (the C ABI, ekit-core and `std`, through a
+  `#[global_allocator]` in the C library) to the game's malloc / realloc /
+  free callbacks with alignment and a user pointer; it must come first and
+  returns the new `EKT_STATUS_ALLOCATOR_LOCKED` (15) once the library has
+  allocated. `ekt_memory_stats` reports bytes live and peak, allocation and
+  free counts. `ekt_set_log_callback` / `ekt_set_log_level`: the library
+  never prints; caught panics (which `std`'s hook used to print to stderr),
+  failing calls' messages and, in GPU builds, wgpu's `log` output go to the
+  game's sink. `ekt_set_clock`: the game's clock for `measured_cpu_ns` and
+  time budgets (`ekit_core::clock::set_clock_source`). Buffer twins of the
+  path calls: `ekt_replay_write_memory`, `ekt_replay_check_memory`,
+  `ekt_train_write_memory`, `ekt_train_memory`. Feature `console` on
+  `ekit-ffi` (CPU-only, refuses `gpu`/`remote`, no OS clock via the new
+  `ekit-core` feature `external-clock`) and profile `console` (release with
+  `panic = "abort"`). New tests: zero allocations per decision call through
+  the C ABI after warm-up (`alloc_hooks`), every entry point catches panics,
+  caught panics print nothing, memory images equal the files; C example
+  `console_smoke.c` (custom allocator, log sink, clock) runs in CI on Linux
+  (also against the console library), macOS and Windows. C ABI stays 1 (new
+  functions and a new status code only).
 - Release packaging: `release.yml` drafts the release (the owner publishes)
   with `ekit-<version>-<target>` archives for Linux x86_64/aarch64 (built on
   Ubuntu 22.04), Windows x86_64, macOS universal (x86_64 + arm64), Android,

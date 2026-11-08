@@ -58,12 +58,33 @@
     allow(unused_imports, dead_code, clippy::needless_return)
 )]
 
+#[cfg(all(feature = "console", any(feature = "gpu", feature = "remote")))]
+compile_error!(
+    "the `console` feature is the CPU-only build: use `--no-default-features --features console`"
+);
+
+mod buffers;
+mod console;
 mod remote;
+pub use buffers::*;
+pub use console::*;
 pub use remote::*;
 
-use std::cell::RefCell;
+/// Every heap allocation of the library goes through here: the game's
+/// allocator once `ekt_set_allocator` installed it, the system's otherwise
+/// (see the `console` module). Only with the `alloc-hooks` feature (the C
+/// libraries), so a Rust program linking the crate keeps its own.
+#[cfg(feature = "alloc-hooks")]
+#[global_allocator]
+static EKT_GLOBAL_ALLOC: console::EktGlobalAlloc = console::EktGlobalAlloc;
+
+use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, CStr};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::AssertUnwindSafe;
+
+// Marks the thread as inside the library, so a caught panic is logged, not
+// printed.
+use console::catch_unwind;
 use std::path::Path;
 use std::ptr;
 use std::time::Duration;
@@ -276,6 +297,9 @@ pub enum EktStatus {
     /// A result was computed for a `state_version` the game has moved past.
     /// It was not applied; every NPC keeps its last decision.
     StaleState = 14,
+    /// `ekt_set_allocator` came too late (the library had already allocated)
+    /// or a second time. Nothing changed: the allocator in use stays.
+    AllocatorLocked = 15,
     /// Never returned. It fixes the enum at 32 bits on every compiler (even
     /// with `-fshort-enums`), so codes added after the freeze fit; treat any
     /// code you do not know as an error.
@@ -1172,9 +1196,16 @@ pub struct EktModeState {
 
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+    /// A static message (`fail_static`): read before `LAST_ERROR`. No heap
+    /// and no destructor, so setting it never allocates.
+    static LAST_ERROR_STATIC: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
 fn set_last_error(msg: &str) {
+    LAST_ERROR_STATIC.with(|s| s.set(None));
+    if !msg.is_empty() {
+        console::log_message(EKT_LOG_DEBUG, msg);
+    }
     LAST_ERROR.with(|e| {
         let mut e = e.borrow_mut();
         e.clear();
@@ -1219,6 +1250,14 @@ fn not_built_gpu() -> EktStatus {
 
 fn fail(status: EktStatus, msg: &str) -> EktStatus {
     set_last_error(msg);
+    status
+}
+
+/// `fail` that allocates nothing, for calls that must not allocate before
+/// the game's allocator is in (`ekt_set_allocator`, `ekt_memory_stats`): an
+/// allocation there would lock the system allocator in for good. Not logged.
+fn fail_static(status: EktStatus, msg: &'static str) -> EktStatus {
+    LAST_ERROR_STATIC.with(|s| s.set(Some(msg)));
     status
 }
 
@@ -1282,6 +1321,7 @@ pub extern "C" fn ekt_status_str(status: i32) -> *const c_char {
         12 => b"helper process could not be started\0",
         13 => b"helper process protocol error\0",
         14 => b"stale state_version: result not applied\0",
+        15 => b"allocator locked: ekt_set_allocator must come first, once\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()
@@ -1301,7 +1341,9 @@ pub unsafe extern "C" fn ekt_last_error_message(buf: *mut c_char, buf_len: usize
     catch_unwind(|| {
         LAST_ERROR.with(|e| {
             let e = e.borrow();
-            let bytes = e.as_bytes();
+            let bytes = LAST_ERROR_STATIC
+                .with(Cell::get)
+                .map_or(e.as_bytes(), str::as_bytes);
             if !buf.is_null() && buf_len > 0 {
                 let n = bytes.len().min(buf_len - 1);
                 // SAFETY: `buf` is non-null and valid for `buf_len` bytes by
@@ -5212,7 +5254,7 @@ pub unsafe extern "C" fn ekt_gpu_thinker_destroy(gpu_thinker: *mut EktGpuThinker
     if gpu_thinker.is_null() {
         return;
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: from Box::into_raw; released once by contract.
         drop(unsafe { Box::from_raw(gpu_thinker) });
     }));
@@ -5964,7 +6006,7 @@ pub unsafe extern "C" fn ekt_shares_destroy(shares: *mut EktShares) {
     if shares.is_null() {
         return;
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: from Box::into_raw; released once by contract.
         drop(unsafe { Box::from_raw(shares) });
     }));

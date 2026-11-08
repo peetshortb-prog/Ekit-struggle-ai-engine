@@ -59,6 +59,19 @@ and the trainer need no GPU and no `wgpu`. The features:
 CI builds and tests the CPU-only configuration on every push (`cpu_only`
 job) and checks that `ekit-core` alone pulls no GPU crate.
 
+### Consoles
+
+`--no-default-features --features console --profile console` is the
+console static library: CPU-only, `panic = "abort"`, no OS clock. With it
+come the hooks a console title needs: `ekt_set_allocator` (every heap
+allocation through the game's allocator, set once before anything else),
+`ekt_memory_stats`, `ekt_set_log_callback` / `ekt_set_log_level` (the
+library prints nothing, ever), `ekt_set_clock`, and buffer twins of every
+path call (`ekt_replay_write_memory`, `ekt_replay_check_memory`,
+`ekt_train_write_memory`, `ekt_train_memory`). They work in every build.
+See [consoles.md](consoles.md): threads, files, time, panics, stack, and
+how to build for a console target.
+
 ## 2. Conventions of the C API
 
 These hold for every function and are repeated at the top of `ekt.h`:
@@ -485,6 +498,7 @@ macOS (Clang) and Windows (MSVC `/W4 /WX`):
 
 | file | shows |
 |---|---|
+| `console_smoke.c` | the console hooks: the game's allocator, log sink and clock, files read by the game and handed over as buffers, zero allocations per frame after warm-up, a replay written and re-decided in memory |
 | `think_cpu.c` | text brain + adapter on the CPU thinker, no GPU: lint, names, traces, compact rows, explain, stale apply, life, hot-swap, replay, styles, threads, budgets, priority, shares, squads |
 | `smoke.c` | sync GPU engine, plus the row ops |
 | `async_smoke.c` | async GPU tickets |

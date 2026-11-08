@@ -237,6 +237,22 @@ jobs:
       - name: macOS signing secrets absent
         if: env.SIGN_MACOS != 'true'
         run: |
+          # A separate target dir: the same artifact names, other features.
+          cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks --target-dir target-cpu
+      - name: Package the CPU-only archive
+        run: |
+          d="ekit-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"
+          mkdir -p "$d/include" "$d/lib"
+          cp crates/ekit-ffi/include/ekt.h "$d/include/"
+          for f in ${{ matrix.lib }}; do cp "target-cpu/release/$f" "$d/lib/"; done
+          cp README.md "$d/"
+          cp -r docs "$d/docs"
+          cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
+          cp -r crates/ekit-ffi/examples/c "$d/examples"
+          cp examples/*.brain examples/*.adapter "$d/examples/"
+          # 7z where the image has it (Windows has no zip); zip otherwise.
+          if command -v 7z >/dev/null; then 7z a -tzip "$d.zip" "$d" >/dev/null; else zip -qr "$d.zip" "$d"; fi
+      - name: Upload both archives
           echo "::notice title=macOS signing skipped::Set MACOS_CERTIFICATE_P12_BASE64, MACOS_CERTIFICATE_PASSWORD and MACOS_SIGNING_IDENTITY (docs/releasing.md) to codesign libekt.dylib and ekt-host."
       - name: codesign (Developer ID, hardened runtime, timestamp)
         if: env.SIGN_MACOS == 'true'
@@ -327,6 +343,23 @@ jobs:
             echo "AR_aarch64_linux_android=$bin/llvm-ar"
           } >> "$GITHUB_ENV"
       - name: Build the CPU-only library
+        run: cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks --target ${{ matrix.target }}
+      - name: Package the CPU-only archive
+        run: |
+          d="ekit-$GITHUB_REF_NAME-${{ matrix.name }}-cpu"
+          mkdir -p "$d/include" "$d/lib"
+          cp crates/ekit-ffi/include/ekt.h "$d/include/"
+          for f in ${{ matrix.lib }}; do cp "target/${{ matrix.target }}/release/$f" "$d/lib/"; done
+          cp README.md "$d/"
+          cp -r docs "$d/docs"
+          cp LICENSE-MIT LICENSE-APACHE NOTICE "$d/" 2>/dev/null || true
+          cp -r crates/ekit-ffi/examples/c "$d/examples"
+          cp examples/*.brain examples/*.adapter "$d/examples/"
+          # 7z where the image has it (Windows has no zip); zip otherwise.
+          if command -v 7z >/dev/null; then 7z a -tzip "$d.zip" "$d" >/dev/null; else zip -qr "$d.zip" "$d"; fi
+      - name: Upload the archive
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: cargo build --locked --release -p ekit-ffi --no-default-features --target ${{ matrix.triple }}
       - name: Package
         run: scripts/package-release.sh "$VERSION" ${{ matrix.name }}-cpu "target/${{ matrix.triple }}/release" dist
