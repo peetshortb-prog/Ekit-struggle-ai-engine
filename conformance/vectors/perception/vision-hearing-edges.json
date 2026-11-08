@@ -1,0 +1,2012 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "perception/vision-hearing-edges",
+  "kind": "perception",
+  "description": "Vision and hearing at their edges with a tuning of its own: straight ahead, behind within vision_near, the peripheral band, outside it, exactly at and past vision_range, a zero facing, darkness, light and cover outside 0..1, occlusion; noises at their radius, equal loudness (the earlier wins), radius 0, hearing above 1, damage from an unknown attacker, searching; then seven quiet pulses (decay, ages capped at max_age).",
+  "covers": ["perception", "vision", "hearing", "damage", "decay", "max_age"],
+  "config": {
+    "vision_range": "0x41200000",
+    "vision_near": "0x40000000",
+    "vision_cos_fov": "0x3f666666",
+    "vision_cos_peripheral": "0x3e4ccccd",
+    "peripheral_weight": "0x3f400000",
+    "light_floor": "0x3e800000",
+    "seen_threshold": "0x3f000000",
+    "hearing_weight": "0x3f19999a",
+    "hearing_threshold": "0x3e800000",
+    "suspicion_rise": "0x3e800000",
+    "suspicion_decay": "0x3f733333",
+    "familiarity_rise": "0x3ca3d70a",
+    "familiarity_decay": "0x3f7fbe77",
+    "threat_sight": "0x3dcccccd",
+    "threat_damage": "0x3f800000",
+    "threat_decay": "0x3f7ae148",
+    "search_cell": "0x3fc00000",
+    "search_decay": "0x3f7d70a4",
+    "search_radius": "0x41000000",
+    "search_full": "0x40800000",
+    "search_skip": "0x3f000000",
+    "max_age": 5
+  },
+  "rows": 14,
+  "steps": [
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x40000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 50,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x40a00000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x40000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 51,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0xbfc00000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x40000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 52,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x40400000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 3,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x40000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 53,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x40a00000", "0x00000000", "0xbf800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 4,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x40000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 54,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x41200000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 5,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x40000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 55,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x41280000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 6,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 56,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 7,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x40000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 57,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x40800000"],
+              "light": "0x00000000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 8,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x40000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 58,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x40800000"],
+              "light": "0x40000000",
+              "cover": "0x3fc00000"
+            }
+          ]
+        },
+        {
+          "row": 9,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x40000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 59,
+              "hostile": 1,
+              "occluded": 1,
+              "pos": ["0x00000000", "0x00000000", "0x40800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 10,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x40000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 60,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x40800000"],
+              "light": "0xbf800000",
+              "cover": "0xbf000000"
+            }
+          ]
+        },
+        {
+          "row": 11,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f000000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 12,
+          "flags": 0,
+          "pos": ["0x40400000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 13,
+          "flags": 1,
+          "pos": ["0x00000000", "0x00000000", "0x40c00000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x40000000",
+          "damage": "0x3fc00000",
+          "damage_from": 99,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [
+        {
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "loudness": "0x3f19999a",
+          "radius": "0x40400000",
+          "source_id": 1
+        },
+        {
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "loudness": "0x3f19999a",
+          "radius": "0x40400000",
+          "source_id": 2
+        },
+        {
+          "pos": ["0x00000000", "0x00000000", "0x40c00000"],
+          "loudness": "0x3fc00000",
+          "radius": "0x00000000",
+          "source_id": 3
+        },
+        {
+          "pos": ["0x00000000", "0x00000000", "0x40d00000"],
+          "loudness": "0x3f666666",
+          "radius": "0x3f800000",
+          "source_id": 4294967295
+        }
+      ],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e000000", "0x3f000000", "0x3f800000", "0x00000000", "0x40a00000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x3d4ccccd"],
+          "last_known": ["0x00000000", "0x00000000", "0x40a00000"],
+          "has_last_known": 1,
+          "last_target_id": 50,
+          "last_kind": 1,
+          "pulses": 1,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e59999a", "0x3f59999a", "0x3f800000", "0x00000000", "0x3fc00000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x3dae147b"],
+          "last_known": ["0x00000000", "0x00000000", "0xbfc00000"],
+          "has_last_known": 1,
+          "last_target_id": 51,
+          "last_kind": 1,
+          "pulses": 1,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db851ec", "0x3ea02924", "0x00000000", "0x00000000", "0x00000000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x3d0020ea"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 3,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db851ec", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 4,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db851ec", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 5,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db851ec", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 6,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db851ec", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 7,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db851ec", "0x3e19999a", "0x00000000", "0x00000000", "0x00000000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x3c75c290"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 8,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db851ec", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 9,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db851ec", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 10,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db851ec", "0x3e19999a", "0x00000000", "0x00000000", "0x00000000", "0x3f19999a", "0x00000000", "0x00000000", "0x3f800000", "0x3c75c290"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 11,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d3851ec", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3e99999a", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 12,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x40a00000", "0x41200000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 13,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e800000", "0x00000000", "0x00000000", "0x00000000", "0x3f000000", "0x3f2ccccc", "0x3f800000", "0x3e800000", "0x3f800000", "0x3f800000"],
+          "last_known": ["0x00000000", "0x00000000", "0x40d00000"],
+          "has_last_known": 1,
+          "last_target_id": 4294967295,
+          "last_kind": 2,
+          "pulses": 1,
+          "stimulus_count": 2,
+          "searched_count": 1,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 11,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 2,
+          "source_id": 1,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "strength": "0x3e99999a",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 13,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 3,
+          "source_id": 99,
+          "pos": ["0x00000000", "0x00000000", "0x40c00000"],
+          "strength": "0x3f800000",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 13,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 2,
+          "source_id": 4294967295,
+          "pos": ["0x00000000", "0x00000000", "0x40d00000"],
+          "strength": "0x3f2ccccc",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 3,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 4,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 5,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 6,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 7,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 8,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 9,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 10,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 11,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 12,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 13,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 3,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 4,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 5,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 6,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 7,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 8,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 9,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 10,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 11,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 12,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 13,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 3,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 4,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 5,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 6,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 7,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 8,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 9,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 10,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 11,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 12,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 13,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 3,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 4,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 5,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 6,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 7,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 8,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 9,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 10,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 11,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 12,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 13,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 3,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 4,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 5,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 6,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 7,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 8,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 9,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 10,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 11,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 12,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 13,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 3,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 4,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 5,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 6,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 7,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 8,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 9,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 10,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 11,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 12,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 13,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 3,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 4,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 5,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 6,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 7,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 8,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 9,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 10,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 11,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 12,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 13,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db2c63a", "0x00000000", "0x00000000", "0x40a00000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3d31caca"],
+          "last_known": ["0x00000000", "0x00000000", "0x40a00000"],
+          "has_last_known": 1,
+          "last_target_id": 50,
+          "last_kind": 1,
+          "pulses": 8,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e17f54c", "0x00000000", "0x00000000", "0x40a00000", "0x3fc00000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3d971f90"],
+          "last_known": ["0x00000000", "0x00000000", "0xbfc00000"],
+          "has_last_known": 1,
+          "last_target_id": 51,
+          "last_kind": 1,
+          "pulses": 8,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d80b7b0", "0x00000000", "0x00000000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3cde76a1"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 3,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d80b7b0", "0x00000000", "0x00000000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 4,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d80b7b0", "0x00000000", "0x00000000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 5,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d80b7b0", "0x00000000", "0x00000000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 6,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d80b7b0", "0x00000000", "0x00000000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 7,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d80b7b0", "0x00000000", "0x00000000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3c5559bf"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 8,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d80b7b0", "0x00000000", "0x00000000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 9,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d80b7b0", "0x00000000", "0x00000000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 10,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d80b7b0", "0x00000000", "0x00000000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3c5559bf"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 11,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d00b7b0", "0x00000000", "0x00000000", "0x40a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 1,
+          "last_target_id": 1,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 12,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x40a00000", "0x41200000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 8,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 13,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e32c63a", "0x00000000", "0x00000000", "0x40a00000", "0x40d00000", "0x00000000", "0x00000000", "0x3e6e9bd7", "0x3f800000", "0x3f5e3d7d"],
+          "last_known": ["0x00000000", "0x00000000", "0x40d00000"],
+          "has_last_known": 1,
+          "last_target_id": 4294967295,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 2,
+          "searched_count": 1,
+          "known_count": 1
+        }
+      }
+    }
+  ]
+}
