@@ -4093,6 +4093,20 @@ fn perception_and_memory_through_c_abi() {
             "{}",
             last_error()
         );
+        // A misaligned array is refused, not undefined behaviour.
+        let mut words = [0u32; 9];
+        let odd = words.as_mut_ptr().cast::<u8>().add(1).cast::<f32>();
+        let row0 = [0u32];
+        assert_eq!(
+            ekt_memory_write_features(mem, &bind, row0.as_ptr(), 1, odd, 8, 8),
+            EktStatus::InvalidArgument
+        );
+        assert!(
+            last_error().contains("raw is misaligned"),
+            "{}",
+            last_error()
+        );
+        assert_eq!(words, [0; 9], "nothing written");
         assert_eq!(ekt_memory_reset_row(mem, 1), EktStatus::Ok);
         assert_eq!(ekt_memory_view(mem, 1, &mut view), EktStatus::Ok);
         assert_eq!(view.pulses, 0);

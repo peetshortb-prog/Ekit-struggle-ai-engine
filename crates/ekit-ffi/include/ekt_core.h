@@ -36,6 +36,9 @@
 // * Ownership: the library never keeps a pointer the caller passed after
 //   the call returns, and never frees caller memory. Pointers it returns
 //   (ekt_status_str) are static.
+// * Alignment: every pointer must be aligned for its type (a float array
+//   to 4 bytes, an EktDecision array to 4, and so on). A misaligned
+//   pointer is refused with EKT_STATUS_INVALID_ARGUMENT.
 // * Growth: structs end in reserved words that must be 0 (inputs) or are
 //   written as 0 (outputs). Later versions give them meaning with 0 as the
 //   old behaviour, so a struct never changes size. Check

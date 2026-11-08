@@ -1288,6 +1288,44 @@ fn guard(f: impl FnOnce() -> Result<(), EktStatus>) -> EktStatus {
     }
 }
 
+/// [`std::slice::from_raw_parts`] behind an alignment check: a misaligned
+/// array pointer (`what` names the argument) is
+/// `EKT_STATUS_INVALID_ARGUMENT`, never undefined behaviour.
+///
+/// # Safety
+/// As for `from_raw_parts`, except alignment: `p` non-null and valid for
+/// `n` reads of `T` for `'a`.
+unsafe fn aligned_slice<'a, T>(p: *const T, n: usize, what: &str) -> Result<&'a [T], EktStatus> {
+    if !p.is_aligned() {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            &format!("{what} is misaligned for its element type"),
+        ));
+    }
+    // SAFETY: aligned (checked); the rest is the caller's contract.
+    Ok(unsafe { std::slice::from_raw_parts(p, n) })
+}
+
+/// [`aligned_slice`] for a slice the call writes.
+///
+/// # Safety
+/// As for `from_raw_parts_mut`, except alignment: `p` non-null, valid for
+/// `n` reads and writes of `T` for `'a`, and not aliased.
+unsafe fn aligned_slice_mut<'a, T>(
+    p: *mut T,
+    n: usize,
+    what: &str,
+) -> Result<&'a mut [T], EktStatus> {
+    if !p.is_aligned() {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            &format!("{what} is misaligned for its element type"),
+        ));
+    }
+    // SAFETY: aligned (checked); the rest is the caller's contract.
+    Ok(unsafe { std::slice::from_raw_parts_mut(p, n) })
+}
+
 /// Write `value` through `out`, failing on NULL.
 ///
 /// # Safety
@@ -1598,7 +1636,7 @@ pub unsafe extern "C" fn ekt_graph_input(
             return Err(fail(EktStatus::ShapeMismatch, "rank must be in 1..=4"));
         }
         // SAFETY: `dims` is non-null and valid for `rank` (<= 4) u32 reads by contract.
-        let dims = unsafe { std::slice::from_raw_parts(dims, rank) };
+        let dims = unsafe { aligned_slice(dims, rank, "dims")? };
         let shape = Shape::new(dims).map_err(map_err)?;
         let v = g.inner.input(shape).map_err(map_err)?;
         // SAFETY: forwarded caller contract.
@@ -1978,13 +2016,13 @@ pub unsafe extern "C" fn ekt_plan_run(
             &[]
         } else {
             // SAFETY: non-null and valid for `n_inputs` (<= 16) reads by contract.
-            unsafe { std::slice::from_raw_parts(inputs, n_inputs) }
+            unsafe { aligned_slice(inputs, n_inputs, "inputs")? }
         };
         let out_views: &[EktTensorViewMut] = if n_outputs == 0 {
             &[]
         } else {
             // SAFETY: non-null and valid for `n_outputs` (<= 16) reads by contract.
-            unsafe { std::slice::from_raw_parts(outputs, n_outputs) }
+            unsafe { aligned_slice(outputs, n_outputs, "outputs")? }
         };
 
         // Validate pointers and aliasing before creating any Rust references.
@@ -2024,7 +2062,7 @@ pub unsafe extern "C" fn ekt_plan_run(
                 // SAFETY: non-null, aligned, valid for `len` reads and not
                 // mutated during the call (caller contract); the byte length
                 // was checked to be <= isize::MAX.
-                *slot = unsafe { std::slice::from_raw_parts(v.data, v.len) };
+                *slot = unsafe { aligned_slice(v.data, v.len, "v.data")? };
             }
         }
         let mut outs: [&mut [f32]; EKT_MAX_BINDINGS] = std::array::from_fn(|_| &mut [][..]);
@@ -2033,7 +2071,7 @@ pub unsafe extern "C" fn ekt_plan_run(
                 // SAFETY: non-null, aligned, valid for `len` writes (caller
                 // contract); checked above not to overlap any input or other
                 // output view, so this `&mut` is unique.
-                *slot = unsafe { std::slice::from_raw_parts_mut(v.data, v.len) };
+                *slot = unsafe { aligned_slice_mut(v.data, v.len, "v.data")? };
             }
         }
         e.inner
@@ -2066,7 +2104,7 @@ unsafe fn bind_inputs<'a>(
         &[]
     } else {
         // SAFETY: non-null and valid for `n_inputs` (<= 16) reads by contract.
-        unsafe { std::slice::from_raw_parts(inputs, n_inputs) }
+        unsafe { aligned_slice(inputs, n_inputs, "inputs")? }
     };
     for v in views {
         if v.len > 0 && (v.data.is_null() || !v.data.is_aligned()) {
@@ -2082,7 +2120,7 @@ unsafe fn bind_inputs<'a>(
         if v.len > 0 {
             // SAFETY: non-null, aligned, valid for `len` reads and not mutated
             // during the call (caller contract); byte length <= isize::MAX.
-            *slot = unsafe { std::slice::from_raw_parts(v.data, v.len) };
+            *slot = unsafe { aligned_slice(v.data, v.len, "v.data")? };
         }
     }
     Ok(ins)
@@ -2109,7 +2147,7 @@ unsafe fn bind_outputs<'a>(
         &[]
     } else {
         // SAFETY: non-null and valid for `n_outputs` (<= 16) reads by contract.
-        unsafe { std::slice::from_raw_parts(outputs, n_outputs) }
+        unsafe { aligned_slice(outputs, n_outputs, "outputs")? }
     };
     let mut ranges = [(0usize, 0usize); EKT_MAX_BINDINGS];
     for (i, v) in views.iter().enumerate() {
@@ -2133,7 +2171,7 @@ unsafe fn bind_outputs<'a>(
         if v.len > 0 {
             // SAFETY: non-null, aligned, valid for `len` writes (caller
             // contract) and checked not to overlap any other output view.
-            *slot = unsafe { std::slice::from_raw_parts_mut(v.data, v.len) };
+            *slot = unsafe { aligned_slice_mut(v.data, v.len, "v.data")? };
         }
     }
     Ok(outs)
@@ -2483,7 +2521,7 @@ pub unsafe extern "C" fn ekt_brain_load(
             return Err(fail(EktStatus::InvalidArgument, "brain buffer too large"));
         }
         // SAFETY: `bytes` is non-null and valid for `len` reads by contract.
-        let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
+        let slice = unsafe { aligned_slice(bytes, len, "bytes")? };
         let brain = if slice.starts_with(&ekit_core::brain::BRAIN_MAGIC.to_le_bytes()) {
             Brain::from_bytes(slice).map_err(map_err)?
         } else {
@@ -2800,7 +2838,8 @@ pub unsafe extern "C" fn ekt_brain_select_actions(
             ));
         }
         // SAFETY: non-null, aligned, non-overlapping, valid for `n_actions_out` writes.
-        let actions_slice = unsafe { std::slice::from_raw_parts_mut(out_actions, n_actions_out) };
+        let actions_slice =
+            unsafe { aligned_slice_mut(out_actions, n_actions_out, "out_actions")? };
         b.inner
             .select_actions(mask_in[0], scores_out[0], actions_slice, batch_rows)
             .map_err(map_err)
@@ -3306,7 +3345,7 @@ pub unsafe extern "C" fn ekt_adapter_load_text(
         let b = unsafe { brain.as_ref() }
             .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
         // SAFETY: non-null and valid for `len` reads by contract.
-        let slice = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), len) };
+        let slice = unsafe { aligned_slice(text.cast::<u8>(), len, "text")? };
         let s = std::str::from_utf8(slice).map_err(|_| {
             fail(
                 EktStatus::InvalidArgument,
@@ -3579,7 +3618,7 @@ pub unsafe extern "C" fn ekt_explain_row(
             return Err(fail(EktStatus::NullPointer, "verbs or terms is NULL"));
         }
         // SAFETY: valid for `raw_len` reads by contract.
-        let raw = unsafe { std::slice::from_raw_parts(raw, raw_len) };
+        let raw = unsafe { aligned_slice(raw, raw_len, "raw")? };
         // SAFETY: `EktNpcCandidates` and `NpcCandidates`, `EktDecision` and
         // `Decision` have identical `#[repr(C)]` layouts (asserted below).
         let c = unsafe { &*cand.cast::<NpcCandidates>() };
@@ -3710,7 +3749,7 @@ pub unsafe extern "C" fn ekt_explain_mode(
             return Err(fail(EktStatus::NullPointer, "raw or cand is NULL"));
         }
         // SAFETY: valid for `raw_len` reads by contract.
-        let raw = unsafe { std::slice::from_raw_parts(raw, raw_len) };
+        let raw = unsafe { aligned_slice(raw, raw_len, "raw")? };
         // SAFETY: identical `#[repr(C)]` layouts (asserted below).
         let c = unsafe { &*cand.cast::<NpcCandidates>() };
         // SAFETY: as above.
@@ -4366,9 +4405,9 @@ unsafe fn think_common(
         // `EktTraceEntry` and `TraceEntry` have identical `#[repr(C)]` layout.
         // SAFETY: non-null, aligned, non-overlapping, and valid for `b` reads/writes by contract.
         let cands: &[NpcCandidates] =
-            unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), b) };
+            unsafe { aligned_slice(candidates.cast::<NpcCandidates>(), b, "candidates")? };
         let decs: &mut [Decision] =
-            unsafe { std::slice::from_raw_parts_mut(out_decisions.cast::<Decision>(), b) };
+            unsafe { aligned_slice_mut(out_decisions.cast::<Decision>(), b, "out_decisions")? };
 
         let rep = match path {
             ThinkPath::Cpu => th.inner.think_batch(
@@ -4419,7 +4458,7 @@ unsafe fn think_common(
                     ));
                 }
                 // SAFETY: non-null, aligned, valid for `b` reads by contract.
-                let res = unsafe { std::slice::from_raw_parts(residents, b) };
+                let res = unsafe { aligned_slice(residents, b, "residents")? };
                 th.inner.think_batch_life(
                     &br.inner,
                     &mut lt.inner,
@@ -4523,8 +4562,8 @@ pub unsafe extern "C" fn ekt_decisions_apply(
         };
         // SAFETY: non-null, aligned, non-overlapping and valid for `n` elements by contract;
         // `EktDecision` and `Decision` have identical `#[repr(C)]` layout.
-        let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
-        let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
+        let f = unsafe { aligned_slice(fresh.cast::<Decision>(), n, "fresh")? };
+        let l = unsafe { aligned_slice_mut(live.cast::<Decision>(), n, "live")? };
         ekit_core::thinker::apply_decisions(&core_rep, current_state_version, f, l).map_err(map_err)
     })
 }
@@ -4570,7 +4609,7 @@ pub unsafe extern "C" fn ekt_decisions_hash(
             }
             // SAFETY: non-null, aligned and valid for `rows` reads by contract;
             // `EktDecision` and `Decision` have identical `#[repr(C)]` layout.
-            unsafe { std::slice::from_raw_parts(decisions.cast::<Decision>(), rows as usize) }
+            unsafe { aligned_slice(decisions.cast::<Decision>(), rows as usize, "decisions")? }
         };
         let h = ekit_core::decisions_hash(d, seed);
         // SAFETY: as above.
@@ -4864,7 +4903,11 @@ pub unsafe extern "C" fn ekt_slots_create(
         // `EktNpcCandidates` and `NpcCandidates` have identical `#[repr(C)]` layout.
         // SAFETY: non-null, aligned and valid for `replay_rows` reads by contract.
         let cands = unsafe {
-            std::slice::from_raw_parts(replay.cast::<NpcCandidates>(), replay_rows as usize)
+            aligned_slice(
+                replay.cast::<NpcCandidates>(),
+                replay_rows as usize,
+                "replay",
+            )?
         };
         let inner = BrainSlots::new(b.inner.clone(), a.inner.clone(), ins[0], row_stride, cands)
             .map_err(map_err)?;
@@ -5026,9 +5069,9 @@ pub unsafe extern "C" fn ekt_slots_stage_text(
             return Err(fail(EktStatus::InvalidArgument, "text buffer too large"));
         }
         // SAFETY: non-null and valid for the given lengths by contract.
-        let bt = unsafe { std::slice::from_raw_parts(brain_text.cast::<u8>(), brain_len) };
+        let bt = unsafe { aligned_slice(brain_text.cast::<u8>(), brain_len, "brain_text")? };
         // SAFETY: as above.
-        let at = unsafe { std::slice::from_raw_parts(adapter_text.cast::<u8>(), adapter_len) };
+        let at = unsafe { aligned_slice(adapter_text.cast::<u8>(), adapter_len, "adapter_text")? };
         let bs = std::str::from_utf8(bt)
             .map_err(|_| fail(EktStatus::InvalidArgument, "brain text is not valid UTF-8"))?;
         let as_ = std::str::from_utf8(at).map_err(|_| {
@@ -5790,9 +5833,9 @@ pub unsafe extern "C" fn ekt_thinker_think_budget(
         // SAFETY: non-null, aligned, non-overlapping, valid for `n` elements by
         // contract; the C and core structs share their `#[repr(C)]` layout.
         let cands: &[NpcCandidates] =
-            unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n) };
+            unsafe { aligned_slice(candidates.cast::<NpcCandidates>(), n, "candidates")? };
         let decs: &mut [Decision] =
-            unsafe { std::slice::from_raw_parts_mut(decisions.cast::<Decision>(), n) };
+            unsafe { aligned_slice_mut(decisions.cast::<Decision>(), n, "decisions")? };
         let rep = th
             .inner
             .think_budget(
@@ -5879,8 +5922,8 @@ pub unsafe extern "C" fn ekt_budget_apply(
         let core_rep: ekit_core::BudgetReport =
             unsafe { ptr::read(report.cast::<ekit_core::BudgetReport>()) };
         // SAFETY: non-null, aligned, non-overlapping and valid for `n` elements by contract.
-        let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
-        let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
+        let f = unsafe { aligned_slice(fresh.cast::<Decision>(), n, "fresh")? };
+        let l = unsafe { aligned_slice_mut(live.cast::<Decision>(), n, "live")? };
         ekit_core::apply_budget(&core_rep, current_state_version, f, l).map_err(map_err)
     })
 }
@@ -5936,9 +5979,9 @@ pub unsafe extern "C" fn ekt_budget_apply_rows(
         let core_rep: ekit_core::BudgetReport =
             unsafe { ptr::read(report.cast::<ekit_core::BudgetReport>()) };
         // SAFETY: non-null, aligned, non-overlapping and valid by contract.
-        let dr = unsafe { std::slice::from_raw_parts(decided_rows, row_count as usize) };
-        let f = unsafe { std::slice::from_raw_parts(fresh.cast::<Decision>(), n) };
-        let l = unsafe { std::slice::from_raw_parts_mut(live.cast::<Decision>(), n) };
+        let dr = unsafe { aligned_slice(decided_rows, row_count as usize, "decided_rows")? };
+        let f = unsafe { aligned_slice(fresh.cast::<Decision>(), n, "fresh")? };
+        let l = unsafe { aligned_slice_mut(live.cast::<Decision>(), n, "live")? };
         ekit_core::apply_budget_rows(&core_rep, current_state_version, dr, f, l).map_err(map_err)
     })
 }
@@ -5978,7 +6021,7 @@ pub unsafe extern "C" fn ekt_shares_create(
             return Err(fail(EktStatus::ShapeMismatch, "count exceeds 64 brains"));
         }
         // SAFETY: non-null, aligned and valid for `count` reads by contract.
-        let w = unsafe { std::slice::from_raw_parts(weights, count as usize) };
+        let w = unsafe { aligned_slice(weights, count as usize, "weights")? };
         let inner = BudgetShares::new(w).map_err(map_err)?;
         let h = Box::into_raw(Box::new(EktShares { inner }));
         // SAFETY: as above.
@@ -6012,7 +6055,7 @@ pub unsafe extern "C" fn ekt_shares_load_text(
             return Err(fail(EktStatus::InvalidArgument, "text_len too large"));
         }
         // SAFETY: valid for `text_len` bytes by contract.
-        let bytes = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), text_len) };
+        let bytes = unsafe { aligned_slice(text.cast::<u8>(), text_len, "text")? };
         let txt = std::str::from_utf8(bytes)
             .map_err(|_| fail(EktStatus::InvalidArgument, "shares text is not UTF-8"))?;
         let inner = BudgetShares::from_text(txt).map_err(map_err)?;
@@ -6319,9 +6362,9 @@ pub unsafe extern "C" fn ekt_squads_apply(
         // SAFETY: non-null, aligned, non-overlapping, valid for `n` elements by
         // contract; the C and core structs share their `#[repr(C)]` layout.
         let cands: &[NpcCandidates] =
-            unsafe { std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n) };
+            unsafe { aligned_slice(candidates.cast::<NpcCandidates>(), n, "candidates")? };
         let decs: &mut [Decision] =
-            unsafe { std::slice::from_raw_parts_mut(decisions.cast::<Decision>(), n) };
+            unsafe { aligned_slice_mut(decisions.cast::<Decision>(), n, "decisions")? };
         let rep = s.inner.apply(cands, decs).map_err(map_err)?;
         if !out_report.is_null() {
             // SAFETY: as above; same `#[repr(C)]` layout.
@@ -6437,9 +6480,9 @@ pub unsafe extern "C" fn ekt_replay_record(
         // core structs share their `#[repr(C)]` layout.
         let (cands, bef, aft, rep) = unsafe {
             (
-                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
-                std::slice::from_raw_parts(before.cast::<Decision>(), n),
-                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                aligned_slice(candidates.cast::<NpcCandidates>(), n, "candidates")?,
+                aligned_slice(before.cast::<Decision>(), n, "before")?,
+                aligned_slice(after.cast::<Decision>(), n, "after")?,
                 ptr::read(report.cast::<ekit_core::ThinkReport>()),
             )
         };
@@ -6507,11 +6550,11 @@ pub unsafe extern "C" fn ekt_replay_record_modes(
         // core structs share their `#[repr(C)]` layout.
         let (cands, bef, aft, rep, ms) = unsafe {
             (
-                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
-                std::slice::from_raw_parts(before.cast::<Decision>(), n),
-                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                aligned_slice(candidates.cast::<NpcCandidates>(), n, "candidates")?,
+                aligned_slice(before.cast::<Decision>(), n, "before")?,
+                aligned_slice(after.cast::<Decision>(), n, "after")?,
                 ptr::read(report.cast::<ekit_core::ThinkReport>()),
-                std::slice::from_raw_parts(modes.cast::<ekit_core::ModeState>(), n),
+                aligned_slice(modes.cast::<ekit_core::ModeState>(), n, "modes")?,
             )
         };
         r.inner
@@ -6770,9 +6813,9 @@ pub unsafe extern "C" fn ekt_train_record(
         // core structs share their `#[repr(C)]` layout.
         let (cands, decs, rew) = unsafe {
             (
-                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
-                std::slice::from_raw_parts(decisions.cast::<Decision>(), n),
-                std::slice::from_raw_parts(rewards, n),
+                aligned_slice(candidates.cast::<NpcCandidates>(), n, "candidates")?,
+                aligned_slice(decisions.cast::<Decision>(), n, "decisions")?,
+                aligned_slice(rewards, n, "rewards")?,
             )
         };
         let recorded = t
@@ -7445,7 +7488,7 @@ pub unsafe extern "C" fn ekt_memory_write_features(
             return Err(fail(EktStatus::NullPointer, "raw is NULL"));
         }
         // SAFETY: non-null, valid for `raw_len` writes by contract.
-        let dst = unsafe { std::slice::from_raw_parts_mut(raw, raw_len) };
+        let dst = unsafe { aligned_slice_mut(raw, raw_len, "raw")? };
         m.inner
             .write_features(&b, rows, dst, row_stride)
             .map_err(map_err)
@@ -7491,7 +7534,7 @@ pub unsafe extern "C" fn ekt_memory_write_target_features(
             return Err(fail(EktStatus::InvalidArgument, "cands is misaligned"));
         }
         // SAFETY: non-null, aligned, valid for `n` reads and writes; same layout.
-        let cs = unsafe { std::slice::from_raw_parts_mut(cands.cast::<NpcCandidates>(), n) };
+        let cs = unsafe { aligned_slice_mut(cands.cast::<NpcCandidates>(), n, "cands")? };
         m.inner.write_target_features(&b, rows, cs).map_err(map_err)
     })
 }

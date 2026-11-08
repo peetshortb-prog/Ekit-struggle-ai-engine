@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Every array the C ABI reads or writes is checked for alignment: a
+  misaligned pointer returns `EKT_STATUS_INVALID_ARGUMENT` ("<arg> is
+  misaligned") instead of undefined behaviour. The header's conventions say
+  so.
 - New status `EKT_STATUS_UNSUPPORTED` (15): a CPU-only library (built without
   the `gpu` or `remote` feature) now answers its compiled-out entry points
   with it, instead of `EKT_STATUS_NO_ADAPTER` / `EKT_STATUS_HOST_SPAWN_FAILED`,
