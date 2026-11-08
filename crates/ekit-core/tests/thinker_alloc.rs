@@ -41,7 +41,7 @@ static A: Counting = Counting;
 fn main() {
     think_batch_allocates_nothing();
     perception_allocates_nothing();
-    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, replay record, training record and the perception helpers allocate nothing");
+    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record (life too), training record and the perception helpers allocate nothing");
 }
 
 /// Perceive (plain and recorded, rings wrapping), writing features and
@@ -249,6 +249,60 @@ fn think_batch_allocates_nothing() {
         after - before
     );
 
+    // Recording life (format 8): the residents' state before the call, the
+    // recorded events and the life record, wrapping the ring, allocate nothing.
+    let mut llog = ekit_core::ReplayLog::new(&brain, &adapter, 160 << 10, ROWS as u32).unwrap();
+    let mut words = vec![0u32; ROWS * ekit_core::LIFE_ROW_WORDS];
+    let prev = fresh.clone();
+    let rep = ekit_core::ThinkReport::default();
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for pulse in 0..60u64 {
+        life.push_event_recorded(&mut llog, (pulse % ROWS as u64) as u32, pulse as u32)
+            .unwrap();
+        for (k, &r) in residents.iter().enumerate() {
+            words[k * ekit_core::LIFE_ROW_WORDS..(k + 1) * ekit_core::LIFE_ROW_WORDS]
+                .copy_from_slice(&life.row_words(r).unwrap());
+        }
+        thinker
+            .think_batch_life(
+                &brain,
+                &mut life,
+                &residents,
+                pulse,
+                pulse,
+                Some(&adapter),
+                &raw,
+                fields,
+                &cands,
+                &mut fresh,
+                ROWS as u32,
+            )
+            .unwrap();
+        llog.record_life(
+            pulse,
+            &raw,
+            fields,
+            &cands,
+            &prev,
+            &fresh,
+            &rep,
+            Some(thinker.row_modes()),
+            pulse,
+            &residents,
+            &words,
+            &life,
+        )
+        .unwrap();
+    }
+    let after = ALLOCS.load(Ordering::Relaxed);
+    assert!(llog.dropped() > 0, "the life ring wrapped");
+    assert_eq!(
+        after - before,
+        0,
+        "replay record_life allocated {} times",
+        after - before
+    );
+
     // Hot-swap: staging parses (allocates, off the pulse); the flip at the
     // pulse boundary and thinking with the newly live pair allocate nothing.
     let mut slots =
@@ -409,6 +463,67 @@ fn think_batch_allocates_nothing() {
         "squads.apply allocated {} times",
         after - before
     );
+
+    // Routines: schedule, needs and orders (and the board's commit)
+    // allocate nothing.
+    {
+        let sq = Brain::from_text(include_str!("../../../examples/squad_orders.brain")).unwrap();
+        let vil =
+            Brain::from_text(include_str!("../../../examples/villager_schedule.brain")).unwrap();
+        let n = 64usize;
+        let mut board = ekit_core::OrderBoard::new(8).unwrap();
+        let mut rows = vec![ekit_core::RoutineRow::default(); n];
+        for (i, r) in rows.iter_mut().enumerate() {
+            r.group_id = (i % 8) as u32;
+            r.lead_group_id = ((i + 1) % 8) as u32;
+        }
+        let mut cands = vec![NpcCandidates::default(); n];
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = i as u32;
+            c.legal_count = sq.action_count();
+            for v in 0..sq.action_count() {
+                c.legal_verbs[v as usize] = v;
+            }
+        }
+        let feats: Vec<f32> = (0..n * 4).map(|k| (k % 7) as f32 / 7.0).collect();
+        let vfeats: Vec<f32> = (0..n * 5).map(|k| (k % 11) as f32 * 2.0).collect();
+        let mut out = vec![ekit_core::Decision::default(); n];
+        let mut th_sq = CpuThinker::new(&sq, n as u32, 8).unwrap();
+        let mut th_v = CpuThinker::new(&vil, n as u32, 8).unwrap();
+        let mut vcands = cands.clone();
+        for c in &mut vcands {
+            c.legal_count = vil.action_count();
+        }
+        let before = ALLOCS.load(Ordering::Relaxed);
+        for pulse in 0..20u64 {
+            th_sq
+                .think_batch_routine(
+                    &sq,
+                    &mut rows,
+                    Some(&mut board),
+                    pulse,
+                    pulse,
+                    None,
+                    &feats,
+                    0,
+                    &cands,
+                    &mut out,
+                    n as u32,
+                )
+                .unwrap();
+            th_v.think_batch_routine(
+                &vil, &mut rows, None, pulse, pulse, None, &vfeats, 0, &vcands, &mut out, n as u32,
+            )
+            .unwrap();
+        }
+        let after = ALLOCS.load(Ordering::Relaxed);
+        assert_eq!(
+            after - before,
+            0,
+            "think_batch_routine allocated {} times",
+            after - before
+        );
+    }
 
     // Replay log: recording a call into the ring (including wrapping and
     // dropping old records) allocates nothing.

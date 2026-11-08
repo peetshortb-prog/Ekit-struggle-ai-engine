@@ -1,0 +1,123 @@
+# Ekit Brain - starter companion (docs/genres/companions.md).
+#
+# Works on main today. The companion follows, helps in a fight without
+# stealing the player's kills, heals, and steps back when the game says
+# the player has the spotlight (a dialogue, a boss finisher, a set piece).
+# Goals with fixed plans give it intent; events the game pushes give it a
+# short memory. Goals and remember lines are read on the life path only
+# (ekt_thinker_think_life with a resident table).
+#
+# PR #87 adds a planner (facts, pre / eff, want, plan auto) for errands the
+# companion works out itself: examples/genres/pending/companions-planner.brain.
+#
+# Features (0..1):
+#   player_far     distance to the player / the leash
+#   player_hp      the player's health
+#   own_hp         the companion's health
+#   in_combat      1 while enemies are engaged
+#   spotlight      1 while the player has a scripted or hero moment
+#   told_to_wait   1 after the player's "wait here" order
+#   loyalty        per-companion parameter, 0..2
+# Per target:
+#   threat_to_player   how dangerous that enemy is to the player
+#   distance           0 = next to the companion, 1 = far
+#   player_target      1 if the player is fighting that enemy
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+waypoint_slots = 4
+confidence_threshold = 0.20
+switch_cost = 0.6
+safe_action = follow
+survive_action = retreat
+goal_weight = 1.0
+plan_bonus = 0.6
+plan_len = 4
+interrupt_goal = stay_alive
+features = player_far, player_hp, own_hp, in_combat, spotlight, told_to_wait, loyalty
+range player_far 0 1
+range player_hp 0 1
+range own_hp 0 1
+range in_combat 0 1
+range spotlight 0 1
+range told_to_wait 0 1
+range loyalty 0 2
+target_features = threat_to_player, distance, player_target
+target_range threat_to_player 0 1
+target_range distance 0 1
+target_range player_target 0 1
+styles = balanced, defensive, aggressive
+events = friendly_fire, player_helped_me
+
+action follow
+  bias 0.3
+  feature player_far 2.5 curve points 0:0 0.3:0.2 1:1   # far behind: catch up
+  keep_bonus 0.3
+
+action assist_attack
+  bias -0.3
+  feature in_combat 2.0 curve step at=0.5
+  feature own_hp 1.0
+  feature spotlight -3.0                       # the player's moment: hold fire
+  target threat_to_player 2.0
+  target player_target -1.5                    # take the ones the player is not fighting
+  target distance -0.8
+
+action guard_player
+  bias -0.8
+  feature in_combat 1.0
+  feature player_hp -2.0 times loyalty         # a loyal companion shields a hurt player
+  target threat_to_player 1.0
+  target distance -0.5
+  remember player_helped_me 0.5 fade
+
+action heal_player
+  bias -0.5
+  feature player_hp 4.0 curve points 0:1 0.4:1 0.7:0  # the lower, the more urgent
+  feature player_far -1.0
+  consider player_hp curve points 0:1 0.6:1 0.75:0     # a healthy player is never healed
+  cooldown 6
+
+action hang_back
+  bias -1.0
+  feature spotlight 3.0
+  remember friendly_fire 1.0 fade              # shot by the player: keeps its distance a while
+
+action wait_here
+  bias -1.5
+  feature told_to_wait 3.0 curve step at=0.5
+
+action retreat
+  feature own_hp -3.0 curve clamp lo=0 hi=0.5
+  feature in_combat 0.5
+  switch_cost 0.1
+
+style defensive
+  guard_player bias 0.6
+  assist_attack bias -0.6
+
+style aggressive
+  assist_attack bias 0.8
+  guard_player bias -0.5
+
+goal stick_with_player
+  bias 0.5
+  feature in_combat -1.0
+  advance follow 1.0
+  complete_at 1000000
+
+goal protect_player
+  feature in_combat 1.0
+  feature player_hp -1.5 times loyalty
+  advance guard_player 1.0
+  advance heal_player 1.0
+  advance assist_attack 0.5
+  plan guard_player heal_player guard_player
+  complete_at 4.0
+  deadline 30
+
+goal stay_alive
+  advance retreat 2.0
+  advance follow 0.5
+  complete_at 1000000

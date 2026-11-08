@@ -4285,6 +4285,1232 @@ fn row_status_and_strict_mode_through_c_abi() {
             ekt_thinker_set_strict(ptr::null_mut(), 1),
             EktStatus::NullPointer
         );
+#[test]
+fn census_generates_into_caller_buffers_and_checks_against_a_brain() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/census/");
+    let spec = std::fs::read_to_string(format!("{root}soldiers.census")).unwrap();
+    let core = ekit_core::census::CensusSpec::from_text(&spec).unwrap();
+    let want = core.generate();
+    let brain_path = std::ffi::CString::new(format!("{root}soldier.brain")).unwrap();
+    // SAFETY: driving the C ABI with valid local pointers and deliberate bad args.
+    unsafe {
+        let s = spec.as_ptr().cast::<std::ffi::c_char>();
+        // Sizing call: no buffers.
+        let mut info = EktCensusInfo::default();
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, ptr::null(), ptr::null(), &mut info),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(info.population, 2000);
+        assert_eq!(info.param_count, 4);
+        assert_eq!(info.style_count, 3);
+        assert_eq!(info.archetype_count, 3);
+        assert_eq!(info.seed, 7);
+        assert_eq!(info.digest, want.digest());
+        assert_eq!(info.digest, 0x036d_ba7b_c30f_20d0);
+        assert_eq!(info.unfilled_rules, 0);
+        let n = info.population as usize;
+
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(brain_path.as_ptr(), &mut br),
+            EktStatus::Ok
+        );
+        let stride = 6usize; // wider than param_count: extra columns untouched
+        let mut ids = vec![0u32; n];
+        let mut styles = vec![0u32; n];
+        let mut arch = vec![0u32; n];
+        let mut params = vec![-7.0f32; n * stride];
+        let mut feats = vec![0u32; stride];
+        let mut names = vec![0 as std::ffi::c_char; info.names_bytes as usize];
+        let mut buf = EktCensusBuffers {
+            npc_ids: ids.as_mut_ptr(),
+            style_ids: styles.as_mut_ptr(),
+            archetype_ids: arch.as_mut_ptr(),
+            params: params.as_mut_ptr(),
+            param_feature_ids: feats.as_mut_ptr(),
+            names: names.as_mut_ptr(),
+            names_capacity: names.len(),
+            row_capacity: n as u32,
+            param_stride: stride as u32,
+            reserved_tail: [0; 4],
+        };
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, br, &buf, ptr::null_mut()),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(ids, want.ids());
+        assert_eq!(arch, want.archetypes());
+        // The soldier brain's styles are regular, veteran, coward: the same
+        // order as the census's.
+        assert_eq!(styles, want.styles());
+        for i in 0..n {
+            assert_eq!(&params[i * stride..i * stride + 4], want.row(i));
+            assert_eq!(&params[i * stride + 4..(i + 1) * stride], [-7.0, -7.0]);
+        }
+        // bravery, caution, aggression, loyalty are features 3..=6.
+        assert_eq!(&feats[..4], [3, 4, 5, 6]);
+        let first = CStr::from_ptr(names.as_ptr()).to_str().unwrap();
+        assert_eq!(first, "soldier_0001");
+        assert_eq!(names.iter().filter(|&&c| c == 0).count(), n);
+
+        // A seed override changes the population.
+        assert_eq!(
+            ekt_census_generate(
+                s,
+                spec.len(),
+                99,
+                EKT_CENSUS_SEED_OVERRIDE,
+                ptr::null(),
+                ptr::null(),
+                &mut info
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(info.seed, 99);
+        assert_eq!(info.digest, core.generate_with_seed(99).digest());
+
+        // Too few rows: nothing written, info still filled.
+        ids.iter_mut().for_each(|v| *v = 0);
+        buf.row_capacity = n as u32 - 1;
+        info = EktCensusInfo::default();
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, ptr::null(), &buf, &mut info),
+            EktStatus::CapacityExceeded
+        );
+        assert!(last_error().contains("row_capacity 1999 < population 2000"));
+        assert_eq!(info.population, 2000);
+        assert!(ids.iter().all(|&v| v == 0));
+        buf.row_capacity = n as u32;
+        buf.param_stride = 3;
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, ptr::null(), &buf, ptr::null_mut()),
+            EktStatus::ShapeMismatch
+        );
+        buf.param_stride = stride as u32;
+        buf.names_capacity -= 1;
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, ptr::null(), &buf, ptr::null_mut()),
+            EktStatus::CapacityExceeded
+        );
+        buf.names_capacity += 1;
+        buf.reserved_tail[1] = 1;
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 0, ptr::null(), &buf, ptr::null_mut()),
+            EktStatus::InvalidArgument
+        );
+        buf.reserved_tail[1] = 0;
+        assert_eq!(
+            ekt_census_generate(s, spec.len(), 0, 2, ptr::null(), &buf, ptr::null_mut()),
+            EktStatus::InvalidArgument
+        );
+
+        // A spec error names its line.
+        let bad = "population 10\nparam x uniform 1 0\n";
+        assert_eq!(
+            ekt_census_generate(
+                bad.as_ptr().cast(),
+                bad.len(),
+                0,
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut()
+            ),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!(last_error(), "census line 2: uniform needs low <= high");
+        assert_eq!(
+            ekt_census_generate(
+                ptr::null(),
+                0,
+                0,
+                0,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut()
+            ),
+            EktStatus::NullPointer
+        );
+
+        // Names.
+        let mut nb = [0 as std::ffi::c_char; 32];
+        let mut len = 0usize;
+        for (kind, index, name) in [
+            (EKT_CENSUS_NAME_PARAM, 2, "aggression"),
+            (EKT_CENSUS_NAME_STYLE, 0, "regular"),
+            (EKT_CENSUS_NAME_STYLE, 2, "coward"),
+            (EKT_CENSUS_NAME_ARCHETYPE, 0, "base"),
+            (EKT_CENSUS_NAME_ARCHETYPE, 1, "sergeant"),
+        ] {
+            assert_eq!(
+                ekt_census_name(
+                    s,
+                    spec.len(),
+                    kind,
+                    index,
+                    nb.as_mut_ptr(),
+                    nb.len(),
+                    &mut len
+                ),
+                EktStatus::Ok
+            );
+            assert_eq!(CStr::from_ptr(nb.as_ptr()).to_str().unwrap(), name);
+            assert_eq!(len, name.len());
+        }
+        assert_eq!(
+            ekt_census_name(
+                s,
+                spec.len(),
+                EKT_CENSUS_NAME_PARAM,
+                4,
+                nb.as_mut_ptr(),
+                32,
+                ptr::null_mut()
+            ),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!(
+            ekt_census_name(s, spec.len(), 9, 0, nb.as_mut_ptr(), 32, ptr::null_mut()),
+            EktStatus::InvalidArgument
+        );
+
+        // Check against the brain: clean, then a mismatched spec.
+        let mut count = 9u32;
+        assert_eq!(
+            ekt_census_check(s, spec.len(), br, ptr::null_mut(), 0, &mut len, &mut count),
+            EktStatus::Ok
+        );
+        assert_eq!((count, len), (0, 0));
+        let other = "population 10\nparam charisma uniform 0 1\nstyle hero 10%\n";
+        let mut text = [0 as std::ffi::c_char; 1024];
+        assert_eq!(
+            ekt_census_check(
+                other.as_ptr().cast(),
+                other.len(),
+                br,
+                text.as_mut_ptr(),
+                text.len(),
+                &mut len,
+                &mut count
+            ),
+            EktStatus::Ok
+        );
+        let t = CStr::from_ptr(text.as_ptr()).to_str().unwrap();
+        assert_eq!(t.len(), len);
+        assert!(
+            t.starts_with("unread-param: line 2: param 'charisma'"),
+            "{t}"
+        );
+        assert!(t.contains("unknown-style: line 3: style 'hero'"), "{t}");
+        assert_eq!(count as usize, t.lines().count());
+        // With a brain, a census style it lacks fails generation.
+        assert_eq!(
+            ekt_census_generate(
+                other.as_ptr().cast(),
+                other.len(),
+                0,
+                0,
+                br,
+                ptr::null(),
+                ptr::null_mut()
+            ),
+            EktStatus::InvalidArgument
+        );
+        assert!(last_error().contains("census style 'hero' is not a style of the brain"));
+        assert_eq!(
+            ekt_census_check(
+                s,
+                spec.len(),
+                ptr::null(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut()
+            ),
+            EktStatus::NullPointer
+        );
+fn squad_tokens_and_roles_through_c_abi() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let brain_path =
+        std::ffi::CString::new(root.join("examples/squad_tokens.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        std::ffi::CString::new(root.join("examples/squad_tokens.adapter").to_str().unwrap())
+            .unwrap();
+    let dir = std::env::temp_dir().join(format!("ekt_ffi_squad_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("squad.ekreplay");
+    let cpath = std::ffi::CString::new(file.to_str().unwrap()).unwrap();
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(brain_path.as_ptr(), &mut br),
+            EktStatus::Ok
+        );
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            EktStatus::Ok
+        );
+        let mut n = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_TOKEN, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 1);
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_ROLE, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 3);
+        let mut buf = [0 as std::ffi::c_char; 32];
+        let mut len = 0usize;
+        assert_eq!(
+            ekt_brain_name(br, EKT_NAME_ROLE, 1, buf.as_mut_ptr(), buf.len(), &mut len),
+            EktStatus::Ok
+        );
+        assert_eq!(CStr::from_ptr(buf.as_ptr()).to_str().unwrap(), "flanker");
+
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(ekt_thinker_create(br, 6, 0, 1, &mut th), EktStatus::Ok);
+        let mut log: *mut EktReplay = ptr::null_mut();
+        assert_eq!(
+            ekt_replay_create(br, ad, 1 << 18, 6, &mut log),
+            EktStatus::Ok
+        );
+        let mut rows: [EktSquadRow; 6] = std::mem::zeroed();
+        for r in rows.iter_mut() {
+            assert_eq!(ekt_squad_row_default(3, r), EktStatus::Ok);
+        }
+        assert_eq!(rows[0].role_id, EKT_NO_ID);
+        assert_eq!(
+            ekt_squad_row_default(3, ptr::null_mut()),
+            EktStatus::NullPointer
+        );
+        // SAFETY: plain `#[repr(C)]` integers and floats.
+        let mut cands: [EktNpcCandidates; 6] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = 10 + i as u32;
+            c.last_verb_id = EKT_NO_ID;
+            c.prev_verb_id = EKT_NO_ID;
+            c.target_ids[0] = 77;
+            c.target_mask = 1;
+            c.target_scores[0] = 0.5;
+            c.legal_count = 5;
+            c.legal_verbs[..5].copy_from_slice(&[0, 1, 2, 3, 4]);
+        }
+        // Everyone is healthy and aggressive: all six would attack.
+        let raw: Vec<f32> = (0..6)
+            .flat_map(|i| {
+                [
+                    100.0,
+                    1.0,
+                    if i == 4 { 0.9 } else { 0.1 },
+                    0.2 * i as f32,
+                    0.0,
+                ]
+            })
+            .collect();
+        let mut live = [EktDecision::default(); 6];
+        for d in live.iter_mut() {
+            d.action_id = EKT_NO_ID;
+            d.target_id = EKT_NO_ID;
+        }
+        for call in 0..4u64 {
+            let mut fresh = live;
+            let before = rows;
+            let mut rep = EktThinkReport::default();
+            assert_eq!(
+                ekt_thinker_think_squad(
+                    th,
+                    br,
+                    call,
+                    ad,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    rows.as_mut_ptr(),
+                    6,
+                    fresh.as_mut_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut rep
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            assert_eq!(rep.rows_processed, 6);
+            assert_eq!(rows.iter().filter(|r| r.token_id == 0).count(), 2);
+            assert_eq!(rows.iter().filter(|r| r.role_id == 0).count(), 1);
+            assert_eq!(rows[4].role_id, 0, "the most leadership leads");
+            assert_eq!(
+                ekt_replay_record_squad(
+                    log,
+                    call,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    6,
+                    live.as_ptr(),
+                    fresh.as_ptr(),
+                    before.as_ptr(),
+                    rows.as_ptr(),
+                    &rep
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            for (c, d) in cands.iter_mut().zip(&fresh) {
+                c.last_verb_id = d.action_id;
+            }
+            live = fresh;
+        }
+        // squad_rows NULL is refused.
+        let mut fresh = live;
+        assert_eq!(
+            ekt_thinker_think_squad(
+                th,
+                br,
+                9,
+                ad,
+                view(&raw),
+                5,
+                cands.as_ptr(),
+                ptr::null_mut(),
+                6,
+                fresh.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut()
+            ),
+            EktStatus::NullPointer
+        );
+        assert_eq!(ekt_replay_write(log, cpath.as_ptr()), EktStatus::Ok);
+        let mut rr = EktReplayReport::default();
+        assert_eq!(
+            ekt_replay_check_file(cpath.as_ptr(), &mut rr),
+            EktStatus::Ok
+        );
+        assert_eq!((rr.records, rr.mismatched_records), (4, 0));
+        ekt_replay_destroy(log);
+        ekt_thinker_destroy(th);
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(br);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn life_replay_through_c_abi() {
+    use std::ffi::CString;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let brain_path =
+        CString::new(root.join("examples/sample_role.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        CString::new(root.join("examples/sample_role.adapter").to_str().unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("ekt_ffi_life_replay_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let whole = CString::new(dir.join("life.ekreplay").to_str().unwrap()).unwrap();
+    let last = CString::new(dir.join("last.ekreplay").to_str().unwrap()).unwrap();
+    let trimmed = CString::new(dir.join("trimmed.ekreplay").to_str().unwrap()).unwrap();
+    const N: usize = 4;
+    // SAFETY: all pointers below reference live locals of the right size.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(brain_path.as_ptr(), &mut br),
+            EktStatus::Ok
+        );
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            EktStatus::Ok
+        );
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(
+            ekt_thinker_create(br, N as u32, 0, 1, &mut th),
+            EktStatus::Ok
+        );
+        let mut life: *mut EktLife = ptr::null_mut();
+        assert_eq!(ekt_life_create(16, &mut life), EktStatus::Ok);
+        let mut log: *mut EktReplay = ptr::null_mut();
+        assert_eq!(
+            ekt_replay_create(br, ad, 1 << 20, N as u32, &mut log),
+            EktStatus::Ok
+        );
+        let residents = [3u32, 9, 4, 12];
+        // SAFETY: plain `#[repr(C)]` integers and floats.
+        let mut cands: [EktNpcCandidates; N] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = 40 + i as u32;
+            c.last_verb_id = EKT_NO_ID;
+            c.goal_id = EKT_NO_ID;
+            c.target_mask = 0b11;
+            c.target_ids[..2].copy_from_slice(&[70, 80]);
+            c.target_scores[..2].copy_from_slice(&[0.1, 0.9]);
+            c.legal_count = 4;
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+        }
+        let mut live = [EktDecision::default(); N];
+        let mut before = [0u32; N * EKT_LIFE_ROW_WORDS];
+        // Too small a buffer is refused before anything is written.
+        assert_eq!(
+            ekt_life_save_rows(life, residents.as_ptr(), N as u32, before.as_mut_ptr(), 10),
+            EktStatus::CapacityExceeded
+        );
+        let bad = [99u32];
+        assert_eq!(
+            ekt_life_save_rows(life, bad.as_ptr(), 1, before.as_mut_ptr(), before.len()),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!(
+            ekt_life_push_event_recorded(life, log, 99, 1),
+            EktStatus::InvalidArgument
+        );
+        for pulse in 0..30u64 {
+            if pulse % 4 == 1 {
+                let r = residents[(pulse / 4) as usize % N];
+                assert_eq!(
+                    ekt_life_push_event_recorded(life, log, r, pulse as u32),
+                    EktStatus::Ok
+                );
+            }
+            if pulse == 17 {
+                assert_eq!(ekt_life_clear_recorded(life, log, 9), EktStatus::Ok);
+            }
+            for (i, c) in cands.iter_mut().enumerate() {
+                c.interrupt = u32::from((10..13).contains(&pulse) && i == 0);
+            }
+            let raw: Vec<f32> = (0..N * 5)
+                .map(|i| ((i * 7 + pulse as usize * 13) % 50) as f32)
+                .collect();
+            assert_eq!(
+                ekt_life_save_rows(
+                    life,
+                    residents.as_ptr(),
+                    N as u32,
+                    before.as_mut_ptr(),
+                    before.len()
+                ),
+                EktStatus::Ok
+            );
+            let mut fresh = live;
+            let mut rep = EktThinkReport::default();
+            assert_eq!(
+                ekt_thinker_think_life(
+                    th,
+                    br,
+                    life,
+                    residents.as_ptr(),
+                    pulse,
+                    500 + pulse,
+                    ad,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    N as u32,
+                    fresh.as_mut_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut rep
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            let mut modes: [EktModeState; N] = std::mem::zeroed();
+            let mut count = 0u32;
+            assert_eq!(
+                ekt_thinker_modes(th, modes.as_mut_ptr(), N as u32, &mut count),
+                EktStatus::Ok
+            );
+            assert_eq!(
+                ekt_replay_record_life(
+                    log,
+                    500 + pulse,
+                    view(&raw),
+                    5,
+                    cands.as_ptr(),
+                    N as u32,
+                    live.as_ptr(),
+                    fresh.as_ptr(),
+                    &rep,
+                    if pulse % 2 == 0 {
+                        ptr::null()
+                    } else {
+                        modes.as_ptr()
+                    },
+                    pulse,
+                    residents.as_ptr(),
+                    before.as_ptr(),
+                    life
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            live = fresh;
+            for (c, d) in cands.iter_mut().zip(&live) {
+                c.last_verb_id = d.action_id;
+            }
+        }
+        // A NULL life_before is refused.
+        let rep = EktThinkReport::default();
+        assert_eq!(
+            ekt_replay_record_life(
+                log,
+                0,
+                view(&[0.0; N * 5]),
+                5,
+                cands.as_ptr(),
+                N as u32,
+                live.as_ptr(),
+                live.as_ptr(),
+                &rep,
+                ptr::null(),
+                0,
+                residents.as_ptr(),
+                ptr::null(),
+                life
+            ),
+            EktStatus::NullPointer
+        );
+        let mut held = 0u64;
+        assert_eq!(
+            ekt_replay_state(log, &mut held, ptr::null_mut()),
+            EktStatus::Ok
+        );
+        assert_eq!(held, 30);
+        assert_eq!(ekt_replay_write(log, whole.as_ptr()), EktStatus::Ok);
+        let bytes = std::fs::read(dir.join("life.ekreplay")).unwrap();
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 11);
+        let mut rr = EktReplayReport::default();
+        assert_eq!(
+            ekt_replay_check_file(whole.as_ptr(), &mut rr),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!(
+            (
+                rr.records,
+                rr.mismatched_records,
+                rr.life_records,
+                rr.first_mismatch_kind
+            ),
+            (30, 0, 30, EKT_REPLAY_MISMATCH_NONE),
+            "{rr:?}"
+        );
+        assert_eq!(
+            (rr.unrecorded_life_records, rr.first_unrecorded_life_record),
+            (0, u32::MAX)
+        );
+        // The last 7 calls, written from the log and trimmed from the file,
+        // are the same file and re-decide on their own.
+        assert_eq!(ekt_replay_write_last(log, 7, last.as_ptr()), EktStatus::Ok);
+        assert_eq!(
+            ekt_replay_trim_file(whole.as_ptr(), 7, trimmed.as_ptr()),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            std::fs::read(dir.join("last.ekreplay")).unwrap(),
+            std::fs::read(dir.join("trimmed.ekreplay")).unwrap()
+        );
+        assert_eq!(ekt_replay_check_file(last.as_ptr(), &mut rr), EktStatus::Ok);
+        assert_eq!(
+            (rr.records, rr.mismatched_records, rr.dropped_before),
+            (7, 0, 23)
+        );
+        let missing = CString::new(dir.join("none.ekreplay").to_str().unwrap()).unwrap();
+        assert_eq!(
+            ekt_replay_trim_file(missing.as_ptr(), 7, trimmed.as_ptr()),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!(
+            ekt_replay_write_last(log, 7, ptr::null()),
+            EktStatus::NullPointer
+        );
+
+        // An event pushed behind the log's back is named.
+        assert_eq!(ekt_life_push_event(life, 3, 77), EktStatus::Ok);
+        let raw = vec![1.0f32; N * 5];
+        assert_eq!(
+            ekt_life_save_rows(
+                life,
+                residents.as_ptr(),
+                N as u32,
+                before.as_mut_ptr(),
+                before.len()
+            ),
+            EktStatus::Ok
+        );
+        let mut fresh = live;
+        let mut rep = EktThinkReport::default();
+        assert_eq!(
+            ekt_thinker_think_life(
+                th,
+                br,
+                life,
+                residents.as_ptr(),
+                30,
+                530,
+                ad,
+                view(&raw),
+                5,
+                cands.as_ptr(),
+                N as u32,
+                fresh.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            ekt_replay_record_life(
+                log,
+                530,
+                view(&raw),
+                5,
+                cands.as_ptr(),
+                N as u32,
+                live.as_ptr(),
+                fresh.as_ptr(),
+                &rep,
+                ptr::null(),
+                30,
+                residents.as_ptr(),
+                before.as_ptr(),
+                life
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(ekt_replay_write(log, whole.as_ptr()), EktStatus::Ok);
+        assert_eq!(
+            ekt_replay_check_file(whole.as_ptr(), &mut rr),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            (
+                rr.mismatched_records,
+                rr.unrecorded_life_records,
+                rr.first_unrecorded_life_record
+            ),
+            (0, 1, 30),
+            "{rr:?}"
+        );
+
+        ekt_replay_destroy(log);
+        ekt_life_destroy(life);
+        ekt_thinker_destroy(th);
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(br);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Routines (brain format 17): a commander and two members on an order
+/// board through `ekt_thinker_think_routine`, the routine replay record,
+/// names and the chain lint.
+#[test]
+fn routines_through_c_abi() {
+    use std::ffi::CString;
+
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent().unwrap().parent().unwrap();
+    let brain_path =
+        CString::new(root.join("examples/squad_orders.brain").to_str().unwrap()).unwrap();
+    let adapter_path =
+        CString::new(root.join("examples/squad_orders.adapter").to_str().unwrap()).unwrap();
+    let villager_path = CString::new(
+        root.join("examples/villager_schedule.brain")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let out_dir = std::env::temp_dir().join(format!("ekt-routine-{}", std::process::id()));
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let replay_path = CString::new(out_dir.join("squad.ekreplay").to_str().unwrap()).unwrap();
+
+    // SAFETY: driving the C ABI with valid local pointers.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(brain_path.as_ptr(), &mut br),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_file(adapter_path.as_ptr(), br, &mut ad),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut vb: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(villager_path.as_ptr(), &mut vb),
+            EktStatus::Ok
+        );
+        let mut n = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(vb, EKT_NAME_NEED, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 3);
+        assert_eq!(
+            ekt_brain_name_count(vb, EKT_NAME_BLOCK, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 5);
+        let mut buf = [0 as std::ffi::c_char; 32];
+        assert_eq!(
+            ekt_brain_name(
+                vb,
+                EKT_NAME_NEED,
+                1,
+                buf.as_mut_ptr(),
+                buf.len(),
+                ptr::null_mut()
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(CStr::from_ptr(buf.as_ptr()).to_str().unwrap(), "energy");
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_NEED, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 0);
+
+        let fb = CString::new("fall_back").unwrap();
+        let mut fb_code = 0u32;
+        assert_eq!(ekt_order_code(fb.as_ptr(), &mut fb_code), EktStatus::Ok);
+        assert_ne!(fb_code, EKT_NO_ORDER);
+
+        // The chain lint: the squad brain reads every order it issues.
+        let list = [br as *const EktBrain, vb as *const EktBrain];
+        let mut count = 9u32;
+        assert_eq!(
+            ekt_lint_orders(
+                list.as_ptr(),
+                2,
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                &mut count
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(count, 0);
+
+        let mut board: *mut EktOrderBoard = ptr::null_mut();
+        assert_eq!(
+            ekt_order_board_create(0, &mut board),
+            EktStatus::ShapeMismatch
+        );
+        assert_eq!(ekt_order_board_create(1, &mut board), EktStatus::Ok);
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(ekt_thinker_create(br, 3, 0, 1, &mut th), EktStatus::Ok);
+        let mut log: *mut EktReplay = ptr::null_mut();
+        assert_eq!(
+            ekt_replay_create(br, ad, 1 << 20, 3, &mut log),
+            EktStatus::Ok
+        );
+
+        let mut verbs = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_VERB, &mut verbs),
+            EktStatus::Ok
+        );
+        let mut cands: [EktNpcCandidates; 3] = std::mem::zeroed();
+        let mut rows = [EktRoutineRow {
+            needs: [1.0; EKT_MAX_NEEDS],
+            group_id: 0,
+            lead_group_id: 0,
+            block_id: 0,
+            order_code: 0,
+            order_issuer: 0,
+            order_ignored: 0,
+            issued_code: 0,
+            reserved: [0; 5],
+        }; 3];
+        for (i, (c, r)) in cands.iter_mut().zip(rows.iter_mut()).enumerate() {
+            c.npc_id = 10 + i as u32;
+            c.last_verb_id = EKT_NO_ID;
+            c.prev_verb_id = EKT_NO_ID;
+            // Members may not give orders.
+            c.legal_count = if i == 0 { verbs } else { verbs - 2 };
+            for v in 0..c.legal_count as usize {
+                c.legal_verbs[v] = v as u32;
+            }
+            assert_eq!(ekt_routine_row_default(r), EktStatus::Ok);
+            assert_eq!(r.group_id, EKT_NO_ID);
+            r.needs = [1.0; EKT_MAX_NEEDS];
+            if i == 0 {
+                r.lead_group_id = 0;
+            } else {
+                r.group_id = 0;
+            }
+        }
+        // fire, ours, enemy, cover: the commander sees a strong enemy.
+        let raw = [
+            0.0f32, 0.1, 1.0, 0.0, 0.0, 0.6, 0.4, 0.5, 0.0, 0.6, 0.4, 0.5,
+        ];
+        let mut live = [EktDecision::default(); 3];
+        for pulse in 0..3u64 {
+            let rows_in = rows;
+            let mut board_in = [EktOrderSlot::default(); 1];
+            let mut groups = 0u32;
+            assert_eq!(
+                ekt_order_board_slots(board, board_in.as_mut_ptr(), 1, &mut groups),
+                EktStatus::Ok
+            );
+            assert_eq!(groups, 1);
+            let mut fresh = live;
+            let mut rep = EktThinkReport::default();
+            assert_eq!(
+                ekt_thinker_think_routine(
+                    th,
+                    br,
+                    rows.as_mut_ptr(),
+                    board,
+                    pulse,
+                    pulse,
+                    ad,
+                    EktTensorView {
+                        data: raw.as_ptr(),
+                        len: raw.len()
+                    },
+                    4,
+                    cands.as_ptr(),
+                    3,
+                    fresh.as_mut_ptr(),
+                    ptr::null_mut(),
+                    0,
+                    &mut rep,
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            assert_eq!(rep.rows_processed, 3);
+            assert_eq!(
+                ekt_replay_record_routine(
+                    log,
+                    pulse,
+                    pulse,
+                    EktTensorView {
+                        data: raw.as_ptr(),
+                        len: raw.len()
+                    },
+                    4,
+                    cands.as_ptr(),
+                    3,
+                    live.as_ptr(),
+                    fresh.as_ptr(),
+                    &rep,
+                    ptr::null(),
+                    rows_in.as_ptr(),
+                    rows.as_ptr(),
+                    board_in.as_ptr(),
+                    1,
+                ),
+                EktStatus::Ok,
+                "{}",
+                last_error()
+            );
+            if pulse == 0 {
+                assert_eq!(rows[0].issued_code, fb_code);
+                assert_eq!(rows[1].order_code, EKT_NO_ORDER);
+            } else {
+                assert_eq!(rows[1].order_code, fb_code);
+                assert_eq!(rows[2].order_issuer, 10);
+            }
+            // Needs pass through: the squad brain declares none.
+            assert_eq!(rows[1].needs, [1.0; EKT_MAX_NEEDS]);
+            live = fresh;
+        }
+        let mut slot = EktOrderSlot::default();
+        let mut n_slots = 0u32;
+        assert_eq!(
+            ekt_order_board_slots(board, &mut slot, 1, &mut n_slots),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            (slot.order_code, slot.issuer, slot.priority),
+            (fb_code, 10, 5)
+        );
+        // A routine row with a reserved word set fails that row only.
+        rows[1].reserved[4] = 1;
+        let mut fresh = live;
+        let mut rep = EktThinkReport::default();
+        assert_eq!(
+            ekt_thinker_think_routine(
+                th,
+                br,
+                rows.as_mut_ptr(),
+                board,
+                3,
+                3,
+                ad,
+                EktTensorView {
+                    data: raw.as_ptr(),
+                    len: raw.len()
+                },
+                4,
+                cands.as_ptr(),
+                3,
+                fresh.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep,
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(rep.rows_failed, 1);
+        assert_eq!(
+            ekt_thinker_think_routine(
+                th,
+                br,
+                ptr::null_mut(),
+                board,
+                3,
+                3,
+                ad,
+                EktTensorView {
+                    data: raw.as_ptr(),
+                    len: raw.len()
+                },
+                4,
+                cands.as_ptr(),
+                3,
+                fresh.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep,
+            ),
+            EktStatus::NullPointer
+        );
+        assert_eq!(
+            ekt_order_board_set(board, 0, &EktOrderSlot::default()),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            ekt_order_board_set(board, 1, &slot),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!(ekt_order_board_clear(board), EktStatus::Ok);
+
+        assert_eq!(ekt_replay_write(log, replay_path.as_ptr()), EktStatus::Ok);
+        let mut check = EktReplayReport::default();
+        assert_eq!(
+            ekt_replay_check_file(replay_path.as_ptr(), &mut check),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        assert_eq!((check.records, check.mismatched_records), (3, 0));
+
+        ekt_replay_destroy(log);
+        ekt_thinker_destroy(th);
+        ekt_order_board_destroy(board);
+        ekt_order_board_destroy(ptr::null_mut());
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(vb);
+        ekt_brain_destroy(br);
+    }
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+/// The bounded planner through the C ABI: facts in through
+/// `ekt_life_set_facts`, the plan out through `ekt_life_info` /
+/// `ekt_life_plan_info`, the node budget and report on the thinker, and the
+/// plan explained as text.
+#[test]
+fn planner_through_c_abi() {
+    use std::ffi::CString;
+
+    let manifest = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = manifest.parent().unwrap().parent().unwrap();
+    let brain_path = CString::new(
+        root.join("examples/companion_planner.brain")
+            .to_str()
+            .unwrap(),
+    )
+    .unwrap();
+    // SAFETY: driving the C ABI with valid local pointers.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load_file(brain_path.as_ptr(), &mut br),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut n = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_FACT, &mut n),
+            EktStatus::Ok
+        );
+        assert_eq!(n, 4);
+        let mut buf = [0 as std::ffi::c_char; 64];
+        assert_eq!(
+            ekt_brain_name(
+                br,
+                EKT_NAME_FACT,
+                0,
+                buf.as_mut_ptr(),
+                buf.len(),
+                ptr::null_mut()
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(CStr::from_ptr(buf.as_ptr()).to_str().unwrap(), "door_open");
+        let mut verbs = 0u32;
+        assert_eq!(
+            ekt_brain_name_count(br, EKT_NAME_VERB, &mut verbs),
+            EktStatus::Ok
+        );
+
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(ekt_thinker_create(br, 2, 2, 1, &mut th), EktStatus::Ok);
+        let mut life: *mut EktLife = ptr::null_mut();
+        assert_eq!(ekt_life_create(2, &mut life), EktStatus::Ok);
+        // Resident 1: the door is already open.
+        assert_eq!(ekt_life_set_facts(life, 1, 1), EktStatus::Ok);
+        assert_eq!(
+            ekt_life_set_facts(life, 9, 1),
+            EktStatus::InvalidArgument,
+            "{}",
+            last_error()
+        );
+        let mut cands: [EktNpcCandidates; 2] = std::mem::zeroed();
+        for (i, c) in cands.iter_mut().enumerate() {
+            c.npc_id = i as u32 + 1;
+            c.last_verb_id = EKT_NO_ID;
+            c.prev_verb_id = EKT_NO_ID;
+            c.legal_count = verbs;
+            for v in 0..verbs as usize {
+                c.legal_verbs[v] = v as u32;
+            }
+        }
+        let raw = [1.0f32, 4.0, 10.0, 6.0, 1.0, 4.0, 10.0, 6.0];
+        let residents = [0u32, 1];
+        let mut d = [EktDecision::default(); 2];
+        let mut rep = EktThinkReport::default();
+        assert_eq!(
+            ekt_thinker_set_planner_budget(ptr::null_mut(), 1),
+            EktStatus::NullPointer
+        );
+        assert_eq!(ekt_thinker_set_planner_budget(th, 0), EktStatus::Ok);
+        assert_eq!(
+            ekt_thinker_think_life(
+                th,
+                br,
+                life,
+                residents.as_ptr(),
+                0,
+                0,
+                ptr::null(),
+                EktTensorView {
+                    data: raw.as_ptr(),
+                    len: raw.len()
+                },
+                4,
+                cands.as_ptr(),
+                2,
+                d.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep
+            ),
+            EktStatus::Ok,
+            "{}",
+            last_error()
+        );
+        let mut pr = EktPlannerReport::default();
+        assert_eq!(ekt_thinker_planner_report(th, &mut pr), EktStatus::Ok);
+        assert_eq!(pr.plans_made, 2);
+        assert!(pr.nodes_expanded > 0);
+        let mut info = EktResidentInfo::default();
+        assert_eq!(ekt_life_info(life, 0, &mut info), EktStatus::Ok);
+        assert_eq!(&info.plan[..5], &[1, 2, 3, 4, EKT_NO_ID]);
+        assert_eq!(d[0].action_id, 1, "open_door first");
+        assert_eq!(ekt_life_info(life, 1, &mut info), EktStatus::Ok);
+        assert_eq!(&info.plan[..4], &[2, 3, 4, EKT_NO_ID]);
+        let mut pi = EktLifePlanInfo::default();
+        assert_eq!(ekt_life_plan_info(life, 1, &mut pi), EktStatus::Ok);
+        assert_eq!(pi.status, EKT_PLANNER_READY);
+        assert_eq!(pi.why, EKT_PLANNER_WHY_GOAL_SET);
+        assert_eq!((pi.facts, pi.plan_facts), (1, 1));
+        assert_eq!(
+            ekt_life_plan_info(life, 1, ptr::null_mut()),
+            EktStatus::NullPointer
+        );
+        let mut len = 0usize;
+        assert_eq!(
+            ekt_life_explain_plan(br, life, 0, ptr::null_mut(), 0, &mut len),
+            EktStatus::Ok
+        );
+        let mut text = vec![0 as std::ffi::c_char; len + 1];
+        assert_eq!(
+            ekt_life_explain_plan(br, life, 0, text.as_mut_ptr(), text.len(), ptr::null_mut()),
+            EktStatus::Ok
+        );
+        let text = CStr::from_ptr(text.as_ptr()).to_str().unwrap().to_owned();
+        assert!(
+            text.contains("open_door -> fetch_medkit -> regroup -> heal_player"),
+            "{text}"
+        );
+        // A budget too small for one search defers what must plan again.
+        assert_eq!(ekt_life_set_facts(life, 0, 2), EktStatus::Ok);
+        assert_eq!(ekt_life_set_facts(life, 1, 2), EktStatus::Ok);
+        assert_eq!(ekt_thinker_set_planner_budget(th, 1), EktStatus::Ok);
+        assert_eq!(
+            ekt_thinker_think_life(
+                th,
+                br,
+                life,
+                residents.as_ptr(),
+                1,
+                1,
+                ptr::null(),
+                EktTensorView {
+                    data: raw.as_ptr(),
+                    len: raw.len()
+                },
+                4,
+                cands.as_ptr(),
+                2,
+                d.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(ekt_thinker_planner_report(th, &mut pr), EktStatus::Ok);
+        // Resident 0's plan expected no medkit yet: it must plan again, and
+        // is deferred. Resident 1's fetch_medkit is done (its effects hold);
+        // the shut door is read by no remaining step: no new plan needed.
+        assert_eq!(
+            (pr.plans_deferred, pr.node_budget, pr.nodes_expanded),
+            (1, 1, 0)
+        );
+        assert_eq!(ekt_life_info(life, 1, &mut info), EktStatus::Ok);
+        assert_eq!(info.plan_step, 1);
+        assert_eq!(ekt_life_plan_info(life, 0, &mut pi), EktStatus::Ok);
+        assert_eq!(pi.status, EKT_PLANNER_PENDING);
+        assert_eq!(pi.why, EKT_PLANNER_WHY_FACT_CHANGED);
+        ekt_life_destroy(life);
         ekt_thinker_destroy(th);
         ekt_brain_destroy(br);
     }

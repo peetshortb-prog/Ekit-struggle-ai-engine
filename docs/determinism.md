@@ -78,13 +78,14 @@ Why it holds:
 The promise is tested, not assumed.
 
 - **Golden replays.** `crates/ekit-core/tests/golden.rs` holds a battle
-  recorded once on Linux x86_64 (`tests/golden/battle.ekreplay`: every verb,
+  recorded once on Linux x86_64 (`tests/golden/battle.uaereplay`: every verb,
   every curve kind, two styles, interrupts, rows with nothing legal). CI
   re-decides it on Linux x86_64 and ARM64, macOS ARM, Windows x86_64 and
-  WebAssembly (wasmtime) against one digest (the tiers are below) (an FNV-1a hash over every decision's bits). If any of them decides
+  WebAssembly (wasmtime) against one digest, an FNV-1a hash over every
+  decision's bits (the tiers are below). If any of them decides
   a single bit differently, the test fails and says where. CI also
-  re-decides the older golden battles (`battle-format2.ekreplay`,
-  `battle-format3.ekreplay`), so older replay formats keep working.
+  re-decides the older golden battles (`battle-format2.uaereplay`,
+  `battle-format3.uaereplay`), so older replay formats keep working.
 - **Decision-math version.** Every replay file carries the decision-math
   version it was decided with (`DECISION_MATH_VERSION`, replay format 2 and
   later); a file from other math says so instead of silently failing to
@@ -128,6 +129,15 @@ A change that alters decisions must bump `DECISION_MATH_VERSION` and
 re-record the golden battle (`EKT_WRITE_GOLDEN=1 cargo test -p ekit-core
 --test golden`) and its line in `tests/golden/digests.txt`; see
 `CONTRIBUTING.md`.
+
+## Census populations
+
+A population generated from a `.census` spec ([census.md](census.md)) is
+also bit-identical everywhere for the same spec text and seed: integer
+random streams (splitmix64), sampling from exactly specified operations and
+the libm-free `dmath::exp64` / `dmath::ln64`, under the same IEEE-default
+float modes. Golden digests in `crates/ekit-core/tests/census.rs` run on
+every tier-1 target with the golden battles.
 
 ## Platform tiers
 

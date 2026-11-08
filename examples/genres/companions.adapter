@@ -1,0 +1,9 @@
+# Ekit Observation Adapter v1 - for examples/genres/companions.brain.
+schema_version = 1
+map player_far -> player_far scale=1 bias=0 default=0
+map player_health -> player_hp scale=0.01 bias=0 default=1
+map health -> own_hp scale=0.01 bias=0 default=1
+map in_combat -> in_combat scale=1 bias=0 default=0
+map spotlight -> spotlight scale=1 bias=0 default=0
+map told_to_wait -> told_to_wait scale=1 bias=0 default=0
+map loyalty -> loyalty scale=1 bias=0 default=1

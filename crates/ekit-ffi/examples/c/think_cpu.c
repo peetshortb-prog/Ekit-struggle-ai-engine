@@ -381,7 +381,7 @@ int main(int argc, char **argv) {
         EktDecision live[ROWS], fresh[ROWS];
         EktThinkReport rep;
         EktTensorView rv;
-        const char *path = "target/think_cpu.uaereplay";
+        const char *path = "target/think_cpu.ekreplay";
         float obs[ROWS * FIELDS];
         uint32_t call;
         uint64_t records = 0, dropped = 0;

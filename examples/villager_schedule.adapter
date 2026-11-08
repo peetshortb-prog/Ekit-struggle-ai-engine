@@ -1,0 +1,6 @@
+schema_version = 1
+map hour   -> day_hour        scale=1 bias=0 default=12
+map shift  -> schedule_offset scale=1 bias=0 default=0
+map threat -> danger          scale=1 bias=0 default=0
+map crowd  -> friends_near    scale=1 bias=0 default=0
+map food   -> food_near       scale=1 bias=0 default=0

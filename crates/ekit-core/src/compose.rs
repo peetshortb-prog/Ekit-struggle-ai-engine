@@ -343,7 +343,7 @@ fn key(text: &str) -> Option<String> {
     let mut w = code(text).split_whitespace();
     let first = w.next()?;
     Some(match first {
-        "feature" | "target" | "consider" | "remember" => {
+        "feature" | "target" | "consider" | "remember" | "need" => {
             format!("{first} {}", w.next().unwrap_or(""))
         }
         _ => first.to_owned(),

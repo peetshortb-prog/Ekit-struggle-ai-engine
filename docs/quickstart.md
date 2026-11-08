@@ -7,7 +7,8 @@ engine plugin.
 
 You need: Rust 1.88 or later (`rustup`), a C compiler, and a clone of this
 repository. Every command below runs from the repository root. The commands
-are Linux/macOS shell; on Windows see the note at step 2.
+are Linux/macOS shell; Windows has its own section after step 2. Unfamiliar
+words (pulse, brain, adapter, thinker) are in the [glossary](glossary.md).
 
 ## 1. Build the CPU-only library (2-5 minutes)
 
@@ -19,7 +20,7 @@ This builds `libekt` without the GPU engine or the helper process: the same
 header and the same functions as the full build (a GPU call answers
 `EKT_STATUS_NO_ADAPTER`, "built without GPU support"). You get
 `target/release/libekt.a` (static) and `target/release/libekt.so`
-(`libekt.dylib` on macOS, `ekt.dll` + `ekt.lib` on Windows).
+(`libekt.dylib` on macOS; Windows names are in the Windows section).
 
 ## 2. Compile the first program (1 minute)
 
@@ -79,7 +80,7 @@ int main(int argc, char **argv) {
     if (ekt_brain_name(brain, EKT_NAME_VERB, decision.action_id, name,
                        sizeof name, &name_len))
         return fail("name");
-    printf("npc 1: %s (confidence %.2f), target %u, waypoint %u\n", name,
+    printf("npc 1: %s (probability %.2f), target %u, waypoint %u\n", name,
            (double)decision.score, (unsigned)decision.target_id,
            (unsigned)decision.waypoint_id);
 
@@ -97,16 +98,33 @@ cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
    first_decision.c target/release/libekt.a -lpthread -ldl -lm -o first_decision
 ```
 
-On macOS and Windows the system libraries differ. On any platform, this
-prints the exact ones the static library needs (on Linux:
-`-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc`); put them after `libekt.a`:
+On macOS the system libraries differ. This prints the exact ones the
+static library needs on any platform; put them after `libekt.a`:
 
 ```sh
 cargo rustc -p ekit-ffi --release --no-default-features --lib -- --print native-static-libs
 ```
 
-On Windows (MSVC developer prompt), CI uses
-`cl /std:c11 /MD /I crates\ekit-ffi\include first_decision.c /link target\release\ekt.lib <those libs>`.
+### On Windows (MSVC)
+
+Step 1 is the same in any prompt. It leaves three files in
+`target\release\`: `ekt.lib` (the static library), `ekt.dll` and
+`ekt.dll.lib` (the DLL's import library). A release's
+`ekit-<tag>-windows-x86_64-cpu.zip` holds the same three under `lib\`, with
+`ekt.h` under `include\`, if you would rather not build.
+
+Static link, as CI does it. In an "x64 Native Tools Command Prompt for VS",
+print the system libraries, then pass them after `ekt.lib`:
+
+```bat
+cargo rustc -p ekit-ffi --release --no-default-features --lib -- --print native-static-libs
+cl /std:c11 /MD /I crates\ekit-ffi\include first_decision.c ^
+   /link target\release\ekt.lib <the libraries printed above>
+```
+
+`/MD` matches the C runtime the Rust library is built against. To use the DLL instead, link `target\release\ekt.dll.lib` (no
+extra libraries needed) and put `ekt.dll` next to `first_decision.exe`.
+Run it as `first_decision.exe` in step 3.
 
 ## 3. Run it
 
@@ -115,7 +133,7 @@ On Windows (MSVC developer prompt), CI uses
 ```
 
 ```text
-npc 1: flank (confidence 0.69), target 7, waypoint 50
+npc 1: flank (probability 0.69), target 7, waypoint 50
 ```
 
 What happened: the adapter turned the raw fields into features
@@ -123,8 +141,9 @@ What happened: the adapter turned the raw fields into features
 `cover_m 5 -> cover_dist 1.0`, `danger 1.0 -> threat_level 1.0`). Each
 action in `examples/sample_role.brain` scored `bias + sum(feature *
 weight)`: `flank` 2.75, `advance` 1.5, `flee` 0.5, `hold_cover` 0.0. The
-softmax made `flank` 69% likely, above the brain's `confidence_threshold` of
-0.30, so the supervisor let it through.
+softmax gave `flank` a probability of 0.69, above the brain's
+`confidence_threshold` (the lowest probability it acts on) of 0.30, so the
+supervisor let it through.
 
 ## 4. Change one weight, see the decision change
 
@@ -139,7 +158,7 @@ sed -i 's/^  feature threat_level 1.5$/  feature threat_level 5.0/' my_soldier.b
 ```
 
 ```text
-npc 1: flee (confidence 0.72), target 7, waypoint 50
+npc 1: flee (probability 0.72), target 7, waypoint 50
 ```
 
 `flee` now scores `-2.0 * 0.5 + 5.0 * 1.0 = 4.0`, above `flank`'s 2.75. Same
@@ -157,6 +176,9 @@ Errors name the line.
 
 ## Where next
 
+- Not sure which features your NPC needs? [npc-types.md](npc-types.md)
+  maps thirteen kinds of NPC (guard, soldier, companion, villager, boss,
+  RTS unit, director...) to the brain lines, inputs and rules for each.
 - Write your own brain: [designer-guide.md](designer-guide.md). Try a curve
   (`feature threat_level 8.0 curve logistic mid=0.7 k=8`) or a veto
   (`consider ammo_ratio curve step at=0.2`).
@@ -171,5 +193,9 @@ Errors name the line.
   ```
 
   It ends with a line starting `ok: `.
+- Start from your genre: [genres/README.md](genres/README.md) has a guide
+  per kind of game (stealth, squad shooter, lockstep RTS, colony or life
+  sim, companions, rollback fighting game, open-world crowds), each with a
+  starter brain in `examples/genres/` that loads and lints clean.
 - What "same decision on every machine" means exactly:
   [determinism.md](determinism.md).

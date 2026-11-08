@@ -80,7 +80,7 @@ pub enum CoreError {
     /// `brain line 14: unknown feature 'mana'`).
     #[error("{file} line {line}: {msg}")]
     FileSyntax {
-        /// `"brain"`, `"adapter"` or `"shares"`.
+        /// `"brain"`, `"adapter"`, `"shares"` or `"census"`.
         file: &'static str,
         /// 1-based line number in the file.
         line: usize,
