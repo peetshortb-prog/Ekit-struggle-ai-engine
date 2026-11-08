@@ -208,9 +208,9 @@ impl ObservationAdapter {
     pub fn load_path(path: &std::path::Path, brain: &Brain) -> Result<Self> {
         // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
         let bytes = crate::compose::read_text_file(path)
-            .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
+            .map_err(|(kind, reason)| CoreError::file("adapter file", path, kind, reason))?;
         let text = String::from_utf8(bytes)
-            .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
+            .map_err(|_| CoreError::InvalidAdapter("adapter file is not valid UTF-8 text"))?;
         Self::from_text(&text, brain)
     }
 

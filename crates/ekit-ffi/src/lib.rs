@@ -1225,16 +1225,25 @@ fn map_err(e: CoreError) -> EktStatus {
         | CoreError::InvalidBrain(_)
         | CoreError::InvalidAdapter(_)
         | CoreError::FileSyntax { .. }
+        | CoreError::File { .. }
         | CoreError::Replay(_) => EktStatus::InvalidArgument,
         CoreError::StaleState { .. } => EktStatus::StaleState,
         CoreError::InvalidRow { .. } => EktStatus::InvalidArgument,
+        #[cfg(feature = "gpu")]
         CoreError::StaleTicket => EktStatus::InvalidTicket,
+        #[cfg(feature = "gpu")]
         CoreError::Busy => EktStatus::Busy,
+        #[cfg(feature = "gpu")]
         CoreError::NotReady => EktStatus::NotReady,
+        #[cfg(feature = "gpu")]
         CoreError::NoAdapter(_) => EktStatus::NoAdapter,
+        #[cfg(feature = "gpu")]
         CoreError::DeviceRequest(_) | CoreError::Device(_) | CoreError::Map(_) => {
             EktStatus::DeviceError
         }
+        // `CoreError` is non-exhaustive; a variant added later is a bad
+        // argument until it gets its own status.
+        _ => EktStatus::InvalidArgument,
     }
 }
 

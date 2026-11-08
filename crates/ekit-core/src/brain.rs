@@ -3496,7 +3496,7 @@ impl Brain {
     pub fn load_path(path: &std::path::Path) -> Result<Self> {
         // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
         let bytes = crate::compose::read_text_file(path)
-            .map_err(|_| CoreError::InvalidBrain("failed to read brain file from path"))?;
+            .map_err(|(kind, reason)| CoreError::file("brain file", path, kind, reason))?;
         if bytes.starts_with(&BRAIN_MAGIC.to_le_bytes()) {
             return Err(CoreError::InvalidBrain(
                 "binary brain blob refused: ship a readable text brain file",

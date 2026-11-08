@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `CoreError` is `#[non_exhaustive]` (match with a `_` arm), and its GPU
+  variants (`NoAdapter`, `DeviceRequest`, `Device`, `Map`, `StaleTicket`,
+  `Busy`, `NotReady`) exist only with the `gpu` feature. File failures are a
+  new `CoreError::File { what, path, kind, reason }` that keeps the path and
+  the `std::io::ErrorKind` (brain and adapter `load_path`, replay and
+  training-log reads and writes) instead of "failed to read brain file from
+  path"; the C ABI still returns `EKT_STATUS_INVALID_ARGUMENT` for them, and
+  `ekt_last_error_message` now names the file.
 - Crowds are repeatable by default: a new crowd cursor (`CrowdCursor::new`,
   `ekt_crowd_create`, `ekt_crowd_create_prioritized`) decides a fixed
   `min(256, population)` NPCs per frame whatever the time. The wall-clock

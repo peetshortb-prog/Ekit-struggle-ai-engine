@@ -414,7 +414,7 @@ impl ReplayLog {
     /// Write [`Self::to_bytes`] to `path`.
     pub fn write(&self, path: &Path) -> Result<()> {
         std::fs::write(path, self.to_bytes())
-            .map_err(|e| CoreError::Replay(format!("replay write {}: {e}", path.display())))
+            .map_err(|e| CoreError::file("replay file", path, e.kind(), "cannot be written"))
     }
 }
 
@@ -967,6 +967,6 @@ pub fn replay_file(path: &Path) -> Result<ReplayReport> {
 /// Open a replay file and [`ReplayFile::replay_with_digest`] it.
 pub fn replay_file_with_digest(path: &Path) -> Result<(ReplayReport, u64)> {
     let bytes = std::fs::read(path)
-        .map_err(|e| CoreError::Replay(format!("replay read {}: {e}", path.display())))?;
+        .map_err(|e| CoreError::file("replay file", path, e.kind(), "cannot be read"))?;
     ReplayFile::from_bytes(&bytes)?.replay_with_digest()
 }

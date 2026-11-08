@@ -213,6 +213,7 @@ pub fn core_code(e: &CoreError) -> u32 {
         | CoreError::InvalidBrain(_)
         | CoreError::InvalidAdapter(_)
         | CoreError::FileSyntax { .. }
+        | CoreError::File { .. }
         | CoreError::Replay(_)
         | CoreError::InvalidRow { .. }
         // Stale state is decided by the client (`apply_decisions`), never by
@@ -223,6 +224,8 @@ pub fn core_code(e: &CoreError) -> u32 {
         CoreError::Busy => code::BUSY,
         CoreError::NotReady => code::NOT_READY,
         CoreError::StaleTicket => code::STALE,
+        // `CoreError` is non-exhaustive.
+        _ => code::INVALID_ARGUMENT,
     }
 }
 

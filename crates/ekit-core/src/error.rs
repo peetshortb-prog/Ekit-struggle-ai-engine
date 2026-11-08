@@ -1,11 +1,17 @@
 //! Error type shared by every `ekit-core` module.
 
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 /// All fallible `ekit-core` operations return this error. Nothing in the
 /// public API panics on bad input; invalid shapes, capacity exhaustion and
 /// GPU failures are all reported here.
+///
+/// New variants may be added in any release (`#[non_exhaustive]`): match
+/// with a `_` arm. The GPU variants exist only with the `gpu` feature.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CoreError {
     /// A shape had rank 0, rank greater than [`crate::tensor::MAX_RANK`], or a
     /// zero / overflowing dimension.
@@ -34,26 +40,33 @@ pub enum CoreError {
     #[error("invalid id: {0}")]
     InvalidId(&'static str),
     /// No GPU adapter matched the request (e.g. headless box without drivers).
+    #[cfg(feature = "gpu")]
     #[error("no suitable GPU adapter: {0}")]
     NoAdapter(String),
     /// `request_device` failed.
+    #[cfg(feature = "gpu")]
     #[error("device request failed: {0}")]
     DeviceRequest(String),
     /// The device reported a validation / out-of-memory / internal error.
+    #[cfg(feature = "gpu")]
     #[error("GPU device error: {0}")]
     Device(String),
     /// Buffer mapping or polling failed.
+    #[cfg(feature = "gpu")]
     #[error("GPU map/poll error: {0}")]
     Map(String),
     /// A frame ticket refers to a ring slot that has since been reused.
+    #[cfg(feature = "gpu")]
     #[error("stale frame ticket: slot was reused before readback")]
     StaleTicket,
     /// The ring slot the next frame needs still holds an unread async ticket
     /// (or a released one whose GPU work has not finished). Read or release
     /// tickets, then retry. Nothing was submitted.
+    #[cfg(feature = "gpu")]
     #[error("ring busy: the next ring slot holds an unread async frame")]
     Busy,
     /// The async frame has not finished on the GPU yet.
+    #[cfg(feature = "gpu")]
     #[error("async frame not finished yet")]
     NotReady,
     /// A brain file or brain specification is invalid, corrupt, or unsupported.
@@ -74,8 +87,23 @@ pub enum CoreError {
         /// Plain-language reason.
         msg: String,
     },
-    /// A replay file cannot be read, written or decoded (the message says
-    /// which file and why).
+    /// A file could not be opened, read or written: which file, the
+    /// operating system's [`std::io::ErrorKind`] and a plain reason (for
+    /// example `brain file ./guard.brain: cannot open (entity not found)`).
+    #[error("{what} {}: {reason} ({kind})", path.display())]
+    File {
+        /// What the file was for (`"brain file"`, `"replay file"` ...).
+        what: &'static str,
+        /// The path as given.
+        path: PathBuf,
+        /// The I/O error's kind (`InvalidInput` for a path that is not a
+        /// regular file, `FileTooLarge` for one over the size cap).
+        kind: std::io::ErrorKind,
+        /// Plain-language reason (`"cannot open"`, `"is not a regular
+        /// file"` ...).
+        reason: &'static str,
+    },
+    /// A replay file cannot be decoded (the message says why).
     #[error("replay: {0}")]
     Replay(String),
     /// A result was computed for a `state_version` the game has since moved
@@ -96,6 +124,23 @@ pub enum CoreError {
         /// Why it is bad.
         status: crate::thinker::RowStatus,
     },
+}
+
+impl CoreError {
+    /// A [`CoreError::File`] for `path`.
+    pub(crate) fn file(
+        what: &'static str,
+        path: &std::path::Path,
+        kind: std::io::ErrorKind,
+        reason: &'static str,
+    ) -> Self {
+        CoreError::File {
+            what,
+            path: path.to_path_buf(),
+            kind,
+            reason,
+        }
+    }
 }
 
 /// Convenience alias.

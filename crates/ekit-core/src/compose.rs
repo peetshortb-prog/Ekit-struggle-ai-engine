@@ -75,22 +75,29 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
-pub(crate) fn read_text_file(path: &Path) -> std::result::Result<Vec<u8>, &'static str> {
-    use std::io::Read;
-    let f = std::fs::File::open(path).map_err(|_| "cannot open")?;
-    let meta = f.metadata().map_err(|_| "cannot open")?;
+/// Why [`read_text_file`] failed: the I/O error's kind and a plain reason.
+pub(crate) type ReadFail = (std::io::ErrorKind, &'static str);
+
+pub(crate) fn read_text_file(path: &Path) -> std::result::Result<Vec<u8>, ReadFail> {
+    use std::io::{ErrorKind, Read};
+    let f = std::fs::File::open(path).map_err(|e| (e.kind(), "cannot open"))?;
+    let meta = f.metadata().map_err(|e| (e.kind(), "cannot open"))?;
     if !meta.is_file() {
-        return Err("is not a regular file");
+        return Err((ErrorKind::InvalidInput, "is not a regular file"));
     }
+    let too_large = (
+        ErrorKind::FileTooLarge,
+        "is larger than MAX_BRAIN_TEXT_BYTES",
+    );
     if meta.len() > MAX_BRAIN_TEXT_BYTES as u64 {
-        return Err("is larger than MAX_BRAIN_TEXT_BYTES");
+        return Err(too_large);
     }
     let mut buf = Vec::new();
     f.take(MAX_BRAIN_TEXT_BYTES as u64 + 1)
         .read_to_end(&mut buf)
-        .map_err(|_| "cannot be read")?;
+        .map_err(|e| (e.kind(), "cannot be read"))?;
     if buf.len() > MAX_BRAIN_TEXT_BYTES {
-        return Err("is larger than MAX_BRAIN_TEXT_BYTES");
+        return Err(too_large);
     }
     Ok(buf)
 }
@@ -167,7 +174,7 @@ fn expand(
             if stack.contains(&canon) {
                 return Err(place(format!("'{name}' includes itself")));
             }
-            let body = read_text_file(&canon).map_err(|m| place(format!("'{name}' {m}")))?;
+            let body = read_text_file(&canon).map_err(|(_, m)| place(format!("'{name}' {m}")))?;
             let body = String::from_utf8(body)
                 .map_err(|_| place(format!("cannot read '{name}' as text")))?;
             stack.push(canon.clone());
