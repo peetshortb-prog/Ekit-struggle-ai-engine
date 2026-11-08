@@ -76,6 +76,17 @@ jobs:
             c++ -std=c++11 -Wall -Wextra -Werror -I include -DEKT_ORDER=$order \
               -fsyntax-only -x c++ examples/c/mixed_headers.c
           done
+      - name: EKT_DEPRECATED warns on the deprecated think calls, EKT_NO_DEPRECATION_WARNINGS silences it
+        working-directory: crates/ekit-ffi
+        run: |
+          mkdir -p "$RUNNER_TEMP/dep"
+          printf '#include "ekt.h"\nvoid f(void);\nvoid f(void) { (void)ekt_thinker_think_cpu; }\n' > "$RUNNER_TEMP/dep/dep.c"
+          for c in "cc -std=c99" "cc -std=c11" "c++ -std=c++11 -x c++" "c++ -std=c++14 -x c++"; do
+            if $c -Wall -Wextra -Werror -I include -fsyntax-only "$RUNNER_TEMP/dep/dep.c" 2>/dev/null; then
+              echo "::error::$c: no deprecation warning for ekt_thinker_think_cpu"; exit 1
+            fi
+            $c -Wall -Wextra -Werror -I include -DEKT_NO_DEPRECATION_WARNINGS -fsyntax-only "$RUNNER_TEMP/dep/dep.c"
+          done
       - name: cargo doc (broken links fail)
         # Without the gpu feature, as most users build it: a link to a
         # GPU-only item would be broken there.

@@ -166,9 +166,11 @@ pub const EKT_OUTCOME_RUNNING: u32 = 1;
 pub const EKT_OUTCOME_SUCCEEDED: u32 = 2;
 
 /// `EktThinkArgs::outcomes`: the current action failed. As
-/// `EKT_OUTCOME_SUCCEEDED`, and its verb is not legal this pulse unless it
-/// is the only legal verb (not under interrupt). Codes above this fail the
-/// row (`EKT_ROW_STATUS_RESERVED_SET`).
+/// `EKT_OUTCOME_SUCCEEDED`, and its verb is not legal for this one pulse
+/// unless it is the only legal verb (not under interrupt). The next pulse
+/// it is legal again: give the verb a `cooldown` so a failing action is not
+/// retried every other pulse. Codes above this fail the row
+/// (`EKT_ROW_STATUS_RESERVED_SET`).
 pub const EKT_OUTCOME_FAILED: u32 = 3;
 
 /// `EktThinkArgs::flags`: skip the determinism checks (NPC id order, an
@@ -181,6 +183,15 @@ pub const EKT_THINK_UNCHECKED: u64 = 1;
 
 /// Most candidates one `EktCandidateRun` may hold.
 pub const EKT_MAX_RUN_CANDIDATES: u32 = 1024;
+
+/// `EktThinkReport::think_options`: the call scored candidate runs.
+pub const EKT_THINK_OPTION_CANDIDATES: u32 = 1;
+
+/// `EktThinkReport::think_options`: the call was given action outcomes.
+pub const EKT_THINK_OPTION_OUTCOMES: u32 = 2;
+
+/// `EktThinkReport::think_options`: the call read fixed-point rows.
+pub const EKT_THINK_OPTION_FIXED_POINT: u32 = 4;
 
 /// `EktWhy::version` this library writes.
 pub const EKT_WHY_VERSION: u32 = 1;
@@ -224,7 +235,9 @@ pub const EKT_WHY_VETO_COOLDOWN: u32 = 5;
 /// `EktWhyVeto::kind`: its action just failed (`EKT_OUTCOME_FAILED`).
 pub const EKT_WHY_VETO_OUTCOME: u32 = 6;
 
-/// `EktWhyVeto::kind`: anything else.
+/// `EktWhyVeto::kind`: a reason none of the codes above names (today a
+/// squad role line). A later library may give such a reason its own code:
+/// read a code you do not know as this one.
 pub const EKT_WHY_VETO_OTHER: u32 = 7;
 
 /// Plan storage of every goal and resident: the most steps a plan can have.
@@ -1365,13 +1378,33 @@ pub struct EktThinkReport {
     pub measured_cpu_ns: u64,
     /// The game's `state_version` this batch was computed for (echoed).
     pub state_version: u64,
+    /// `1` when the call was split across the thinker's worker threads
+    /// (`ekt_thinker_set_threads`), `0` when it ran on the calling thread
+    /// alone. `ekt_think` splits only a call with no option set (no
+    /// candidates, outcomes, fixed-point rows, why or life); to run any
+    /// other call in parallel, split it with `ekt_think_range`.
+    pub used_threads: u32,
+    /// The `ekt_think` options the call used that change decisions
+    /// (`EKT_THINK_OPTION_*` bits; 0 for every other call). The replay
+    /// record calls refuse a report with any bit set: replays do not record
+    /// these options yet.
+    pub think_options: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 8],
+    pub reserved_tail2: [u32; 6],
 }
 
 /// One game-supplied candidate (a point, a cover spot, an entity) a row's
-/// verbs are scored against: like a target slot of `EktNpcCandidates`, but
-/// in a list of any length (`ekt_think`).
+/// verbs are scored against (`ekt_think`): the game's `score` plus the
+/// brain's `target` lines on its `features`, as a target slot of
+/// `EktNpcCandidates` is scored, but in a list of any length and without
+/// the squad target hysteresis of target slots (no keep bonus for last
+/// pulse's target).
+///
+/// Ties go to the first candidate in run order, so the order of a run is
+/// part of the input: build each run in a deterministic order (by your
+/// stable id, never by pointer or hash-map order), or two machines may pick
+/// different winners. For example, sort the cover spots by id before
+/// filling the run: `qsort(spots, n, sizeof *spots, by_id)`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg(not(ekt_core_h))]
@@ -1391,7 +1424,9 @@ pub struct EktCandidate {
     pub reserved: u32,
 }
 
-/// One row's candidates: `candidate_list[first..first + count]`.
+/// One row's candidates: `candidate_list[first..first + count]`. Ties go to
+/// the first candidate of the run: sort it deterministically (by stable
+/// id; see `EktCandidate`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg(not(ekt_core_h))]
@@ -1422,8 +1457,10 @@ pub struct EktSourceSpan {
 pub struct EktWhyVerb {
     /// Brain action id.
     pub action_id: u32,
-    /// The engine's probability for it (its score under `scoring =
-    /// considerations`).
+    /// Its probability: the softmax over the row's legal verbs (after any
+    /// `consider` factors). Under `scoring = considerations`, the softmax
+    /// of `score / temperature`, or with `temperature = 0` 1 for the best
+    /// legal verb and 0 for the rest; the score itself is `logit`.
     pub probability: f32,
     /// What its terms add up to before the softmax (the score under
     /// considerations).
@@ -1555,16 +1592,26 @@ pub struct EktWhy {
     pub reserved_tail: [u32; 8],
 }
 
-/// Everything one `ekt_think` call reads and where it writes. Zero it,
-/// set `struct_size = sizeof(EktThinkArgs)`, then fill what you use: every
-/// optional pointer left NULL (and count 0) is off and decides as before.
+/// Everything one `ekt_think` call reads and where it writes. Start from
+/// `EKT_THINK_ARGS_INIT` (or zero it and set `struct_size =
+/// sizeof(EktThinkArgs)`), then fill what you use: every optional pointer
+/// left NULL (and count 0) is off and decides as before.
+///
+/// Versioning: `struct_size` is the size the caller was compiled with. A
+/// smaller size (an older header) is accepted when it ends where a field
+/// starts, at or past `offsetof(EktThinkArgs, out_traces)`: every field at
+/// or past `struct_size` reads as 0 (off), so a program built against an
+/// older header keeps working with a newer library. `flags` reads as 0
+/// too, and 0 is its default: a caller whose header ends before `flags`
+/// gets the determinism checks, as every caller that leaves `flags` 0
+/// does. A larger size (a newer header) is accepted when every byte past
+/// this library's `sizeof(EktThinkArgs)` is 0.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 #[cfg(not(ekt_core_h))]
 pub struct EktThinkArgs {
-    /// `sizeof(EktThinkArgs)` as the caller was compiled. A later library
-    /// accepts this version's size; bytes past what this library knows must
-    /// be 0.
+    /// `sizeof(EktThinkArgs)` as the caller was compiled (see Versioning
+    /// above).
     pub struct_size: u32,
     /// Rows in the batch (`1..=max_batch` for `ekt_think`).
     pub batch_rows: u32,
@@ -1600,7 +1647,10 @@ pub struct EktThinkArgs {
     pub pulse: u64,
     /// `EKT_INPUT_F32` (0), `EKT_INPUT_Q16_16` or `EKT_INPUT_Q48_16`.
     pub input_format: u32,
-    /// `sizeof(EktWhy)` when `out_why` is set (0 otherwise).
+    /// With `out_why`: `sizeof(EktWhy)` as the caller was compiled, which
+    /// must be the size of a published `EktWhy` version (today only version
+    /// 1's). The library writes that version, `why_size` bytes per row. 0
+    /// otherwise.
     pub why_size: u32,
     /// Fixed-point rows (`int32_t` or `int64_t` by `input_format`), laid out
     /// as `inputs`. NULL for float rows.
@@ -1609,7 +1659,8 @@ pub struct EktThinkArgs {
     pub fixed_input_len: usize,
     /// NULL, or `batch_rows` runs: candidate scoring. Each row's verbs are
     /// scored against its run of `candidate_list` instead of its target
-    /// slots (`target_*` of its `EktNpcCandidates` are not read).
+    /// slots (`target_*` of its `EktNpcCandidates` are not read). Ties go to
+    /// the first candidate in run order: sort each run deterministically.
     pub candidate_runs: *const EktCandidateRun,
     /// The candidates the runs point into (NULL when `candidate_count` is 0).
     pub candidate_list: *const EktCandidate,
@@ -1621,8 +1672,7 @@ pub struct EktThinkArgs {
     /// NULL, or `batch_rows` outcomes (`EKT_OUTCOME_*`) of each row's
     /// current action.
     pub outcomes: *const u32,
-    /// NULL, or `batch_rows` why snapshots (`why_size` must be
-    /// `sizeof(EktWhy)`).
+    /// NULL, or `batch_rows` why snapshots of `why_size` bytes each.
     pub out_why: *mut EktWhy,
     /// `EKT_THINK_*` flags; 0 = the determinism checks on.
     pub flags: u64,
@@ -4775,22 +4825,34 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 /// exactly as `ekt_thinker_think_cpu` (or, with `life`,
 /// `ekt_thinker_think_life`) did, bit for bit.
 ///
-/// Refused before anything is decided: a `struct_size` smaller than this
-/// library's `EktThinkArgs`, or bytes past it that are not 0, a non-zero
-/// `reserved` word, an unknown `input_format`, a `why_size` other than
-/// `sizeof(EktWhy)`, a candidate run past the end of `candidate_list` or
-/// longer than `EKT_MAX_RUN_CANDIDATES`, a candidate's reserved word set.
-/// A row with an outcome above `EKT_OUTCOME_FAILED` fails (it keeps its
-/// decision). A thinker with worker threads splits only calls with no
-/// option set; split any other with `ekt_think_range`. Allocates nothing
-/// and reads no clock (the report's `measured_cpu_ns` is 0).
+/// Refused before anything is decided: a `struct_size` that is not a size
+/// of `EktThinkArgs` (see its Versioning note), or bytes past this
+/// library's struct that are not 0, a non-zero `reserved` word, an unknown
+/// `flags` bit, an unknown `input_format`, a `why_size` that is not a
+/// published `EktWhy` size, a candidate run past the end of
+/// `candidate_list` or longer than `EKT_MAX_RUN_CANDIDATES`, a candidate's
+/// reserved word set. A row with an outcome above `EKT_OUTCOME_FAILED`
+/// fails (it keeps its decision).
 ///
-/// Determinism checks (on unless `flags` has `EKT_THINK_UNCHECKED`), also
-/// before anything is decided: rows whose `npc_id`s are not strictly
-/// increasing (`EKT_STATUS_NPC_ORDER`), and a tick (`pulse` with a life
-/// table, else `state_version`) not greater than the last checked call's
-/// on this thinker (`EKT_STATUS_TICK_NOT_ADVANCING`). `ekt_restore` puts
-/// the thinker's last tick back with the rest of a snapshot.
+/// Determinism checks (on unless `flags` has `EKT_THINK_UNCHECKED`, so on
+/// for a caller whose `struct_size` ends before `flags`), also before
+/// anything is decided: rows whose `npc_id`s are not strictly increasing
+/// (`EKT_STATUS_NPC_ORDER`), and a tick (`pulse` with a life table, else
+/// `state_version`) not greater than the last checked call's on this
+/// thinker (`EKT_STATUS_TICK_NOT_ADVANCING`). `ekt_restore` puts the
+/// thinker's last tick back with the rest of a snapshot.
+///
+/// Threads: a thinker with worker threads splits only a call with no
+/// option set (the report says `used_threads = 1`); a call with any option
+/// runs on the calling thread. Split such a call yourself with
+/// `ekt_think_range`, one thinker per worker. Allocates nothing and reads
+/// no clock (the report's `measured_cpu_ns` is 0).
+///
+/// Replays do not record the candidate, outcome or fixed-point options
+/// yet: the report of a call that used one says so (`think_options`), and
+/// `ekt_replay_record` / `ekt_replay_record_life` refuse it
+/// (`EKT_STATUS_INVALID_ARGUMENT`) instead of recording a call that would
+/// not re-decide. Life and why snapshots record as before.
 ///
 /// # Safety
 /// `thinker` a live handle used by one thread; `args` valid for
@@ -4811,9 +4873,12 @@ pub unsafe extern "C" fn ekt_think(
 /// `row_count` may not), and only the range's entries are read or written.
 /// Rows are independent, so any split, decided in any order on thinkers
 /// created for the same brain (one per worker, used by one thread at a
-/// time), writes the same bits as one `ekt_think` call. The report and
-/// traces are the range's own: give each worker its own copy of `args`
-/// with its own `out_report` and `out_traces`.
+/// time), writes the same bits as one `ekt_think` call. Workers may run
+/// at the same time on disjoint ranges of the same output arrays: a call
+/// touches only its range's entries of `out_decisions`, `out_candidate`
+/// and `out_why`. The report and traces are the range's own: give each
+/// worker its own copy of `args` with its own `out_report` and
+/// `out_traces`.
 ///
 /// `EKT_STATUS_INVALID_ARGUMENT` for a range outside the batch or with
 /// `life` set (a life batch is decided by one `ekt_think` call).
@@ -4858,6 +4923,75 @@ fn range_of<T>(p: *const T, n: usize) -> Result<(usize, usize), EktStatus> {
     Ok((p as usize, end))
 }
 
+/// `why_size` values accepted: the size of each published `EktWhy`
+/// version (index = version - 1). A later version appends its size; the
+/// library then writes the version the caller's size names.
+const EKT_WHY_SIZES: [usize; 1] = [std::mem::size_of::<EktWhy>()];
+
+impl EktThinkArgs {
+    /// Every field 0 / NULL (`struct_size` too).
+    const ZERO: Self = Self {
+        struct_size: 0,
+        batch_rows: 0,
+        brain: ptr::null(),
+        adapter: ptr::null(),
+        inputs: EktTensorView {
+            data: ptr::null(),
+            len: 0,
+        },
+        row_stride: 0,
+        npcs: ptr::null(),
+        out_decisions: ptr::null_mut(),
+        out_traces: ptr::null_mut(),
+        max_traces_out: 0,
+        out_report: ptr::null_mut(),
+        state_version: 0,
+        life: ptr::null_mut(),
+        residents: ptr::null(),
+        pulse: 0,
+        input_format: 0,
+        why_size: 0,
+        fixed_inputs: ptr::null(),
+        fixed_input_len: 0,
+        candidate_runs: ptr::null(),
+        candidate_list: ptr::null(),
+        candidate_count: 0,
+        out_candidate: ptr::null_mut(),
+        outcomes: ptr::null(),
+        out_why: ptr::null_mut(),
+        flags: 0,
+        reserved: [0; 7],
+    };
+
+    /// The smaller `struct_size`s accepted (an older header's): where each
+    /// field from `out_traces` on starts. A size ending at `flags` (a
+    /// header from before it) reads `flags` as 0: the checks on.
+    const FIELD_STARTS: [usize; 19] = {
+        use std::mem::offset_of;
+        [
+            offset_of!(Self, out_traces),
+            offset_of!(Self, max_traces_out),
+            offset_of!(Self, out_report),
+            offset_of!(Self, state_version),
+            offset_of!(Self, life),
+            offset_of!(Self, residents),
+            offset_of!(Self, pulse),
+            offset_of!(Self, input_format),
+            offset_of!(Self, why_size),
+            offset_of!(Self, fixed_inputs),
+            offset_of!(Self, fixed_input_len),
+            offset_of!(Self, candidate_runs),
+            offset_of!(Self, candidate_list),
+            offset_of!(Self, candidate_count),
+            offset_of!(Self, out_candidate),
+            offset_of!(Self, outcomes),
+            offset_of!(Self, out_why),
+            offset_of!(Self, flags),
+            offset_of!(Self, reserved),
+        ]
+    };
+}
+
 /// Shared body of `ekt_think` and `ekt_think_range` (`range` = first row
 /// and row count).
 unsafe fn think_with_args(
@@ -4874,10 +5008,11 @@ unsafe fn think_with_args(
     let known = std::mem::size_of::<EktThinkArgs>();
     // SAFETY: non-null, aligned; the first word is valid by contract.
     let size = unsafe { args.cast::<u32>().read() } as usize;
-    if size < known {
+    if size < known && !EktThinkArgs::FIELD_STARTS.contains(&size) {
         return Err(fail(
             EktStatus::InvalidArgument,
-            "args->struct_size is smaller than sizeof(EktThinkArgs)",
+            "args->struct_size is not a size of EktThinkArgs (it must end where a field \
+             starts, at or past out_traces)",
         ));
     }
     if size > known {
@@ -4891,8 +5026,20 @@ unsafe fn think_with_args(
             ));
         }
     }
-    // SAFETY: non-null, aligned, valid for `size >= known` bytes.
-    let a = unsafe { args.read() };
+    // An older caller's struct is shorter: copy the bytes it has and read
+    // every field past them as 0 (off). Never read past `struct_size`.
+    let mut a = EktThinkArgs::ZERO;
+    // SAFETY: `args` valid for `size` bytes by contract; `a` is a distinct
+    // local of `known >= size.min(known)` bytes; every field of
+    // `EktThinkArgs` is valid for any bit pattern copied from a caller's
+    // `EktThinkArgs` (integers and raw pointers).
+    unsafe {
+        ptr::copy_nonoverlapping(
+            args.cast::<u8>(),
+            ptr::addr_of_mut!(a).cast::<u8>(),
+            size.min(known),
+        );
+    }
     if a.reserved != [0; 7] {
         return Err(fail(EktStatus::InvalidArgument, "args->reserved is not 0"));
     }
@@ -5035,10 +5182,10 @@ unsafe fn think_with_args(
         }
         unsafe { aligned_slice(a.residents, b, "residents")? }
     };
-    if !a.out_why.is_null() && a.why_size as usize != std::mem::size_of::<EktWhy>() {
+    if !a.out_why.is_null() && !EKT_WHY_SIZES.contains(&(a.why_size as usize)) {
         return Err(fail(
             EktStatus::InvalidArgument,
-            "why_size is not sizeof(EktWhy)",
+            "why_size is not the size of a published EktWhy version",
         ));
     }
     if a.max_traces_out > 0 && !a.out_traces.is_aligned() {
@@ -5080,17 +5227,33 @@ unsafe fn think_with_args(
             ));
         }
     }
-    let decs: &mut [Decision] =
-        unsafe { aligned_slice_mut(a.out_decisions.cast::<Decision>(), b, "out_decisions")? };
+    // The `&mut` output slices cover only the rows this call writes
+    // (`first..first + count`): `ekt_think_range` workers share the
+    // caller's output arrays, so a slice over the whole batch would alias
+    // another worker's. `first + count <= batch_rows` was checked above, so
+    // each offset stays inside the caller's `batch_rows`-entry array.
+    let (lo, n) = (first as usize, count as usize);
+    // SAFETY: non-null (checked); `lo + n <= b` entries valid by contract.
+    let decs: &mut [Decision] = unsafe {
+        aligned_slice_mut(
+            a.out_decisions.cast::<Decision>().add(lo),
+            n,
+            "out_decisions",
+        )?
+    };
     let out_candidate: Option<&mut [u32]> = if a.out_candidate.is_null() {
         None
     } else {
-        Some(unsafe { aligned_slice_mut(a.out_candidate, b, "out_candidate")? })
+        // SAFETY: as above.
+        Some(unsafe { aligned_slice_mut(a.out_candidate.add(lo), n, "out_candidate")? })
     };
     let why: Option<&mut [ekit_core::Why]> = if a.out_why.is_null() {
         None
     } else {
-        Some(unsafe { aligned_slice_mut(a.out_why.cast::<ekit_core::Why>(), b, "out_why")? })
+        // SAFETY: as above.
+        Some(unsafe {
+            aligned_slice_mut(a.out_why.cast::<ekit_core::Why>().add(lo), n, "out_why")?
+        })
     };
     let mut targs = ThinkArgs::new(npcs, inputs)
         .maybe_adapter(ad, a.row_stride)
@@ -5131,7 +5294,9 @@ unsafe fn think_with_args(
     }
     if !a.out_report.is_null() {
         let r = EktThinkReport {
-            reserved_tail: Default::default(),
+            reserved_tail2: Default::default(),
+            used_threads: rep.used_threads,
+            think_options: rep.think_options,
             rows_processed: rep.rows_processed,
             rows_failed: rep.rows_failed,
             rows_no_legal: rep.rows_no_legal,
@@ -5175,6 +5340,7 @@ unsafe fn think_with_args(
 /// `candidates` valid for `batch_rows` reads; `out_decisions` valid for
 /// `batch_rows` writes; `out_traces` NULL (when `max_traces_out == 0`) or valid
 /// for `max_traces_out` writes; `out_report` NULL or valid for a write.
+#[deprecated(note = "use ekt_think")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn ekt_thinker_think_cpu(
@@ -5318,6 +5484,7 @@ pub unsafe extern "C" fn ekt_squad_row_default(squad_id: u32, out: *mut EktSquad
 /// # Safety
 /// As `ekt_thinker_think_cpu`; `life` a live handle used by one thread;
 /// `residents` valid for `batch_rows` reads and not overlapping `out_decisions`.
+#[deprecated(note = "use ekt_think with life")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn ekt_thinker_think_life(
@@ -5381,6 +5548,7 @@ pub unsafe extern "C" fn ekt_thinker_think_life(
 /// As `ekt_thinker_think_cpu` / `ekt_thinker_think_life`; `rows` valid for
 /// `batch_rows` reads; `targets`, `waypoints` and `legal_verbs` valid for
 /// their counts (NULL allowed for a count of 0).
+#[deprecated(note = "use ekt_think with candidates")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn ekt_thinker_think_compact(
@@ -5819,7 +5987,9 @@ unsafe fn think_common(
         }
         if !out_report.is_null() {
             let r = EktThinkReport {
-                reserved_tail: Default::default(),
+                reserved_tail2: Default::default(),
+                used_threads: rep.used_threads,
+                think_options: rep.think_options,
                 rows_processed: rep.rows_processed,
                 rows_failed: rep.rows_failed,
                 rows_no_legal: rep.rows_no_legal,
@@ -5879,7 +6049,9 @@ pub unsafe extern "C" fn ekt_decisions_apply(
             return Err(fail(EktStatus::InvalidArgument, "fresh overlaps live"));
         }
         let core_rep = ekit_core::ThinkReport {
-            reserved_tail: Default::default(),
+            reserved_tail2: Default::default(),
+            used_threads: rep.used_threads,
+            think_options: rep.think_options,
             rows_processed: rep.rows_processed,
             rows_failed: rep.rows_failed,
             rows_no_legal: rep.rows_no_legal,
@@ -7532,6 +7704,7 @@ pub unsafe extern "C" fn ekt_crowd_state(
 /// `population` reads and writes; `out_traces` NULL (when `max_traces_out ==
 /// 0`) or valid for `max_traces_out` writes; `out_report` NULL or valid for a
 /// write.
+#[deprecated(note = "use ekt_think_range")]
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn ekt_thinker_think_budget(
@@ -8225,6 +8398,12 @@ pub unsafe extern "C" fn ekt_replay_destroy(replay: *mut EktReplay) {
 /// the oldest records to make room; a call larger than the whole ring is
 /// refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 ///
+/// Records an `ekt_think` call too, but replays do not yet record its
+/// candidate, outcome or fixed-point options: a call that used one
+/// (`report->think_options` not 0) is refused with
+/// `EKT_STATUS_INVALID_ARGUMENT` and nothing is recorded. The why snapshot
+/// changes no decision and records fine.
+///
 /// # Safety
 /// `replay` must be a live handle; `raw_or_features` valid for its `len`
 /// reads; `candidates`, `before` and `after` valid for `batch_rows` reads;
@@ -8455,7 +8634,10 @@ pub unsafe extern "C" fn ekt_replay_record_squad(
 /// before the call, so a trimmed window or a stream that dropped calls
 /// re-decides too. Push events with `ekt_life_push_event_recorded` and
 /// forget residents with `ekt_life_clear_recorded` so the replay also sees
-/// them between calls. Allocates nothing.
+/// them between calls. Allocates nothing. As `ekt_replay_record`, an
+/// `ekt_think` call that used candidates, outcomes or fixed-point rows is
+/// refused (`EKT_STATUS_INVALID_ARGUMENT`): replays do not record those
+/// options yet.
 ///
 /// # Safety
 /// As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
@@ -10255,7 +10437,9 @@ mirror!(
         reserved,
         measured_cpu_ns,
         state_version,
-        reserved_tail
+        used_threads,
+        think_options,
+        reserved_tail2
     }
 );
 mirror!(

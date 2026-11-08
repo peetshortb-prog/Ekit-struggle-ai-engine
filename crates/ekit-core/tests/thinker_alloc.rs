@@ -258,7 +258,10 @@ fn think_batch_allocates_nothing() {
                     .adapter(&adapter, fields)
                     .candidates(&runs, &list)
                     .outcomes(&outcomes);
-                let out = ThinkOut::new(&mut fresh).candidate(&mut idx).why(&mut why);
+                let r = first as usize..(first + n) as usize;
+                let out = ThinkOut::new(&mut fresh[r.clone()])
+                    .candidate(&mut idx[r.clone()])
+                    .why(&mut why[r]);
                 thinker.think_range(&brain, args, out, first, n).unwrap();
             }
         }

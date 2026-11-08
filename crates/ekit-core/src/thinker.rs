@@ -28,6 +28,7 @@ use args::Extras;
 pub use args::{
     q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun, CandidateSet, Inputs, ThinkArgs,
     ThinkOut, MAX_RUN_CANDIDATES, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
+    THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES,
 };
 pub use why::*;
 
@@ -539,8 +540,17 @@ pub struct ThinkReport {
     /// The game's `state_version` this batch was computed for (echoed from the call).
     /// [`apply_decisions`] refuses to apply the result once the game has moved on.
     pub state_version: u64,
+    /// `1` when the call was split across the thinker's worker threads,
+    /// `0` when it ran on the calling thread alone. Only a call with no
+    /// option of [`CpuThinker::think`] set is split; split any other with
+    /// [`CpuThinker::think_range`].
+    pub used_threads: u32,
+    /// The options of [`CpuThinker::think`] that change decisions and were
+    /// used (`THINK_OPTION_*` bits; 0 for every other call). The replay
+    /// log does not record them yet and refuses a report with any set.
+    pub think_options: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 8],
+    pub reserved_tail2: [u32; 6],
 }
 
 /// Copy `fresh` decisions into `live` only if the game is still at the
@@ -1843,6 +1853,7 @@ impl CpuThinker {
         rep.trace_count = self.traces.len() as u32;
         rep.measured_cpu_ns = t0.map_or(0, |t| t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         rep.state_version = state_version;
+        rep.used_threads = 1;
         self.mode_rows = batch_rows;
         Ok(rep)
     }
@@ -3076,7 +3087,9 @@ impl CpuThinker {
         let measured_cpu_ns = t0.map_or(0, |t| t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         self.mode_rows = batch_rows;
         Ok(ThinkReport {
-            reserved_tail: Default::default(),
+            reserved_tail2: Default::default(),
+            used_threads: 0,
+            think_options: 0,
             rows_processed,
             rows_failed,
             rows_no_legal,
@@ -4602,7 +4615,7 @@ mod tests {
             r.decisions[1].action_id, 9,
             "the row keeps its last decision"
         );
-        assert_eq!(r.report.reserved_tail, [0; 8]);
+        assert_eq!(r.report.reserved_tail2, [0; 6]);
     }
 
     /// Eight rows, one per [`RowStatus`], in code order.

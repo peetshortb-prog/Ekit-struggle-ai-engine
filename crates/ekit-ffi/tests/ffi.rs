@@ -1,5 +1,7 @@
 //! Drives the C ABI from Rust exactly as a C caller would.
 
+// The deprecated think calls are still part of the ABI and tested.
+#![allow(deprecated)]
 // Without `gpu` the GPU tests are compiled out and their helpers go unused.
 #![cfg_attr(not(feature = "gpu"), allow(dead_code))]
 

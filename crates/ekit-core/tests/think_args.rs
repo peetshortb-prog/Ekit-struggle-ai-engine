@@ -683,18 +683,43 @@ fn any_split_into_ranges_decides_the_same_bits() {
         let mut got_w = vec![Why::default(); n];
         for &(first, len) in &ranges {
             let mut worker = CpuThinker::new(&brain, len, 8).unwrap();
+            let r = first as usize..(first + len) as usize;
             worker
                 .think_range(
                     &brain,
                     args(),
-                    ThinkOut::new(&mut got)
-                        .candidate(&mut got_i)
-                        .why(&mut got_w),
+                    ThinkOut::new(&mut got[r.clone()])
+                        .candidate(&mut got_i[r.clone()])
+                        .why(&mut got_w[r]),
                     first,
                     len,
                 )
                 .unwrap();
         }
+        // The same split on threads: each worker holds its own `&mut` piece.
+        let mut par = vec![Decision::default(); n];
+        let mut par_i = vec![0u32; n];
+        let mut par_w = vec![Why::default(); n];
+        std::thread::scope(|s| {
+            let (mut d, mut i, mut w) = (&mut par[..], &mut par_i[..], &mut par_w[..]);
+            let mut sorted = ranges.clone();
+            sorted.sort_unstable();
+            for &(first, len) in &sorted {
+                let (d0, d1) = std::mem::take(&mut d).split_at_mut(len as usize);
+                let (i0, i1) = std::mem::take(&mut i).split_at_mut(len as usize);
+                let (w0, w1) = std::mem::take(&mut w).split_at_mut(len as usize);
+                (d, i, w) = (d1, i1, w1);
+                let (brain, args) = (&brain, &args);
+                s.spawn(move || {
+                    let mut worker = CpuThinker::new(brain, len, 8).unwrap();
+                    let out = ThinkOut::new(d0).candidate(i0).why(w0);
+                    worker.think_range(brain, args(), out, first, len).unwrap();
+                });
+            }
+        });
+        assert_eq!(bits(&want), bits(&par), "threads {ranges:?}");
+        assert_eq!(want_i, par_i);
+        assert_eq!(want_w, par_w);
         assert_eq!(bits(&want), bits(&got), "{ranges:?}");
         assert_eq!(want_i, got_i);
         assert_eq!(want_w, got_w);
@@ -702,8 +727,13 @@ fn any_split_into_ranges_decides_the_same_bits() {
     // Out of the batch, or a life batch: refused.
     let mut d = vec![Decision::default(); n];
     assert!(th
-        .think_range(&brain, args(), ThinkOut::new(&mut d), 60, 2)
+        .think_range(&brain, args(), ThinkOut::new(&mut d[..2]), 60, 2)
         .is_err());
+    // Outputs must cover the range alone.
+    assert!(matches!(
+        th.think_range(&brain, args(), ThinkOut::new(&mut d), 0, 2),
+        Err(CoreError::LengthMismatch { expected: 2, .. })
+    ));
     let residents: Vec<u32> = (0..n as u32).collect();
     let mut life = LifeTable::new(n as u32).unwrap();
     assert!(matches!(
@@ -712,7 +742,7 @@ fn any_split_into_ranges_decides_the_same_bits() {
             ThinkArgs::new(&cands, &raw)
                 .adapter(&ad, FIELDS)
                 .life(&mut life, &residents, 0),
-            ThinkOut::new(&mut d),
+            ThinkOut::new(&mut d[..4]),
             0,
             4
         ),

@@ -45,7 +45,9 @@ pub const WHY_VETO_MIN_COMMIT: u32 = 4;
 pub const WHY_VETO_COOLDOWN: u32 = 5;
 /// The verb's action just failed (`OUTCOME_FAILED`).
 pub const WHY_VETO_OUTCOME: u32 = 6;
-/// Anything else (a squad role line).
+/// A reason none of the codes above names (today a squad role line). A
+/// later version may give such a reason its own code: read an unknown code
+/// as this one.
 pub const WHY_VETO_OTHER: u32 = 7;
 
 /// Where a line is in the brain's source text. All zero = not known: the
@@ -67,8 +69,10 @@ pub struct SourceSpan {
 pub struct WhyVerb {
     /// Brain action id.
     pub action_id: u32,
-    /// The engine's probability for it (under `scoring = considerations`
-    /// its score).
+    /// Its probability: the softmax over the row's legal verbs (after any
+    /// `consider` factors). Under `scoring = considerations`, the softmax
+    /// of `score / temperature`, or with `temperature = 0` 1 for the best
+    /// legal verb and 0 for the rest; the score itself is `logit`.
     pub probability: f32,
     /// What its terms add up to before the softmax (the score under
     /// considerations).

@@ -8,6 +8,8 @@
 //! counts and traces the reference engine wrote into the vector. Shared by
 //! the CI runner (`tests/conformance.rs`) and the `certify` tool.
 
+// The deprecated think calls are still part of the ABI and tested.
+#![allow(deprecated)]
 #![allow(dead_code)]
 
 use std::ffi::{c_char, c_void, CString};

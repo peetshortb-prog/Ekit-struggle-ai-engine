@@ -100,8 +100,11 @@ int main(int argc, char **argv) {
 
     /* One call, every option on. */
     memcpy(dec, before, sizeof dec);
-    memset(&args, 0, sizeof args);
-    args.struct_size = (uint32_t)sizeof args;
+    {
+        /* Every option off, struct_size set. */
+        const EktThinkArgs init = EKT_THINK_ARGS_INIT;
+        args = init;
+    }
     args.batch_rows = ROWS;
     args.brain = brain;
     args.adapter = adapter;

@@ -710,7 +710,9 @@ reads, for verb `a`, the eligible candidates in run order instead of
 `target_features[t*4 + k]`; the plain choice of a verb with no target terms
 is made per verb over its eligible candidates (same rule). Under
 considerations scoring (5.2) the same substitution applies to the target
-factors, with no hysteresis (`ekt_think` has no squad). The verb's target
+factors, with no hysteresis (`ekt_think` has no squad). Ties go to the first
+eligible candidate in run order (as slots go to the lowest slot), so the
+run's order is an input: the game must build it deterministically. The verb's target
 is the chosen candidate's `id`, and `out_candidate[row]` its index in the
 run (`NO_ID`: none, or the row kept its decision). Traces carry the
 candidate's id as `target_id`.
@@ -724,11 +726,14 @@ keep bonus) and section 8 (cooldown, commitment) read them. For 3 failed,
 after section 8: if `interrupt == 0`, the failed verb `v = last_verb_id` is
 `< A` and legal, and some other verb is legal, `mask[v] = 0`. A code above
 3 fails the row (status reserved-set, 4.1), so a later code is never
-misread.
+misread. The failed verb is masked for that one call only; the next call
+sees no outcome unless the game passes one again.
 
 **`ekt_think_range`** decides rows `first..first + count` of the args as a
 call of those rows alone (every array indexed from `first`); rows are
-independent, so the bits do not depend on how a batch is split.
+independent, so the bits do not depend on how a batch is split. It reads
+and writes only the range's entries, so ranges of one batch may be decided
+at the same time.
 
 The why snapshot (`EktWhy`) is an output only: it reads the call's
 intermediate values and changes nothing.

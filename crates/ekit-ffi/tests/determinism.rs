@@ -4,6 +4,9 @@
 //! `ekt_restore` roll a thinker, life table and memory table back so the
 //! re-run decides the same bits.
 
+// The deprecated think calls are still part of the ABI and tested.
+#![allow(deprecated)]
+
 use std::ptr;
 
 use ekit_core::{NpcCandidates, NO_ID};
@@ -190,11 +193,14 @@ fn a_tick_that_does_not_advance_is_refused() {
         EktStatus::Ok
     );
     // Ranges of one tick may share a thinker; an earlier tick may not.
+    // Each range's outputs cover the range alone.
     let a = args(&h, &raw, &cands, &mut decs, 9);
-    // SAFETY: as above.
+    let mut second = a;
+    // SAFETY: `decs` holds 8 decisions; as above.
     unsafe {
+        second.out_decisions = second.out_decisions.add(4);
         assert_eq!(ekt_think_range(th, &a, 0, 4), EktStatus::Ok);
-        assert_eq!(ekt_think_range(th, &a, 4, 4), EktStatus::Ok);
+        assert_eq!(ekt_think_range(th, &second, 4, 4), EktStatus::Ok);
         let old = args(&h, &raw, &cands, &mut decs, 8);
         assert_eq!(ekt_think_range(th, &old, 0, 4), EktStatus::TickNotAdvancing);
     }

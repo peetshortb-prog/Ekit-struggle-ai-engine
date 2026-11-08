@@ -754,7 +754,9 @@ pub fn report_from_bytes(b: &[u8]) -> Result<ThinkReport, &'static str> {
     let u = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
     let q = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
     Ok(ThinkReport {
-        reserved_tail: Default::default(),
+        reserved_tail2: Default::default(),
+        used_threads: 0,
+        think_options: 0,
         rows_processed: u(0),
         rows_failed: u(1),
         rows_no_legal: u(2),
@@ -1110,7 +1112,9 @@ mod tests {
         assert_eq!(DECISION_WORDS * 4, std::mem::size_of::<Decision>());
 
         let rep = ThinkReport {
-            reserved_tail: Default::default(),
+            reserved_tail2: Default::default(),
+            used_threads: 0,
+            think_options: 0,
             rows_processed: 3,
             rows_failed: 1,
             rows_no_legal: 2,

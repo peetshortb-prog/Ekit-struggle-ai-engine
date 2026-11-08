@@ -44,6 +44,33 @@
 //   given to ekt_set_allocator (set first, once) when there are any. The
 //   library never prints; messages go to ekt_set_log_callback.
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
+// * Deprecation: calls kept only because v0.1.0 declared them are marked
+//   EKT_DEPRECATED("what to use instead"), so the compiler warns where
+//   they are called. Define EKT_NO_DEPRECATION_WARNINGS before including
+//   the header to silence it, or define EKT_DEPRECATED(msg) yourself.
+#ifndef EKT_DEPRECATED
+#if defined(EKT_NO_DEPRECATION_WARNINGS)
+#define EKT_DEPRECATED(msg)
+#elif defined(__cplusplus) && __cplusplus >= 201402L
+#define EKT_DEPRECATED(msg) [[deprecated(msg)]]
+#elif defined(__GNUC__) || defined(__clang__)
+#define EKT_DEPRECATED(msg) __attribute__((deprecated(msg)))
+#elif defined(_MSC_VER)
+#define EKT_DEPRECATED(msg) __declspec(deprecated(msg))
+#else
+#define EKT_DEPRECATED(msg)
+#endif
+#endif
+//
+// EKT_THINK_ARGS_INIT: an EktThinkArgs with every option off and
+// struct_size set, for `EktThinkArgs a = EKT_THINK_ARGS_INIT;` in C99 or
+// C++11 and later.
+#ifdef __cplusplus
+#define EKT_THINK_ARGS_INIT \
+  ([] { EktThinkArgs ekt_a_ = {}; ekt_a_.struct_size = (uint32_t)sizeof(EktThinkArgs); return ekt_a_; }())
+#else
+#define EKT_THINK_ARGS_INIT { .struct_size = (uint32_t)sizeof(EktThinkArgs) }
+#endif
 
 // Maximum number of inputs or outputs `ekt_plan_run` accepts per call
 // (bindings are kept in fixed stack arrays so the call never allocates).
@@ -104,9 +131,11 @@
 #define EKT_OUTCOME_SUCCEEDED 2
 
 // `EktThinkArgs::outcomes`: the current action failed. As
-// `EKT_OUTCOME_SUCCEEDED`, and its verb is not legal this pulse unless it
-// is the only legal verb (not under interrupt). Codes above this fail the
-// row (`EKT_ROW_STATUS_RESERVED_SET`).
+// `EKT_OUTCOME_SUCCEEDED`, and its verb is not legal for this one pulse
+// unless it is the only legal verb (not under interrupt). The next pulse
+// it is legal again: give the verb a `cooldown` so a failing action is not
+// retried every other pulse. Codes above this fail the row
+// (`EKT_ROW_STATUS_RESERVED_SET`).
 #define EKT_OUTCOME_FAILED 3
 
 // `EktThinkArgs::flags`: skip the determinism checks (NPC id order, an
@@ -119,6 +148,15 @@
 
 // Most candidates one `EktCandidateRun` may hold.
 #define EKT_MAX_RUN_CANDIDATES 1024
+
+// `EktThinkReport::think_options`: the call scored candidate runs.
+#define EKT_THINK_OPTION_CANDIDATES 1
+
+// `EktThinkReport::think_options`: the call was given action outcomes.
+#define EKT_THINK_OPTION_OUTCOMES 2
+
+// `EktThinkReport::think_options`: the call read fixed-point rows.
+#define EKT_THINK_OPTION_FIXED_POINT 4
 
 // `EktWhy::version` this library writes.
 #define EKT_WHY_VERSION 1
@@ -162,7 +200,9 @@
 // `EktWhyVeto::kind`: its action just failed (`EKT_OUTCOME_FAILED`).
 #define EKT_WHY_VETO_OUTCOME 6
 
-// `EktWhyVeto::kind`: anything else.
+// `EktWhyVeto::kind`: a reason none of the codes above names (today a
+// squad role line). A later library may give such a reason its own code:
+// read a code you do not know as this one.
 #define EKT_WHY_VETO_OTHER 7
 
 // Plan storage of every goal and resident: the most steps a plan can have.
@@ -1132,15 +1172,35 @@ typedef struct EktThinkReport {
   uint64_t measured_cpu_ns;
   // The game's `state_version` this batch was computed for (echoed).
   uint64_t state_version;
+  // `1` when the call was split across the thinker's worker threads
+  // (`ekt_thinker_set_threads`), `0` when it ran on the calling thread
+  // alone. `ekt_think` splits only a call with no option set (no
+  // candidates, outcomes, fixed-point rows, why or life); to run any
+  // other call in parallel, split it with `ekt_think_range`.
+  uint32_t used_threads;
+  // The `ekt_think` options the call used that change decisions
+  // (`EKT_THINK_OPTION_*` bits; 0 for every other call). The replay
+  // record calls refuse a report with any bit set: replays do not record
+  // these options yet.
+  uint32_t think_options;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[8];
+  uint32_t reserved_tail2[6];
 } EktThinkReport;
 #endif
 
 #if !defined(EKT_CORE_H)
 // One game-supplied candidate (a point, a cover spot, an entity) a row's
-// verbs are scored against: like a target slot of `EktNpcCandidates`, but
-// in a list of any length (`ekt_think`).
+// verbs are scored against (`ekt_think`): the game's `score` plus the
+// brain's `target` lines on its `features`, as a target slot of
+// `EktNpcCandidates` is scored, but in a list of any length and without
+// the squad target hysteresis of target slots (no keep bonus for last
+// pulse's target).
+//
+// Ties go to the first candidate in run order, so the order of a run is
+// part of the input: build each run in a deterministic order (by your
+// stable id, never by pointer or hash-map order), or two machines may pick
+// different winners. For example, sort the cover spots by id before
+// filling the run: `qsort(spots, n, sizeof *spots, by_id)`.
 typedef struct EktCandidate {
   // The game's id for it; a decision that picks it returns it as
   // `target_id`.
@@ -1159,7 +1219,9 @@ typedef struct EktCandidate {
 #endif
 
 #if !defined(EKT_CORE_H)
-// One row's candidates: `candidate_list[first..first + count]`.
+// One row's candidates: `candidate_list[first..first + count]`. Ties go to
+// the first candidate of the run: sort it deterministically (by stable
+// id; see `EktCandidate`).
 typedef struct EktCandidateRun {
   // Index of the row's first candidate.
   uint32_t first;
@@ -1185,8 +1247,10 @@ typedef struct EktSourceSpan {
 typedef struct EktWhyVerb {
   // Brain action id.
   uint32_t action_id;
-  // The engine's probability for it (its score under `scoring =
-  // considerations`).
+  // Its probability: the softmax over the row's legal verbs (after any
+  // `consider` factors). Under `scoring = considerations`, the softmax
+  // of `score / temperature`, or with `temperature = 0` 1 for the best
+  // legal verb and 0 for the rest; the score itself is `logit`.
   float probability;
   // What its terms add up to before the softmax (the score under
   // considerations).
@@ -1317,13 +1381,23 @@ typedef struct EktWhy {
 #endif
 
 #if !defined(EKT_CORE_H)
-// Everything one `ekt_think` call reads and where it writes. Zero it,
-// set `struct_size = sizeof(EktThinkArgs)`, then fill what you use: every
-// optional pointer left NULL (and count 0) is off and decides as before.
+// Everything one `ekt_think` call reads and where it writes. Start from
+// `EKT_THINK_ARGS_INIT` (or zero it and set `struct_size =
+// sizeof(EktThinkArgs)`), then fill what you use: every optional pointer
+// left NULL (and count 0) is off and decides as before.
+//
+// Versioning: `struct_size` is the size the caller was compiled with. A
+// smaller size (an older header) is accepted when it ends where a field
+// starts, at or past `offsetof(EktThinkArgs, out_traces)`: every field at
+// or past `struct_size` reads as 0 (off), so a program built against an
+// older header keeps working with a newer library. `flags` reads as 0
+// too, and 0 is its default: a caller whose header ends before `flags`
+// gets the determinism checks, as every caller that leaves `flags` 0
+// does. A larger size (a newer header) is accepted when every byte past
+// this library's `sizeof(EktThinkArgs)` is 0.
 typedef struct EktThinkArgs {
-  // `sizeof(EktThinkArgs)` as the caller was compiled. A later library
-  // accepts this version's size; bytes past what this library knows must
-  // be 0.
+  // `sizeof(EktThinkArgs)` as the caller was compiled (see Versioning
+  // above).
   uint32_t struct_size;
   // Rows in the batch (`1..=max_batch` for `ekt_think`).
   uint32_t batch_rows;
@@ -1359,7 +1433,10 @@ typedef struct EktThinkArgs {
   uint64_t pulse;
   // `EKT_INPUT_F32` (0), `EKT_INPUT_Q16_16` or `EKT_INPUT_Q48_16`.
   uint32_t input_format;
-  // `sizeof(EktWhy)` when `out_why` is set (0 otherwise).
+  // With `out_why`: `sizeof(EktWhy)` as the caller was compiled, which
+  // must be the size of a published `EktWhy` version (today only version
+  // 1's). The library writes that version, `why_size` bytes per row. 0
+  // otherwise.
   uint32_t why_size;
   // Fixed-point rows (`int32_t` or `int64_t` by `input_format`), laid out
   // as `inputs`. NULL for float rows.
@@ -1368,7 +1445,8 @@ typedef struct EktThinkArgs {
   size_t fixed_input_len;
   // NULL, or `batch_rows` runs: candidate scoring. Each row's verbs are
   // scored against its run of `candidate_list` instead of its target
-  // slots (`target_*` of its `EktNpcCandidates` are not read).
+  // slots (`target_*` of its `EktNpcCandidates` are not read). Ties go to
+  // the first candidate in run order: sort each run deterministically.
   const struct EktCandidateRun *candidate_runs;
   // The candidates the runs point into (NULL when `candidate_count` is 0).
   const struct EktCandidate *candidate_list;
@@ -1380,8 +1458,7 @@ typedef struct EktThinkArgs {
   // NULL, or `batch_rows` outcomes (`EKT_OUTCOME_*`) of each row's
   // current action.
   const uint32_t *outcomes;
-  // NULL, or `batch_rows` why snapshots (`why_size` must be
-  // `sizeof(EktWhy)`).
+  // NULL, or `batch_rows` why snapshots of `why_size` bytes each.
   struct EktWhy *out_why;
   // `EKT_THINK_*` flags; 0 = the determinism checks on.
   uint64_t flags;
@@ -3046,22 +3123,34 @@ void ekt_thinker_destroy(struct EktThinker *thinker);
 // exactly as `ekt_thinker_think_cpu` (or, with `life`,
 // `ekt_thinker_think_life`) did, bit for bit.
 //
-// Refused before anything is decided: a `struct_size` smaller than this
-// library's `EktThinkArgs`, or bytes past it that are not 0, a non-zero
-// `reserved` word, an unknown `input_format`, a `why_size` other than
-// `sizeof(EktWhy)`, a candidate run past the end of `candidate_list` or
-// longer than `EKT_MAX_RUN_CANDIDATES`, a candidate's reserved word set.
-// A row with an outcome above `EKT_OUTCOME_FAILED` fails (it keeps its
-// decision). A thinker with worker threads splits only calls with no
-// option set; split any other with `ekt_think_range`. Allocates nothing
-// and reads no clock (the report's `measured_cpu_ns` is 0).
-// 
-// Determinism checks (on unless `flags` has `EKT_THINK_UNCHECKED`), also
-// before anything is decided: rows whose `npc_id`s are not strictly
-// increasing (`EKT_STATUS_NPC_ORDER`), and a tick (`pulse` with a life
-// table, else `state_version`) not greater than the last checked call's
-// on this thinker (`EKT_STATUS_TICK_NOT_ADVANCING`). `ekt_restore` puts
-// the thinker's last tick back with the rest of a snapshot.
+// Refused before anything is decided: a `struct_size` that is not a size
+// of `EktThinkArgs` (see its Versioning note), or bytes past this
+// library's struct that are not 0, a non-zero `reserved` word, an unknown
+// `flags` bit, an unknown `input_format`, a `why_size` that is not a
+// published `EktWhy` size, a candidate run past the end of
+// `candidate_list` or longer than `EKT_MAX_RUN_CANDIDATES`, a candidate's
+// reserved word set. A row with an outcome above `EKT_OUTCOME_FAILED`
+// fails (it keeps its decision).
+//
+// Determinism checks (on unless `flags` has `EKT_THINK_UNCHECKED`, so on
+// for a caller whose `struct_size` ends before `flags`), also before
+// anything is decided: rows whose `npc_id`s are not strictly increasing
+// (`EKT_STATUS_NPC_ORDER`), and a tick (`pulse` with a life table, else
+// `state_version`) not greater than the last checked call's on this
+// thinker (`EKT_STATUS_TICK_NOT_ADVANCING`). `ekt_restore` puts the
+// thinker's last tick back with the rest of a snapshot.
+//
+// Threads: a thinker with worker threads splits only a call with no
+// option set (the report says `used_threads = 1`); a call with any option
+// runs on the calling thread. Split such a call yourself with
+// `ekt_think_range`, one thinker per worker. Allocates nothing and reads
+// no clock (the report's `measured_cpu_ns` is 0).
+//
+// Replays do not record the candidate, outcome or fixed-point options
+// yet: the report of a call that used one says so (`think_options`), and
+// `ekt_replay_record` / `ekt_replay_record_life` refuse it
+// (`EKT_STATUS_INVALID_ARGUMENT`) instead of recording a call that would
+// not re-decide. Life and why snapshots record as before.
 //
 // # Safety
 // `thinker` a live handle used by one thread; `args` valid for
@@ -3075,9 +3164,12 @@ enum EktStatus ekt_think(struct EktThinker *thinker, const struct EktThinkArgs *
 // `row_count` may not), and only the range's entries are read or written.
 // Rows are independent, so any split, decided in any order on thinkers
 // created for the same brain (one per worker, used by one thread at a
-// time), writes the same bits as one `ekt_think` call. The report and
-// traces are the range's own: give each worker its own copy of `args`
-// with its own `out_report` and `out_traces`.
+// time), writes the same bits as one `ekt_think` call. Workers may run
+// at the same time on disjoint ranges of the same output arrays: a call
+// touches only its range's entries of `out_decisions`, `out_candidate`
+// and `out_why`. The report and traces are the range's own: give each
+// worker its own copy of `args` with its own `out_report` and
+// `out_traces`.
 //
 // `EKT_STATUS_INVALID_ARGUMENT` for a range outside the batch or with
 // `life` set (a life batch is decided by one `ekt_think` call).
@@ -3117,18 +3209,18 @@ enum EktStatus ekt_think_range(struct EktThinker *thinker,
 // `candidates` valid for `batch_rows` reads; `out_decisions` valid for
 // `batch_rows` writes; `out_traces` NULL (when `max_traces_out == 0`) or valid
 // for `max_traces_out` writes; `out_report` NULL or valid for a write.
-enum EktStatus ekt_thinker_think_cpu(struct EktThinker *thinker,
-                                     const struct EktBrain *brain,
-                                     uint64_t state_version,
-                                     const struct EktAdapter *adapter,
-                                     struct EktTensorView raw_or_features,
-                                     size_t row_stride,
-                                     const struct EktNpcCandidates *candidates,
-                                     uint32_t batch_rows,
-                                     struct EktDecision *out_decisions,
-                                     struct EktTraceEntry *out_traces,
-                                     size_t max_traces_out,
-                                     struct EktThinkReport *out_report);
+EKT_DEPRECATED("use ekt_think") enum EktStatus ekt_thinker_think_cpu(struct EktThinker *thinker,
+                                                                     const struct EktBrain *brain,
+                                                                     uint64_t state_version,
+                                                                     const struct EktAdapter *adapter,
+                                                                     struct EktTensorView raw_or_features,
+                                                                     size_t row_stride,
+                                                                     const struct EktNpcCandidates *candidates,
+                                                                     uint32_t batch_rows,
+                                                                     struct EktDecision *out_decisions,
+                                                                     struct EktTraceEntry *out_traces,
+                                                                     size_t max_traces_out,
+                                                                     struct EktThinkReport *out_report);
 
 // `ekt_thinker_think_cpu` for a squad (brain format 16): the brain's
 // `token`, `role` and target hysteresis lines coordinate the rows of this
@@ -3197,21 +3289,21 @@ enum EktStatus ekt_squad_row_default(uint32_t squad_id, struct EktSquadRow *out)
 // # Safety
 // As `ekt_thinker_think_cpu`; `life` a live handle used by one thread;
 // `residents` valid for `batch_rows` reads and not overlapping `out_decisions`.
-enum EktStatus ekt_thinker_think_life(struct EktThinker *thinker,
-                                      const struct EktBrain *brain,
-                                      struct EktLife *life,
-                                      const uint32_t *residents,
-                                      uint64_t pulse,
-                                      uint64_t state_version,
-                                      const struct EktAdapter *adapter,
-                                      struct EktTensorView raw_or_features,
-                                      size_t row_stride,
-                                      const struct EktNpcCandidates *candidates,
-                                      uint32_t batch_rows,
-                                      struct EktDecision *out_decisions,
-                                      struct EktTraceEntry *out_traces,
-                                      size_t max_traces_out,
-                                      struct EktThinkReport *out_report);
+EKT_DEPRECATED("use ekt_think with life") enum EktStatus ekt_thinker_think_life(struct EktThinker *thinker,
+                                                                                const struct EktBrain *brain,
+                                                                                struct EktLife *life,
+                                                                                const uint32_t *residents,
+                                                                                uint64_t pulse,
+                                                                                uint64_t state_version,
+                                                                                const struct EktAdapter *adapter,
+                                                                                struct EktTensorView raw_or_features,
+                                                                                size_t row_stride,
+                                                                                const struct EktNpcCandidates *candidates,
+                                                                                uint32_t batch_rows,
+                                                                                struct EktDecision *out_decisions,
+                                                                                struct EktTraceEntry *out_traces,
+                                                                                size_t max_traces_out,
+                                                                                struct EktThinkReport *out_report);
 
 // Deprecated: use `ekt_think` (with candidate scoring for long target
 // lists). Kept because v0.1.0 declared it; it runs the same path.
@@ -3237,27 +3329,27 @@ enum EktStatus ekt_thinker_think_life(struct EktThinker *thinker,
 // As `ekt_thinker_think_cpu` / `ekt_thinker_think_life`; `rows` valid for
 // `batch_rows` reads; `targets`, `waypoints` and `legal_verbs` valid for
 // their counts (NULL allowed for a count of 0).
-enum EktStatus ekt_thinker_think_compact(struct EktThinker *thinker,
-                                         const struct EktBrain *brain,
-                                         struct EktLife *life,
-                                         const uint32_t *residents,
-                                         uint64_t pulse,
-                                         uint64_t state_version,
-                                         const struct EktAdapter *adapter,
-                                         struct EktTensorView raw_or_features,
-                                         size_t row_stride,
-                                         const struct EktCompactRow *rows,
-                                         uint32_t batch_rows,
-                                         const struct EktCompactTarget *targets,
-                                         size_t target_count,
-                                         const struct EktCompactWaypoint *waypoints,
-                                         size_t waypoint_count,
-                                         const uint32_t *legal_verbs,
-                                         size_t legal_count,
-                                         struct EktDecision *out_decisions,
-                                         struct EktTraceEntry *out_traces,
-                                         size_t max_traces_out,
-                                         struct EktThinkReport *out_report);
+EKT_DEPRECATED("use ekt_think with candidates") enum EktStatus ekt_thinker_think_compact(struct EktThinker *thinker,
+                                                                                         const struct EktBrain *brain,
+                                                                                         struct EktLife *life,
+                                                                                         const uint32_t *residents,
+                                                                                         uint64_t pulse,
+                                                                                         uint64_t state_version,
+                                                                                         const struct EktAdapter *adapter,
+                                                                                         struct EktTensorView raw_or_features,
+                                                                                         size_t row_stride,
+                                                                                         const struct EktCompactRow *rows,
+                                                                                         uint32_t batch_rows,
+                                                                                         const struct EktCompactTarget *targets,
+                                                                                         size_t target_count,
+                                                                                         const struct EktCompactWaypoint *waypoints,
+                                                                                         size_t waypoint_count,
+                                                                                         const uint32_t *legal_verbs,
+                                                                                         size_t legal_count,
+                                                                                         struct EktDecision *out_decisions,
+                                                                                         struct EktTraceEntry *out_traces,
+                                                                                         size_t max_traces_out,
+                                                                                         struct EktThinkReport *out_report);
 
 // Size the thinker's compact expansion buffer for `rows` compact rows
 // (at most its `max_batch`), so `ekt_thinker_think_compact` with up to that
@@ -3868,19 +3960,19 @@ enum EktStatus ekt_crowd_state(const struct EktCrowd *crowd,
 // `population` reads and writes; `out_traces` NULL (when `max_traces_out ==
 // 0`) or valid for `max_traces_out` writes; `out_report` NULL or valid for a
 // write.
-enum EktStatus ekt_thinker_think_budget(struct EktThinker *thinker,
-                                        const struct EktBrain *brain,
-                                        struct EktCrowd *crowd,
-                                        uint64_t budget_ns,
-                                        uint64_t state_version,
-                                        const struct EktAdapter *adapter,
-                                        struct EktTensorView raw_or_features,
-                                        size_t row_stride,
-                                        const struct EktNpcCandidates *candidates,
-                                        struct EktDecision *decisions,
-                                        struct EktTraceEntry *out_traces,
-                                        size_t max_traces_out,
-                                        struct EktBudgetReport *out_report);
+EKT_DEPRECATED("use ekt_think_range") enum EktStatus ekt_thinker_think_budget(struct EktThinker *thinker,
+                                                                              const struct EktBrain *brain,
+                                                                              struct EktCrowd *crowd,
+                                                                              uint64_t budget_ns,
+                                                                              uint64_t state_version,
+                                                                              const struct EktAdapter *adapter,
+                                                                              struct EktTensorView raw_or_features,
+                                                                              size_t row_stride,
+                                                                              const struct EktNpcCandidates *candidates,
+                                                                              struct EktDecision *decisions,
+                                                                              struct EktTraceEntry *out_traces,
+                                                                              size_t max_traces_out,
+                                                                              struct EktBudgetReport *out_report);
 
 // Copy the NPCs a budgeted frame decided (`report->first_row`, wrapping, for
 // `report->rows_decided` rows) from `fresh` into `live` (both `rows` long,
@@ -4068,6 +4160,12 @@ void ekt_replay_destroy(struct EktReplay *replay);
 // the oldest records to make room; a call larger than the whole ring is
 // refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 //
+// Records an `ekt_think` call too, but replays do not yet record its
+// candidate, outcome or fixed-point options: a call that used one
+// (`report->think_options` not 0) is refused with
+// `EKT_STATUS_INVALID_ARGUMENT` and nothing is recorded. The why snapshot
+// changes no decision and records fine.
+//
 // # Safety
 // `replay` must be a live handle; `raw_or_features` valid for its `len`
 // reads; `candidates`, `before` and `after` valid for `batch_rows` reads;
@@ -4133,7 +4231,10 @@ enum EktStatus ekt_replay_record_squad(struct EktReplay *replay,
 // before the call, so a trimmed window or a stream that dropped calls
 // re-decides too. Push events with `ekt_life_push_event_recorded` and
 // forget residents with `ekt_life_clear_recorded` so the replay also sees
-// them between calls. Allocates nothing.
+// them between calls. Allocates nothing. As `ekt_replay_record`, an
+// `ekt_think` call that used candidates, outcomes or fixed-point rows is
+// refused (`EKT_STATUS_INVALID_ARGUMENT`): replays do not record those
+// options yet.
 //
 // # Safety
 // As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
@@ -5815,7 +5916,9 @@ EKT_LAYOUT(offsetof(EktThinkReport, used_gpu) == 16);
 EKT_LAYOUT(offsetof(EktThinkReport, reserved) == 20);
 EKT_LAYOUT(offsetof(EktThinkReport, measured_cpu_ns) == 24);
 EKT_LAYOUT(offsetof(EktThinkReport, state_version) == 32);
-EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail) == 40);
+EKT_LAYOUT(offsetof(EktThinkReport, used_threads) == 40);
+EKT_LAYOUT(offsetof(EktThinkReport, think_options) == 44);
+EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail2) == 48);
 
 EKT_LAYOUT(sizeof(EktCandidate) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCandidate) == 4);

@@ -27,14 +27,6 @@
 // (bindings are kept in fixed stack arrays so the call never allocates).
 #define EKT_MAX_BINDINGS 16
 
-// `EktThinkArgs::flags`: skip the determinism checks (NPC id order, an
-// advancing tick). Off (0) by default: `ekt_think` refuses rows whose
-// `npc_id`s are not strictly increasing (`EKT_STATUS_NPC_ORDER`) and a
-// tick that does not advance on the thinker
-// (`EKT_STATUS_TICK_NOT_ADVANCING`). The deprecated think calls never
-// check.
-#define EKT_THINK_UNCHECKED 1
-
 // Plan storage of every goal and resident: the most steps a plan can have.
 // A brain sets its own `plan_len` (`1..=8`, default 4); `EktResidentInfo.plan`
 // is padded with `EKT_NO_ID` past it.
@@ -1967,18 +1959,18 @@ enum EktStatus ekt_brain_mode_id(const struct EktBrain *brain,
 // `candidates` valid for `batch_rows` reads; `out_decisions` valid for
 // `batch_rows` writes; `out_traces` NULL (when `max_traces_out == 0`) or valid
 // for `max_traces_out` writes; `out_report` NULL or valid for a write.
-enum EktStatus ekt_thinker_think_cpu(struct EktThinker *thinker,
-                                     const struct EktBrain *brain,
-                                     uint64_t state_version,
-                                     const struct EktAdapter *adapter,
-                                     struct EktTensorView raw_or_features,
-                                     size_t row_stride,
-                                     const struct EktNpcCandidates *candidates,
-                                     uint32_t batch_rows,
-                                     struct EktDecision *out_decisions,
-                                     struct EktTraceEntry *out_traces,
-                                     size_t max_traces_out,
-                                     struct EktThinkReport *out_report);
+EKT_DEPRECATED("use ekt_think") enum EktStatus ekt_thinker_think_cpu(struct EktThinker *thinker,
+                                                                     const struct EktBrain *brain,
+                                                                     uint64_t state_version,
+                                                                     const struct EktAdapter *adapter,
+                                                                     struct EktTensorView raw_or_features,
+                                                                     size_t row_stride,
+                                                                     const struct EktNpcCandidates *candidates,
+                                                                     uint32_t batch_rows,
+                                                                     struct EktDecision *out_decisions,
+                                                                     struct EktTraceEntry *out_traces,
+                                                                     size_t max_traces_out,
+                                                                     struct EktThinkReport *out_report);
 
 // `ekt_thinker_think_cpu` for a squad (brain format 16): the brain's
 // `token`, `role` and target hysteresis lines coordinate the rows of this
@@ -2047,21 +2039,21 @@ enum EktStatus ekt_squad_row_default(uint32_t squad_id, struct EktSquadRow *out)
 // # Safety
 // As `ekt_thinker_think_cpu`; `life` a live handle used by one thread;
 // `residents` valid for `batch_rows` reads and not overlapping `out_decisions`.
-enum EktStatus ekt_thinker_think_life(struct EktThinker *thinker,
-                                      const struct EktBrain *brain,
-                                      struct EktLife *life,
-                                      const uint32_t *residents,
-                                      uint64_t pulse,
-                                      uint64_t state_version,
-                                      const struct EktAdapter *adapter,
-                                      struct EktTensorView raw_or_features,
-                                      size_t row_stride,
-                                      const struct EktNpcCandidates *candidates,
-                                      uint32_t batch_rows,
-                                      struct EktDecision *out_decisions,
-                                      struct EktTraceEntry *out_traces,
-                                      size_t max_traces_out,
-                                      struct EktThinkReport *out_report);
+EKT_DEPRECATED("use ekt_think with life") enum EktStatus ekt_thinker_think_life(struct EktThinker *thinker,
+                                                                                const struct EktBrain *brain,
+                                                                                struct EktLife *life,
+                                                                                const uint32_t *residents,
+                                                                                uint64_t pulse,
+                                                                                uint64_t state_version,
+                                                                                const struct EktAdapter *adapter,
+                                                                                struct EktTensorView raw_or_features,
+                                                                                size_t row_stride,
+                                                                                const struct EktNpcCandidates *candidates,
+                                                                                uint32_t batch_rows,
+                                                                                struct EktDecision *out_decisions,
+                                                                                struct EktTraceEntry *out_traces,
+                                                                                size_t max_traces_out,
+                                                                                struct EktThinkReport *out_report);
 
 // Deprecated: use `ekt_think` (with candidate scoring for long target
 // lists). Kept because v0.1.0 declared it; it runs the same path.
@@ -2087,27 +2079,27 @@ enum EktStatus ekt_thinker_think_life(struct EktThinker *thinker,
 // As `ekt_thinker_think_cpu` / `ekt_thinker_think_life`; `rows` valid for
 // `batch_rows` reads; `targets`, `waypoints` and `legal_verbs` valid for
 // their counts (NULL allowed for a count of 0).
-enum EktStatus ekt_thinker_think_compact(struct EktThinker *thinker,
-                                         const struct EktBrain *brain,
-                                         struct EktLife *life,
-                                         const uint32_t *residents,
-                                         uint64_t pulse,
-                                         uint64_t state_version,
-                                         const struct EktAdapter *adapter,
-                                         struct EktTensorView raw_or_features,
-                                         size_t row_stride,
-                                         const struct EktCompactRow *rows,
-                                         uint32_t batch_rows,
-                                         const struct EktCompactTarget *targets,
-                                         size_t target_count,
-                                         const struct EktCompactWaypoint *waypoints,
-                                         size_t waypoint_count,
-                                         const uint32_t *legal_verbs,
-                                         size_t legal_count,
-                                         struct EktDecision *out_decisions,
-                                         struct EktTraceEntry *out_traces,
-                                         size_t max_traces_out,
-                                         struct EktThinkReport *out_report);
+EKT_DEPRECATED("use ekt_think with candidates") enum EktStatus ekt_thinker_think_compact(struct EktThinker *thinker,
+                                                                                         const struct EktBrain *brain,
+                                                                                         struct EktLife *life,
+                                                                                         const uint32_t *residents,
+                                                                                         uint64_t pulse,
+                                                                                         uint64_t state_version,
+                                                                                         const struct EktAdapter *adapter,
+                                                                                         struct EktTensorView raw_or_features,
+                                                                                         size_t row_stride,
+                                                                                         const struct EktCompactRow *rows,
+                                                                                         uint32_t batch_rows,
+                                                                                         const struct EktCompactTarget *targets,
+                                                                                         size_t target_count,
+                                                                                         const struct EktCompactWaypoint *waypoints,
+                                                                                         size_t waypoint_count,
+                                                                                         const uint32_t *legal_verbs,
+                                                                                         size_t legal_count,
+                                                                                         struct EktDecision *out_decisions,
+                                                                                         struct EktTraceEntry *out_traces,
+                                                                                         size_t max_traces_out,
+                                                                                         struct EktThinkReport *out_report);
 
 // Size the thinker's compact expansion buffer for `rows` compact rows
 // (at most its `max_batch`), so `ekt_thinker_think_compact` with up to that
@@ -2674,19 +2666,19 @@ enum EktStatus ekt_crowd_state(const struct EktCrowd *crowd,
 // `population` reads and writes; `out_traces` NULL (when `max_traces_out ==
 // 0`) or valid for `max_traces_out` writes; `out_report` NULL or valid for a
 // write.
-enum EktStatus ekt_thinker_think_budget(struct EktThinker *thinker,
-                                        const struct EktBrain *brain,
-                                        struct EktCrowd *crowd,
-                                        uint64_t budget_ns,
-                                        uint64_t state_version,
-                                        const struct EktAdapter *adapter,
-                                        struct EktTensorView raw_or_features,
-                                        size_t row_stride,
-                                        const struct EktNpcCandidates *candidates,
-                                        struct EktDecision *decisions,
-                                        struct EktTraceEntry *out_traces,
-                                        size_t max_traces_out,
-                                        struct EktBudgetReport *out_report);
+EKT_DEPRECATED("use ekt_think_range") enum EktStatus ekt_thinker_think_budget(struct EktThinker *thinker,
+                                                                              const struct EktBrain *brain,
+                                                                              struct EktCrowd *crowd,
+                                                                              uint64_t budget_ns,
+                                                                              uint64_t state_version,
+                                                                              const struct EktAdapter *adapter,
+                                                                              struct EktTensorView raw_or_features,
+                                                                              size_t row_stride,
+                                                                              const struct EktNpcCandidates *candidates,
+                                                                              struct EktDecision *decisions,
+                                                                              struct EktTraceEntry *out_traces,
+                                                                              size_t max_traces_out,
+                                                                              struct EktBudgetReport *out_report);
 
 // Copy the NPCs a budgeted frame decided (`report->first_row`, wrapping, for
 // `report->rows_decided` rows) from `fresh` into `live` (both `rows` long,
