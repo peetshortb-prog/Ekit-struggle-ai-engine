@@ -183,12 +183,14 @@ works: `apt install mesa-vulkan-drivers`. CPU-only:
 `cargo test -p ekit-core` and `cargo test -p ekit-ffi --no-default-features`.
 
 **Releases.** Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`,
-which builds on Linux (x86_64 and ARM64), macOS and Windows and attaches to
-the GitHub release, per platform, `ekit-<tag>-<os>.zip` (full `ekt` library,
-the `ekt-host` helper, `include/ekt.h`, the C examples, the sample brains
-and these docs) and `ekit-<tag>-<os>-cpu.zip` (the CPU-only library and the
-same header). Android (`android-arm64`), iOS (`ios-arm64`), `wasm32-wasip1`
-and `wasm32-unknown-unknown` get the CPU-only archive only.
+which builds Linux (x86_64, aarch64), Windows x86_64 and a macOS universal
+binary, full and CPU-only, plus CPU-only Android, iOS and WebAssembly, and
+drafts a GitHub release with `ekit-<version>-<target>.tar.gz` (`.zip` on
+Windows: the library, `include/ekt.h` and `ekt_core.h`, the `ekt-host` helper
+in full builds, the C examples, the sample brains, these docs and
+`BUILD-INFO.txt`), `SHA256SUMS`, a CycloneDX SBOM and build-provenance
+attestations. Versioning, the release checklist and the signing secrets:
+[docs/releasing.md](docs/releasing.md).
 
 **Measurements.** `cargo run --release -p ekit-core --example measure`
 prints a Markdown report of this machine's CPU thinker (ns per decision, 1

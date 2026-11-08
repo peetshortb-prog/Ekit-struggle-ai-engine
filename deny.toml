@@ -1,0 +1,67 @@
+# cargo-deny: what the shipped library may depend on.
+# Run locally with `cargo deny check` (https://github.com/EmbarkStudios/cargo-deny).
+# CI runs it on every pull request (.github/workflows/release-checks.yml).
+#
+# Everything a game links comes through ekit-ffi, so the whole workspace is
+# checked with every feature on (the GPU build pulls wgpu and its graph) and
+# for every target a release ships.
+
+[graph]
+all-features = true
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-linux-android",
+    "wasm32-wasip1",
+    "wasm32-unknown-unknown",
+]
+
+[output]
+feature-depth = 1
+
+[advisories]
+# RustSec advisories: vulnerabilities fail the check; unmaintained crates and
+# yanked versions fail too, so they are dealt with before a release instead of
+# discovered by a customer's scanner. To accept one knowingly, add its ID here
+# with a reason, e.g. { id = "RUSTSEC-0000-0000", reason = "..." }.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licences only: a customer must be able to ship the library inside
+# a closed-source game without any copyleft obligation. Add a licence here only
+# after reading it; add a per-crate exception below for anything unusual.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+exceptions = []
+
+[licenses.private]
+# The workspace's own crates are `publish = false`; they are MIT OR Apache-2.0.
+ignore = true
+
+[bans]
+# wgpu's graph has a few duplicate versions (windows-*, hashbrown); warn, do
+# not fail. Wildcard (`*`) version requirements are refused.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+
+[sources]
+# crates.io only: no git dependencies sneak into a release.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
