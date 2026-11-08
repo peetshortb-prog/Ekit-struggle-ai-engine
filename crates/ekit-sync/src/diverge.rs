@@ -424,6 +424,36 @@ fn role_of(a: &SyncFile, b: &SyncFile, id: u32) -> (u32, bool) {
     (r, true)
 }
 
+/// Whether `a` or `b` recorded, on a channel other than `skip`, game state
+/// (`.0`) or inputs (`.1`), described or inferred.
+fn upstream_roles(a: &SyncFile, b: &SyncFile, skip: u32) -> (bool, bool) {
+    let mut ids: Vec<u32> = a
+        .channels
+        .iter()
+        .chain(&b.channels)
+        .map(|c| c.0)
+        .chain(a.described.iter().chain(&b.described).map(|c| c.channel))
+        .chain(
+            a.ticks
+                .iter()
+                .chain(&b.ticks)
+                .flat_map(|t| t.channels.iter().map(|c| c.channel)),
+        )
+        .filter(|&id| id != skip)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let (mut host, mut input) = (false, false);
+    for id in ids {
+        match role_of(a, b, id).0 {
+            ROLE_HOST => host = true,
+            ROLE_INPUT => input = true,
+            _ => {}
+        }
+    }
+    (host, input)
+}
+
 fn role_text(role: u32) -> &'static str {
     match role {
         ROLE_HOST => "game state",
@@ -445,7 +475,10 @@ impl Divergence {
     /// The verdict in one sentence (and a caveat line when the channel's
     /// role was inferred): `VERDICT: not the AI: game state channel
     /// 'physics' differs first, field 'vy' (A 1.5 (0x3fc00000), B 1.25
-    /// (0x3fa00000))`. Empty when the files agree.
+    /// (0x3fa00000))`; `not the AI (role inferred): ...` for an undescribed
+    /// channel. An AI verdict claims the game state and inputs agree only
+    /// when such channels were recorded; otherwise it says the cause may be
+    /// upstream. Empty when the files agree.
     pub fn verdict(&self, a: &SyncFile, b: &SyncFile) -> String {
         if self.found != Found::Diverged {
             return String::new();
@@ -469,24 +502,44 @@ impl Divergence {
         if let Some((va, vb)) = &self.values {
             let _ = write!(at, " (A {va}, B {vb})");
         }
+        let inferred = if self.role_inferred {
+            " (role inferred)"
+        } else {
+            ""
+        };
         let mut s = match self.culprit {
-            Culprit::Host => {
-                format!("VERDICT: not the AI: game state channel {name} differs first{at}")
-            }
+            Culprit::Host => format!(
+                "VERDICT: not the AI{inferred}: game state channel {name} differs first{at}"
+            ),
             Culprit::Input => format!(
                 "VERDICT: not the AI: inputs differ first, channel {name}{at}: the machines \
                  were fed different inputs, and everything that reads them follows"
             ),
-            Culprit::Ai => {
-                let mut v = format!("VERDICT: the AI: decision channel {name} differs first{at}");
-                if self.record_index.is_some() {
-                    v.push_str(
-                        "\n  everything recorded before it agrees (game state and inputs): \
-                         look at this NPC's decision",
+            Culprit::Ai => match upstream_roles(a, b, self.channel) {
+                (false, false) => format!(
+                    "VERDICT: the AI channel {name} differs first{at}, but no game-state or \
+                     input channels were recorded, so the cause may be upstream (in what the \
+                     AI read); record the game state and inputs on their own channels"
+                ),
+                (host, input) => {
+                    let mut v = format!(
+                        "VERDICT: the AI{inferred}: decision channel {name} differs first{at}"
                     );
+                    if self.record_index.is_some() {
+                        let what = match (host, input) {
+                            (true, true) => "game state and inputs",
+                            (true, false) => "game state",
+                            _ => "inputs",
+                        };
+                        let _ = write!(
+                            v,
+                            "\n  everything recorded before it agrees ({what}): look at this \
+                             NPC's decision"
+                        );
+                    }
+                    v
                 }
-                v
-            }
+            },
             _ => format!(
                 "VERDICT: unknown: channel {name} differs first, but it is not described and \
                  the files hold no records to tell game state from AI decisions (describe \

@@ -143,7 +143,7 @@ fn an_ai_divergence_is_still_attributed_to_the_npc() {
         "{text}"
     );
     assert!(
-        text.contains("everything recorded before it agrees"),
+        text.contains("everything recorded before it agrees (game state and inputs)"),
         "{text}"
     );
 }
@@ -242,6 +242,13 @@ fn undescribed_channels_are_inferred_and_say_so() {
     assert!(d.role_inferred);
     assert_eq!(d.field, None);
     assert!(text.contains("taken for game state"), "{text}");
+    // The verdict line itself says the role was a guess.
+    assert!(
+        text.contains(
+            "VERDICT: not the AI (role inferred): game state channel 'physics' differs first"
+        ),
+        "{text}"
+    );
     // Hash-only files of undescribed channels cannot tell.
     let a = game(Bugs::default(), false, FLAG_HASH_ONLY);
     let b = game(
@@ -257,6 +264,47 @@ fn undescribed_channels_are_inferred_and_say_so() {
         (d.tick, d.channel, d.culprit),
         (4, PHYSICS, Culprit::Unknown)
     );
+}
+
+/// A log with only the AI's decisions: no game state or inputs recorded.
+fn ai_only(action_at_3: u32, describe: bool) -> SyncFile {
+    let mut log = SyncLog::new(SyncOptions::default()).unwrap();
+    log.name_channel(AI, "ai").unwrap();
+    if describe {
+        log.describe_channel(AI, ROLE_AI, "").unwrap();
+    }
+    for t in 0..6u64 {
+        log.begin_tick(t).unwrap();
+        let action = if t >= 3 { action_at_3 } else { 2 };
+        log.record_kind(AI, 7, KIND_DECISION, &decision(1, action, 3, 0.75))
+            .unwrap();
+        log.end_tick().unwrap();
+    }
+    SyncFile::parse(&log.to_vec()).unwrap()
+}
+
+#[test]
+fn an_ai_only_trace_does_not_claim_the_game_state_agrees() {
+    for describe in [true, false] {
+        let (a, b) = (ai_only(2, describe), ai_only(5, describe));
+        let d = first_divergence(&a, &b);
+        assert_eq!((d.tick, d.channel, d.culprit), (3, AI, Culprit::Ai));
+        let text = d.to_text(&a, &b, "host", "client");
+        assert!(
+            text.contains("VERDICT: the AI channel 'ai' differs first, entity 7, field 'action'"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "no game-state or input channels were recorded, so the cause may be upstream"
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("everything recorded before it agrees"),
+            "{text}"
+        );
+    }
 }
 
 #[test]

@@ -127,11 +127,16 @@ recorded first is blamed, and the other is listed with its role (`also
 differing this tick: 'ai' (channel 4, AI)`). Record inputs first, then the
 simulation, then the AI's decisions, or in whatever order your tick really
 runs. `the AI` is only said when everything recorded before the decision
-agrees. In hash-only files the order within a tick is not known: the lowest
+agrees, and the line after it names what that was (`game state and
+inputs`). A trace with no game-state or input channel at all cannot say
+that: it reads `VERDICT: the AI channel 'ai' differs first, ..., but no
+game-state or input channels were recorded, so the cause may be upstream`. In hash-only files the order within a tick is not known: the lowest
 channel id is reported and a note says so.
 
 An undescribed channel is inferred: one that holds Ekit decision or AI-hash
-records is the AI's, any other channel with records is taken for game state
+records is the AI's, any other channel with records is taken for game state.
+The verdict then says so on its own line (`VERDICT: not the AI (role
+inferred): game state channel 'physics' differs first`) and adds a caveat
 (`(channel 'physics' is not described: it holds no AI decisions, so it is
 taken for game state; describe it with a role to be sure)`), and a channel
 without records in a hash-only file is `unknown`. Describe every channel and
