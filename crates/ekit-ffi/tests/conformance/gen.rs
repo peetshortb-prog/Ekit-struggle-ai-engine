@@ -4552,7 +4552,7 @@ fn args_vectors(out: &mut Out) {
             "  target threat -1.0\n  min_commit 3\n  cooldown 2\n",
             1,
         );
-    let mut rng = Rng(0x5eed_a2);
+    let mut rng = Rng(0x005e_eda2);
 
     // --- Candidate scoring.
     let calls: Vec<(Call, ArgsExt)> = (0..2)
