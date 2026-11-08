@@ -38,6 +38,7 @@ jobs:
   lint:
     name: fmt / check / clippy
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -47,14 +48,14 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --all --check
       - name: cargo check
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
       - name: cargo clippy
         # On failure the lints go into the run's annotations: the log host
         # is not always reachable, the annotations always are.
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
             { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
             if [ -s lints.txt ]; then
               echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
@@ -65,6 +66,7 @@ jobs:
   test:
     name: test (lavapipe) + C smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       # GPU tests fail instead of skipping when no adapter is found.
       EKT_REQUIRE_GPU: "1"
@@ -81,7 +83,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
       - name: cargo test
         run: |
-          cargo test --workspace -- --nocapture 2>&1 | tee test.log
+          cargo test --locked --workspace -- --nocapture 2>&1 | tee test.log
           if grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped; it must run on lavapipe"
             exit 1
@@ -100,18 +102,18 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p ekit-core --features gpu --example matmul_bench -- --min-ms 0 64 256
-      - name: Measurement report (step 9, this runner's hardware)
+        run: cargo run --locked -p ekit-core --features gpu --example matmul_bench -- --min-ms 0 64 256
+      - name: Measurement report (this runner's hardware)
         # Release build of the CPU thinker and the GPU profile on this runner,
         # posted as a notice annotation so the numbers can be read without
         # the log host. Not a gate: it reports, it does not judge.
         shell: bash
         run: |
-          EKT_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p ekit-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
-          cargo run --release -q -p ekit-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
+          EKT_COMMIT="${GITHUB_SHA::7}" cargo run --locked --release -q -p ekit-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
+          cargo run --locked --release -q -p ekit-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build ekit-ffi and the ekt-host helper
-        run: cargo build -p ekit-ffi -p ekit-remote
+        run: cargo build --locked -p ekit-ffi -p ekit-remote
       - name: Build and run C smoke test
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -163,6 +165,7 @@ jobs:
   cpu_only:
     name: CPU-only build (no wgpu) + C thinker example
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -178,14 +181,14 @@ jobs:
           fi
           echo "ekit-core (CPU-only) dependency count: $(wc -l < deps.txt)"
       - name: cargo clippy (CPU-only)
-        run: cargo clippy -p ekit-core -p ekit-ffi --no-default-features --all-targets -- -D warnings
+        run: cargo clippy --locked -p ekit-core -p ekit-ffi --no-default-features --all-targets -- -D warnings
       - name: cargo test ekit-core (CPU-only)
-        run: cargo test -p ekit-core
+        run: cargo test --locked -p ekit-core
       - name: cargo test ekit-ffi (CPU-only)
-        run: cargo test -p ekit-ffi --no-default-features
+        run: cargo test --locked -p ekit-ffi --no-default-features
       - name: Build the CPU-only ekit-ffi (release)
         run: |
-          cargo build -p ekit-ffi --release --no-default-features
+          cargo build --locked -p ekit-ffi --release --no-default-features
           ls -la target/release/libekt.so target/release/libekt.a
           n=$(nm -D target/release/libekt.so | grep -c ' T ekt_')
           echo "exported ekt_* symbols: $n"
@@ -220,6 +223,7 @@ jobs:
     # wasi-sdk and re-decides the same files through the C ABI. Tier 2:
     # wasm32-unknown-unknown (no WASI: browsers, engine embeddings) builds.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       WASI_SDK_VERSION: "25"
     steps:
@@ -240,19 +244,19 @@ jobs:
           export CARGO_TARGET_WASM32_WASIP1_RUNNER="wasmtime run --dir=$GITHUB_WORKSPACE::$GITHUB_WORKSPACE"
           # The tests that start threads or write temp files are left out:
           # wasip1 has neither. Every decision test is in.
-          cargo test -p ekit-core --target wasm32-wasip1 \
+          cargo test --locked -p ekit-core --target wasm32-wasip1 \
             --test golden --test compact --test considerations --test curves --test diplomat \
             --test explain --test life --test lint --test params --test showcase --test train \
             -- --nocapture 2>&1 | tee wasm-test.log
-          cargo test -p ekit-core --target wasm32-wasip1 --lib -- dmath:: cpu:: 2>&1 | tee -a wasm-test.log
+          cargo test --locked -p ekit-core --target wasm32-wasip1 --lib -- dmath:: cpu:: 2>&1 | tee -a wasm-test.log
           grep -q 'the_golden_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
           grep -q 'the_committed_golden_replay_re_decides_bit_for_bit_here ... ok' wasm-test.log
           grep -q 'the_considerations_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
       - name: Build the CPU-only C library for wasm32-wasip1 and wasm32-unknown-unknown
         run: |
-          cargo build -p ekit-ffi --release --no-default-features --target wasm32-wasip1
-          cargo build -p ekit-ffi --release --no-default-features --target wasm32-unknown-unknown
-          cargo build -p ekit-core --release --target wasm32-unknown-unknown
+          cargo build --locked -p ekit-ffi --release --no-default-features --target wasm32-wasip1
+          cargo build --locked -p ekit-ffi --release --no-default-features --target wasm32-unknown-unknown
+          cargo build --locked -p ekit-core --release --target wasm32-unknown-unknown
           ls -l target/wasm32-wasip1/release/libekt.a target/wasm32-wasip1/release/ekt.wasm \
             target/wasm32-unknown-unknown/release/libekt.a target/wasm32-unknown-unknown/release/ekt.wasm
       - name: A C program linked against libekt.a (wasi-sdk) re-decides the golden battles
@@ -278,6 +282,7 @@ jobs:
     # Tier 1: GitHub's arm64 Linux runner re-decides the golden battles
     # (Rust and through the C ABI) against the digests recorded on x86_64.
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -285,13 +290,13 @@ jobs:
       - name: cargo test ekit-core (CPU-only, golden battles included)
         run: |
           uname -m
-          cargo test -p ekit-core -- --nocapture 2>&1 | tee test.log
+          cargo test --locked -p ekit-core -- --nocapture 2>&1 | tee test.log
           grep -q 'the_golden_battle_decides_the_same_bits_on_every_platform ... ok' test.log
       - name: cargo test ekit-ffi (CPU-only)
-        run: cargo test -p ekit-ffi --no-default-features
+        run: cargo test --locked -p ekit-ffi --no-default-features
       - name: Build the CPU-only C library and run the C examples against it
         run: |
-          cargo build -p ekit-ffi --release --no-default-features
+          cargo build --locked -p ekit-ffi --release --no-default-features
           for ex in think_cpu replay_check; do
             cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
               "crates/ekit-ffi/examples/c/$ex.c" target/release/libekt.a \
@@ -309,6 +314,7 @@ jobs:
     # libekt.a). Not run: an arm64 emulator on an x86_64 runner is slow
     # and flaky, and Linux ARM64 runs the same aarch64 code generation.
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       API: "24"
     steps:
@@ -330,14 +336,14 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Build the CPU-only library (libekt.so, libekt.a)
         run: |
-          cargo build -p ekit-ffi --release --no-default-features --target aarch64-linux-android
+          cargo build --locked -p ekit-ffi --release --no-default-features --target aarch64-linux-android
           ls -l target/aarch64-linux-android/release/libekt.so target/aarch64-linux-android/release/libekt.a
           n=$("$NDK_BIN/llvm-nm" -D --defined-only target/aarch64-linux-android/release/libekt.so | grep -c ' T ekt_')
           echo "exported ekt_* symbols: $n"
           [ "$n" -ge 140 ]
       - name: Build the golden tests and the C replay checker
         run: |
-          cargo test -p ekit-core --target aarch64-linux-android --test golden --no-run
+          cargo test --locked -p ekit-core --target aarch64-linux-android --test golden --no-run
           "$NDK_BIN/aarch64-linux-android$API-clang" -std=c99 -Wall -Wextra -Werror \
             -I crates/ekit-ffi/include crates/ekit-ffi/examples/c/replay_check.c \
             target/aarch64-linux-android/release/libekt.a -lm -ldl -o target/ekt_replay_check
@@ -354,6 +360,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.macos) ||
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
     runs-on: macos-latest
+    timeout-minutes: 30
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -363,12 +370,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the CPU-only library (libekt.a)
         run: |
-          cargo build -p ekit-ffi --release --no-default-features --target aarch64-apple-ios
+          cargo build --locked -p ekit-ffi --release --no-default-features --target aarch64-apple-ios
           ls -l target/aarch64-apple-ios/release/libekt.a
           lipo -info target/aarch64-apple-ios/release/libekt.a
       - name: Build the golden tests and the C replay checker
         run: |
-          cargo test -p ekit-core --target aarch64-apple-ios --test golden --no-run
+          cargo test --locked -p ekit-core --target aarch64-apple-ios --test golden --no-run
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=12.0 -std=c99 -Wall -Wextra -Werror \
             -I crates/ekit-ffi/include crates/ekit-ffi/examples/c/replay_check.c \
             target/aarch64-apple-ios/release/libekt.a -o target/ekt_replay_check
@@ -377,6 +384,7 @@ jobs:
   header:
     name: C header in sync (cbindgen 0.29.4)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -395,7 +403,7 @@ jobs:
       - name: ekt_core.h is byte-identical to its declarations in ekt.h
         # The core tier is generated from the (just regenerated) full header;
         # this fails on any drift and names the declarations that differ.
-        run: cargo test -p ekit-ffi --no-default-features --test core_header
+        run: cargo test --locked -p ekit-ffi --no-default-features --test core_header
 
   macos:
     name: macOS (Metal) build/test + C smoke
@@ -406,6 +414,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && inputs.macos) ||
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
     runs-on: macos-latest
+    timeout-minutes: 30
     env:
       EKT_REQUIRE_GPU: "1"
       WGPU_BACKEND: metal
@@ -416,16 +425,16 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Probe GPU adapters
-        run: cargo run -p ekit-core --features gpu --example adapter_probe
+        run: cargo run --locked -p ekit-core --features gpu --example adapter_probe
       - name: cargo check
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
       - name: cargo clippy
         # On failure the lints go into the run's annotations: the log host
         # is not always reachable, the annotations always are.
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
             { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
             if [ -s lints.txt ]; then
               echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
@@ -434,7 +443,7 @@ jobs:
           }
       - name: cargo test
         run: |
-          cargo test --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
           if [ "$EKT_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped although EKT_REQUIRE_GPU=1"
             exit 1
@@ -453,28 +462,28 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p ekit-core --features gpu --example matmul_bench -- --min-ms 0 64 256
-      - name: Measurement report (step 9, this runner's hardware)
+        run: cargo run --locked -p ekit-core --features gpu --example matmul_bench -- --min-ms 0 64 256
+      - name: Measurement report (this runner's hardware)
         # Release build of the CPU thinker and the GPU profile on this runner,
         # posted as a notice annotation so the numbers can be read without
         # the log host. Not a gate: it reports, it does not judge.
         shell: bash
         run: |
-          EKT_COMMIT="${GITHUB_SHA::7}" cargo run --release -q -p ekit-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
-          cargo run --release -q -p ekit-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
+          EKT_COMMIT="${GITHUB_SHA::7}" cargo run --locked --release -q -p ekit-core --features gpu --example measure -- --rows 8192 2>&1 | tee measure.md
+          cargo run --locked --release -q -p ekit-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build ekit-ffi (cdylib + staticlib) and query native libs
         run: |
           # Force rustc to run so it prints the link line for the staticlib.
           touch crates/ekit-ffi/src/lib.rs
-          cargo rustc --color never -p ekit-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          cargo rustc --locked --color never -p ekit-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1)
           if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
           echo "native-static-libs: $libs"
           echo "EKT_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
           ls -l target/debug/libekt.a target/debug/libekt.dylib
       - name: Build the ekt-host helper
-        run: cargo build -p ekit-remote --bin ekt-host
+        run: cargo build --locked -p ekit-remote --bin ekt-host
       - name: Build and run C smoke tests (clang)
         env:
           EKT_HOST_PATH: target/debug/ekt-host
@@ -491,6 +500,8 @@ jobs:
   windows:
     name: Windows (DX12) build/test + C smoke (MSVC)
     runs-on: windows-latest
+    # Measured about 30 minutes with a warm cache.
+    timeout-minutes: 60
     env:
       EKT_REQUIRE_GPU: "1"
       WGPU_BACKEND: dx12
@@ -504,16 +515,16 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - name: Probe GPU adapters
-        run: cargo run -p ekit-core --features gpu --example adapter_probe
+        run: cargo run --locked -p ekit-core --features gpu --example adapter_probe
       - name: cargo check
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
       - name: cargo clippy
         # On failure the lints go into the run's annotations: the log host
         # is not always reachable, the annotations always are.
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
             { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
             if [ -s lints.txt ]; then
               echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
@@ -522,7 +533,7 @@ jobs:
           }
       - name: cargo test
         run: |
-          cargo test --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
           if [ "$EKT_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped although EKT_REQUIRE_GPU=1"
             exit 1
@@ -541,18 +552,18 @@ jobs:
       - name: Quick benchmark (end-to-end vs GPU timestamps)
         # Few iterations, small sizes: it reports whether the adapter has
         # TIMESTAMP_QUERY and the two timings; it is not a performance gate.
-        run: cargo run -p ekit-core --features gpu --example matmul_bench -- --min-ms 0 64 256
+        run: cargo run --locked -p ekit-core --features gpu --example matmul_bench -- --min-ms 0 64 256
       - name: Build ekit-ffi (cdylib + staticlib) and query native libs
         run: |
           touch crates/ekit-ffi/src/lib.rs
-          cargo rustc --color never -p ekit-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          cargo rustc --locked --color never -p ekit-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1 | tr -d '\r')
           if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
           echo "native-static-libs: $libs"
           echo "EKT_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
           ls -l target/debug/ekt.lib target/debug/ekt.dll
       - name: Build the ekt-host helper
-        run: cargo build -p ekit-remote --bin ekt-host
+        run: cargo build --locked -p ekit-remote --bin ekt-host
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Build and run C smoke tests (MSVC cl /W4 /WX)
         shell: pwsh
@@ -586,6 +597,7 @@ jobs:
     # runs (merges to main, workflow_dispatch with "macos", a "macos" label).
     name: desync check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -596,9 +608,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the CPU-only library and query its native libs
         run: |
-          cargo build -p ekit-ffi --release --no-default-features
+          cargo build --locked -p ekit-ffi --release --no-default-features
           touch crates/ekit-ffi/src/lib.rs
-          cargo rustc --color never -p ekit-ffi --release --no-default-features --lib -- --print native-static-libs 2>&1 | tee native.log
+          cargo rustc --locked --color never -p ekit-ffi --release --no-default-features --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1 | tr -d '\r')
           echo "native-static-libs: $libs"
           echo "EKT_NATIVE_LIBS=$libs" >> "$GITHUB_ENV"
@@ -608,7 +620,7 @@ jobs:
         run: |
           export EKT_RUSTC_VERSION=$(rustc -V | cut -d' ' -f2)
           set +e
-          cargo run -q --release -p ekit-core --no-default-features --example desync_check 2>&1 | tee desync_rust.log
+          cargo run --locked -q --release -p ekit-core --no-default-features --example desync_check 2>&1 | tee desync_rust.log
           status=${PIPESTATUS[0]}
           set -e
           line=$(grep '^EKIT-DESYNC v1 ' desync_rust.log | tr -d '\r')
@@ -650,6 +662,7 @@ jobs:
     # diffs them.
     name: lockstep demo (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -659,7 +672,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build the demo
-        run: cargo build --release -p ekit-core --no-default-features --example lockstep
+        run: cargo build --locked --release -p ekit-core --no-default-features --example lockstep
       - name: Lockstep, perturbed lockstep, rollback
         run: |
           demo=target/release/examples/lockstep
@@ -690,6 +703,7 @@ jobs:
     name: lockstep logs identical across OSes
     needs: lockstep
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -712,6 +726,7 @@ jobs:
     name: lockstep demo (macos-latest) vs Linux
     needs: lockstep
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -722,5 +737,5 @@ jobs:
           path: lockstep-Linux
       - name: Run and diff
         run: |
-          cargo run -q --release -p ekit-core --no-default-features --example lockstep -- --cross-platform macos.log
+          cargo run --locked -q --release -p ekit-core --no-default-features --example lockstep -- --cross-platform macos.log
           diff lockstep-Linux/lockstep.log macos.log
