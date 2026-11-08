@@ -20,6 +20,7 @@ use std::thread::JoinHandle;
 use crate::brain::Brain;
 use crate::error::{CoreError, Result};
 use crate::modes::ModeState;
+use crate::thinker::RowStatus;
 use crate::thinker::{
     CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport, TraceEntry,
 };
@@ -83,6 +84,8 @@ struct WorkerOut {
     traces: Vec<TraceEntry>,
     /// The worker's rows' modes after the call (capacity `chunk_rows`).
     modes: Vec<ModeState>,
+    /// The worker's rows' statuses after the call (capacity `chunk_rows`).
+    status: Vec<RowStatus>,
 }
 
 struct Shared {
@@ -131,11 +134,16 @@ impl ThinkPool {
             modes
                 .try_reserve_exact(chunk_rows as usize)
                 .map_err(|_| CoreError::CapacityExceeded("not enough memory for max_batch"))?;
+            let mut status = Vec::new();
+            status
+                .try_reserve_exact(chunk_rows as usize)
+                .map_err(|_| CoreError::CapacityExceeded("not enough memory for max_batch"))?;
             outs.push(Mutex::new(WorkerOut {
                 result: None,
                 nonfinite_rows: 0,
                 traces,
                 modes,
+                status,
             }));
         }
         let shared = Arc::new(Shared {
@@ -265,6 +273,7 @@ impl<'a> Dispatch<'a> {
                     nonfinite_rows: o.nonfinite_rows,
                     traces: &o.traces,
                     modes: &o.modes,
+                    status: &o.status,
                 },
             );
         }
@@ -299,6 +308,7 @@ pub(crate) struct WorkerOutView<'a> {
     pub(crate) nonfinite_rows: u32,
     pub(crate) traces: &'a [TraceEntry],
     pub(crate) modes: &'a [ModeState],
+    pub(crate) status: &'a [RowStatus],
 }
 
 fn worker(shared: Arc<Shared>, index: usize, mut sub: CpuThinker) {
@@ -355,12 +365,14 @@ fn worker(shared: Arc<Shared>, index: usize, mut sub: CpuThinker) {
             let mut o = lock(&shared.outs[index]);
             o.traces.clear();
             o.modes.clear();
+            o.status.clear();
             match r {
                 Ok(res) => {
                     o.nonfinite_rows = sub.nonfinite_rows();
                     // Within the capacity reserved at creation: no allocation.
                     o.traces.extend_from_slice(sub.traces());
                     o.modes.extend_from_slice(sub.row_modes());
+                    o.status.extend_from_slice(sub.row_status());
                     o.result = Some(res);
                 }
                 Err(_) => {
@@ -377,6 +389,7 @@ fn worker(shared: Arc<Shared>, index: usize, mut sub: CpuThinker) {
             o.nonfinite_rows = 0;
             o.traces.clear();
             o.modes.clear();
+            o.status.clear();
         }
         let mut st = lock(&shared.state);
         st.remaining -= 1;

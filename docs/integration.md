@@ -178,6 +178,14 @@ as it is.
   (`rows_no_legal`). A target or waypoint slot with nothing legal returns
   `EKT_NO_ID`. A failed row (wrong length, infinite value, unknown style,
   NaN parameter) keeps its last decision (`rows_failed`).
+- **Why a row failed.** `ekt_thinker_row_status` gives every row of the
+  last call an `EktRowStatus` code: bad observation, reserved word set,
+  `legal_count` above 64, unknown mode or style (these fail the row), a
+  legal verb id outside the brain (decided; the id is ignored) or no legal
+  verb. `ekt_thinker_first_bad_row` names the first bad one. With
+  `ekt_thinker_set_strict(thinker, 1)` a batch with a bad row decides
+  nothing and returns `EKT_STATUS_INVALID_ARGUMENT` naming that row; use it
+  in development builds to catch mistakes early.
 - **Stale results.** The call takes the game's `state_version` and echoes it
   in the report. `ekt_decisions_apply` copies the result into the live
   decisions only while the versions still match; otherwise it returns
@@ -489,6 +497,14 @@ style names, and may add or drop curves (the thinker's rows are sized for the
 maximum). CPU only; through the helper as `ekt_remote_slots_*`.
 
 ## 9. Stability: C ABI 1
+
+**Layout checks.** Compiled as C11 or C++11 (or later), both headers check
+every struct's size and field offsets against the library with
+`_Static_assert` / `static_assert`, so a header and library that drifted
+apart fail to compile. Structs with pointer or `size_t` fields
+(`EktTensorView`, `EktTensorViewMut`, `EktRemoteOptions`) and alignments
+are checked on 64-bit targets only; on 32-bit targets every other struct
+has the same size and offsets (i686 Linux aligns `uint64_t` to 4).
 
 **Start with the core tier.** `include/ekt_core.h` declares the 24
 functions (and only the types they use) an integration needs; most games

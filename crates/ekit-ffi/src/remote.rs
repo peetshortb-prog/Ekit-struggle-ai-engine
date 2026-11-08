@@ -1,4 +1,4 @@
-//! Out-of-process mode (ABI 5): the GPU engine lives in a `ekt-host` helper
+//! Out-of-process mode: the GPU engine lives in a `ekt-host` helper
 //! process; these functions talk to it through fixed shared memory.
 //!
 //! * `ekt_remote_create` / `ekt_remote_plan_create` / `ekt_remote_respawn`
@@ -15,7 +15,7 @@
 //!   host at load; `ekt_remote_think_cpu` runs the same CPU thinker as
 //!   `ekt_thinker_think_cpu` in the host and waits for its answer (bounded by
 //!   `request_timeout_ns`). Same file, same ids. Brains are re-loaded by
-//!   `ekt_remote_respawn`. (ABI 7)
+//!   `ekt_remote_respawn`.
 //! * The whole pulse through the host (protocol 5): the host's thinker runs
 //!   on worker threads of the helper process (`threads` of `ekt_remote_brain_load_file`;
 //!   the game process spawns none), life tables live in the host

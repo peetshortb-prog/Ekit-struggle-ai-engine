@@ -140,6 +140,7 @@ struct EktTrainReport size=64 align=4
   EktTrainReport.max_abs_change @28
   EktTrainReport.reserved_tail @32
 enum EktTraceReason size=4 align=4
+enum EktRowStatus size=4 align=4
 struct EktDecision size=20 align=4
   EktDecision.verb_id @0
   EktDecision.action_id @4

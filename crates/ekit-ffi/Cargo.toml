@@ -38,6 +38,11 @@ ekit-core = { path = "../ekit-core" }
 ekit-sync = { path = "../ekit-sync" }
 ekit-remote = { path = "../ekit-remote", optional = true }
 
+# Counts heap allocations with a global allocator: no test harness (its
+# threads allocate at random moments).
+[[test]]
+name = "compact_alloc"
+harness = false
 # Plain `main`, no test harness: a process-wide counting allocator would
 # charge libtest's own threads to the sync tracer.
 [[test]]

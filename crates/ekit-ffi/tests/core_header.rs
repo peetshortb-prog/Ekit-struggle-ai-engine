@@ -171,11 +171,44 @@ fn generate(ekt_h: &str) -> String {
         out.push_str(f);
         out.push_str("\n\n");
     }
-    out.push_str(
-        "#ifdef __cplusplus\n}  // extern \"C\"\n#endif  // __cplusplus\n\n\
-#endif  // EKT_H\n\n#endif  /* EKT_CORE_H */\n",
-    );
+    out.push_str("#ifdef __cplusplus\n}  // extern \"C\"\n#endif  // __cplusplus\n\n");
+    // ekt.h's layout checks, for the core structs only.
+    let checks = layout_checks(ekt_h);
+    let (pre, rest) = checks
+        .split_first()
+        .expect("layout checks at the end of ekt.h");
+    let (post, per_type) = rest.split_last().expect("layout checks end");
+    out.push_str(pre);
+    out.push_str("\n\n");
+    for c in per_type {
+        if core.contains(checked_type(c).as_str()) {
+            out.push_str(c);
+            out.push_str("\n\n");
+        }
+    }
+    out.push_str(post);
+    out.push_str("\n\n#endif  // EKT_H\n\n#endif  /* EKT_CORE_H */\n");
     out
+}
+
+/// The layout-check block at the end of `ekt.h`, in chunks: the macros,
+/// one chunk per struct, the `#undef`s.
+fn layout_checks(ekt_h: &str) -> Vec<&str> {
+    let a = ekt_h
+        .find("// Layout checks")
+        .expect("layout checks in ekt.h");
+    let end = "#endif  // layout checks";
+    let b = ekt_h[a..].find(end).expect("layout checks end") + a + end.len();
+    ekt_h[a..b].split("\n\n").collect()
+}
+
+/// The struct one chunk of layout checks is about.
+fn checked_type(chunk: &str) -> String {
+    let at = chunk.find("sizeof(").expect("a size check") + "sizeof(".len();
+    chunk[at..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect()
 }
 
 fn read(name: &str) -> String {

@@ -33,22 +33,24 @@
 //!   counted (`EktTickReport::cap_overruns`, `ekt_engine_cap_stats`) and make
 //!   the cost model more conservative for plans created afterwards
 //!   (`ekt_plan_within_cap` tells when to re-create a plan).
-//! * Optional helper process (`ekt_remote_*`, ABI 5): the engine runs in a
+//! * Optional helper process (`ekt_remote_*`): the engine runs in a
 //!   separate `ekt-host` process so a GPU driver crash or hang cannot take
 //!   the game down; see the `remote` module. The in-process API above is
 //!   unchanged and remains the default.
-//! * Row ops (ABI 6): `ekt_graph_unary` appends ReLU, softmax (last axis) and
+//! * Row ops: `ekt_graph_unary` appends ReLU, softmax (last axis) and
 //!   sum / max reductions (last axis or all elements). They run as bounded
 //!   GPU passes, so they work with every plan kind (sliced, capped,
 //!   budgeted) and in the helper process. `ekt_graph_op` takes only the
 //!   two-operand ops.
-//! * Plug-and-play NPC brain files and batched execution (ABI 7): `ekt_brain_*`
+//! * Plug-and-play NPC brain files and batched execution: `ekt_brain_*`
 //!   loads a self-contained binary brain file (`EktBrain`), computes the exact
 //!   `max_batch` from a `EktRingConfig`, builds the batched compute `EktGraph`,
 //!   binds `EktTensorView` inputs without heap allocation, and selects actions
 //!   under the action mask and confidence-threshold supervisor.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+// Library code reports errors instead of panicking; tests may unwrap.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 // A reduced build (no `gpu`, no `remote`) keeps every entry point and type
 // so the header stays one; the helpers that serve only the compiled-out
 // bodies then go unused, and the early `return` of each stub becomes the
@@ -610,9 +612,42 @@ pub struct EktTrain {
 /// Opaque deterministic CPU thinker handle.
 pub struct EktThinker {
     inner: CpuThinker,
-    /// Full rows `ekt_thinker_think_compact` expands into: allocated once, at
-    /// the first compact call, for `max_batch` rows.
+    /// Full rows `ekt_thinker_think_compact` expands into: sized at create
+    /// (`COMPACT_DEFAULT_ROWS`, at most `max_batch`), grown only by
+    /// `ekt_thinker_reserve_compact` or a bigger compact batch.
     compact: Vec<NpcCandidates>,
+}
+
+/// Compact rows a thinker can expand from create on, without allocating:
+/// 1,024 full rows (about 1.1 MiB), or `max_batch` if smaller.
+const COMPACT_DEFAULT_ROWS: u32 = 1024;
+
+/// A compact expansion buffer of `rows` full rows (`CapacityExceeded` if
+/// the memory is not there).
+fn compact_buf(rows: usize) -> Result<Vec<NpcCandidates>, EktStatus> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(rows).map_err(|_| {
+        fail(
+            EktStatus::CapacityExceeded,
+            "not enough memory for the compact rows",
+        )
+    })?;
+    buf.resize(rows, NpcCandidates::default());
+    Ok(buf)
+}
+
+/// Grow `buf` to `rows` full rows (no-op if it holds that many).
+fn grow_compact(buf: &mut Vec<NpcCandidates>, rows: usize) -> Result<(), EktStatus> {
+    if buf.len() < rows {
+        buf.try_reserve_exact(rows - buf.len()).map_err(|_| {
+            fail(
+                EktStatus::CapacityExceeded,
+                "not enough memory for the compact rows",
+            )
+        })?;
+        buf.resize(rows, NpcCandidates::default());
+    }
+    Ok(())
 }
 
 /// Opaque crowd cursor: round-robin position and adaptive row cap over one
@@ -926,6 +961,33 @@ pub enum EktTraceReason {
     Varied = 6,
 }
 
+/// What happened to one row of a thinker's last decision call
+/// (`ekt_thinker_row_status`). Codes 1 to 5 fail the row: it keeps its last
+/// decision and counts in `rows_failed`. New codes may be added; treat an
+/// unknown one as a failure.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EktRowStatus {
+    /// Decided.
+    Ok = 0,
+    /// The observation row was short, long or not finite (or the adapter
+    /// refused it).
+    BadObservation = 1,
+    /// A reserved word of the candidates was set.
+    ReservedSet = 2,
+    /// `legal_count` above `EKT_MAX_LEGAL_VERBS`.
+    TooManyLegal = 3,
+    /// A mode the brain lacks (or a mode on a brain without modes).
+    BadMode = 4,
+    /// A style the brain lacks.
+    BadStyle = 5,
+    /// Decided, but some legal verb ids were outside the brain and were
+    /// ignored. A strict thinker refuses the batch instead.
+    UnknownVerb = 6,
+    /// Valid, but no legal verb was left: it kept its last decision.
+    NoLegalVerb = 7,
+}
+
 /// Three-ID decision output for one NPC row.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -982,13 +1044,13 @@ pub struct EktTraceEntry {
     /// flag was up.
     pub style_id: u32,
     /// The mode the row was decided in (after any transition); 0 for a
-    /// brain without modes. (Was a reserved word.)
+    /// brain without modes.
     pub mode_id: u32,
     /// The mode the row was in before this pulse (`mode_id` when no
-    /// transition fired). (Was a reserved word.)
+    /// transition fired).
     pub mode_from_id: u32,
     /// The transition that fired this pulse, counted from 1 in file order;
-    /// 0 = none. (Was a reserved word.)
+    /// 0 = none.
     pub mode_transition: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
     pub reserved_tail: [u32; 1],
@@ -1060,12 +1122,11 @@ pub struct EktNpcCandidates {
     /// The NPC's mode, for a brain with `modes = ...` (`0` = the initial
     /// mode): send back the `mode_id` the last call returned for this NPC
     /// (`ekt_thinker_modes`). Must be 0 for a brain without modes; a mode
-    /// the brain lacks fails the row. (Was a reserved word: 0 keeps the old
-    /// behaviour.)
+    /// the brain lacks fails the row.
     pub mode_id: u32,
     /// Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
     /// send back the last call's `mode_age_pulses`. Must be 0 for a brain
-    /// without modes. (Was a reserved word.)
+    /// without modes.
     pub mode_age_pulses: u32,
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
@@ -1231,7 +1292,7 @@ pub struct EktExplainVerb {
     /// Number of the verb's terms there.
     pub term_count: u32,
     /// The row's mode's `bias` line for this verb, included in `logit` (0
-    /// without one). (Was a reserved word.)
+    /// without one).
     pub mode_term: f32,
     /// Written as 0.
     pub reserved_tail: [u32; 3],
@@ -1252,7 +1313,7 @@ pub struct EktExplainReport {
     /// Terms written in all.
     pub term_count: u32,
     /// The mode the row was decided in (0 without modes). Its legal list
-    /// narrows each verb's `legal`. (Was a reserved word.)
+    /// narrows each verb's `legal`.
     pub mode_id: u32,
     /// The mode before this pulse (`mode_id` when no transition fired).
     pub mode_from_id: u32,
@@ -1365,6 +1426,7 @@ fn map_err(e: CoreError) -> EktStatus {
         | CoreError::FileSyntax { .. }
         | CoreError::Replay(_) => EktStatus::InvalidArgument,
         CoreError::StaleState { .. } => EktStatus::StaleState,
+        CoreError::InvalidRow { .. } => EktStatus::InvalidArgument,
         CoreError::StaleTicket => EktStatus::InvalidTicket,
         CoreError::Busy => EktStatus::Busy,
         CoreError::NotReady => EktStatus::NotReady,
@@ -2617,9 +2679,7 @@ pub unsafe extern "C" fn ekt_brain_load(
         }
         // SAFETY: `bytes` is non-null and valid for `len` reads by contract.
         let slice = unsafe { std::slice::from_raw_parts(bytes, len) };
-        let brain = if slice.len() >= 8
-            && u64::from_le_bytes(slice[..8].try_into().unwrap()) == ekit_core::brain::BRAIN_MAGIC
-        {
+        let brain = if slice.starts_with(&ekit_core::brain::BRAIN_MAGIC.to_le_bytes()) {
             Brain::from_bytes(slice).map_err(map_err)?
         } else {
             let text = std::str::from_utf8(slice).map_err(|_| {
@@ -3555,10 +3615,8 @@ pub unsafe extern "C" fn ekt_thinker_create(
             .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
         let t =
             CpuThinker::with_threads(&b.inner, max_batch, max_trace, threads).map_err(map_err)?;
-        let handle = Box::into_raw(Box::new(EktThinker {
-            inner: t,
-            compact: Vec::new(),
-        }));
+        let compact = compact_buf(max_batch.min(COMPACT_DEFAULT_ROWS) as usize)?;
+        let handle = Box::into_raw(Box::new(EktThinker { inner: t, compact }));
         // SAFETY: as above.
         unsafe { out.write(handle) };
         Ok(())
@@ -3947,6 +4005,116 @@ pub unsafe extern "C" fn ekt_thinker_modes(
     })
 }
 
+/// Every row's `EktRowStatus` code after the thinker's last decision call
+/// (`ekt_thinker_think_cpu`, `_life`, `_compact` or `_gpu`; threads
+/// included), in batch order: one `uint32_t` per row. `*out_count` (may be
+/// NULL) is the number of rows; it is 0 after an `ekt_thinker_think_budget`
+/// frame or a call that failed before looking at rows. After a strict
+/// refusal it holds every row's checks. With `max_rows` smaller than that
+/// count nothing is copied and `EKT_STATUS_CAPACITY_EXCEEDED` is returned.
+/// Allocates nothing.
+///
+/// # Safety
+/// `thinker` must be a live handle; `out` valid for `max_rows` writes (NULL
+/// allowed when `max_rows == 0`); `out_count` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_row_status(
+    thinker: *const EktThinker,
+    out: *mut u32,
+    max_rows: u32,
+    out_count: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        let st = t.inner.row_status();
+        if !out_count.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_count.write(st.len() as u32) };
+        }
+        if st.len() > max_rows as usize {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "max_rows is smaller than the last call's rows",
+            ));
+        }
+        if st.is_empty() {
+            return Ok(());
+        }
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        for (i, &s) in st.iter().enumerate() {
+            // SAFETY: `out` is valid for `max_rows >= st.len()` writes.
+            unsafe { out.add(i).write(s as u32) };
+        }
+        Ok(())
+    })
+}
+
+/// The first bad row of the thinker's last decision call: a row whose
+/// status fails it (codes 1 to 5) or `EKT_ROW_STATUS_UNKNOWN_VERB`.
+/// `*out_row` is `EKT_NO_ID` and `*out_status` `EKT_ROW_STATUS_OK` when
+/// there is none. After a strict refusal this is the row that refused it.
+///
+/// # Safety
+/// `thinker` must be a live handle; `out_row` and `out_status` NULL or
+/// valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_first_bad_row(
+    thinker: *const EktThinker,
+    out_row: *mut u32,
+    out_status: *mut u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        let (row, st) = t
+            .inner
+            .first_bad_row()
+            .map_or((EKT_NO_ID, 0), |(r, s)| (r, s as u32));
+        // SAFETY: each non-null output is writable by contract.
+        unsafe {
+            if !out_row.is_null() {
+                out_row.write(row);
+            }
+            if !out_status.is_null() {
+                out_status.write(st);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Strict mode (`strict` 1; 0 is the default): a decision call with a bad
+/// row (see `ekt_thinker_first_bad_row`) returns
+/// `EKT_STATUS_INVALID_ARGUMENT` naming the first one, and decides nothing,
+/// instead of failing just that row. Read the row and reason with
+/// `ekt_thinker_first_bad_row`. An `ekt_thinker_think_budget` frame stops at
+/// the chunk with the bad row; the chunks before it are decided. Any other
+/// `strict` value is `EKT_STATUS_INVALID_ARGUMENT`.
+///
+/// # Safety
+/// `thinker` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_set_strict(
+    thinker: *mut EktThinker,
+    strict: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let t = unsafe { thinker.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        if strict > 1 {
+            return Err(fail(EktStatus::InvalidArgument, "strict must be 0 or 1"));
+        }
+        t.inner.set_strict(strict == 1);
+        Ok(())
+    })
+}
+
 /// Look up a mode id by its NUL-terminated `name` (`modes = ...` order; 0 is
 /// the initial mode). `EKT_STATUS_INVALID_ARGUMENT` if `brain` has no such
 /// mode.
@@ -4060,6 +4228,7 @@ pub unsafe extern "C" fn ekt_thinker_think_cpu(
     })
 }
 
+/// `ekt_thinker_think_cpu` with long-term life.
 /// `ekt_thinker_think_cpu` for a squad (brain format 16): the brain's
 /// `token`, `role` and target hysteresis lines coordinate the rows of this
 /// batch. `squad_rows` (`batch_rows` entries, in/out) is each row's
@@ -4214,9 +4383,11 @@ pub unsafe extern "C" fn ekt_thinker_think_life(
 /// (`EKT_STATUS_CAPACITY_EXCEEDED` or `EKT_STATUS_INVALID_ARGUMENT`) before
 /// anything is decided.
 ///
-/// The first compact call on a thinker allocates its expansion buffer once
-/// (`max_batch` full rows); later calls allocate nothing. `life` NULL is
-/// the plain call (`residents` and `pulse` ignored).
+/// Allocates nothing for up to 1,024 rows (or `max_batch`, if smaller): the
+/// expansion buffer is sized at create. For bigger compact batches call
+/// `ekt_thinker_reserve_compact` once at load; otherwise the first such
+/// call grows the buffer to its `batch_rows` (one allocation). `life` NULL
+/// is the plain call (`residents` and `pulse` ignored).
 ///
 /// # Safety
 /// As `ekt_thinker_think_cpu` / `ekt_thinker_think_life`; `rows` valid for
@@ -4311,14 +4482,11 @@ pub unsafe extern "C" fn ekt_thinker_think_compact(
         // full rows never alias the thinker think_common borrows.
         // SAFETY: non-null (checked above); exclusivity is caller contract.
         let mut buf = std::mem::take(unsafe { &mut (*thinker).compact });
-        if buf.len() < max {
-            buf.try_reserve_exact(max - buf.len()).map_err(|_| {
-                fail(
-                    EktStatus::CapacityExceeded,
-                    "not enough memory for the compact rows",
-                )
-            })?;
-            buf.resize(max, NpcCandidates::default());
+        // Only past the reserved rows (see the doc): grows to this batch.
+        if let Err(e) = grow_compact(&mut buf, b) {
+            // SAFETY: as above.
+            unsafe { (*thinker).compact = buf };
+            return Err(e);
         }
         let result = ekit_core::compact::expand(rs, ts, ws, ls, &mut buf[..b])
             .map_err(map_err)
@@ -4350,6 +4518,34 @@ pub unsafe extern "C" fn ekt_thinker_think_compact(
         // SAFETY: as above.
         unsafe { (*thinker).compact = buf };
         result
+    })
+}
+
+/// Size the thinker's compact expansion buffer for `rows` compact rows
+/// (at most its `max_batch`), so `ekt_thinker_think_compact` with up to that
+/// many rows allocates nothing. A thinker holds 1,024 (or `max_batch`) from
+/// create; call this at load for bigger compact batches. Never shrinks.
+/// `EKT_STATUS_CAPACITY_EXCEEDED` above `max_batch` or without the memory
+/// (about 1.1 KiB a row).
+///
+/// # Safety
+/// `thinker` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_reserve_compact(
+    thinker: *mut EktThinker,
+    rows: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let t = unsafe { thinker.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        if rows > t.inner.max_batch() {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "rows exceeds the thinker's max_batch",
+            ));
+        }
+        grow_compact(&mut t.compact, rows as usize)
     })
 }
 
@@ -6174,7 +6370,7 @@ pub unsafe extern "C" fn ekt_crowd_state(
 }
 
 /// Decide as many of the crowd's NPCs as fit in `budget_ns`, starting where
-/// the last frame stopped, and return (build-order step 6). `raw_or_features`,
+/// the last frame stopped, and return. `raw_or_features`,
 /// `candidates` and `decisions` hold the whole population (`population` rows,
 /// laid out as for `ekt_thinker_think_cpu`); `decisions` is in/out, and NPCs
 /// not reached this frame keep their entry. The walk wraps at the end of the
@@ -6834,7 +7030,7 @@ pub unsafe extern "C" fn ekt_squads_apply(
     })
 }
 
-/// Create a replay log for `brain` + `adapter` (build-order step 8): a ring
+/// Create a replay log for `brain` + `adapter`: a ring
 /// of `capacity_bytes` (at most 1 GiB) that must fit one record of
 /// `max_rows` rows. Recording copies plain data and allocates nothing; when
 /// the ring is full the oldest records go, so the log holds the latest calls.
@@ -7460,7 +7656,7 @@ pub unsafe extern "C" fn ekt_replay_digest_file(
     })
 }
 
-/// Create a training log for `brain` (build-order step 8, on request): a ring
+/// Create a training log for `brain` (on request): a ring
 /// of `capacity_bytes` (at most 1 GiB) of decided rows with their rewards.
 /// Recording allocates nothing; when the ring is full the oldest rows go.
 /// Learning never happens here: `ekt_train_write` saves the log, the offline
@@ -8535,35 +8731,59 @@ pub extern "C" fn ekt_perception_output_name(output: u32) -> *const c_char {
     s.as_ptr().cast()
 }
 
-const _: () = assert!(
-    std::mem::size_of::<EktMemoryConfig>() == std::mem::size_of::<ekit_core::MemoryConfig>()
-        && std::mem::size_of::<EktPerceiveTarget>()
-            == std::mem::size_of::<ekit_core::PerceiveTarget>()
-        && std::mem::size_of::<EktPerceiveInput>()
-            == std::mem::size_of::<ekit_core::PerceiveInput>()
-        && std::mem::size_of::<EktNoiseEvent>() == std::mem::size_of::<ekit_core::NoiseEvent>()
-        && std::mem::size_of::<EktPerceptionBinding>()
-            == std::mem::size_of::<ekit_core::PerceptionBinding>()
-        && std::mem::size_of::<EktSearchWaypoint>()
-            == std::mem::size_of::<ekit_core::SearchWaypoint>()
-        && std::mem::size_of::<EktMemoryView>() == std::mem::size_of::<ekit_core::MemoryView>()
-        && std::mem::size_of::<EktStimulus>() == std::mem::size_of::<ekit_core::Stimulus>()
-        && std::mem::offset_of!(EktPerceiveInput, targets)
-            == std::mem::offset_of!(ekit_core::PerceiveInput, targets)
-        && std::mem::offset_of!(EktMemoryConfig, max_age)
-            == std::mem::offset_of!(ekit_core::MemoryConfig, max_age)
-        && std::mem::offset_of!(EktMemoryView, pulses)
-            == std::mem::offset_of!(ekit_core::MemoryView, pulses)
-        && EKT_PERCEIVE_MAX_TARGETS == ekit_core::MAX_PERCEIVE_TARGETS
-        && EKT_MEMORY_MAX_STIMULI == ekit_core::MAX_STIMULI
-        && EKT_MEMORY_MAX_SEARCHED == ekit_core::MAX_SEARCHED
-        && EKT_MEMORY_MAX_KNOWN == ekit_core::MAX_KNOWN_TARGETS
-        && EKT_PERCEPTION_OUTPUTS == ekit_core::PERCEPTION_OUTPUTS
-        && EKT_PERCEIVE_SEARCHING == ekit_core::perception::PERCEIVE_SEARCHING
-        && EKT_STIMULUS_DAMAGE == ekit_core::perception::STIMULUS_DAMAGE
-        && EKT_PERCEPTION_MAX_THREAT as usize == ekit_core::perception::OUT_MAX_THREAT
-);
+/// Size of what `p` points at (for field sizes in a `const`).
+const fn pointee_size<T>(_: *const T) -> usize {
+    std::mem::size_of::<T>()
+}
 
+/// Compile-time proof that a C struct and the core struct the library
+/// casts it to agree on size, alignment, and every field's offset and size.
+/// The two patterns name every field with no `..`, so a field added to
+/// either side fails to compile until it is listed here.
+macro_rules! mirror {
+    ($c:ident = $r:path { $($f:ident),+ $(,)? }) => {
+        const _: () = {
+            use std::mem::{align_of, offset_of, size_of, MaybeUninit};
+            #[allow(dead_code)]
+            fn every_field(c: $c, r: $r) {
+                let $c { $($f: _),+ } = c;
+                let $r { $($f: _),+ } = r;
+            }
+            assert!(size_of::<$c>() == size_of::<$r>(), concat!(stringify!($c), ": size"));
+            assert!(align_of::<$c>() == align_of::<$r>(), concat!(stringify!($c), ": align"));
+            let c = MaybeUninit::<$c>::uninit();
+            let r = MaybeUninit::<$r>::uninit();
+            let (c, r) = (c.as_ptr(), r.as_ptr());
+            $(
+                assert!(
+                    offset_of!($c, $f) == offset_of!($r, $f),
+                    concat!(stringify!($c), ".", stringify!($f), ": offset")
+                );
+                // SAFETY: only field addresses are taken; nothing is read.
+                let (cf, rf) = unsafe { (&raw const (*c).$f, &raw const (*r).$f) };
+                assert!(
+                    pointee_size(cf) == pointee_size(rf),
+                    concat!(stringify!($c), ".", stringify!($f), ": size")
+                );
+            )+
+        };
+    };
+}
+
+mirror!(
+    EktResidentInfo = ekit_core::life::ResidentInfo {
+        goal_id,
+        goal_target_id,
+        plan,
+        plan_step,
+        interrupted,
+        progress,
+        pulses_on_goal,
+        deadline_pulse,
+        memory,
+        memory_len,
+        reserved
+    }
 /// One NPC's routine state (brain format 17: needs and orders), kept by the
 /// game beside the NPC's decision and passed to
 /// `ekt_thinker_think_routine` every pulse; the call updates it in place.
@@ -9044,11 +9264,36 @@ const _: () =
 const _: () = assert!(
     std::mem::size_of::<EktReplayReport>() == std::mem::size_of::<ekit_core::ReplayReport>()
 );
-const _: () =
-    assert!(std::mem::size_of::<EktThinkReport>() == std::mem::size_of::<ekit_core::ThinkReport>());
-const _: () = assert!(
-    std::mem::size_of::<EktFollowReport>() == std::mem::size_of::<ekit_core::FollowReport>()
+mirror!(
+    EktBudgetReport = ekit_core::crowd::BudgetReport {
+        rows_decided,
+        rows_processed,
+        rows_failed,
+        rows_no_legal,
+        trace_count,
+        first_row,
+        next_row,
+        next_row_cap,
+        chunks,
+        overrun,
+        budget_ns,
+        spent_ns,
+        state_version,
+        reserved_tail
+    }
 );
+mirror!(
+    EktCutoffReport = ekit_core::gpu::CutoffReport {
+        sizes_measured,
+        cutoff_rows,
+        gpu_max_batch,
+        runs,
+        wall_ns,
+        rows,
+        cpu_ns,
+        gpu_ns,
+        reserved_tail
+    }
 const _: () = assert!(
     std::mem::size_of::<EktSquadRow>() == std::mem::size_of::<ekit_core::SquadRow>()
         && std::mem::offset_of!(EktSquadRow, reserved)
@@ -9057,15 +9302,260 @@ const _: () = assert!(
 const _: () = assert!(
     std::mem::size_of::<EktCutoffReport>() == std::mem::size_of::<ekit_core::gpu::CutoffReport>()
 );
-const _: () = assert!(
-    std::mem::size_of::<EktBudgetReport>() == std::mem::size_of::<ekit_core::BudgetReport>()
+mirror!(
+    EktSharesReport = ekit_core::shares::SharesReport {
+        budget_ns,
+        spent_ns,
+        remaining_ns,
+        brains_done,
+        overrun,
+        frames,
+        overruns,
+        reserved_tail
+    }
 );
-const _: () = assert!(
-    std::mem::size_of::<EktResidentInfo>() == std::mem::size_of::<ekit_core::ResidentInfo>()
+mirror!(
+    EktFollowReport = ekit_core::squad::FollowReport {
+        followers,
+        copied,
+        kept,
+        reserved,
+        reserved_tail
+    }
 );
-const _: () = assert!(
-    std::mem::size_of::<EktSharesReport>() == std::mem::size_of::<ekit_core::SharesReport>()
+mirror!(
+    EktReplayReport = ekit_core::replay::ReplayReport {
+        records,
+        rows,
+        mismatched_records,
+        first_mismatch_record,
+        first_mismatch_row,
+        dropped_before,
+        wall_ns,
+        reserved_tail
+    }
 );
+mirror!(
+    EktTrainReport = ekit_core::train::TrainReport {
+        rows,
+        rows_used,
+        rows_skipped,
+        passes,
+        weights_changed,
+        dropped_before,
+        mean_reward,
+        max_abs_change,
+        reserved_tail
+    }
+);
+mirror!(
+    EktDecision = ekit_core::thinker::Decision {
+        verb_id,
+        action_id,
+        target_id,
+        waypoint_id,
+        score
+    }
+);
+mirror!(
+    EktTraceEntry = ekit_core::thinker::TraceEntry {
+        npc_id,
+        goal_id,
+        plan_step,
+        action_id,
+        target_id,
+        waypoint_id,
+        score,
+        top_feature_id,
+        reason,
+        goal_age_pulses,
+        style_id,
+        mode_id,
+        mode_from_id,
+        mode_transition,
+        reserved_tail
+    }
+);
+mirror!(
+    EktNpcCandidates = ekit_core::thinker::NpcCandidates {
+        npc_id,
+        interrupt,
+        trace_sample,
+        goal_id,
+        plan_step,
+        goal_age_pulses,
+        style_id,
+        last_verb_id,
+        target_ids,
+        target_scores,
+        target_mask,
+        waypoint_ids,
+        waypoint_costs,
+        waypoint_mask,
+        legal_count,
+        legal_verbs,
+        target_features,
+        verb_age_pulses,
+        prev_verb_id,
+        variety_seed,
+        mode_id,
+        mode_age_pulses,
+        reserved
+    }
+);
+mirror!(
+    EktCompactRow = ekit_core::compact::CompactRow {
+        npc_id,
+        interrupt,
+        trace_sample,
+        goal_id,
+        plan_step,
+        goal_age_pulses,
+        style_id,
+        last_verb_id,
+        verb_age_pulses,
+        prev_verb_id,
+        variety_seed,
+        first_target,
+        target_count,
+        first_waypoint,
+        waypoint_count,
+        first_legal,
+        legal_count,
+        mode_id,
+        mode_age_pulses,
+        reserved
+    }
+);
+mirror!(
+    EktCompactTarget = ekit_core::compact::CompactTarget {
+        id,
+        score,
+        features
+    }
+);
+mirror!(EktCompactWaypoint = ekit_core::compact::CompactWaypoint { id, cost });
+mirror!(
+    EktThinkReport = ekit_core::thinker::ThinkReport {
+        rows_processed,
+        rows_failed,
+        rows_no_legal,
+        trace_count,
+        used_gpu,
+        reserved,
+        measured_cpu_ns,
+        state_version,
+        reserved_tail
+    }
+);
+mirror!(
+    EktModeState = ekit_core::modes::ModeState {
+        mode_id,
+        mode_age_pulses,
+        from_mode_id,
+        transition,
+        reserved_tail
+    }
+);
+mirror!(
+    EktMemoryConfig = ekit_core::perception::MemoryConfig {
+        vision_range,
+        vision_near,
+        vision_cos_fov,
+        vision_cos_peripheral,
+        peripheral_weight,
+        light_floor,
+        seen_threshold,
+        hearing_weight,
+        hearing_threshold,
+        suspicion_rise,
+        suspicion_decay,
+        familiarity_rise,
+        familiarity_decay,
+        threat_sight,
+        threat_damage,
+        threat_decay,
+        search_cell,
+        search_decay,
+        search_radius,
+        search_full,
+        search_skip,
+        max_age,
+        reserved
+    }
+);
+mirror!(
+    EktPerceiveTarget = ekit_core::perception::PerceiveTarget {
+        target_id,
+        hostile,
+        occluded,
+        pos,
+        light,
+        cover,
+        reserved
+    }
+);
+mirror!(
+    EktNoiseEvent = ekit_core::perception::NoiseEvent {
+        pos,
+        loudness,
+        radius,
+        source_id,
+        reserved
+    }
+);
+mirror!(
+    EktPerceiveInput = ekit_core::perception::PerceiveInput {
+        row,
+        flags,
+        pos,
+        facing,
+        hearing,
+        damage,
+        damage_from,
+        target_count,
+        targets,
+        reserved
+    }
+);
+mirror!(
+    EktPerceptionBinding = ekit_core::perception::PerceptionBinding {
+        columns,
+        familiarity_slot,
+        threat_slot,
+        reserved
+    }
+);
+mirror!(EktSearchWaypoint = ekit_core::perception::SearchWaypoint { id, pos, reserved });
+mirror!(
+    EktMemoryView = ekit_core::perception::MemoryView {
+        outputs,
+        last_known,
+        has_last_known,
+        last_target_id,
+        last_kind,
+        pulses,
+        stimulus_count,
+        searched_count,
+        known_count,
+        reserved
+    }
+);
+mirror!(
+    EktStimulus = ekit_core::perception::Stimulus {
+        kind,
+        source_id,
+        pos,
+        strength,
+        age_pulses,
+        reserved
+    }
+);
+
+const _: () = assert!(
+    std::mem::size_of::<EktModeState>() == 32 && std::mem::size_of::<EktCompactRow>() == 96
+);
+// Codes match the core enum.
 const _: () =
     assert!(EKT_PLAN_LEN == ekit_core::PLAN_LEN && EKT_MEMORY_LEN == ekit_core::MEMORY_LEN);
 const _: () = assert!(
@@ -9102,21 +9592,27 @@ const _: () =
 const _: () =
     assert!(std::mem::size_of::<EktTraceEntry>() == std::mem::size_of::<ekit_core::TraceEntry>());
 const _: () = assert!(
-    std::mem::size_of::<EktModeState>() == std::mem::size_of::<ekit_core::ModeState>()
-        && std::mem::size_of::<EktModeState>() == 32
-        && std::mem::offset_of!(EktNpcCandidates, mode_id)
-            == std::mem::offset_of!(NpcCandidates, mode_id)
-        && std::mem::offset_of!(EktTraceEntry, mode_id)
-            == std::mem::offset_of!(ekit_core::TraceEntry, mode_id)
+    EktRowStatus::Ok as u32 == ekit_core::RowStatus::Ok as u32
+        && EktRowStatus::BadObservation as u32 == ekit_core::RowStatus::BadObservation as u32
+        && EktRowStatus::ReservedSet as u32 == ekit_core::RowStatus::ReservedSet as u32
+        && EktRowStatus::TooManyLegal as u32 == ekit_core::RowStatus::TooManyLegal as u32
+        && EktRowStatus::BadMode as u32 == ekit_core::RowStatus::BadMode as u32
+        && EktRowStatus::BadStyle as u32 == ekit_core::RowStatus::BadStyle as u32
+        && EktRowStatus::UnknownVerb as u32 == ekit_core::RowStatus::UnknownVerb as u32
+        && EktRowStatus::NoLegalVerb as u32 == ekit_core::RowStatus::NoLegalVerb as u32
 );
 const _: () = assert!(
-    std::mem::size_of::<EktCompactRow>() == std::mem::size_of::<ekit_core::compact::CompactRow>()
-        && std::mem::size_of::<EktCompactTarget>()
-            == std::mem::size_of::<ekit_core::compact::CompactTarget>()
-        && std::mem::size_of::<EktCompactWaypoint>()
-            == std::mem::size_of::<ekit_core::compact::CompactWaypoint>()
-        && std::mem::size_of::<EktCompactRow>() == 96
+    EKT_PERCEIVE_MAX_TARGETS == ekit_core::MAX_PERCEIVE_TARGETS
+        && EKT_MEMORY_MAX_STIMULI == ekit_core::MAX_STIMULI
+        && EKT_MEMORY_MAX_SEARCHED == ekit_core::MAX_SEARCHED
+        && EKT_MEMORY_MAX_KNOWN == ekit_core::MAX_KNOWN_TARGETS
+        && EKT_PERCEPTION_OUTPUTS == ekit_core::PERCEPTION_OUTPUTS
+        && EKT_PERCEIVE_SEARCHING == ekit_core::perception::PERCEIVE_SEARCHING
+        && EKT_STIMULUS_DAMAGE == ekit_core::perception::STIMULUS_DAMAGE
+        && EKT_PERCEPTION_MAX_THREAT as usize == ekit_core::perception::OUT_MAX_THREAT
 );
+const _: () =
+    assert!(EKT_PLAN_LEN == ekit_core::PLAN_LEN && EKT_MEMORY_LEN == ekit_core::MEMORY_LEN);
 const _: () = assert!(
     EKT_MAX_LEGAL_VERBS == ekit_core::MAX_LEGAL_VERBS
         && EKT_MAX_TARGET_FEATURES == ekit_core::MAX_TARGET_FEATURES

@@ -1,5 +1,5 @@
 /* Minimal C consumer of ekt.h: y = (a @ b) + c, run 100 times, then the
- * ABI 6 row ops (relu, softmax, sum/max along the last axis and over all
+ * row ops (relu, softmax, sum/max along the last axis and over all
  * elements) on an unsliced and a finely sliced plan.
  * Build (Linux):
  *   cargo build -p ekit-ffi

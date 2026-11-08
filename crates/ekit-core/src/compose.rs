@@ -363,7 +363,10 @@ fn apply_overrides(lines: Vec<SrcLine>) -> Result<Vec<SrcLine>> {
             }
             blocks.push(Vec::new());
         }
-        blocks.last_mut().expect("block 0 exists").push(l.clone());
+        // `blocks` starts with block 0, so there is always a last one.
+        if let Some(b) = blocks.last_mut() {
+            b.push(l.clone());
+        }
         i += 1;
     }
     Ok(blocks.into_iter().flatten().collect())

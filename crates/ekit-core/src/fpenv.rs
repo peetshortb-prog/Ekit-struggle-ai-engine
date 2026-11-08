@@ -12,12 +12,22 @@
 //! is a few cycles; it is written only when the host's modes differ. Every
 //! public decision entry point holds one, and so does every worker thread
 //! (each runs its chunk through the same entry points).
+//!
+//! Ordering: LLVM does not model the float mode as state, so it may move
+//! float maths across a mode switch it sees as pure. The register accesses
+//! are therefore not `nomem` (each acts as a memory clobber, so loads and
+//! stores stay on their side), a compiler fence follows the switch, and the
+//! guarded decision bodies are `#[inline(never)]` calls whose float inputs
+//! all come from memory, so none of their maths can be hoisted above the
+//! switch or sunk below the restore.
+
+use std::sync::atomic::{compiler_fence, Ordering};
 
 /// Holds IEEE-default float modes on this thread until dropped.
 #[must_use = "the defaults last only while the guard lives"]
 pub struct FpGuard {
     #[cfg_attr(
-        not(any(target_arch = "x86_64", target_arch = "aarch64")),
+        any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))),
         allow(dead_code)
     )]
     saved: Option<u64>,
@@ -27,9 +37,10 @@ impl FpGuard {
     /// Switch this thread to the defaults (if it is not there already).
     #[inline]
     pub fn new() -> Self {
-        Self {
-            saved: imp::enter(),
-        }
+        let saved = imp::enter();
+        // Keep the guarded body after the switch (module docs).
+        compiler_fence(Ordering::SeqCst);
+        Self { saved }
     }
 
     /// Whether this guard had to change the host's modes.
@@ -47,6 +58,8 @@ impl Default for FpGuard {
 impl Drop for FpGuard {
     #[inline]
     fn drop(&mut self) {
+        // Keep the guarded body before the restore (module docs).
+        compiler_fence(Ordering::SeqCst);
         if let Some(s) = self.saved {
             imp::restore(s);
         }
@@ -68,7 +81,7 @@ pub fn restore_modes(saved: u64) {
     imp::restore(saved)
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(target_arch = "x86_64", not(miri)))]
 mod imp {
     use core::arch::asm;
     // MXCSR: FTZ = bit 15, DAZ = bit 6, rounding control = bits 13-14.
@@ -109,7 +122,7 @@ mod imp {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(target_arch = "aarch64", not(miri)))]
 mod imp {
     use core::arch::asm;
     // FPCR: FZ = bit 24, RMode = bits 22-23, FZ16 = bit 19; with FEAT_AFP,
@@ -123,15 +136,17 @@ mod imp {
     #[inline]
     fn read() -> u64 {
         let v: u64;
-        // SAFETY: reading FPCR has no side effects.
-        unsafe { asm!("mrs {}, fpcr", out(reg) v, options(nomem, nostack, preserves_flags)) };
+        // SAFETY: reading FPCR has no side effects. Not `nomem`: as on x86,
+        // the access must not be reordered with the float maths around it.
+        unsafe { asm!("mrs {}, fpcr", out(reg) v, options(nostack, preserves_flags)) };
         v
     }
     #[inline]
     fn write(v: u64) {
         // SAFETY: writes back a value read from FPCR, with mode bits cleared
-        // or set; no other bits are changed.
-        unsafe { asm!("msr fpcr, {}", in(reg) v, options(nomem, nostack, preserves_flags)) };
+        // or set; no other bits are changed. Not `nomem`: with it LLVM may
+        // move loads and float maths across the mode switch (module docs).
+        unsafe { asm!("msr fpcr, {}", in(reg) v, options(nostack, preserves_flags)) };
     }
     #[inline]
     pub fn enter() -> Option<u64> {
@@ -153,10 +168,11 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(any(miri, not(any(target_arch = "x86_64", target_arch = "aarch64"))))]
 mod imp {
     // No known control register: assume the platform default (and the
-    // golden replays in CI say whether that holds there).
+    // golden replays in CI say whether that holds there). Miri runs no
+    // inline assembly and always computes with IEEE defaults.
     #[inline]
     pub fn enter() -> Option<u64> {
         None

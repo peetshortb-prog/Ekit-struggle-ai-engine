@@ -848,7 +848,7 @@ impl Brain {
         })
     }
 
-    /// Give the brain `names.len()` playstyles (build-order step 7). Style 0
+    /// Give the brain `names.len()` playstyles. Style 0
     /// keeps the brain's own weights and target weights; `style_weights` holds
     /// one full slice per further style, each `weights().len()` long in the
     /// same layout, and `style_target_weights` one `target_weights().len()`
@@ -896,7 +896,7 @@ impl Brain {
         Ok(self)
     }
 
-    /// The same brain with new weights (build-order step 8, the offline
+    /// The same brain with new weights (the offline
     /// training job): `weights` replaces the default style's
     /// `[W_0, b_0, ...]` and `style_weights` the further styles' slices, both
     /// in the brain's own layout and lengths. Every value must be finite and
@@ -1922,8 +1922,12 @@ impl Brain {
         }
         let a = self.action_count() as usize;
         let e = self.input_count() as usize;
-        let w = self.layer_weights(0).unwrap();
-        let b = self.layer_bias(0).unwrap();
+        let w = self
+            .layer_weights(0)
+            .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
+        let b = self
+            .layer_bias(0)
+            .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
         for (o, name) in self.action_names.iter().enumerate() {
             s.push_str(&format!("\naction {name}\n"));
             if cons {
@@ -2029,9 +2033,15 @@ impl Brain {
             }
         }
         for st in 1..self.style_count {
-            let sw = self.layer_weights_styled(st, 0).unwrap();
-            let sb = self.layer_bias_styled(st, 0).unwrap();
-            let stw = self.target_weights_styled(st).unwrap();
+            let sw = self
+                .layer_weights_styled(st, 0)
+                .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
+            let sb = self
+                .layer_bias_styled(st, 0)
+                .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
+            let stw = self
+                .target_weights_styled(st)
+                .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
             s.push_str(&format!("\nstyle {}\n", self.style_names[st as usize]));
             for (o, name) in self.action_names.iter().enumerate() {
                 if sb[o] != b[o] {
@@ -2435,7 +2445,10 @@ impl Brain {
                     && (actions.iter().any(|(n, _, _)| n == h)
                         || !matches!(h, "action" | "goal" | "style" | "mode" | "transition")) =>
                 {
-                    let si = in_style.expect("in_style");
+                    // The guard above saw a style section.
+                    let Some(si) = in_style else {
+                        return Err(err(ln, "line outside a style section"));
+                    };
                     let ai = actions.iter().position(|(n, _, _)| n == h).ok_or_else(|| {
                         err(
                             ln,
@@ -2513,7 +2526,7 @@ impl Brain {
                             ln,
                             format!(
                                 "style '{}' sets this twice for action '{h}'",
-                                style_names.as_ref().unwrap().1[si]
+                                style_names.as_ref().map_or("?", |n| n.1[si].as_str())
                             ),
                         ));
                     }
@@ -2572,7 +2585,10 @@ impl Brain {
                     continue;
                 }
                 "legal" | "style" | "bias" | "min_stay" if in_mode.is_some() => {
-                    let mi = in_mode.expect("in_mode");
+                    // The guard above saw a mode section.
+                    let Some(mi) = in_mode else {
+                        return Err(err(ln, "line outside a mode section"));
+                    };
                     let mname = mode_defs[mi].name.clone();
                     let find_action = |n: &str| {
                         actions
@@ -2843,7 +2859,10 @@ impl Brain {
                     continue;
                 }
                 "target" if in_goal => {
-                    let g = goals.last_mut().expect("in_goal implies a goal");
+                    // `in_goal` is set only after a goal is pushed.
+                    let Some(g) = goals.last_mut() else {
+                        return Err(err(ln, "line outside a goal section"));
+                    };
                     let (Some(tname), Some(wtxt), None) =
                         (words.next(), words.next(), words.next())
                     else {
@@ -2866,7 +2885,10 @@ impl Brain {
                     continue;
                 }
                 "advance" | "plan" | "complete_at" | "deadline" if in_goal => {
-                    let g = goals.last_mut().expect("in_goal implies a goal");
+                    // `in_goal` is set only after a goal is pushed.
+                    let Some(g) = goals.last_mut() else {
+                        return Err(err(ln, "line outside a goal section"));
+                    };
                     let find_action = |n: &str| {
                         actions
                             .iter()
@@ -3149,7 +3171,10 @@ impl Brain {
                     }
                     let fname = &feats[fi.min(feats.len() - 1)];
                     if in_goal {
-                        let g = goals.last_mut().expect("in_goal implies a goal");
+                        // `in_goal` is set only after a goal is pushed.
+                        let Some(g) = goals.last_mut() else {
+                            return Err(err(ln, "line outside a goal section"));
+                        };
                         if g.weights.iter().any(|&(i, _)| i == fi) {
                             return Err(err(
                                 ln,
@@ -3571,7 +3596,10 @@ impl Brain {
                     };
                     let bv = utility(ln, "bias", num(ln, "bias", btxt)?)?;
                     if in_goal {
-                        let g = goals.last_mut().expect("in_goal implies a goal");
+                        // `in_goal` is set only after a goal is pushed.
+                        let Some(g) = goals.last_mut() else {
+                            return Err(err(ln, "line outside a goal section"));
+                        };
                         if bias_seen {
                             return Err(err(ln, format!("goal '{}' has two bias lines", g.name)));
                         }
@@ -4283,7 +4311,7 @@ impl Brain {
         // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
         let bytes = crate::compose::read_text_file(path)
             .map_err(|_| CoreError::InvalidBrain("failed to read brain file from path"))?;
-        if bytes.len() >= 8 && u64::from_le_bytes(bytes[..8].try_into().unwrap()) == BRAIN_MAGIC {
+        if bytes.starts_with(&BRAIN_MAGIC.to_le_bytes()) {
             return Err(CoreError::InvalidBrain(
                 "binary brain blob refused: ship a readable text brain file",
             ));
@@ -5504,9 +5532,15 @@ impl Brain {
         let num_layers = self.num_layers();
         let mut cur: Vec<f32> = features.to_vec();
         for l in 0..num_layers - 1 {
-            let (in_dim, out_dim) = self.layer_shape(l).unwrap();
-            let w = self.layer_weights(l).unwrap();
-            let bias = self.layer_bias(l).unwrap();
+            let (in_dim, out_dim) = self
+                .layer_shape(l)
+                .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
+            let w = self
+                .layer_weights(l)
+                .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
+            let bias = self
+                .layer_bias(l)
+                .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
             let mut next = vec![0.0f32; b * out_dim as usize];
             cpu::matmul_bias_relu(
                 &cur,
@@ -5519,9 +5553,15 @@ impl Brain {
             )?;
             cur = next;
         }
-        let (in_last, out_last) = self.layer_shape(num_layers - 1).unwrap();
-        let w_last = self.layer_weights(num_layers - 1).unwrap();
-        let b_last = self.layer_bias(num_layers - 1).unwrap();
+        let (in_last, out_last) = self
+            .layer_shape(num_layers - 1)
+            .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
+        let w_last = self
+            .layer_weights(num_layers - 1)
+            .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
+        let b_last = self
+            .layer_bias(num_layers - 1)
+            .ok_or(CoreError::InvalidBrain("brain layer missing"))?;
         let mut mm = vec![0.0f32; b * out_last as usize];
         cpu::matmul(
             &cur,

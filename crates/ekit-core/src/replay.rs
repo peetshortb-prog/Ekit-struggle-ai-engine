@@ -1,4 +1,4 @@
-//! Replay log (build-order step 8): the bug-report path.
+//! Replay log: the bug-report path.
 //!
 //! A [`ReplayLog`] records every CPU decision call of one brain + adapter
 //! pair (the game's `state_version`, raw rows, candidates, the decisions
@@ -35,10 +35,10 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// Format version of the replay file. Version 2 added the decision-math
 /// version ([`crate::dmath::DECISION_MATH_VERSION`]) after the format
 /// version; version 1 files are still read, as math version 1. Version 3
-/// records the ABI 10 candidate fields (`verb_age_pulses`, `prev_verb_id`);
-/// older files read them as `0` and `NO_ID`. Version 4 (ABI 11) stores
+/// records the verb-clock candidate fields (`verb_age_pulses`, `prev_verb_id`);
+/// older files read them as `0` and `NO_ID`. Version 4 stores
 /// 32 target slots and 64 legal verbs per row; older files (8 and 16) are
-/// widened on read, the new slots empty. Version 5 (ABI 12) adds the
+/// widened on read, the new slots empty. Version 5 adds the
 /// candidates' reserved words (always 0); format 4 rows read without them.
 /// Version 6 (brain modes) may store each row's [`ModeState`] after the
 /// decisions (a record written by [`ReplayLog::record_modes`]); the mode a
@@ -1026,22 +1026,16 @@ fn record_words(rows: usize, stride: usize) -> usize {
 }
 
 fn cand_words(c: &NpcCandidates) -> &[u32] {
-    // SAFETY: `NpcCandidates` is `#[repr(C)]` of `u32`/`f32` fields and
-    // arrays only (no padding: every field is 4 bytes wide), so its bytes are
-    // valid `u32`s and the reference is 4-aligned.
-    unsafe { std::slice::from_raw_parts((c as *const NpcCandidates).cast::<u32>(), CAND_WORDS) }
+    bytemuck::cast_slice(std::slice::from_ref(c))
 }
 
 fn dec_words(d: &Decision) -> &[u32] {
-    // SAFETY: as `cand_words`; `Decision` is four `u32` and one `f32`.
-    unsafe { std::slice::from_raw_parts((d as *const Decision).cast::<u32>(), DEC_WORDS) }
+    bytemuck::cast_slice(std::slice::from_ref(d))
 }
 
+/// The report's first `REPORT_WORDS` words (the reserved tail is not stored).
 fn report_words(r: &ThinkReport) -> &[u32] {
-    // SAFETY: `ThinkReport` is `#[repr(C)]`: six `u32` then two `u64` at an
-    // 8-aligned offset, no padding, then the reserved tail; reading its first
-    // `REPORT_WORDS` words as `u32` is sound.
-    unsafe { std::slice::from_raw_parts((r as *const ThinkReport).cast::<u32>(), REPORT_WORDS) }
+    &bytemuck::cast_slice(std::slice::from_ref(r))[..REPORT_WORDS]
 }
 
 /// Candidates from one row of `n` words: `CAND_WORDS` (this format), or
@@ -1049,28 +1043,10 @@ fn report_words(r: &ThinkReport) -> &[u32] {
 /// field (8 target slots of 32, 16 legal verbs of 64; the rest empty).
 fn cand_from_words(w: &[u32], n: usize) -> NpcCandidates {
     let mut c = NpcCandidates::default();
-    if n == CAND_WORDS {
-        // SAFETY: as `cand_words`, writing every word of the struct from
-        // `w`; any bit pattern is a valid value.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                w[..CAND_WORDS].as_ptr(),
-                (&mut c as *mut NpcCandidates).cast::<u32>(),
-                CAND_WORDS,
-            );
-        }
-        return c;
-    }
-    if n == CAND_WORDS_V4 {
-        // SAFETY: as above, the struct's first `CAND_WORDS_V4` words (every
-        // field but the trailing `reserved`, which stays 0).
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                w[..n].as_ptr(),
-                (&mut c as *mut NpcCandidates).cast::<u32>(),
-                n,
-            );
-        }
+    if n == CAND_WORDS || n == CAND_WORDS_V4 {
+        // V4 is every field but the trailing `reserved`, which stays 0.
+        bytemuck::cast_slice_mut::<_, u32>(std::slice::from_mut(&mut c))[..n]
+            .copy_from_slice(&w[..n]);
         return c;
     }
     let f = |i: usize| f32::from_bits(w[i]);
@@ -1524,8 +1500,11 @@ impl ReplayFile {
         if buf.len() < 32 {
             return Err(bad("too short"));
         }
-        let u32_at = |o: usize| u32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
-        if u64::from_le_bytes(buf[..8].try_into().unwrap()) != REPLAY_MAGIC {
+        let u32_at = |o: usize| {
+            let w = &buf[o..o + 4];
+            u32::from_le_bytes([w[0], w[1], w[2], w[3]])
+        };
+        if buf[..8] != REPLAY_MAGIC.to_le_bytes() {
             return Err(bad("bad magic"));
         }
         // Format 1 has no math version (it was the platform's exp); format 2
