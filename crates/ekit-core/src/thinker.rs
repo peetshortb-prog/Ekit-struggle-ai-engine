@@ -1411,6 +1411,7 @@ impl CpuThinker {
             if let Some(cs) = cset {
                 // Candidate scoring: the row's run replaces its target slots.
                 let list = cs.row(r);
+                #[allow(clippy::needless_range_loop)] // `v` also indexes the style's tables
                 for v in 0..a {
                     let n = self.tw_len[sbase + v] as usize;
                     let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
@@ -2527,8 +2528,7 @@ impl CpuThinker {
         //   made once per row;
         // * only the legal slots (set bits of `target_mask`) are visited.
         // Under considerations the targets were scored with the verbs.
-        if !cons && cset.is_some() {
-            let cs = cset.as_ref().expect("checked");
+        if let (false, Some(cs)) = (cons, cset.as_ref()) {
             for r in 0..b {
                 let sbase = self.row_style[r] as usize * a;
                 let list = cs.row(r);

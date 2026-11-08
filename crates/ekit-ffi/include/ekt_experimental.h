@@ -5,7 +5,7 @@
 
 // EXPERIMENTAL: NOT COVERED BY THE ABI FREEZE.
 //
-// The 205 functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the
+// The 207 functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the
 // GPU engine and GPU thinker, the helper process, training logs, census,
 // director shares, squads, schedules, needs and orders, perception memory,
 // crowd budgets, hot-swap slots, graphs and the rest. They work and are
@@ -1876,6 +1876,47 @@ enum EktStatus ekt_brain_mode_id(const struct EktBrain *brain,
                                  const char *name,
                                  uint32_t *out_mode_id);
 
+// Deprecated: use `ekt_think` (the same decisions, bit for bit; this call
+// runs the same path). Kept because v0.1.0 declared it.
+//
+// Run a deterministic, zero-allocation CPU batch decision pass over `batch_rows`
+// NPCs, writing `(verb_id, action_id, target_id, waypoint_id, score)` into `out_decisions`,
+// sampled traces into `out_traces` (up to `max_traces_out`), and the self-timed
+// report (`measured_cpu_ns`) into `*out_report`. `adapter` may be NULL when
+// `raw_or_features` already holds `[batch_rows * feature_count]` features.
+//
+// Each row's candidates carry its legal list (`legal_verbs`, `legal_count`):
+// only those verbs can win, and `verb_id` is the index into that list. Every
+// legal verb is scored against every legal target (game `target_scores` plus
+// the brain's `target` weights on `target_features`); the chosen verb returns
+// its own best target.
+//
+// `out_decisions` is in/out: on entry it holds each NPC's last decision, and a
+// row that fails (bad observation row, or no legal verb) keeps it, with
+// `verb_id` re-indexed into this batch's list (`EKT_NO_ID` if the kept verb is
+// no longer listed). `state_version`
+// is the game's world version for this batch; it is echoed in
+// `out_report->state_version` for `ekt_decisions_apply`.
+//
+// # Safety
+// `thinker` and `brain` must be live handles; `adapter` NULL or a live handle;
+// `raw_or_features` valid for its `len` float reads;
+// `candidates` valid for `batch_rows` reads; `out_decisions` valid for
+// `batch_rows` writes; `out_traces` NULL (when `max_traces_out == 0`) or valid
+// for `max_traces_out` writes; `out_report` NULL or valid for a write.
+enum EktStatus ekt_thinker_think_cpu(struct EktThinker *thinker,
+                                     const struct EktBrain *brain,
+                                     uint64_t state_version,
+                                     const struct EktAdapter *adapter,
+                                     struct EktTensorView raw_or_features,
+                                     size_t row_stride,
+                                     const struct EktNpcCandidates *candidates,
+                                     uint32_t batch_rows,
+                                     struct EktDecision *out_decisions,
+                                     struct EktTraceEntry *out_traces,
+                                     size_t max_traces_out,
+                                     struct EktThinkReport *out_report);
+
 // `ekt_thinker_think_cpu` for a squad (brain format 16): the brain's
 // `token`, `role` and target hysteresis lines coordinate the rows of this
 // batch. `squad_rows` (`batch_rows` entries, in/out) is each row's
@@ -1921,6 +1962,47 @@ enum EktStatus ekt_thinker_think_squad(struct EktThinker *thinker,
 // `out` must be valid for a write of `EktSquadRow` (NULL is refused).
 enum EktStatus ekt_squad_row_default(uint32_t squad_id, struct EktSquadRow *out);
 
+// Deprecated: use `ekt_think` with `life` set (the same decisions, bit for
+// bit; this call runs the same path). Kept because v0.1.0 declared it.
+//
+// `ekt_thinker_think_cpu` with long-term life.
+//
+// `residents[r]` (`batch_rows` entries) is row `r`'s index in `life`; each
+// resident at most once per batch (not checked). For every valid row with at
+// least one legal verb the due life-goal
+// clock runs (no goal, goal complete, deadline passed, or the row's
+// `interrupt` flag started or cleared), every verb gets the active goal's
+// `goal_weight * advance` (+ `plan_bonus` for the plan's next step), and the
+// chosen verb advances the goal. When an interrupt clears, the saved goal is
+// active again with its progress; that pulse's trace says
+// `EKT_TRACE_REASON_RESUMED_GOAL` unless the reason is `INTERRUPT` or
+// `SUPERVISOR_VETO`. Rows with no legal verb do not touch their resident. The
+// trace's goal fields come from `life` when the brain has goals.
+// `pulse` is the game's sim pulse counter (drives deadlines). CPU only;
+// allocates nothing.
+//
+// # Safety
+// As `ekt_thinker_think_cpu`; `life` a live handle used by one thread;
+// `residents` valid for `batch_rows` reads and not overlapping `out_decisions`.
+enum EktStatus ekt_thinker_think_life(struct EktThinker *thinker,
+                                      const struct EktBrain *brain,
+                                      struct EktLife *life,
+                                      const uint32_t *residents,
+                                      uint64_t pulse,
+                                      uint64_t state_version,
+                                      const struct EktAdapter *adapter,
+                                      struct EktTensorView raw_or_features,
+                                      size_t row_stride,
+                                      const struct EktNpcCandidates *candidates,
+                                      uint32_t batch_rows,
+                                      struct EktDecision *out_decisions,
+                                      struct EktTraceEntry *out_traces,
+                                      size_t max_traces_out,
+                                      struct EktThinkReport *out_report);
+
+// Deprecated: use `ekt_think` (with candidate scoring for long target
+// lists). Kept because v0.1.0 declared it; it runs the same path.
+//
 // `ekt_thinker_think_cpu` (or, with `life`, `ekt_thinker_think_life`) on
 // a compact batch: each NPC is one `EktCompactRow` (96 bytes) whose
 // targets, waypoints and legal verbs are runs of the flat `targets`,
@@ -2458,6 +2540,9 @@ enum EktStatus ekt_crowd_state(const struct EktCrowd *crowd,
                                double *out_ns_per_row,
                                uint64_t *out_overruns);
 
+// Deprecated: use `ekt_think_range` for a fixed slice of a population per
+// frame. Kept because v0.1.0 declared it (it reads the wall clock).
+//
 // Decide the crowd's next frame of NPCs (its fixed row count, or with a
 // wall-clock crowd as many as fit in `budget_ns`), starting where the last
 // frame stopped, and return. `raw_or_features`,

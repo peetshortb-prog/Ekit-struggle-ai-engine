@@ -61,7 +61,9 @@ fn batch(seed: u64, rows: usize, targets: usize) -> (Vec<f32>, Vec<NpcCandidates
             style_id: (r % 2) as u32,
             ..NpcCandidates::default()
         };
-        let legal: Vec<u32> = (0..4).filter(|v| (r + *v as usize) % 7 != 0).collect();
+        let legal: Vec<u32> = (0..4)
+            .filter(|v| !(r + *v as usize).is_multiple_of(7))
+            .collect();
         c.legal_count = legal.len() as u32;
         c.legal_verbs[..legal.len()].copy_from_slice(&legal);
         let nt = (r % (targets + 1)).min(32);

@@ -56,6 +56,11 @@ name = "compact_alloc"
 harness = false
 required-features = ["alloc-hooks"]
 
+[[test]]
+name = "think_alloc"
+harness = false
+required-features = ["alloc-hooks"]
+
 # Same, for the sync tracer.
 [[test]]
 name = "sync_alloc"

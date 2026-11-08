@@ -226,6 +226,97 @@ struct EktThinkReport size=72 align=8
   EktThinkReport.measured_cpu_ns @24
   EktThinkReport.state_version @32
   EktThinkReport.reserved_tail @40
+struct EktCandidate size=32 align=4
+  EktCandidate.id @0
+  EktCandidate.action_id @4
+  EktCandidate.score @8
+  EktCandidate.features @12
+  EktCandidate.reserved @28
+struct EktCandidateRun size=8 align=4
+  EktCandidateRun.first @0
+  EktCandidateRun.count @4
+struct EktSourceSpan size=8 align=4
+  EktSourceSpan.line @0
+  EktSourceSpan.column @4
+struct EktWhyVerb size=56 align=4
+  EktWhyVerb.action_id @0
+  EktWhyVerb.probability @4
+  EktWhyVerb.logit @8
+  EktWhyVerb.bias @12
+  EktWhyVerb.target_term @16
+  EktWhyVerb.switch_term @20
+  EktWhyVerb.mode_term @24
+  EktWhyVerb.other_term @28
+  EktWhyVerb.consider @32
+  EktWhyVerb.target_id @36
+  EktWhyVerb.candidate_index @40
+  EktWhyVerb.term_first @44
+  EktWhyVerb.term_count @48
+  EktWhyVerb.reserved @52
+struct EktWhyTerm size=40 align=4
+  EktWhyTerm.action_id @0
+  EktWhyTerm.kind @4
+  EktWhyTerm.input @8
+  EktWhyTerm.feature @12
+  EktWhyTerm.value @16
+  EktWhyTerm.weight @20
+  EktWhyTerm.contribution @24
+  EktWhyTerm.span @28
+  EktWhyTerm.reserved @36
+struct EktWhyVeto size=32 align=4
+  EktWhyVeto.action_id @0
+  EktWhyVeto.kind @4
+  EktWhyVeto.source @8
+  EktWhyVeto.span @12
+  EktWhyVeto.reserved @20
+struct EktWhy size=1216 align=4
+  EktWhy.struct_size @0
+  EktWhy.version @4
+  EktWhy.npc_id @8
+  EktWhy.status @12
+  EktWhy.reason @16
+  EktWhy.mode_id @20
+  EktWhy.style_id @24
+  EktWhy.outcome @28
+  EktWhy.action_id @32
+  EktWhy.target_id @36
+  EktWhy.candidate_index @40
+  EktWhy.verb_count @44
+  EktWhy.term_count @48
+  EktWhy.veto_count @52
+  EktWhy.vetoes_total @56
+  EktWhy.reserved0 @60
+  EktWhy.verbs @64
+  EktWhy.terms @288
+  EktWhy.vetoes @928
+  EktWhy.reserved_tail @1184
+struct EktThinkArgs size=256 align=8
+  EktThinkArgs.struct_size @0
+  EktThinkArgs.batch_rows @4
+  EktThinkArgs.brain @8
+  EktThinkArgs.adapter @16
+  EktThinkArgs.inputs @24
+  EktThinkArgs.row_stride @40
+  EktThinkArgs.npcs @48
+  EktThinkArgs.out_decisions @56
+  EktThinkArgs.out_traces @64
+  EktThinkArgs.max_traces_out @72
+  EktThinkArgs.out_report @80
+  EktThinkArgs.state_version @88
+  EktThinkArgs.life @96
+  EktThinkArgs.residents @104
+  EktThinkArgs.pulse @112
+  EktThinkArgs.input_format @120
+  EktThinkArgs.why_size @124
+  EktThinkArgs.fixed_inputs @128
+  EktThinkArgs.fixed_input_len @136
+  EktThinkArgs.candidate_runs @144
+  EktThinkArgs.candidate_list @152
+  EktThinkArgs.candidate_count @160
+  EktThinkArgs.out_candidate @168
+  EktThinkArgs.outcomes @176
+  EktThinkArgs.out_why @184
+  EktThinkArgs.reserved @192
 struct EktExplainTerm size=24 align=4
   EktExplainTerm.input @0
   EktExplainTerm.feature @4
