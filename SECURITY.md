@@ -25,6 +25,7 @@ past the parser is found too.
 | `train_log`    | `TrainFile::from_bytes` (`UAETRN01`), then `train`            | small recorded logs                      |
 | `compose`      | `Brain::load_path` with `include` (up to four files)          | the sniper role over its base, nesting   |
 | `remote_proto` | `ekit-remote` wire messages (first byte picks the message)    | one encoded message of each kind         |
+| `sync_file`    | `SyncFile::parse` (`EKITSYNC`), then `first_divergence`       | small `.ekitsync` logs (full, hash-only, ring, dropped records) |
 | `shares_text`  | `BudgetShares::from_text`, then one frame of slices           | two small share tables                   |
 
 **In CI** (`.github/workflows/fuzz.yml`, every pull request and nightly, Ubuntu,

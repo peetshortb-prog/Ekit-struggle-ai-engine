@@ -130,6 +130,25 @@ pub fn replay(data: &[u8]) {
     let _ = file.replay();
 }
 
+/// Sync tracer file: `SyncFile::parse` (magic `EKITSYNC`), then the first
+/// divergence of the file against itself (it must agree) and its report.
+pub fn sync_file(data: &[u8]) {
+    let Ok(file) = ekit_sync::SyncFile::parse(data) else {
+        return;
+    };
+    let d = ekit_sync::first_divergence(&file, &file);
+    assert!(matches!(
+        d.found,
+        ekit_sync::Found::Same | ekit_sync::Found::NoOverlap
+    ));
+    let _ = d.to_text(&file, &file, "a", "b");
+    for t in &file.ticks {
+        for r in &t.records {
+            let _ = ekit_sync::format_element(r.kind, &r.data, 0);
+        }
+    }
+}
+
 /// Training log: `TrainFile::from_bytes` (magic `UAETRN01`), then one
 /// training pass.
 pub fn train_log(data: &[u8]) {

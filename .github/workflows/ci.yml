@@ -169,6 +169,15 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_remote_loop
           ./target/ekt_remote_loop 2>&1 | tee remote_loop.log
           grep -q '^ok: ' remote_loop.log
+      - name: Build and run the C sync-tracer demo (two machines, planted bug)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/sync_two_machines.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_sync_two_machines
+          ./target/ekt_sync_two_machines 2>&1 | tee sync_two_machines.log
+          grep -q '^ok: the tracer named tick ' sync_two_machines.log
+      - name: Run the Rust sync-tracer demo (two machines, hash map order)
+        run: cargo run -p ekit-sync --example two_machines
 
   cpu_only:
     name: CPU-only build (no wgpu) + C thinker example
@@ -189,10 +198,17 @@ jobs:
           fi
           echo "ekit-core (CPU-only) dependency count: $(wc -l < deps.txt)"
       - name: cargo clippy (CPU-only)
+        run: cargo clippy -p ekit-core -p ekit-ffi -p ekit-sync --no-default-features --all-targets -- -D warnings
         run: cargo clippy --locked -p ekit-core -p ekit-ffi --no-default-features --all-targets -- -D warnings
       - name: cargo test ekit-core (CPU-only)
         run: cargo test --locked -p ekit-core
       - name: cargo test ekit-ffi (CPU-only)
+        run: cargo test -p ekit-ffi --no-default-features
+      - name: cargo test ekit-sync (no_std sync tracer, no engine dependency)
+        run: |
+          cargo tree -p ekit-sync -e normal --prefix none | tee sync-deps.txt
+          [ "$(wc -l < sync-deps.txt)" -eq 1 ] || { echo "::error::ekit-sync must depend on nothing"; exit 1; }
+          cargo test -p ekit-sync
         run: cargo test --locked -p ekit-ffi --no-default-features
       - name: Build the CPU-only ekit-ffi (release)
         run: |
@@ -216,6 +232,13 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_core_smoke_cpu_only
           ./target/ekt_core_smoke_cpu_only 2>&1 | tee core_smoke_cpu_only.log
           grep -q '^ok: ' core_smoke_cpu_only.log
+      - name: Build and run the C sync-tracer demo against it
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/sync_two_machines.c target/release/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_sync_two_machines_cpu_only
+          ./target/ekt_sync_two_machines_cpu_only 2>&1 | tee sync_cpu_only.log
+          grep -q '^ok: the tracer named tick ' sync_cpu_only.log
       - name: A GPU call answers plainly
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -309,12 +332,15 @@ jobs:
           grep -q 'the_golden_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
           grep -q 'the_committed_golden_replay_re_decides_bit_for_bit_here ... ok' wasm-test.log
           grep -q 'the_considerations_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
+          cargo test -p ekit-sync --target wasm32-wasip1 --test sync 2>&1 | tee wasm-sync.log
+          grep -q 'tick_hash_is_the_documented_one_and_never_changes ... ok' wasm-sync.log
           grep -q 'the_squad_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
       - name: Build the CPU-only C library for wasm32-wasip1 and wasm32-unknown-unknown
         run: |
           cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks --target wasm32-wasip1
           cargo build -p ekit-ffi --release --no-default-features --features alloc-hooks --target wasm32-unknown-unknown
           cargo build -p ekit-core --release --target wasm32-unknown-unknown
+          cargo build -p ekit-sync --release --target wasm32-unknown-unknown
           cargo build --locked -p ekit-ffi --release --no-default-features --target wasm32-wasip1
           cargo build --locked -p ekit-ffi --release --no-default-features --target wasm32-unknown-unknown
           cargo build --locked -p ekit-core --release --target wasm32-unknown-unknown
@@ -369,6 +395,8 @@ jobs:
           grep -q '^ok: ' think_cpu.log
           ./target/ekt_replay_check crates/ekit-core/tests/golden/*.uaereplay crates/ekit-core/tests/golden/*.ekreplay 2>&1 | tee replay_check.log
           grep -q '^ok: ' replay_check.log
+          ./target/ekt_sync_two_machines 2>&1 | tee sync_two_machines.log
+          grep -q '^ok: the tracer named tick ' sync_two_machines.log
 
   android:
     name: Android aarch64 (CPU-only C library, build only)

@@ -55,6 +55,7 @@ macro_rules! layouts {
     }};
 }
 
+/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, remote.rs, sync.rs).
 /// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, then
 /// remote.rs, then census.rs).
 /// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, remote.rs,
@@ -119,6 +120,7 @@ fn declared() -> Vec<(String, Option<Vec<String>>)> {
     for src in [
         include_str!("../src/lib.rs"),
         include_str!("../src/remote.rs"),
+        include_str!("../src/sync.rs"),
         include_str!("../src/census.rs"),
         include_str!("../src/console.rs"),
     ] {

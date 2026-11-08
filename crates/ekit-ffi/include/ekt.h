@@ -300,6 +300,69 @@
 // `EktStimulus::kind`: damage taken.
 #define EKT_STIMULUS_DAMAGE 3
 
+// `ekt_sync_open` flag: keep only the per-tick and per-channel hashes, not
+// the record bytes (cheap enough to leave on in shipped builds; a file then
+// names the tick and channel that differ, not the entity).
+#define EKT_SYNC_HASH_ONLY 1
+
+// `ekt_sync_open` flag: hash and store every NaN of a typed float record as
+// the canonical NaN (`0x7fc00000`, `0x7ff8000000000000`), so NaN payloads
+// (which differ between x86 and ARM) do not count.
+#define EKT_SYNC_CANONICAL_NAN 2
+
+// `entity_id` of a record that belongs to no entity (an RNG state, a frame
+// counter).
+#define EKT_SYNC_NO_ENTITY 18446744073709551615ull
+
+// The most channels one log holds.
+#define EKT_SYNC_MAX_CHANNELS 256
+
+// The longest channel name, in UTF-8 bytes.
+#define EKT_SYNC_MAX_NAME_LEN 63
+
+// The `.ekitsync` container version this library writes and reads.
+#define EKT_SYNC_FORMAT_VERSION 1
+
+// `ekt_sync_record_decisions` flag: record one EKIT-AIHASH v1 of the rows
+// (the `ekt_decisions_hash` of the open tick, seeded with the tick number)
+// instead of one record per row.
+#define EKT_SYNC_DECISIONS_AIHASH 1
+
+// `EktSyncDivergence::found`: every tick both files hold agrees.
+#define EKT_SYNC_SAME 0
+
+// `EktSyncDivergence::found`: a tick both files hold differs.
+#define EKT_SYNC_DIVERGED 1
+
+// `EktSyncDivergence::found`: the files hold no tick in common.
+#define EKT_SYNC_NO_OVERLAP 2
+
+// `EktSyncDivergence::what`: nothing differs.
+#define EKT_SYNC_WHAT_NONE 0
+
+// `EktSyncDivergence::what`: the channel recorded on one side only.
+#define EKT_SYNC_WHAT_CHANNEL_MISSING 1
+
+// `EktSyncDivergence::what`: the same records up to `record_index`, then
+// one side has more.
+#define EKT_SYNC_WHAT_RECORD_COUNT 2
+
+// `EktSyncDivergence::what`: record `record_index` is about another entity.
+#define EKT_SYNC_WHAT_ENTITY 3
+
+// `EktSyncDivergence::what`: record `record_index` has another kind.
+#define EKT_SYNC_WHAT_KIND 4
+
+// `EktSyncDivergence::what`: record `record_index` has another length.
+#define EKT_SYNC_WHAT_LENGTH 5
+
+// `EktSyncDivergence::what`: record `record_index` has other data, first at
+// `byte_offset`.
+#define EKT_SYNC_WHAT_VALUE 6
+
+// `EktSyncDivergence::what`: the channel hashes differ and the records are
+// not in both files (hash-only mode, or they did not fit).
+#define EKT_SYNC_WHAT_HASH_ONLY 7
 // `ekt_census_generate` flag: use the `seed` argument instead of the
 // spec's own seed (one spec, a different village per seed).
 #define EKT_CENSUS_SEED_OVERRIDE 1
@@ -479,6 +542,9 @@ typedef struct EktSlots EktSlots;
 
 // Opaque squad table: who follows whom in one population.
 typedef struct EktSquads EktSquads;
+
+// Opaque sync log: per-tick hashes and records of the game's own state.
+typedef struct EktSyncLog EktSyncLog;
 
 // Opaque deterministic CPU thinker handle.
 typedef struct EktThinker EktThinker;
@@ -1555,6 +1621,82 @@ typedef struct EktRemoteOptions {
   uint64_t reserved_tail[4];
 } EktRemoteOptions;
 
+// What a sync log holds and has dropped (`ekt_sync_stats`).
+typedef struct EktSyncStats {
+  // Ticks begun since the log was opened or cleared.
+  uint64_t ticks_begun;
+  // Ended ticks in storage now (what a file written now holds).
+  uint64_t ticks_stored;
+  // Ticks begun but not in storage: evicted by the ring, or not stored
+  // once a log without a ring was full.
+  uint64_t ticks_dropped;
+  // Ticks stored whose records did not fit (their hashes are complete).
+  uint64_t ticks_truncated;
+  // Bytes of storage in use.
+  uint64_t bytes_used;
+  // Bytes of storage (`capacity_bytes` of `ekt_sync_open`).
+  uint64_t capacity_bytes;
+  // Channels known (recorded or named).
+  uint32_t channels;
+  // 1 while a tick is open.
+  uint32_t tick_open;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint64_t reserved_tail[4];
+} EktSyncStats;
+
+// Where two `.ekitsync` files first part ways (`ekt_sync_first_divergence`).
+// Sides are A (the first file) and B.
+typedef struct EktSyncDivergence {
+  // `EKT_SYNC_SAME`, `EKT_SYNC_DIVERGED` or `EKT_SYNC_NO_OVERLAP`.
+  uint32_t found;
+  // What differs first on the channel: `EKT_SYNC_WHAT_*`.
+  uint32_t what;
+  // The first common tick whose hash differs.
+  uint64_t tick;
+  // The channel it differs on (of several, the one whose first differing
+  // record came earliest in A's record order; else the lowest id).
+  uint32_t channel_id;
+  // The first differing record's index among the channel's records that
+  // tick, or `EKT_NO_ID`.
+  uint32_t record_index;
+  // That record's entity in A, or `EKT_SYNC_NO_ENTITY` when A has no such
+  // record.
+  uint64_t entity_a;
+  // That record's entity in B, or `EKT_SYNC_NO_ENTITY`.
+  uint64_t entity_b;
+  // That record's kind in A (0 bytes, 1 u32, 2 u64, 3 i32, 4 i64, 5 f32,
+  // 6 f64, 7 decision, 8 AI hash), or `EKT_NO_ID`.
+  uint32_t kind_a;
+  // That record's kind in B, or `EKT_NO_ID`.
+  uint32_t kind_b;
+  // The first differing byte within the record's data, or `EKT_NO_ID`.
+  uint32_t byte_offset;
+  // The element that byte is in (typed records), or `EKT_NO_ID`.
+  uint32_t element_index;
+  // That element's bits in A, zero-extended (a u32 or u64 element, a
+  // float's bits, a decision's 4-byte field, a byte); 0 when unknown.
+  uint64_t bits_a;
+  // That element's bits in B.
+  uint64_t bits_b;
+  // Records on the channel that tick, in A.
+  uint32_t count_a;
+  // Records on the channel that tick, in B.
+  uint32_t count_b;
+  // Ticks in both files.
+  uint64_t common_ticks;
+  // Common ticks before the divergent one (all of them when they agree).
+  uint64_t ticks_agreeing;
+  // Ticks only in A.
+  uint64_t only_a;
+  // Ticks only in B.
+  uint64_t only_b;
+  // Channels that differ in the divergent tick.
+  uint32_t channels_differing;
+  // Reserved, `0`.
+  uint32_t reserved;
+  // Reserved for fields added after the ABI freeze; always written as 0.
+  uint64_t reserved_tail[4];
+} EktSyncDivergence;
 // Caller buffers `ekt_census_generate` fills. Every pointer may be NULL
 // (that output is skipped). The call checks every capacity before it
 // writes anything: all or nothing.
@@ -4372,6 +4514,245 @@ enum EktStatus ekt_remote_slots_live(const struct EktRemoteSlots *slots,
                                      uint32_t *out_brain,
                                      uint64_t *out_generation);
 
+// Open a sync log: a recorder of the game's own per-tick state (positions,
+// RNG, entity counts, physics), independent of brains and thinkers.
+// `capacity_bytes` (at least 256) of storage is allocated here and nothing
+// is allocated per tick afterwards. A tick takes 32 bytes, 16 per channel
+// it touched and, unless `EKT_SYNC_HASH_ONLY`, 20 per record plus its data.
+// `ring_ticks` 0 keeps the first ticks until the storage is full (then
+// keeps hashing without storing); N > 0 keeps the last N ticks (fewer if
+// the storage fills first), for always-on desync and crash capture.
+// `flags`: `EKT_SYNC_HASH_ONLY`, `EKT_SYNC_CANONICAL_NAN`; other bits must
+// be 0. Close with `ekt_sync_close`.
+//
+// # Safety
+// `out` valid for a write.
+enum EktStatus ekt_sync_open(uint64_t capacity_bytes,
+                             uint32_t ring_ticks,
+                             uint32_t flags,
+                             struct EktSyncLog **out);
+
+// Close a sync log. NULL is a no-op.
+//
+// # Safety
+// `log` NULL or a handle from `ekt_sync_open` not closed before.
+void ekt_sync_close(struct EktSyncLog *log);
+
+// Name channel `channel_id` ("positions"): reports show the name instead
+// of the number. 1 to `EKT_SYNC_MAX_NAME_LEN` UTF-8 bytes; naming again
+// renames. Allowed at any time; changes no hash.
+//
+// # Safety
+// `log` live; `channel_name` NUL-terminated.
+enum EktStatus ekt_sync_name_channel(struct EktSyncLog *log,
+                                     uint32_t channel_id,
+                                     const char *channel_name);
+
+// Begin tick `tick`; every record until `ekt_sync_end_tick` belongs to it.
+// Tick numbers must increase (a rollback game records confirmed ticks).
+//
+// # Safety
+// `log` live.
+enum EktStatus ekt_sync_begin_tick(struct EktSyncLog *log, uint64_t tick);
+
+// Record `len` raw bytes for `entity_id` (`EKT_SYNC_NO_ENTITY` for none) on
+// channel `channel_id`, hashed and kept as given. A struct with padding
+// hashes its padding: zero it, or record the fields with the typed
+// functions. Record in a canonical order (by entity id), never in the
+// order of a hash map. `bytes` may be NULL when `len == 0`.
+//
+// # Safety
+// `log` live; `bytes` valid for `len` reads.
+enum EktStatus ekt_sync_record(struct EktSyncLog *log,
+                               uint32_t channel_id,
+                               uint64_t entity_id,
+                               const void *bytes,
+                               size_t len);
+
+// Record one `uint32_t` (little-endian whatever the CPU).
+//
+// # Safety
+// `log` live.
+enum EktStatus ekt_sync_record_u32(struct EktSyncLog *log,
+                                   uint32_t channel_id,
+                                   uint64_t entity_id,
+                                   uint32_t value);
+
+// Record one `uint64_t`.
+//
+// # Safety
+// `log` live.
+enum EktStatus ekt_sync_record_u64(struct EktSyncLog *log,
+                                   uint32_t channel_id,
+                                   uint64_t entity_id,
+                                   uint64_t value);
+
+// Record one `float`, by its bits (`-0.0` and `0.0` differ; NaN payloads
+// count unless `EKT_SYNC_CANONICAL_NAN`).
+//
+// # Safety
+// `log` live.
+enum EktStatus ekt_sync_record_f32(struct EktSyncLog *log,
+                                   uint32_t channel_id,
+                                   uint64_t entity_id,
+                                   float value);
+
+// Record one `double`, by its bits.
+//
+// # Safety
+// `log` live.
+enum EktStatus ekt_sync_record_f64(struct EktSyncLog *log,
+                                   uint32_t channel_id,
+                                   uint64_t entity_id,
+                                   double value);
+
+// Record `count` `uint32_t`s as one record. `values` may be NULL when
+// `count == 0`.
+//
+// # Safety
+// `log` live; `values` valid for `count` reads.
+enum EktStatus ekt_sync_record_u32s(struct EktSyncLog *log,
+                                    uint32_t channel_id,
+                                    uint64_t entity_id,
+                                    const uint32_t *values,
+                                    size_t count);
+
+// Record `count` `uint64_t`s as one record.
+//
+// # Safety
+// `log` live; `values` valid for `count` reads.
+enum EktStatus ekt_sync_record_u64s(struct EktSyncLog *log,
+                                    uint32_t channel_id,
+                                    uint64_t entity_id,
+                                    const uint64_t *values,
+                                    size_t count);
+
+// Record `count` `int32_t`s as one record.
+//
+// # Safety
+// `log` live; `values` valid for `count` reads.
+enum EktStatus ekt_sync_record_i32s(struct EktSyncLog *log,
+                                    uint32_t channel_id,
+                                    uint64_t entity_id,
+                                    const int32_t *values,
+                                    size_t count);
+
+// Record `count` `int64_t`s as one record.
+//
+// # Safety
+// `log` live; `values` valid for `count` reads.
+enum EktStatus ekt_sync_record_i64s(struct EktSyncLog *log,
+                                    uint32_t channel_id,
+                                    uint64_t entity_id,
+                                    const int64_t *values,
+                                    size_t count);
+
+// Record `count` `float`s (a position, a velocity) as one record, by their
+// bits.
+//
+// # Safety
+// `log` live; `values` valid for `count` reads.
+enum EktStatus ekt_sync_record_f32s(struct EktSyncLog *log,
+                                    uint32_t channel_id,
+                                    uint64_t entity_id,
+                                    const float *values,
+                                    size_t count);
+
+// Record `count` `double`s as one record, by their bits.
+//
+// # Safety
+// `log` live; `values` valid for `count` reads.
+enum EktStatus ekt_sync_record_f64s(struct EktSyncLog *log,
+                                    uint32_t channel_id,
+                                    uint64_t entity_id,
+                                    const double *values,
+                                    size_t count);
+
+// Put this tick's Ekit decisions on channel `channel_id`, so the AI and
+// the game state share one timeline. `flags` 0: one record per row (kind
+// decision: verb, action, target, waypoint, score), for `entity_ids[r]`,
+// or row index `r` when `entity_ids` is NULL. `EKT_SYNC_DECISIONS_AIHASH`:
+// one record, the rows' `ekt_decisions_hash` seeded with the open tick's
+// number, for `EKT_SYNC_NO_ENTITY`. `decisions` may be NULL when
+// `rows == 0`.
+//
+// # Safety
+// `log` live; `decisions` valid for `rows` reads; `entity_ids` NULL or
+// valid for `rows` reads.
+enum EktStatus ekt_sync_record_decisions(struct EktSyncLog *log,
+                                         uint32_t channel_id,
+                                         const struct EktDecision *decisions,
+                                         uint32_t rows,
+                                         const uint64_t *entity_ids,
+                                         uint32_t flags);
+
+// End the open tick and write its hash (EKIT-SYNCHASH v1, the same on
+// every machine for the same records) to `*out_hash` (may be NULL): send
+// it to the peers; on a mismatch, save the log with `ekt_sync_write_file`.
+//
+// # Safety
+// `log` live; `out_hash` NULL or valid for a write.
+enum EktStatus ekt_sync_end_tick(struct EktSyncLog *log, uint64_t *out_hash);
+
+// Channel `channel_id`'s hash and record count in the last ended tick (to
+// exchange per channel, or to narrow a mismatch without a file). Both are
+// 0 when the channel recorded nothing in that tick. `out_count` may be
+// NULL.
+//
+// # Safety
+// `log` live; `out_hash` valid for a write; `out_count` NULL or valid for
+// a write.
+enum EktStatus ekt_sync_channel_hash(const struct EktSyncLog *log,
+                                     uint32_t channel_id,
+                                     uint64_t *out_hash,
+                                     uint32_t *out_count);
+
+// Counters: ticks begun, stored, dropped and truncated; storage used.
+//
+// # Safety
+// `log` live; `out` valid for a write.
+enum EktStatus ekt_sync_stats(const struct EktSyncLog *log, struct EktSyncStats *out);
+
+// Forget every stored tick and counter (channel names stay); the next tick
+// may have any number.
+//
+// # Safety
+// `log` live.
+enum EktStatus ekt_sync_clear(struct EktSyncLog *log);
+
+// Write the `.ekitsync` file (every ended tick in storage) into `buf`.
+// `*out_len` is the file's length; when `buf_len` is smaller, nothing is
+// written and the call returns `EKT_STATUS_CAPACITY_EXCEEDED` (call with
+// `buf` NULL and `buf_len` 0 to ask the size). Allocates nothing, so it is
+// safe in a crash handler that cannot allocate.
+//
+// # Safety
+// `log` live; `buf` NULL or valid for `buf_len` writes; `out_len` valid
+// for a write.
+enum EktStatus ekt_sync_write(const struct EktSyncLog *log,
+                              uint8_t *buf,
+                              size_t buf_len,
+                              size_t *out_len);
+
+// Write the `.ekitsync` file to `path` (created or replaced).
+//
+// # Safety
+// `log` live; `path` NUL-terminated.
+enum EktStatus ekt_sync_write_file(const struct EktSyncLog *log, const char *path);
+
+// Compare two `.ekitsync` files of one session (two machines, two builds):
+// ticks are matched by number, and the first common tick whose hash
+// differs is taken apart down to the channel, record, entity and byte.
+// `ekit-check --first-divergence a.ekitsync b.ekitsync` prints the same
+// with names and decoded values. Allocates (a tool, not a per-tick call).
+//
+// # Safety
+// `a` valid for `a_len` reads, `b` for `b_len`; `out` valid for a write.
+enum EktStatus ekt_sync_first_divergence(const uint8_t *a,
+                                         size_t a_len,
+                                         const uint8_t *b,
+                                         size_t b_len,
+                                         struct EktSyncDivergence *out);
 // Generate the population of a `.census` spec (`spec_len` bytes of UTF-8
 // text; see docs/census.md): the same spec and seed give the same
 // population, bit for bit, on every platform. `flags` is 0 or

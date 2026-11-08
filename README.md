@@ -130,6 +130,7 @@ weight.
 | spawning hundreds of NPCs that differ | [docs/census.md](docs/census.md): a seeded `.census` spec deals per-NPC parameters, styles and archetypes, the same population on every machine |
 | adding senses to guards or companions | [docs/perception.md](docs/perception.md): deterministic vision, hearing, suspicion and last-known-position memory that write plain feature columns |
 | relying on replays or lockstep | [docs/determinism.md](docs/determinism.md): exactly what is bit-identical, how it is tested, what the host must not do; [docs/desync-check.md](docs/desync-check.md): check it on your own hardware; [docs/lockstep.md](docs/lockstep.md): per-tick hashes and rollback |
+| hunting a desync in your own simulation | [docs/sync-tracer.md](docs/sync-tracer.md): record any game state per tick (positions, RNG, physics) and get the first tick, channel, entity and byte where two machines part ways; no Ekit AI required |
 | looking for a complete example | [docs/samples.md](docs/samples.md): a stealth guard (alert levels, perception) and a companion (goals, memory, familiarity), each a runnable level with a replay and `.checks`; [gallery/personalities](gallery/personalities/README.md): six personalities from one brain, measured |
 | pacing a whole level | [docs/samples-director.md](docs/samples-director.md): an AI director sample (Left 4 Dead-style build-up, peak, relax) from one brain row, with a guaranteed rhythm, tests and Workbench checks |
 | starting a game of a known genre | [docs/genres/](docs/genres/README.md): one guide each for stealth, squad shooters, lockstep RTS, colony and life sims, companions, rollback fighting games and open-world crowds, with a starter brain, the per-tick loop, `.checks` rules and pitfalls |
@@ -171,6 +172,8 @@ crates/
   ekit-ffi/    C ABI over ekit-core (libekt: cdylib + staticlib), headers include/ekt.h
                (full) and include/ekt_core.h (the core tier)
   ekit-remote/ optional helper process: ekt-host binary + client over shared memory
+  ekit-sync/   sync tracer: per-tick hashes of any game state, .ekitsync files, first divergence
+examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/)
 examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/),
                and the runnable samples (samples/stealth, samples/companion)
 gallery/       ready-to-use role brains with adapters and READMEs, and the
