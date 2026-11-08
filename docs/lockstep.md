@@ -149,11 +149,11 @@ independent implementation of the text above reproduced): no rows, seed 0:
    `--perturb` output is that report. Record the match with `ekt_replay_*`
    and the developer can re-decide the exact rows offline.
 
-**Crowds and budgets.** A budgeted crowd (`ekt_thinker_think_budget`) adapts
-its row cap to the time each frame took, and time differs between machines.
-In a lockstep game decide every NPC every tick, or call
-`ekt_crowd_set_fixed_rows` so a frame decides a fixed number of rows
-regardless of time.
+**Crowds and budgets.** A crowd decides a fixed number of rows per frame by
+default (`ekt_crowd_set_fixed_rows` changes it), regardless of time. Do not
+opt in to the wall-clock budget (`ekt_crowd_set_fixed_rows(crowd, 0)`) in a
+lockstep game: it adapts its row cap to the time each frame took, and time
+differs between machines (such frames report `wall_clock = 1`).
 
 **GPU path.** The GPU computes the layers in floating point that is not
 bit-identical across GPUs ([GPU thinker](integration.md#gpu-thinker)). Use

@@ -162,8 +162,8 @@ this one, and lockstep clients on this hardware will agree with the others.
   / `ekt_replay_write`) and pass it with `--replay`. A PASS on the same file
   on two machines with the same printed digest is the strongest check you can
   run.
-- *Paths outside the promise.* These are which rows a *time-budgeted* crowd
-  call reaches (use fixed rows for lockstep), and the GPU paths (driver float
+- *Paths outside the promise.* These are which rows a crowd opted in to the
+  *wall-clock budget* reaches (keep the fixed-rows default for lockstep), and the GPU paths (driver float
   sums differ). See [determinism.md](determinism.md), "What is not".
 - *Inputs.* If two machines feed the engine different floats (a physics
   result, a distance from a different `sqrt`), they get different decisions.

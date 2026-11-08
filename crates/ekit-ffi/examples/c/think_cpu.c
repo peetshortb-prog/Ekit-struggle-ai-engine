@@ -557,12 +557,15 @@ int main(int argc, char **argv) {
             double ns_per_row = 0.0;
 
             CHECK(ekt_crowd_create(CROWD, &crowd));
+            /* A new crowd decides a fixed 256 rows per frame; opt in to the
+             * wall-clock budget (not repeatable). */
+            CHECK(ekt_crowd_set_fixed_rows(crowd, 0));
             memset(many, 0, sizeof many);
             for (frame = 0; frame < 64 && visited < CROWD; ++frame) {
                 /* 200 us of this frame for this role. */
                 CHECK(ekt_thinker_think_budget(single, brain, crowd, 200000u, 1, adapter, fv,
                                                FIELDS, cand, many, NULL, 0, &br));
-                if (br.rows_decided == 0 || br.rows_decided > CROWD) {
+                if (br.rows_decided == 0 || br.rows_decided > CROWD || br.wall_clock != 1) {
                     fprintf(stderr, "budget: frame %u decided %u rows\n", frame,
                             (unsigned)br.rows_decided);
                     return 1;
@@ -683,6 +686,8 @@ int main(int argc, char **argv) {
             }
             CHECK(ekt_crowd_create(CROWD, &ca));
             CHECK(ekt_crowd_create(CROWD, &cb));
+            CHECK(ekt_crowd_set_fixed_rows(ca, 0)); /* wall-clock budget */
+            CHECK(ekt_crowd_set_fixed_rows(cb, 0));
             for (sframe = 0; sframe < 10; ++sframe) {
                 CHECK(ekt_shares_begin(shares, 400000u)); /* 400 us */
                 CHECK(ekt_shares_slice(shares, combat, &slice_a));

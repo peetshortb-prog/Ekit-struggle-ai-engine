@@ -82,7 +82,8 @@ struct EktBudgetReport size=96 align=8
   EktBudgetReport.budget_ns @40
   EktBudgetReport.spent_ns @48
   EktBudgetReport.state_version @56
-  EktBudgetReport.reserved_tail @64
+  EktBudgetReport.wall_clock @64
+  EktBudgetReport.reserved_tail @68
 struct EktCutoffReport size=216 align=8
   EktCutoffReport.sizes_measured @0
   EktCutoffReport.cutoff_rows @4

@@ -159,7 +159,8 @@ EKT_LAYOUT(offsetof(EktBudgetReport, overrun) == 36);
 EKT_LAYOUT(offsetof(EktBudgetReport, budget_ns) == 40);
 EKT_LAYOUT(offsetof(EktBudgetReport, spent_ns) == 48);
 EKT_LAYOUT(offsetof(EktBudgetReport, state_version) == 56);
-EKT_LAYOUT(offsetof(EktBudgetReport, reserved_tail) == 64);
+EKT_LAYOUT(offsetof(EktBudgetReport, wall_clock) == 64);
+EKT_LAYOUT(offsetof(EktBudgetReport, reserved_tail) == 68);
 
 EKT_LAYOUT(sizeof(EktCutoffReport) == 216);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCutoffReport) == 8);

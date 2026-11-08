@@ -1038,23 +1038,28 @@ impl CpuThinker {
         )
     }
 
-    /// Decide as many of a population's NPCs as fit in `budget_ns`, starting
-    /// where `cursor`'s last frame stopped, and return.
+    /// Decide the next frame of a population's NPCs, starting where
+    /// `cursor`'s last frame stopped, and return: the cursor's fixed row
+    /// count (the default), or with a wall-clock cursor
+    /// ([`CrowdCursor::with_wall_clock_budget`]) as many as fit in
+    /// `budget_ns`.
     ///
     /// `raw_or_features`, `candidates` and `decisions` hold the whole
     /// population (`cursor.population()` rows, laid out as for
     /// [`Self::think_batch`]); `decisions` is in/out, and NPCs not reached
     /// this frame keep their entry. The walk wraps at the end of the
-    /// population. A frame always decides at least one NPC, splits its rows
-    /// into calls of at most `max_batch` (each one a [`Self::think_batch`],
-    /// so worker threads apply), and before each call stops if the measured
-    /// rate says the next rows would not fit. A frame that overruns shrinks
-    /// the cursor's next row cap; one that finishes its rows early raises it.
-    /// [`Self::traces`] holds the frame's sampled traces (first `max_trace`).
+    /// population. A frame splits its rows into calls of at most
+    /// `max_batch` (each one a [`Self::think_batch`], so worker threads
+    /// apply). [`Self::traces`] holds the frame's sampled traces (first
+    /// `max_trace`). Allocates nothing.
     ///
-    /// With [`CrowdCursor::set_fixed_rows`] the frame ignores time
-    /// (`budget_ns` may be `0`) and decides exactly that many NPCs:
-    /// repeatable. A budgeted cursor needs `budget_ns > 0`. Allocates nothing.
+    /// A fixed-rows cursor ignores time (`budget_ns` may be `0`) and decides
+    /// exactly its row count: repeatable. A wall-clock cursor needs
+    /// `budget_ns > 0`; its frame always decides at least one NPC and before
+    /// each call stops if the measured rate says the next rows would not
+    /// fit, a frame that overruns shrinks the cursor's next row cap and one
+    /// that finishes early raises it, and the report's `wall_clock` is `1`
+    /// (not repeatable).
     ///
     /// Several brains share one frame budget by subtracting each report's
     /// `spent_ns` before the next brain's call.
@@ -1130,6 +1135,7 @@ impl CpuThinker {
                 cursor.next_row()
             },
             budget_ns: if fixed { 0 } else { budget_ns },
+            wall_clock: u32::from(!fixed),
             state_version,
             ..BudgetReport::default()
         };

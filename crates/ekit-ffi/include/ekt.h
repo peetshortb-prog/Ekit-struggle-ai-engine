@@ -938,8 +938,13 @@ typedef struct EktBudgetReport {
   uint64_t spent_ns;
   // The game's `state_version`, echoed for `ekt_budget_apply`.
   uint64_t state_version;
+  // `1` if measured time chose how many NPCs this frame decided (a crowd
+  // set to the wall-clock budget with `ekt_crowd_set_fixed_rows(crowd,
+  // 0)`): the frame is not repeatable. `0` for a fixed-rows frame. (Was
+  // the first reserved word, always 0.)
+  uint32_t wall_clock;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[8];
+  uint32_t reserved_tail[7];
 } EktBudgetReport;
 
 // Where a share table's current frame stands (`ekt_shares_report`).
@@ -2451,9 +2456,13 @@ enum EktStatus ekt_thinker_think_gpu(struct EktThinker *thinker,
                                      struct EktThinkReport *out_report);
 
 // Create a crowd cursor over `population` NPCs (at least 1) for
-// `ekt_thinker_think_budget`: the round-robin position (starting at NPC 0)
-// and the adaptive row cap. There is no population cap: the population is
-// whatever the game sized its arrays for.
+// `ekt_thinker_think_budget`: the round-robin position (starting at NPC 0).
+// There is no population cap: the population is whatever the game sized its
+// arrays for. Every frame decides a fixed `min(256, population)` NPCs whatever
+// the time, so frames are repeatable; change the count with
+// `ekt_crowd_set_fixed_rows`. A wall-clock budget (frames sized by measured
+// time, not repeatable) is an explicit opt-in: `ekt_crowd_set_fixed_rows(crowd,
+// 0)`.
 //
 // # Safety
 // `out` valid for a pointer write.
@@ -2530,9 +2539,11 @@ enum EktStatus ekt_crowd_decided_rows(const struct EktCrowd *crowd,
 // `crowd` must be NULL or a live handle from `ekt_crowd_create`.
 void ekt_crowd_destroy(struct EktCrowd *crowd);
 
-// `rows = 0` (the default): budgeted frames. `rows > 0`: every frame decides
-// exactly `min(rows, population)` NPCs round-robin and ignores time, so a
-// strategy game's daily pulse is repeatable.
+// `rows > 0`: every frame decides exactly `min(rows, population)` NPCs
+// round-robin and ignores time, so a strategy game's daily pulse is repeatable
+// (a new crowd has 256). `rows = 0`: opt in to the wall-clock budget: each
+// frame decides as many NPCs as fit its `budget_ns` by measured time, which is
+// not repeatable (`EktBudgetReport.wall_clock` is 1).
 //
 // # Safety
 // `crowd` must be a live handle.
@@ -2558,8 +2569,9 @@ enum EktStatus ekt_crowd_state(const struct EktCrowd *crowd,
                                double *out_ns_per_row,
                                uint64_t *out_overruns);
 
-// Decide as many of the crowd's NPCs as fit in `budget_ns`, starting where
-// the last frame stopped, and return. `raw_or_features`,
+// Decide the crowd's next frame of NPCs (its fixed row count, or with a
+// wall-clock crowd as many as fit in `budget_ns`), starting where the last
+// frame stopped, and return. `raw_or_features`,
 // `candidates` and `decisions` hold the whole population (`population` rows,
 // laid out as for `ekt_thinker_think_cpu`); `decisions` is in/out, and NPCs
 // not reached this frame keep their entry. The walk wraps at the end of the
@@ -2571,9 +2583,11 @@ enum EktStatus ekt_crowd_state(const struct EktCrowd *crowd,
 // `out_report->first_row`) go to `out_traces`; `out_report->trace_count` is
 // how many were written there (at most `max_traces_out`).
 //
-// With `ekt_crowd_set_fixed_rows` the frame ignores time (`budget_ns` may be
-// `0`) and decides exactly that many NPCs. A budgeted cursor needs
-// `budget_ns > 0` (`EKT_STATUS_SHAPE_MISMATCH` otherwise). Several brains
+// A fixed-rows crowd (the default) ignores time (`budget_ns` may be `0`) and
+// decides exactly its row count. A wall-clock crowd
+// (`ekt_crowd_set_fixed_rows(crowd, 0)`) needs `budget_ns > 0`
+// (`EKT_STATUS_SHAPE_MISMATCH` otherwise) and sets the report's `wall_clock`
+// to 1; the time checks above apply to it only. Several brains
 // share one frame budget by subtracting each report's `spent_ns` before the
 // next brain's call. Allocates nothing.
 //
@@ -3633,7 +3647,8 @@ EKT_LAYOUT(offsetof(EktBudgetReport, overrun) == 36);
 EKT_LAYOUT(offsetof(EktBudgetReport, budget_ns) == 40);
 EKT_LAYOUT(offsetof(EktBudgetReport, spent_ns) == 48);
 EKT_LAYOUT(offsetof(EktBudgetReport, state_version) == 56);
-EKT_LAYOUT(offsetof(EktBudgetReport, reserved_tail) == 64);
+EKT_LAYOUT(offsetof(EktBudgetReport, wall_clock) == 64);
+EKT_LAYOUT(offsetof(EktBudgetReport, reserved_tail) == 68);
 
 EKT_LAYOUT(sizeof(EktCutoffReport) == 216);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCutoffReport) == 8);

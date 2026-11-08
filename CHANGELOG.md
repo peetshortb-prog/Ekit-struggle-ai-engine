@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Crowds are repeatable by default: a new crowd cursor (`CrowdCursor::new`,
+  `ekt_crowd_create`, `ekt_crowd_create_prioritized`) decides a fixed
+  `min(256, population)` NPCs per frame whatever the time. The wall-clock
+  budget is an explicit opt-in (`CrowdCursor::with_wall_clock_budget` /
+  `set_wall_clock_budget`; in C `ekt_crowd_set_fixed_rows(crowd, 0)`, whose
+  meaning is unchanged), and its frames report `wall_clock = 1` in
+  `BudgetReport` / `EktBudgetReport` (the first reserved word; size and
+  every other offset unchanged). A game that relied on the old budgeted
+  default adds that one call.
 - Replay files with a malformed perception memory row (a ring length or
   cursor past its capacity) are refused by `ReplayFile::from_bytes` instead
   of panicking the re-run. `PerceptionRecord::rerun` now builds one memory
