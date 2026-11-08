@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `docs/npc-types.md`: which features for which NPC. A matrix of thirteen
+  NPC types (guard, soldier, squad leader, companion, villager,
+  shopkeeper, crowd, boss, wildlife, RTS unit, faction AI, AI director,
+  rival) against the engine's features, then per type what the game
+  senses and sends, what it does with the decision, which brain lines to
+  use and why, `.checks` rules that prove the behaviour (each linted
+  against a brain), and the file to start from. Features from open pull
+  requests are marked "coming in PR #N". Linked from the README and the
+  quickstart. Docs only.
 - Census generator (`docs/census.md`): a `.census` spec (`population 500
   seed 42`, `param bravery normal mean 0.5 sd 0.15 clamp 0 1`, `uniform`,
   `beta`, `choice`, `const`, `round`, `correlate a b -0.6`, `style coward

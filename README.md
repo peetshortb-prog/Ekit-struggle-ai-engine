@@ -124,6 +124,7 @@ weight.
 
 | you are | read |
 |---|---|
+| choosing features for an NPC | [docs/npc-types.md](docs/npc-types.md): guard, soldier, squad leader, companion, villager, shopkeeper, crowd, boss, wildlife, RTS unit, faction AI, AI director: what to sense, which brain lines, which rules prove it, where to start |
 | a designer writing brains | [docs/designer-guide.md](docs/designer-guide.md): actions, features, curves, supervisor, styles, targets, goals and plans, errors and lint |
 | a programmer wiring it in | [docs/integration.md](docs/integration.md): the C API, threading, budgets and crowds, replays, hot-swap; GPU and helper process (experimental) |
 | spawning hundreds of NPCs that differ | [docs/census.md](docs/census.md): a seeded `.census` spec deals per-NPC parameters, styles and archetypes, the same population on every machine |
