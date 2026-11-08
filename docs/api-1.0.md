@@ -2,13 +2,13 @@
 
 Ekit (product name Fatelock) promises that its C ABI does not break. That
 promise is only worth something if it covers a surface small enough to keep
-forever. `ekt.h` has 242 functions; nobody can promise all of them. So 1.0
+forever. `ekt.h` has 248 functions; nobody can promise all of them. So 1.0
 splits the API in two:
 
 | Header | What | Promise |
 |---|---|---|
-| `include/ekt_core.h` | **The 1.0 core**: 37 functions (cap: 40) | Covered by the ABI freeze. Signatures, struct layouts and behaviour stay while `EKT_ABI_VERSION` is 1. |
-| `include/ekt_experimental.h` | Everything else (205 functions) | **Not covered by the ABI freeze.** Works and is tested, but may change or be removed in a later release (always announced in `CHANGELOG.md`). |
+| `include/ekt_core.h` | **The 1.0 core**: 39 functions (cap: 40) | Covered by the ABI freeze. Signatures, struct layouts and behaviour stay while `EKT_ABI_VERSION` is 1. |
+| `include/ekt_experimental.h` | Everything else (209 functions) | **Not covered by the ABI freeze.** Works and is tested, but may change or be removed in a later release (always announced in `CHANGELOG.md`). |
 | `include/ekt.h` | Both, in one self-contained file | Unchanged: existing code keeps compiling. |
 
 `ekt_core.h` plus `ekt_experimental.h` declare exactly what `ekt.h` declares,
@@ -41,11 +41,13 @@ regenerates both split headers from `ekt.h` and the list.
 | Thinker (4) | `ekt_thinker_create`, `ekt_thinker_destroy`, `ekt_think`, `ekt_think_range` | The decision itself: one think call taking an args struct (`EktThinkArgs`, see below), and its range form so a game's job system can split a batch. |
 | Life (2) | `ekt_life_create`, `ekt_life_destroy` | Goals, plans and `remember` lines are part of the brain language; `ekt_think` reads the table when given one. |
 | Hashes (3) | `ekt_decisions_hash`, `ekt_life_hash`, `ekt_memory_hash` | The lockstep checksum: peers compare one number per tick. The hash definitions (EKIT-AIHASH v1) are part of the contract, so the perception memory hash is core even though the memory table itself is experimental. |
+| Rollback (2) | `ekt_snapshot` (with `buf` NULL it reports the size), `ekt_restore` | A rollback game rewinds the AI with its own state: the thinker's last tick, the life table and the perception memory table into a caller-owned buffer (`spec/snapshot-v1.md`), restored before a re-simulation that must decide the same bits. |
 | Explain (1) | `ekt_explain_row` | Why a row decided what it did: the data every debugger and the Workbench draw. |
 | Replay (7) | `ekt_replay_create`, `ekt_replay_destroy`, `ekt_replay_record`, `ekt_replay_record_life`, `ekt_replay_write`, `ekt_replay_digest_file`, `ekt_replay_check_file` | Record, write, read and re-check a replay: the proof that decisions are bit-identical everywhere. |
 | Sync tracer (8) | `ekt_sync_open`, `ekt_sync_close`, `ekt_sync_begin_tick`, `ekt_sync_end_tick`, `ekt_sync_record`, `ekt_sync_record_decisions`, `ekt_sync_write`, `ekt_sync_write_file` | Most desyncs are in the game's own simulation, not the AI. Recording per-tick state next to the decisions is what finds them. |
 
-37 functions, no reserved slot: 37 of 40. The core also holds the types
+39 functions, no reserved slot: 39 of 40. The last slot is spoken for
+by `ekt_sync_describe_channel` (PR #106); with it the core is 40 of 40. The core also holds the types
 and constants these functions use (and only those): `EktStatus`,
 `EktTraceReason`, the handles `EktBrain`, `EktAdapter`, `EktThinker`,
 `EktLife`, `EktMemory`, `EktReplay`, `EktSyncLog`, the structs
@@ -82,7 +84,19 @@ or 0 is off and decides exactly as before, bit for bit:
 | `candidate_runs`, `candidate_list`, `candidate_count`, `out_candidate` | **Candidate scoring**: each row's verbs are scored against its own run of game-supplied candidates (points, cover spots, entities; up to `EKT_MAX_RUN_CANDIDATES` each, optionally for one verb), with the brain's `target` lines and curves, and `out_candidate` gets the winning index. The run replaces the row's 32 target slots. No brain-language change. |
 | `outcomes` | **Action outcome feedback**: per row, `EKT_OUTCOME_RUNNING`, `_SUCCEEDED` or `_FAILED` for its current action. Succeeded or failed ends the verb (no `min_commit` hold, no switch cost, its `cooldown` starts); a failed verb is not retried the same pulse unless it is the only legal one. |
 | `input_format`, `fixed_inputs`, `fixed_input_len` | **Fixed-point rows**: Q16.16 `int32` or raw Q48.16 `int64` (Photon Quantum `FP.RawValue`), converted exactly (round to nearest even, then `* 2^-16`; exact for `|x| <= 256`). |
-| `out_why`, `why_size` | **Why snapshot**: per row a fixed-size, versioned `EktWhy`: the top 4 verbs with probability, logit and its parts (bias, target, switch, mode, the rest), each verb's largest terms, the vetoes that fired and why, mode, style, reason. Source spans are reserved (0) until brains carry source maps. |
+| `out_why`, `why_size` | **Why snapshot**: per row a fixed-size, versioned `EktWhy`: the top 4 verbs with probability, logit and its parts (bias, target, switch, mode, the rest), each verb's largest terms, the vetoes that fired and why, mode, style, reason. Each verb, term and veto carries the stable `rule_id` and the line and column of the brain line behind it (`ekt_brain_rule_span` gives the file). |
+
+**Determinism checks.** `EktThinkArgs::flags` 0 (the zeroed default)
+turns on two checks, made before anything is decided: the rows' `npc_id`s
+must be strictly increasing (`EKT_STATUS_NPC_ORDER`: an NPC listed twice
+or out of order would make its decision depend on the batch order), and
+the call's tick (`pulse` with a life table, else `state_version`) must be
+greater than the last checked call's on this thinker
+(`EKT_STATUS_TICK_NOT_ADVANCING`; `ekt_think_range` accepts the same tick
+for the ranges of one batch). `ekt_restore` puts the thinker's last tick
+back. `EKT_THINK_UNCHECKED` turns the checks off; the deprecated think
+calls never check. `ekt_think` reads no clock (its report's
+`measured_cpu_ns` is 0).
 
 `ekt_think_range(thinker, &args, first_row, row_count)` decides only that
 range of the same args; any split, decided in any order on one thinker per
@@ -102,7 +116,12 @@ until this change), `ekt_thinker_think_budget` and
 - **`ekt_sync_first_divergence`** (compare two sync files): a tool-side call,
   not something a game calls every tick. The Workbench and the `ekit-sync`
   crate do the comparison. It can join the core when the `.ekitsync` file
-  spec is frozen; there are 3 free slots.
+  spec is frozen and a slot is freed.
+- **`ekt_brain_hash`, `ekt_brain_rule_span`** (brain hash and source
+  spans) and the attribution calls **`ekt_npc_hashes`**,
+  **`ekt_thinker_row_inputs`**: tool-side, so experimental for now; the
+  hash and span definitions are specified (brain-v1 section 18, aihash-v1
+  section 4) so they can join the core later without changing.
 - **The budgeted crowd** (`ekt_crowd_*`, `ekt_thinker_think_budget`,
   `ekt_budget_apply`): it was in the pre-1.0 core tier, but a wall-clock
   budget decides how many rows a frame reaches, which is not repeatable, and

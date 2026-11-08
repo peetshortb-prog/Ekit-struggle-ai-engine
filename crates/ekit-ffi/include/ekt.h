@@ -4547,33 +4547,26 @@ enum EktStatus ekt_memory_known_target(const struct EktMemory *memory,
 // `memory` must be a live handle; `out_hash` valid for a write.
 enum EktStatus ekt_memory_hash(const struct EktMemory *memory, uint64_t seed, uint64_t *out_hash);
 
-// Bytes `ekt_snapshot` writes for these parts: the thinker's last checked
-// tick, the life table and the perception memory table. Each may be NULL
-// (left out), not all three. Allocates nothing. `*out_size` is written 0
-// on failure.
+// Write everything a re-think depends on into `buf`: the thinker's last
+// checked tick, every resident of the life table and every row of the
+// perception memory table (each handle may be NULL, not all three). The
+// NPCs' own clocks and modes are in the game's `EktNpcCandidates` and roll
+// back with the game. With `buf` NULL (and `len` 0) only `*out_size` is
+// written: the bytes a snapshot of these handles takes. Otherwise `len`
+// must be at least that (`EKT_STATUS_CAPACITY_EXCEEDED`, with `*out_size`
+// still written) and `*out_size` gets the bytes written. The format is
+// versioned (`spec/snapshot-v1.md`); allocates nothing. Restore with
+// `ekt_restore` and the same handles.
 //
 // # Safety
-// Each non-NULL handle must be live; `out_size` valid for a write.
-enum EktStatus ekt_snapshot_size(const struct EktThinker *thinker,
-                                 const struct EktLife *life,
-                                 const struct EktMemory *memory,
-                                 size_t *out_size);
-
-// Write everything a re-think depends on into `buf` (`len >=
-// ekt_snapshot_size` bytes): the thinker's last checked tick, every
-// resident of the life table and every row of the perception memory table
-// (each handle may be NULL, not all three). The NPCs' own clocks and modes
-// are in the game's `EktNpcCandidates` and roll back with the game. The
-// format is versioned (`spec/snapshot-v1.md`); allocates nothing. Restore
-// with `ekt_restore` and the same handles.
-//
-// # Safety
-// Each non-NULL handle must be live; `buf` valid for `len` writes.
+// Each non-NULL handle must be live; `buf` NULL or valid for `len`
+// writes; `out_size` NULL or valid for a write.
 enum EktStatus ekt_snapshot(const struct EktThinker *thinker,
                             const struct EktLife *life,
                             const struct EktMemory *memory,
                             uint8_t *buf,
-                            size_t len);
+                            size_t len,
+                            size_t *out_size);
 
 // Put back what `ekt_snapshot` wrote, into the same kinds of handles (the
 // same ones NULL) of the same sizes: the thinker's last checked tick, the

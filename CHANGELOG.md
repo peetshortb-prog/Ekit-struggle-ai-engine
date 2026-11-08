@@ -2,6 +2,46 @@
 
 ## Unreleased
 
+- **Determinism checks in `ekt_think`** (on by default; the new
+  `EktThinkArgs::flags`, formerly `reserved[0]`, with `EKT_THINK_UNCHECKED`
+  turns them off): rows whose `npc_id`s are not strictly increasing are
+  refused (`EKT_STATUS_NPC_ORDER`), and so is a tick that does not advance
+  on the thinker (`EKT_STATUS_TICK_NOT_ADVANCING`; the tick is `pulse` with
+  a life table, else `state_version`; `ekt_think_range` accepts the same
+  tick for the ranges of one batch). Nothing is decided on a refusal. The
+  deprecated think calls never check. **Breaking for `ekt_think` callers
+  that repeat a tick or send unsorted rows** (unreleased call). The
+  `ekt_think` path reads no clock (`measured_cpu_ns` is 0); the deprecated
+  calls stay self-timed. The budgeted crowd stays experimental.
+- **Rollback snapshots** (1.0 core, now 39 of 40): `ekt_snapshot` (with
+  `buf` NULL it reports the size) and `ekt_restore` copy the thinker's last tick, the life
+  table and the perception memory table into a caller-owned, versioned,
+  checksummed buffer (`spec/snapshot-v1.md`), allocation-free; a restore
+  checks the whole buffer before it changes anything
+  (`EKT_STATUS_BAD_SNAPSHOT`). Snapshot at tick 500, run 100, restore, run
+  again: identical hashes (tested). Restore plus 8 frames of 32 NPCs with a
+  life table: about 0.1 ms in a release build.
+- **Brain hash and source maps** (binary brain format 19; formats 9 to 18
+  still load): `ekt_brain_hash` is SHA-256 (in-tree, FIPS 180-4 vectors)
+  of the brain's canonical binary form (EKIT-BRAINHASH v1): comments,
+  layout and the order of an action's `feature` lines do not change it,
+  anything that can change a decision does. Compiled brains carry a source
+  map: file, line and column of every action, term, target, consider,
+  curve, `min_commit` and `cooldown` line under a stable rule id
+  (`kind << 28 | a << 14 | b`). `EktWhy` fills its spans and the new
+  `rule_id` words (former reserved words; sizes unchanged);
+  `ekt_brain_rule_span` and `EKT_NAME_SOURCE_FILE` resolve them
+  (experimental). Spec: brain-v1 r4 section 18.
+- **Attribution hashes** (experimental): `ekt_npc_hashes` (a decision hash
+  per NPC) and `ekt_thinker_row_inputs` (a row's input columns and their
+  hash) narrow a desync to the NPC, then to the input column or, when the
+  inputs agree, to the brain rule (`EktWhy` rule ids). aihash-v1 r2.
+- Conformance suite 2.4.0: vectors re-recorded at brain format 19 with a
+  `brain_hash` per `brain_binary` vector; no expected decision changed.
+  New C example `rollback.c` (snapshot, restore, rule spans; run in CI).
+- Fixed: `certify`'s SHA-256 self-test expected a mistyped digest of
+  "abc" (it now uses the core SHA-256).
+
 - **One think call: `ekt_think(thinker, &args)`.** `EktThinkArgs` holds
   every input and output of a decision call and starts with `struct_size`
   (so it can grow) and ends in reserved words. It covers what

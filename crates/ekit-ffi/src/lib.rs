@@ -9881,58 +9881,20 @@ pub unsafe extern "C" fn ekt_memory_hash(
     })
 }
 
-/// Bytes `ekt_snapshot` writes for these parts: the thinker's last checked
-/// tick, the life table and the perception memory table. Each may be NULL
-/// (left out), not all three. Allocates nothing. `*out_size` is written 0
-/// on failure.
+/// Write everything a re-think depends on into `buf`: the thinker's last
+/// checked tick, every resident of the life table and every row of the
+/// perception memory table (each handle may be NULL, not all three). The
+/// NPCs' own clocks and modes are in the game's `EktNpcCandidates` and roll
+/// back with the game. With `buf` NULL (and `len` 0) only `*out_size` is
+/// written: the bytes a snapshot of these handles takes. Otherwise `len`
+/// must be at least that (`EKT_STATUS_CAPACITY_EXCEEDED`, with `*out_size`
+/// still written) and `*out_size` gets the bytes written. The format is
+/// versioned (`spec/snapshot-v1.md`); allocates nothing. Restore with
+/// `ekt_restore` and the same handles.
 ///
 /// # Safety
-/// Each non-NULL handle must be live; `out_size` valid for a write.
-#[no_mangle]
-pub unsafe extern "C" fn ekt_snapshot_size(
-    thinker: *const EktThinker,
-    life: *const EktLife,
-    memory: *const EktMemory,
-    out_size: *mut usize,
-) -> EktStatus {
-    guard(|| {
-        if out_size.is_null() {
-            return Err(fail(EktStatus::NullPointer, "out_size is NULL"));
-        }
-        if !out_size.is_aligned() {
-            return Err(fail(EktStatus::InvalidArgument, "out_size is misaligned"));
-        }
-        // SAFETY: non-null, aligned and writable by contract.
-        unsafe { out_size.write(0) };
-        // SAFETY: NULL or live by contract.
-        let (t, l, m) = unsafe { (thinker.as_ref(), life.as_ref(), memory.as_ref()) };
-        if t.is_none() && l.is_none() && m.is_none() {
-            return Err(fail(
-                EktStatus::NullPointer,
-                "thinker, life and memory are all NULL",
-            ));
-        }
-        let n = ekit_core::snapshot::snapshot_size(
-            t.map(|x| &x.inner),
-            l.map(|x| &x.inner),
-            m.map(|x| &x.inner),
-        );
-        // SAFETY: as above.
-        unsafe { out_size.write(n) };
-        Ok(())
-    })
-}
-
-/// Write everything a re-think depends on into `buf` (`len >=
-/// ekt_snapshot_size` bytes): the thinker's last checked tick, every
-/// resident of the life table and every row of the perception memory table
-/// (each handle may be NULL, not all three). The NPCs' own clocks and modes
-/// are in the game's `EktNpcCandidates` and roll back with the game. The
-/// format is versioned (`spec/snapshot-v1.md`); allocates nothing. Restore
-/// with `ekt_restore` and the same handles.
-///
-/// # Safety
-/// Each non-NULL handle must be live; `buf` valid for `len` writes.
+/// Each non-NULL handle must be live; `buf` NULL or valid for `len`
+/// writes; `out_size` NULL or valid for a write.
 #[no_mangle]
 pub unsafe extern "C" fn ekt_snapshot(
     thinker: *const EktThinker,
@@ -9940,10 +9902,15 @@ pub unsafe extern "C" fn ekt_snapshot(
     memory: *const EktMemory,
     buf: *mut u8,
     len: usize,
+    out_size: *mut usize,
 ) -> EktStatus {
     guard(|| {
-        if buf.is_null() {
-            return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+        if !out_size.is_null() {
+            if !out_size.is_aligned() {
+                return Err(fail(EktStatus::InvalidArgument, "out_size is misaligned"));
+            }
+            // SAFETY: non-null, aligned and writable by contract.
+            unsafe { out_size.write(0) };
         }
         // SAFETY: NULL or live by contract.
         let (t, l, m) = unsafe { (thinker.as_ref(), life.as_ref(), memory.as_ref()) };
@@ -9953,19 +9920,39 @@ pub unsafe extern "C" fn ekt_snapshot(
                 "thinker, life and memory are all NULL",
             ));
         }
-        // SAFETY: non-null, valid for `len` writes by contract.
-        let out = unsafe { std::slice::from_raw_parts_mut(buf, len) };
-        ekit_core::snapshot::snapshot(
+        let (t, l, m) = (
             t.map(|x| &x.inner),
             l.map(|x| &x.inner),
             m.map(|x| &x.inner),
-            out,
-        )
-        .map(|_| ())
-        .map_err(|e| match e {
-            CoreError::CapacityExceeded(msg) => fail_static(EktStatus::CapacityExceeded, msg),
-            other => map_err(other),
-        })
+        );
+        let n = ekit_core::snapshot::snapshot_size(t, l, m);
+        if !out_size.is_null() {
+            // SAFETY: as above.
+            unsafe { out_size.write(n) };
+        }
+        if buf.is_null() {
+            if len != 0 {
+                return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+            }
+            if out_size.is_null() {
+                return Err(fail(
+                    EktStatus::NullPointer,
+                    "buf and out_size are both NULL",
+                ));
+            }
+            return Ok(());
+        }
+        if len < n {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "buf is smaller than the snapshot (*out_size)",
+            ));
+        }
+        // SAFETY: non-null, valid for `len` writes by contract.
+        let out = unsafe { std::slice::from_raw_parts_mut(buf, len) };
+        ekit_core::snapshot::snapshot(t, l, m, out)
+            .map(|_| ())
+            .map_err(map_err)
     })
 }
 

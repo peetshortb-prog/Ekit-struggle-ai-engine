@@ -49,7 +49,7 @@ and the trainer need no GPU and no `wgpu`. The features:
   are experimental, see [api-1.0.md](api-1.0.md#cargo-features)); the
   default build is the CPU-only library plus `alloc-hooks`, and
   `--no-default-features` drops `alloc-hooks` too. Every build has the
-  **same header and the same 242 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
+  **same header and the same 248 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
   with `ekt_last_error_message` saying "built without GPU support", and a
   `ekt_remote_*` entry point returns `EKT_STATUS_UNSUPPORTED` too. A C
   program links against either library without changing a line.

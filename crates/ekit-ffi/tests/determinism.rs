@@ -340,7 +340,7 @@ impl World {
         let mut n = 0usize;
         // SAFETY: live handles.
         assert_eq!(
-            unsafe { ekt_snapshot_size(self.th, self.life, self.memory, &mut n) },
+            unsafe { ekt_snapshot(self.th, self.life, self.memory, ptr::null_mut(), 0, &mut n) },
             EktStatus::Ok
         );
         n
@@ -349,7 +349,16 @@ impl World {
     fn save(&self, buf: &mut [u8]) {
         // SAFETY: live handles, `buf` valid for its length.
         assert_eq!(
-            unsafe { ekt_snapshot(self.th, self.life, self.memory, buf.as_mut_ptr(), buf.len()) },
+            unsafe {
+                ekt_snapshot(
+                    self.th,
+                    self.life,
+                    self.memory,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    ptr::null_mut(),
+                )
+            },
             EktStatus::Ok
         );
     }
@@ -416,13 +425,24 @@ fn a_bad_snapshot_is_refused_and_changes_nothing() {
     }
     let mut now = vec![0u8; w.size()];
     w.save(&mut now);
-    // Too small a buffer to write.
+    // Too small a buffer to write: refused, the size still reported.
     let mut small = vec![0u8; snap.len() - 1];
+    let mut need = 0usize;
     // SAFETY: live handles, `small` valid for its length.
     assert_eq!(
-        unsafe { ekt_snapshot(w.th, w.life, w.memory, small.as_mut_ptr(), small.len()) },
+        unsafe {
+            ekt_snapshot(
+                w.th,
+                w.life,
+                w.memory,
+                small.as_mut_ptr(),
+                small.len(),
+                &mut need,
+            )
+        },
         EktStatus::CapacityExceeded
     );
+    assert_eq!(need, snap.len());
     let mut corrupt = snap.clone();
     corrupt[100] ^= 1;
     let mut version = snap.clone();

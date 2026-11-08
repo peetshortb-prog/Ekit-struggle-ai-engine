@@ -52,7 +52,6 @@ ekt_life_hash
 ekt_memory_hash
 
 # Rollback: snapshot and restore everything a re-think depends on
-ekt_snapshot_size
 ekt_snapshot
 ekt_restore
 
