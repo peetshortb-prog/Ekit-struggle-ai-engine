@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.3.0",
   "id": "think/curve-points",
   "kind": "think",
   "description": "'feature a 2.0 curve points 0:0 0.25:0.8 0.7:0.1 2:1' plus the raw feature on the same verb: the curved value is its own input column, filled by the engine.",

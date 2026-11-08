@@ -1,6 +1,6 @@
 # Ekit brain language, version 1
 
-Status: normative. Document revision 2 (feature level `min_format` 15;
+Status: normative. Document revision 3 (feature level `min_format` 15;
 revision history at the end). Reference: `ekit-core` `brain.rs`
 (`Brain::from_text`), `compose.rs`, `curve.rs`, `modes.rs`, `thinker.rs`
 (`ObservationAdapter::from_text`). Conformance vectors: `think/*`, `life/*`,
@@ -393,6 +393,11 @@ row is `b[a] + sum over c of row[c] * W[c][a]`, in the exact order
 decision-math 5.1 fixes. Target weights `TW[a][k]`, consider lines, per-action
 rules and memory lines are stored beside it.
 
+The `target` lines (and `target_features`) also score the candidate lists
+of the args call `ekt_think` (decision-math section 14a): a candidate is a
+target slot that comes in a list of any length, so candidate scoring needs
+no keyword and no new feature level.
+
 ### 6.3 Considerations scoring
 
 ```text
@@ -715,3 +720,4 @@ brains have no text form.
 |---|---|---|
 | 1 | 1.0.0 | Feature level 13. |
 | 2 | 2.0.0 | Feature level 15: `scoring = considerations`, `temperature`, `weight` (level 14); modes, transitions and mode blocks (level 15); declared ranges (`range`, `target_range`); the adapter's `perceive.` fields; the lint codes of the semantic lint. The pending-extensions appendix of the README is folded in. Section numbers changed (modes, perception fields and ranges are sections 9 to 11). |
+| 3 | 2.3.0 | Section 6.2: target lines also score `ekt_think` candidates. The language and feature level are unchanged. |

@@ -1,0 +1,3720 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.3.0",
+  "id": "think/args-all",
+  "kind": "think",
+  "description": "ekt_think with Q16.16 rows, candidate scoring and action outcomes together",
+  "covers": ["fixed-point rows", "candidates", "candidate index", "outcomes", "styles", "interrupt_style"],
+  "brain": {
+    "text": "# Ekit Brain v1 - sample role: one rifleman in a squad.\n#\n# Each action's score is   bias + sum(feature * weight).\n# Features not listed under an action weigh 0.\n# The supervisor then applies the game's legal list (an unlisted action never wins),\n# falls back to safe_action when the winner is under confidence_threshold,\n# and forces survive_action while the game raises an interrupt.\n# switch_cost is taken off every action except the one the NPC is already doing.\n#\n# Verb x target: the game nominates up to 32 targets, each with the\n# target_features below. Every legal verb is scored against every legal\n# target:  action score + target_score + sum(target feature * target weight).\n# Each verb keeps its best target, so 'advance' can pick the nearest enemy\n# while 'flank' picks the least dangerous one.\n# Goals (optional, CPU thinker with a resident table): each resident keeps one\n# goal. While it is active every action's score also gets\n#   goal_weight * advance <action>   (+ plan_bonus for the plan's next step).\n# A goal is picked by   bias + sum(feature * weight),   is done at\n# complete_at progress, and is dropped after deadline pulses. A goal's own\n# 'target <feature> <weight>' lines pick the target it is aimed at. While the game\n# raises an interrupt the resident switches to interrupt_goal; when it clears,\n# the old goal comes back with its progress.\n# Styles (optional): 'styles = steady, aggressive' names the playstyles; the\n# first is the default and is what the action blocks say. A 'style <name>'\n# block lists only what that style changes: '<action> feature <f> <w>',\n# '<action> bias <b>' or '<action> target <t> <w>'. Each NPC row carries a\n# style_id; while the game raises an interrupt the row is scored with\n# interrupt_style instead, and its own style returns when the flag clears.\n#\n# Curves (optional): a feature line may end with 'curve <kind> <params>' to\n# reshape the value before it is weighed, e.g.\n#   feature threat_level 8.0 curve logistic mid=0.7 k=8\n# (kinds: clamp lo= hi=, step at=, logistic mid= k=, points x:y x:y ...).\n# A feature line may also end with 'times <feature>' to multiply the value by\n# a per-NPC parameter the game sends (see examples/roles/guard_params.brain).\n# This file keeps its weights linear so the numbers below read plainly.\n#\n# Change one number, save, and the decision changes. No Rust, no shader.\n\nbrain_version = 1\nschema_version = 1\nmin_format = 8\nwaypoint_slots = 8\nconfidence_threshold = 0.30\nswitch_cost = 1.5\nsafe_action = hold_cover\nsurvive_action = flee\ngoal_weight = 1.0\nplan_bonus = 1.0\ninterrupt_goal = stay_alive\nfeatures = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress\ntarget_features = distance, threat\nstyles = steady, aggressive\ninterrupt_style = aggressive\n\naction hold_cover\n  bias 0.5\n  feature cover_dist -1.0\n  feature threat_level 0.5\n\naction advance\n  feature hp_ratio 1.0\n  feature ammo_ratio 2.0\n  feature threat_level -1.0\n  feature goal_progress 2.0\n  target distance -0.5 curve logistic mid=2 k=1.5\n\naction flank\n  feature hp_ratio 0.5\n  feature ammo_ratio 1.0\n  feature cover_dist 1.5\n  target threat -1.0\n  min_commit 3\n  cooldown 2\n\naction flee\n  feature hp_ratio -2.0\n  feature threat_level 1.5\n\ngoal take_hill\n  bias 1.0\n  feature ammo_ratio 0.5\n  advance advance 1.0\n  advance flank 0.5\n  plan flank advance advance hold_cover\n  complete_at 4.0\n  deadline 30\n\ngoal resupply\n  bias 1.5\n  feature ammo_ratio -2.0\n  advance hold_cover 1.0\n  complete_at 3.0\n\ngoal stay_alive\n  advance flee 1.0\n  advance hold_cover 0.5\n  complete_at 1000000\n\nstyle aggressive\n  advance feature threat_level 0.5\n  advance bias 1.0\n  flank target threat -0.2\n  hold_cover bias -0.5\n"
+  },
+  "adapter": "# Ekit Observation Adapter v1 - maps this game's fields onto the brain's features.\n#\n#   map <game field> -> <brain feature> scale=<s> bias=<b> default=<d>\n#\n# feature = raw * scale + bias. Send NaN for a field the game does not have\n# this frame and the default is used. A row of the wrong length, or with an\n# infinite value, fails that row only: the NPC keeps its last decision.\nschema_version = 1\nmap health    -> hp_ratio      scale=0.01 bias=0.0 default=1.0\nmap rounds    -> ammo_ratio    scale=0.1  bias=0.0 default=0.5\nmap cover_m   -> cover_dist    scale=0.2  bias=0.0 default=0.25\nmap danger    -> threat_level  scale=1.0  bias=0.0 default=0.0\nmap objective -> goal_progress scale=1.0  bias=0.0 default=0.0\n",
+  "max_batch": 16,
+  "calls": [
+    {
+      "state_version": 120,
+      "row_stride": 5,
+      "rows": [],
+      "candidates": [
+        {
+          "npc_id": 300,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 301,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 302,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 303,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 304,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 305,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 306,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 307,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 308,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 309,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 310,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 311,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 312,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 313,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 314,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 315,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 10000,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f29dd98"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 10204,
+            "waypoint_id": 70,
+            "score": "0x3ef2947e"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10306,
+            "waypoint_id": 70,
+            "score": "0x3f65a5d6"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10401,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f78f3ef"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 3,
+            "target_id": 10600,
+            "waypoint_id": 70,
+            "score": "0x3d91fe20"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10708,
+            "waypoint_id": 70,
+            "score": "0x3f57a6df"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10800,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f1a8394"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 11004,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 1,
+            "target_id": 11102,
+            "waypoint_id": 70,
+            "score": "0x3f3df526"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 11200,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3b351a61"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 11406,
+            "waypoint_id": 70,
+            "score": "0x3f1e6b07"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 11507,
+            "waypoint_id": 70,
+            "score": "0x3f1f491f"
+          }
+        ],
+        "report": {
+          "rows_processed": 16,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 16,
+          "used_gpu": 0,
+          "state_version": 120
+        },
+        "traces": [
+          {
+            "npc_id": 300,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10000,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 301,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f29dd98",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 302,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 10204,
+            "waypoint_id": 70,
+            "score": "0x3ef2947e",
+            "top_feature_id": 3,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 303,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10306,
+            "waypoint_id": 70,
+            "score": "0x3f65a5d6",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 304,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10401,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 305,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f78f3ef",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 306,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 10600,
+            "waypoint_id": 70,
+            "score": "0x3d91fe20",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 307,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10708,
+            "waypoint_id": 70,
+            "score": "0x3f57a6df",
+            "top_feature_id": 4,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 308,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10800,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 309,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f1a8394",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 310,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 11004,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 311,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11102,
+            "waypoint_id": 70,
+            "score": "0x3f3df526",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 312,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11200,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 313,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3b351a61",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 314,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11406,
+            "waypoint_id": 70,
+            "score": "0x3f1e6b07",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 315,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11507,
+            "waypoint_id": 70,
+            "score": "0x3f1f491f",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          }
+        ],
+        "candidate_index": [0, 4294967295, 4, 6, 1, 4294967295, 0, 8, 0, 4294967295, 4, 2, 0, 4294967295, 6, 7]
+      },
+      "input_format": 1,
+      "fixed_rows": [3243118, 948662, 501719, 62944, 22185, 6243838, 371100, 497918, 51026, 17812, 1150412, 262960, 325398, 57194, 30191, 2814339, 1209881, 284780, 18888, 54647, 1417639, 903135, 287814, 45277, 11802, 5529530, 1515902, 242636, 68351, 6874, 1905108, 81969, 648523, 74846, 27197, 3314250, 1008647, 649473, 27211, 56407, 5394683, 1245007, 147283, 56307, 8150, 278417, 728819, 373958, 47214, 16804, 4294829, 1600739, 427952, 64745, 3369, 1902742, 1676256, 506318, 40227, 45246, 4349968, 950286, 96171, 47619, 20430, 1399107, 1136866, 470023, 58179, 52539, 1314653, 591611, 386994, 59399, 25350, 4093707, 14814, 168135, 71504, 28429],
+      "candidate_runs": [
+        {
+          "first": 0,
+          "count": 2
+        },
+        {
+          "first": 2,
+          "count": 0
+        },
+        {
+          "first": 2,
+          "count": 7
+        },
+        {
+          "first": 9,
+          "count": 12
+        },
+        {
+          "first": 21,
+          "count": 2
+        },
+        {
+          "first": 23,
+          "count": 0
+        },
+        {
+          "first": 23,
+          "count": 7
+        },
+        {
+          "first": 30,
+          "count": 12
+        },
+        {
+          "first": 42,
+          "count": 2
+        },
+        {
+          "first": 44,
+          "count": 0
+        },
+        {
+          "first": 44,
+          "count": 7
+        },
+        {
+          "first": 51,
+          "count": 12
+        },
+        {
+          "first": 63,
+          "count": 2
+        },
+        {
+          "first": 65,
+          "count": 0
+        },
+        {
+          "first": 65,
+          "count": 7
+        },
+        {
+          "first": 72,
+          "count": 12
+        }
+      ],
+      "candidate_list": [
+        {
+          "id": 10000,
+          "action_id": 4294967295,
+          "score": "0x3d9cb578",
+          "features": ["0x40d16840", "0x3e9f6f58", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10001,
+          "action_id": 4294967295,
+          "score": "0xbecafde8",
+          "features": ["0x40e44080", "0x3f5f894b", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10200,
+          "action_id": 4294967295,
+          "score": "0x3e1cacc8",
+          "features": ["0x3e06c900", "0x3f2ec4c7", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10201,
+          "action_id": 4294967295,
+          "score": "0xbe334574",
+          "features": ["0x7fc00000", "0x3ed0cc94", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10202,
+          "action_id": 4294967295,
+          "score": "0x3e4cf53c",
+          "features": ["0x407046a6", "0x3e082a78", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10203,
+          "action_id": 1,
+          "score": "0xbef3e2d4",
+          "features": ["0x3f000930", "0x3e526210", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10204,
+          "action_id": 4294967295,
+          "score": "0x3ef77138",
+          "features": ["0x40809f71", "0x3f3297bb", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10205,
+          "action_id": 4294967295,
+          "score": "0x3e3643f4",
+          "features": ["0x40b53cd7", "0x3e411558", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10206,
+          "action_id": 4294967295,
+          "score": "0xbd0d36d0",
+          "features": ["0x40ad353b", "0x3e9a802a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10300,
+          "action_id": 4294967295,
+          "score": "0xbece7c02",
+          "features": ["0x406e9b64", "0x3f2ef575", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10301,
+          "action_id": 4294967295,
+          "score": "0x3e7e703c",
+          "features": ["0x3f307d28", "0x3f4031c9", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10302,
+          "action_id": 4294967295,
+          "score": "0x3eb50c2c",
+          "features": ["0x40f00c6c", "0x3eb6a968", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10303,
+          "action_id": 2,
+          "score": "0x3e503560",
+          "features": ["0x40441e08", "0x3f7f7086", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10304,
+          "action_id": 4294967295,
+          "score": "0x3eecf2f8",
+          "features": ["0x4080765e", "0x3e79f944", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10305,
+          "action_id": 4294967295,
+          "score": "0xbed15e9e",
+          "features": ["0x3be3e800", "0x3f201909", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10306,
+          "action_id": 4294967295,
+          "score": "0x3ebe8d72",
+          "features": ["0x3f35d600", "0x3ee74d9a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10307,
+          "action_id": 2,
+          "score": "0xbedd711a",
+          "features": ["0x40baea23", "0x3e234028", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10308,
+          "action_id": 4294967295,
+          "score": "0xbda96470",
+          "features": ["0x3f95c3c4", "0x3ef61c84", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10309,
+          "action_id": 4294967295,
+          "score": "0xbec5f0e4",
+          "features": ["0x3f8329c4", "0x3e5066b0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10310,
+          "action_id": 4294967295,
+          "score": "0xbde46188",
+          "features": ["0x40d2fca8", "0x3e5ab850", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10311,
+          "action_id": 2,
+          "score": "0xbdc776f8",
+          "features": ["0x40e0859a", "0x3f12015a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10400,
+          "action_id": 4294967295,
+          "score": "0xbe0130b8",
+          "features": ["0x3f54d9e0", "0x3f29fd42", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10401,
+          "action_id": 4294967295,
+          "score": "0x3d98ef70",
+          "features": ["0x3f338318", "0x3ee79cd2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10600,
+          "action_id": 4294967295,
+          "score": "0x3eeac4fc",
+          "features": ["0x3f1d8d58", "0x3f223e37", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10601,
+          "action_id": 4294967295,
+          "score": "0x3d98f220",
+          "features": ["0x40f4a8c7", "0x3f5a2dae", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10602,
+          "action_id": 4294967295,
+          "score": "0xbdfb75b8",
+          "features": ["0x40b2ec21", "0x3f73b2ce", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10603,
+          "action_id": 1,
+          "score": "0xbeb8109a",
+          "features": ["0x40b639ee", "0x3f4efad1", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10604,
+          "action_id": 4294967295,
+          "score": "0x3e4b44b0",
+          "features": ["0x40a89c58", "0x3f18f734", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10605,
+          "action_id": 4294967295,
+          "score": "0x3eb6563e",
+          "features": ["0x4083be87", "0x3e6114f4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10606,
+          "action_id": 4294967295,
+          "score": "0x3e7f35a8",
+          "features": ["0x40490560", "0x3ddcb0b0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10700,
+          "action_id": 4294967295,
+          "score": "0xbcd70d80",
+          "features": ["0x40c45ac5", "0x3ede5d38", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10701,
+          "action_id": 4294967295,
+          "score": "0x3eac252e",
+          "features": ["0x40fd8431", "0x3f0a9f8b", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10702,
+          "action_id": 4294967295,
+          "score": "0x3ec0dfa4",
+          "features": ["0x40ab6160", "0x3dabf710", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10703,
+          "action_id": 2,
+          "score": "0x3e91a8b8",
+          "features": ["0x40af2835", "0x3f75489f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10704,
+          "action_id": 4294967295,
+          "score": "0xbe45ed90",
+          "features": ["0x40bcd1ec", "0x3ebbd16c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10705,
+          "action_id": 4294967295,
+          "score": "0xbdfce7a8",
+          "features": ["0x40e9ef8f", "0x3f334940", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10706,
+          "action_id": 4294967295,
+          "score": "0x3ec2d2fc",
+          "features": ["0x40317b2c", "0x3f4e0701", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10707,
+          "action_id": 2,
+          "score": "0x3ebdfe22",
+          "features": ["0x40f9fe1f", "0x3f638fba", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10708,
+          "action_id": 4294967295,
+          "score": "0x3ebbaaec",
+          "features": ["0x3f4ebf38", "0x3f048080", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10709,
+          "action_id": 4294967295,
+          "score": "0xbeaff126",
+          "features": ["0x3f284c08", "0x3f24c9b3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10710,
+          "action_id": 4294967295,
+          "score": "0x3e72cf28",
+          "features": ["0x40cbeeb3", "0x3f0a11bb", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10711,
+          "action_id": 2,
+          "score": "0x3d3f0430",
+          "features": ["0x4085c65d", "0x3ed849fa", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10800,
+          "action_id": 4294967295,
+          "score": "0x3e6ce560",
+          "features": ["0x4058ca7a", "0x3ea45688", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10801,
+          "action_id": 4294967295,
+          "score": "0x3d5551e0",
+          "features": ["0x40802504", "0x3e9e34d6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11000,
+          "action_id": 4294967295,
+          "score": "0x3e1f12e8",
+          "features": ["0x3fed23f0", "0x3f7135ff", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11001,
+          "action_id": 4294967295,
+          "score": "0xbed25e5e",
+          "features": ["0x3fa5d734", "0x3e3c261c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11002,
+          "action_id": 4294967295,
+          "score": "0xbe860f40",
+          "features": ["0x40ced039", "0x3f6ab112", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11003,
+          "action_id": 1,
+          "score": "0x3dcc6a48",
+          "features": ["0x3f5dca38", "0x3f53daab", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11004,
+          "action_id": 4294967295,
+          "score": "0x3e4865b8",
+          "features": ["0x400fa374", "0x3f50787d", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11005,
+          "action_id": 4294967295,
+          "score": "0xbe737518",
+          "features": ["0x40b5b503", "0x3ec2790c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11006,
+          "action_id": 4294967295,
+          "score": "0xbe547d74",
+          "features": ["0x3f967be8", "0x3ebd8d34", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11100,
+          "action_id": 4294967295,
+          "score": "0x3e776ab4",
+          "features": ["0x3d014c80", "0x3edf5ec6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11101,
+          "action_id": 4294967295,
+          "score": "0x3e8c635e",
+          "features": ["0x40bcc1e7", "0x3f2308e1", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11102,
+          "action_id": 4294967295,
+          "score": "0x3ebfcef2",
+          "features": ["0x3f8e2210", "0x3c937200", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11103,
+          "action_id": 2,
+          "score": "0x3de2d768",
+          "features": ["0x400d9fec", "0x3e9045c4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11104,
+          "action_id": 4294967295,
+          "score": "0x3ec2be3c",
+          "features": ["0x4078af3c", "0x3f450e18", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11105,
+          "action_id": 4294967295,
+          "score": "0x3e2dccb0",
+          "features": ["0x40a8c707", "0x3f4b5266", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11106,
+          "action_id": 4294967295,
+          "score": "0xbe291fbc",
+          "features": ["0x3f56f148", "0x3e274dc0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11107,
+          "action_id": 2,
+          "score": "0x3e72d6c4",
+          "features": ["0x408fe13c", "0x3f50285f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11108,
+          "action_id": 4294967295,
+          "score": "0xbe754b18",
+          "features": ["0x4072fb7e", "0x3f70c110", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11109,
+          "action_id": 4294967295,
+          "score": "0xbef9397a",
+          "features": ["0x40cb1273", "0x3e353460", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11110,
+          "action_id": 4294967295,
+          "score": "0xbe9f8e94",
+          "features": ["0x40ca5172", "0x3f26dbba", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11111,
+          "action_id": 2,
+          "score": "0xbee0b790",
+          "features": ["0x4058fb7c", "0x3f3a2f56", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11200,
+          "action_id": 4294967295,
+          "score": "0x3ef322a2",
+          "features": ["0x40f25bc3", "0x3e9b8962", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11201,
+          "action_id": 4294967295,
+          "score": "0xbcb61800",
+          "features": ["0x40115440", "0x3ea460fe", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11400,
+          "action_id": 4294967295,
+          "score": "0x3ec5efee",
+          "features": ["0x4050084a", "0x3f34bc30", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11401,
+          "action_id": 4294967295,
+          "score": "0x3e091448",
+          "features": ["0x4085185a", "0x3ee7ebfe", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11402,
+          "action_id": 4294967295,
+          "score": "0x3ee971e2",
+          "features": ["0x4042d916", "0x3ea9efc0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11403,
+          "action_id": 1,
+          "score": "0x3e94f21e",
+          "features": ["0x40af9f18", "0x3d145c30", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11404,
+          "action_id": 4294967295,
+          "score": "0x3e813b92",
+          "features": ["0x409e5fe9", "0x3f14d094", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11405,
+          "action_id": 4294967295,
+          "score": "0xbe8f7ca8",
+          "features": ["0x3f7a5ed8", "0x3e1ad7f4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11406,
+          "action_id": 4294967295,
+          "score": "0x3ec84786",
+          "features": ["0x3f88cdc4", "0x3f583511", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11500,
+          "action_id": 4294967295,
+          "score": "0xbe6fdb14",
+          "features": ["0x40924503", "0x3f385226", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11501,
+          "action_id": 4294967295,
+          "score": "0xbe730584",
+          "features": ["0x3fcf2664", "0x3f0284bb", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11502,
+          "action_id": 4294967295,
+          "score": "0x3e3227c0",
+          "features": ["0x40fc9215", "0x3b731200", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11503,
+          "action_id": 2,
+          "score": "0xbed034e0",
+          "features": ["0x40a46268", "0x3d871af0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11504,
+          "action_id": 4294967295,
+          "score": "0x3eaa49ea",
+          "features": ["0x40946b96", "0x3e547c5c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11505,
+          "action_id": 4294967295,
+          "score": "0x3d8385c8",
+          "features": ["0x40d109ce", "0x3f7d0b3b", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11506,
+          "action_id": 4294967295,
+          "score": "0xbcdb4080",
+          "features": ["0x4070c56e", "0x3f7c88a1", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11507,
+          "action_id": 2,
+          "score": "0x3ee9d10c",
+          "features": ["0x409bb1e5", "0x3e4a0ab0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11508,
+          "action_id": 4294967295,
+          "score": "0xbd3cfef0",
+          "features": ["0x40f5a8f8", "0x3ee37230", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11509,
+          "action_id": 4294967295,
+          "score": "0x3d5649f0",
+          "features": ["0x401bb51e", "0x3f70f9ed", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11510,
+          "action_id": 4294967295,
+          "score": "0xbe4cab44",
+          "features": ["0x400883bc", "0x3f6dea54", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11511,
+          "action_id": 2,
+          "score": "0x3e6453b0",
+          "features": ["0x40d993e2", "0x3f231732", "0x00000000", "0x00000000"]
+        }
+      ],
+      "outcomes": [0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3]
+    },
+    {
+      "state_version": 121,
+      "row_stride": 5,
+      "rows": [],
+      "candidates": [
+        {
+          "npc_id": 300,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 301,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 302,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 303,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 304,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 305,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 306,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 307,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 308,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 309,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 310,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 311,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 312,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 313,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 314,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 315,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 10001,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f6af7f2"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10204,
+            "waypoint_id": 70,
+            "score": "0x3f7fe402"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10310,
+            "waypoint_id": 70,
+            "score": "0x3f7b71dc"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10400,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f784b90"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 3,
+            "target_id": 10600,
+            "waypoint_id": 70,
+            "score": "0x3af37e5b"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10701,
+            "waypoint_id": 70,
+            "score": "0x3f09cecb"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10800,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f55488c"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 11005,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 11102,
+            "waypoint_id": 70,
+            "score": "0x3f220d16"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 11200,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3b42809c"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 11401,
+            "waypoint_id": 70,
+            "score": "0x3f147272"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 11507,
+            "waypoint_id": 70,
+            "score": "0x3f481826"
+          }
+        ],
+        "report": {
+          "rows_processed": 16,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 16,
+          "used_gpu": 0,
+          "state_version": 121
+        },
+        "traces": [
+          {
+            "npc_id": 300,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10001,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 301,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f6af7f2",
+            "top_feature_id": 4,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 302,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10204,
+            "waypoint_id": 70,
+            "score": "0x3f7fe402",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 303,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10310,
+            "waypoint_id": 70,
+            "score": "0x3f7b71dc",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 304,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10400,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 305,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f784b90",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 306,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 10600,
+            "waypoint_id": 70,
+            "score": "0x3af37e5b",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 307,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10701,
+            "waypoint_id": 70,
+            "score": "0x3f09cecb",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 308,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10800,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 309,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f55488c",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 310,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 11005,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 311,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11102,
+            "waypoint_id": 70,
+            "score": "0x3f220d16",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 312,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11200,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 313,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3b42809c",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 314,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11401,
+            "waypoint_id": 70,
+            "score": "0x3f147272",
+            "top_feature_id": 4,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 315,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11507,
+            "waypoint_id": 70,
+            "score": "0x3f481826",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          }
+        ],
+        "candidate_index": [1, 4294967295, 4, 10, 0, 4294967295, 0, 1, 0, 4294967295, 5, 2, 0, 4294967295, 1, 7]
+      },
+      "input_format": 1,
+      "fixed_rows": [4526645, 1683857, 62014, 27617, 15016, 2584467, 974918, 531983, 24258, 65260, 3481400, 1803216, 484246, 13161, 60401, 5582486, 1860486, 37690, 31294, 49195, 5824610, 1655394, 521693, 87939, 63928, 1748499, 1629930, 205179, 27931, 45270, 6497123, 829333, 176823, 61744, 31519, 6109044, 113971, 496190, 6097, 17136, 6195157, 1421467, 576918, 67942, 32144, 3489147, 699630, 652101, 12105, 5905, 4534335, 686066, 321156, 12740, 2396, 2534657, 293687, 426044, 25414, 33197, 3073037, 534833, 239032, 97598, 11398, 4921850, 889491, 229201, 40710, 12430, 98378, 575567, 137973, 73655, 58102, 180329, 1518178, 6921, 32798, 48703],
+      "candidate_runs": [
+        {
+          "first": 0,
+          "count": 2
+        },
+        {
+          "first": 2,
+          "count": 0
+        },
+        {
+          "first": 2,
+          "count": 7
+        },
+        {
+          "first": 9,
+          "count": 12
+        },
+        {
+          "first": 21,
+          "count": 2
+        },
+        {
+          "first": 23,
+          "count": 0
+        },
+        {
+          "first": 23,
+          "count": 7
+        },
+        {
+          "first": 30,
+          "count": 12
+        },
+        {
+          "first": 42,
+          "count": 2
+        },
+        {
+          "first": 44,
+          "count": 0
+        },
+        {
+          "first": 44,
+          "count": 7
+        },
+        {
+          "first": 51,
+          "count": 12
+        },
+        {
+          "first": 63,
+          "count": 2
+        },
+        {
+          "first": 65,
+          "count": 0
+        },
+        {
+          "first": 65,
+          "count": 7
+        },
+        {
+          "first": 72,
+          "count": 12
+        }
+      ],
+      "candidate_list": [
+        {
+          "id": 10000,
+          "action_id": 4294967295,
+          "score": "0x3dfe8cf8",
+          "features": ["0x400be0a0", "0x3f7ee204", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10001,
+          "action_id": 4294967295,
+          "score": "0xbe9094a2",
+          "features": ["0x40ac7f17", "0x3f09f019", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10200,
+          "action_id": 4294967295,
+          "score": "0xbe83e920",
+          "features": ["0x3e887bd0", "0x3f76c230", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10201,
+          "action_id": 4294967295,
+          "score": "0xbea5f82a",
+          "features": ["0x7fc00000", "0x3f57efe0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10202,
+          "action_id": 4294967295,
+          "score": "0xbdf15ab0",
+          "features": ["0x40dea756", "0x3f3bcbe3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10203,
+          "action_id": 1,
+          "score": "0x3d05c410",
+          "features": ["0x4056926c", "0x3f6e9e68", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10204,
+          "action_id": 4294967295,
+          "score": "0x3e3e77e0",
+          "features": ["0x3edaae90", "0x3f5aabb7", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10205,
+          "action_id": 4294967295,
+          "score": "0xbe964df6",
+          "features": ["0x40c298ae", "0x3eb1d07e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10206,
+          "action_id": 4294967295,
+          "score": "0xbe8db278",
+          "features": ["0x409d7e55", "0x3e46aff8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10300,
+          "action_id": 4294967295,
+          "score": "0x3efd3a54",
+          "features": ["0x408506a4", "0x3f01988f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10301,
+          "action_id": 4294967295,
+          "score": "0x3d3d2bc0",
+          "features": ["0x40a4e347", "0x3df8aa28", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10302,
+          "action_id": 4294967295,
+          "score": "0xbe6b8238",
+          "features": ["0x40ba3a0e", "0x3ef22f7a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10303,
+          "action_id": 2,
+          "score": "0x3e6c89b8",
+          "features": ["0x40c9d431", "0x3f62732c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10304,
+          "action_id": 4294967295,
+          "score": "0xbed2073a",
+          "features": ["0x40bc60d2", "0x3d3ad770", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10305,
+          "action_id": 4294967295,
+          "score": "0x3ebb805e",
+          "features": ["0x4085a549", "0x3f23aa44", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10306,
+          "action_id": 4294967295,
+          "score": "0xbd04ecf0",
+          "features": ["0x3f88fe7c", "0x3f63f845", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10307,
+          "action_id": 2,
+          "score": "0xbe6be94c",
+          "features": ["0x40c0bcf5", "0x3e6240e0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10308,
+          "action_id": 4294967295,
+          "score": "0xbd9027f8",
+          "features": ["0x3fe258c0", "0x3f54dc3a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10309,
+          "action_id": 4294967295,
+          "score": "0x3e2631c4",
+          "features": ["0x40b25fff", "0x3f131899", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10310,
+          "action_id": 4294967295,
+          "score": "0x3e865522",
+          "features": ["0x3fb82e28", "0x3e14cb20", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10311,
+          "action_id": 2,
+          "score": "0x3eead07e",
+          "features": ["0x4035dda4", "0x3f50b9e2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10400,
+          "action_id": 4294967295,
+          "score": "0x3e8dda10",
+          "features": ["0x3f75f940", "0x3e934452", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10401,
+          "action_id": 4294967295,
+          "score": "0x3e954a82",
+          "features": ["0x3f3af888", "0x3f553bd4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10600,
+          "action_id": 4294967295,
+          "score": "0x3ee22dbc",
+          "features": ["0x4009251e", "0x3f6cc08e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10601,
+          "action_id": 4294967295,
+          "score": "0x3ed07e5e",
+          "features": ["0x40bd0568", "0x3f1aac62", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10602,
+          "action_id": 4294967295,
+          "score": "0x3ea10620",
+          "features": ["0x402dca10", "0x3cb7fd60", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10603,
+          "action_id": 1,
+          "score": "0x3ee95ce6",
+          "features": ["0x40cb6c39", "0x3f5a0c62", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10604,
+          "action_id": 4294967295,
+          "score": "0x3e84800a",
+          "features": ["0x3fd87e20", "0x3f01a958", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10605,
+          "action_id": 4294967295,
+          "score": "0x3e368f48",
+          "features": ["0x40aaf419", "0x3e89adf0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10606,
+          "action_id": 4294967295,
+          "score": "0x3c419bc0",
+          "features": ["0x40bcbaf3", "0x3f2cbcfa", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10700,
+          "action_id": 4294967295,
+          "score": "0xbe96b2d0",
+          "features": ["0x404d598c", "0x3d740640", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10701,
+          "action_id": 4294967295,
+          "score": "0x3ed00360",
+          "features": ["0x3fa05eb8", "0x3d5b9320", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10702,
+          "action_id": 4294967295,
+          "score": "0x3d97f280",
+          "features": ["0x40ccf037", "0x3ea3904a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10703,
+          "action_id": 2,
+          "score": "0x3dc30768",
+          "features": ["0x40ab75af", "0x3f7ec6e1", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10704,
+          "action_id": 4294967295,
+          "score": "0x3ec38920",
+          "features": ["0x401baae2", "0x3eb03afa", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10705,
+          "action_id": 4294967295,
+          "score": "0xbe133d5c",
+          "features": ["0x3fd0c078", "0x3dc6a660", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10706,
+          "action_id": 4294967295,
+          "score": "0x3e78b0c4",
+          "features": ["0x408794aa", "0x3ef1078a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10707,
+          "action_id": 2,
+          "score": "0xbed70b0a",
+          "features": ["0x40dc6b75", "0x3f08fbdc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10708,
+          "action_id": 4294967295,
+          "score": "0x3e64b6a8",
+          "features": ["0x40a5c1bf", "0x3f5f2437", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10709,
+          "action_id": 4294967295,
+          "score": "0xbe857ed0",
+          "features": ["0x40a9ae53", "0x3f5df6c4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10710,
+          "action_id": 4294967295,
+          "score": "0xbe629494",
+          "features": ["0x403db89a", "0x3f23571a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10711,
+          "action_id": 2,
+          "score": "0x3cd9bfc0",
+          "features": ["0x3fe96eb0", "0x3f29b8e8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10800,
+          "action_id": 4294967295,
+          "score": "0x3eb13476",
+          "features": ["0x40b271de", "0x3d0d1cd0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10801,
+          "action_id": 4294967295,
+          "score": "0x3e3d687c",
+          "features": ["0x40e68e0f", "0x3f50b2f6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11000,
+          "action_id": 4294967295,
+          "score": "0xbe205850",
+          "features": ["0x3fc36ee0", "0x3ed4641a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11001,
+          "action_id": 4294967295,
+          "score": "0x3e644fa8",
+          "features": ["0x404f6c04", "0x3db04818", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11002,
+          "action_id": 4294967295,
+          "score": "0xbe8ed774",
+          "features": ["0x406b91e8", "0x3e5a32e8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11003,
+          "action_id": 1,
+          "score": "0xbee2a458",
+          "features": ["0x409e5b1b", "0x3daa10f0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11004,
+          "action_id": 4294967295,
+          "score": "0xbed8b8d0",
+          "features": ["0x3d7d1a80", "0x3d24b7b0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11005,
+          "action_id": 4294967295,
+          "score": "0x3ec390e8",
+          "features": ["0x407e4ab4", "0x3f03356e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11006,
+          "action_id": 4294967295,
+          "score": "0xbe244bc4",
+          "features": ["0x3fd73d50", "0x3e178af8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11100,
+          "action_id": 4294967295,
+          "score": "0xbe97789e",
+          "features": ["0x40c7026b", "0x3f2f324f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11101,
+          "action_id": 4294967295,
+          "score": "0x3ec2fa00",
+          "features": ["0x4081ad0a", "0x3e61738c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11102,
+          "action_id": 4294967295,
+          "score": "0x3ecfdf6c",
+          "features": ["0x40d99b4a", "0x3de1da08", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11103,
+          "action_id": 2,
+          "score": "0x3ed6bbf6",
+          "features": ["0x40b5d8ae", "0x3e6e14e8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11104,
+          "action_id": 4294967295,
+          "score": "0x3d3990f0",
+          "features": ["0x407fa5b0", "0x3f1fbcac", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11105,
+          "action_id": 4294967295,
+          "score": "0xbe4919cc",
+          "features": ["0x4058c318", "0x3ed2543e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11106,
+          "action_id": 4294967295,
+          "score": "0xbe0f6234",
+          "features": ["0x3f9af344", "0x3f3842be", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11107,
+          "action_id": 2,
+          "score": "0x3e69a130",
+          "features": ["0x40704e82", "0x3e93ae7a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11108,
+          "action_id": 4294967295,
+          "score": "0xbed757cc",
+          "features": ["0x40ef725b", "0x3d061380", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11109,
+          "action_id": 4294967295,
+          "score": "0xbe954706",
+          "features": ["0x40d493a7", "0x3ec63032", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11110,
+          "action_id": 4294967295,
+          "score": "0x3eb00012",
+          "features": ["0x3e9c61e0", "0x3f77a223", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11111,
+          "action_id": 2,
+          "score": "0x3eb72e36",
+          "features": ["0x40500534", "0x3eff0482", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11200,
+          "action_id": 4294967295,
+          "score": "0x3d1418e0",
+          "features": ["0x40d9fb63", "0x3f22815d", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11201,
+          "action_id": 4294967295,
+          "score": "0xbdd66fd8",
+          "features": ["0x40b7dc0d", "0x3f3fb4a8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11400,
+          "action_id": 4294967295,
+          "score": "0xbc228ec0",
+          "features": ["0x40c3eec3", "0x3f394912", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11401,
+          "action_id": 4294967295,
+          "score": "0x3e555a54",
+          "features": ["0x3fa9c238", "0x3f07757a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11402,
+          "action_id": 4294967295,
+          "score": "0xbeb5d494",
+          "features": ["0x4081c2d8", "0x3edcd164", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11403,
+          "action_id": 1,
+          "score": "0xbeb1424a",
+          "features": ["0x40d91ad0", "0x3f5177ab", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11404,
+          "action_id": 4294967295,
+          "score": "0xb8da4000",
+          "features": ["0x400320e6", "0x3e559418", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11405,
+          "action_id": 4294967295,
+          "score": "0xbc5737c0",
+          "features": ["0x40de4679", "0x3f178dc8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11406,
+          "action_id": 4294967295,
+          "score": "0xbd788b00",
+          "features": ["0x4002a176", "0x3f1d002b", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11500,
+          "action_id": 4294967295,
+          "score": "0x3e02d408",
+          "features": ["0x40ee55d4", "0x3edc8c9e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11501,
+          "action_id": 4294967295,
+          "score": "0x3e95f8e8",
+          "features": ["0x40cd0acb", "0x3f2b3faf", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11502,
+          "action_id": 4294967295,
+          "score": "0x3e92125c",
+          "features": ["0x40f997de", "0x3f5fb2a8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11503,
+          "action_id": 2,
+          "score": "0xbd8eca08",
+          "features": ["0x40bbb487", "0x3e21aef4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11504,
+          "action_id": 4294967295,
+          "score": "0xbdf03998",
+          "features": ["0x40a69814", "0x3f638dfb", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11505,
+          "action_id": 4294967295,
+          "score": "0x3e2f7dfc",
+          "features": ["0x4064df74", "0x3f7bd598", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11506,
+          "action_id": 4294967295,
+          "score": "0x3e0aebd4",
+          "features": ["0x40de6395", "0x3e7d6220", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11507,
+          "action_id": 2,
+          "score": "0x3d25ab20",
+          "features": ["0x3feabac8", "0x3dd7a5a8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11508,
+          "action_id": 4294967295,
+          "score": "0xbd086290",
+          "features": ["0x40a919dd", "0x3e82363e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11509,
+          "action_id": 4294967295,
+          "score": "0xbe99d1e4",
+          "features": ["0x40d19713", "0x3ebcc772", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11510,
+          "action_id": 4294967295,
+          "score": "0xbeee298e",
+          "features": ["0x4008b436", "0x3ed90760", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11511,
+          "action_id": 2,
+          "score": "0x3e7e57cc",
+          "features": ["0x40b83960", "0x3f59a411", "0x00000000", "0x00000000"]
+        }
+      ],
+      "outcomes": [1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0]
+    },
+    {
+      "state_version": 122,
+      "row_stride": 5,
+      "rows": [],
+      "candidates": [
+        {
+          "npc_id": 300,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 301,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 302,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 303,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 304,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 305,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 306,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 307,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 308,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 309,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 310,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 311,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 312,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 313,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 314,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 315,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 10001,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f623d01"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10201,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10308,
+            "waypoint_id": 70,
+            "score": "0x3f4930a5"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10400,
+            "waypoint_id": 70,
+            "score": "0x3f7feb41"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f7f6c30"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 3,
+            "target_id": 10606,
+            "waypoint_id": 70,
+            "score": "0x3ac90c57"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10704,
+            "waypoint_id": 70,
+            "score": "0x3f25e97a"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10800,
+            "waypoint_id": 70,
+            "score": "0x3f43702e"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f2f0196"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 11004,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 1,
+            "target_id": 11109,
+            "waypoint_id": 70,
+            "score": "0x3f5c56c4"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 11201,
+            "waypoint_id": 70,
+            "score": "0x3efafd19"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x39267f6a"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 11406,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 11508,
+            "waypoint_id": 70,
+            "score": "0x3f7bf8e5"
+          }
+        ],
+        "report": {
+          "rows_processed": 16,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 16,
+          "used_gpu": 0,
+          "state_version": 122
+        },
+        "traces": [
+          {
+            "npc_id": 300,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 10001,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 301,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f623d01",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 302,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10201,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 303,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10308,
+            "waypoint_id": 70,
+            "score": "0x3f4930a5",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 304,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10400,
+            "waypoint_id": 70,
+            "score": "0x3f7feb41",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 305,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f7f6c30",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 306,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 10606,
+            "waypoint_id": 70,
+            "score": "0x3ac90c57",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 307,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10704,
+            "waypoint_id": 70,
+            "score": "0x3f25e97a",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 308,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10800,
+            "waypoint_id": 70,
+            "score": "0x3f43702e",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 309,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f2f0196",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 310,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11004,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 311,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11109,
+            "waypoint_id": 70,
+            "score": "0x3f5c56c4",
+            "top_feature_id": 4,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 312,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 11201,
+            "waypoint_id": 70,
+            "score": "0x3efafd19",
+            "top_feature_id": 3,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 313,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x39267f6a",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 314,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11406,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 315,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11508,
+            "waypoint_id": 70,
+            "score": "0x3f7bf8e5",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          }
+        ],
+        "candidate_index": [1, 4294967295, 1, 8, 0, 4294967295, 6, 4, 0, 4294967295, 4, 9, 1, 4294967295, 6, 8]
+      },
+      "input_format": 1,
+      "fixed_rows": [5883622, 734774, 448535, 78561, 62600, 4315315, 387716, 66653, 43342, 8988, 4049288, 1894938, 449333, 54098, 25338, 4557692, 1594154, 206419, 55472, 8321, 4701520, 1784584, 2716, 15649, 42370, 4056889, 1825034, 554834, 96364, 2781, 6099605, 1172845, 361620, 75583, 1444, 851738, 648375, 493739, 14714, 31922, 2632552, 620720, 253417, 49832, 34647, 1693788, 42484, 506588, 65167, 49683, 1771448, 1373031, 620262, 2655, 43552, 5518423, 1138700, 289885, 46322, 64887, 2848664, 58826, 21319, 90703, 10692, 5216875, 1722461, 80986, 21634, 13720, 5938698, 1894288, 244972, 80111, 4318, 3940647, 522920, 561904, 87777, 37198],
+      "candidate_runs": [
+        {
+          "first": 0,
+          "count": 2
+        },
+        {
+          "first": 2,
+          "count": 0
+        },
+        {
+          "first": 2,
+          "count": 7
+        },
+        {
+          "first": 9,
+          "count": 12
+        },
+        {
+          "first": 21,
+          "count": 2
+        },
+        {
+          "first": 23,
+          "count": 0
+        },
+        {
+          "first": 23,
+          "count": 7
+        },
+        {
+          "first": 30,
+          "count": 12
+        },
+        {
+          "first": 42,
+          "count": 2
+        },
+        {
+          "first": 44,
+          "count": 0
+        },
+        {
+          "first": 44,
+          "count": 7
+        },
+        {
+          "first": 51,
+          "count": 12
+        },
+        {
+          "first": 63,
+          "count": 2
+        },
+        {
+          "first": 65,
+          "count": 0
+        },
+        {
+          "first": 65,
+          "count": 7
+        },
+        {
+          "first": 72,
+          "count": 12
+        }
+      ],
+      "candidate_list": [
+        {
+          "id": 10000,
+          "action_id": 4294967295,
+          "score": "0x3e9b6c5c",
+          "features": ["0x40db240b", "0x3f2abe53", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10001,
+          "action_id": 4294967295,
+          "score": "0x3ef4ff66",
+          "features": ["0x3fffbf38", "0x3f70f40d", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10200,
+          "action_id": 4294967295,
+          "score": "0x3e9de492",
+          "features": ["0x3ee26770", "0x3e901a1c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10201,
+          "action_id": 4294967295,
+          "score": "0x3ee54252",
+          "features": ["0x7fc00000", "0x3e30b7cc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10202,
+          "action_id": 4294967295,
+          "score": "0x3dde9c18",
+          "features": ["0x40afdb1b", "0x3e2675dc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10203,
+          "action_id": 1,
+          "score": "0xbeaecb0e",
+          "features": ["0x409f13b3", "0x3e938724", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10204,
+          "action_id": 4294967295,
+          "score": "0xbda64720",
+          "features": ["0x409c1573", "0x3f779fba", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10205,
+          "action_id": 4294967295,
+          "score": "0xbd394a60",
+          "features": ["0x4088c47c", "0x3f12cdd0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10206,
+          "action_id": 4294967295,
+          "score": "0x3ed54f32",
+          "features": ["0x403a2fc4", "0x3e8c436c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10300,
+          "action_id": 4294967295,
+          "score": "0x3eaff092",
+          "features": ["0x4021df4c", "0x3f22cbfd", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10301,
+          "action_id": 4294967295,
+          "score": "0x3eb44320",
+          "features": ["0x40734fa0", "0x3ed49d4c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10302,
+          "action_id": 4294967295,
+          "score": "0xbec57024",
+          "features": ["0x40d5bc97", "0x3ea129f2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10303,
+          "action_id": 2,
+          "score": "0x3e268a6c",
+          "features": ["0x40f8876a", "0x3f34a039", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10304,
+          "action_id": 4294967295,
+          "score": "0xbec43648",
+          "features": ["0x40c14976", "0x3eae6bb8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10305,
+          "action_id": 4294967295,
+          "score": "0x3e0d90c0",
+          "features": ["0x40ae7ac9", "0x3eabed02", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10306,
+          "action_id": 4294967295,
+          "score": "0x3e756450",
+          "features": ["0x4098c736", "0x3f6717b0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10307,
+          "action_id": 2,
+          "score": "0x3ebee3ca",
+          "features": ["0x40766d4e", "0x3f5c631d", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10308,
+          "action_id": 4294967295,
+          "score": "0x3e9c77c8",
+          "features": ["0x3df27040", "0x3f7db9a8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10309,
+          "action_id": 4294967295,
+          "score": "0x3eaa32e8",
+          "features": ["0x40c2ae06", "0x3f7c6fdd", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10310,
+          "action_id": 4294967295,
+          "score": "0x3ed03f5a",
+          "features": ["0x40704c90", "0x3f240eb2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10311,
+          "action_id": 2,
+          "score": "0x3ed769bc",
+          "features": ["0x40691b80", "0x3e890b36", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10400,
+          "action_id": 4294967295,
+          "score": "0x3ed5b3a6",
+          "features": ["0x40fca809", "0x3f1ddbcb", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10401,
+          "action_id": 4294967295,
+          "score": "0x3a76d000",
+          "features": ["0x404d0054", "0x3d58f1c0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10600,
+          "action_id": 4294967295,
+          "score": "0xbdb3dd38",
+          "features": ["0x40daf713", "0x3eeb17d0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10601,
+          "action_id": 4294967295,
+          "score": "0xbe40ec4c",
+          "features": ["0x40cda920", "0x3d6d9830", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10602,
+          "action_id": 4294967295,
+          "score": "0x3c9da860",
+          "features": ["0x3fec71f8", "0x3e2ac6c4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10603,
+          "action_id": 1,
+          "score": "0xbec4d896",
+          "features": ["0x40e3eb0f", "0x3f5c6c31", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10604,
+          "action_id": 4294967295,
+          "score": "0x3ec0eb90",
+          "features": ["0x404c25f4", "0x3dfeb588", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10605,
+          "action_id": 4294967295,
+          "score": "0x3ee16e32",
+          "features": ["0x3fd055f0", "0x3ef75f16", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10606,
+          "action_id": 4294967295,
+          "score": "0x3efff014",
+          "features": ["0x40ff483e", "0x3ea659aa", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10700,
+          "action_id": 4294967295,
+          "score": "0x3ed08fca",
+          "features": ["0x40c72d48", "0x3ea30662", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10701,
+          "action_id": 4294967295,
+          "score": "0xbc823de0",
+          "features": ["0x3feeb5bc", "0x3eea21bc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10702,
+          "action_id": 4294967295,
+          "score": "0x3e97b658",
+          "features": ["0x40d6e22a", "0x3f695509", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10703,
+          "action_id": 2,
+          "score": "0xbec91940",
+          "features": ["0x403a0bc0", "0x3f3a89e0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10704,
+          "action_id": 4294967295,
+          "score": "0x3ecd5174",
+          "features": ["0x3ff464c8", "0x3d183f90", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10705,
+          "action_id": 4294967295,
+          "score": "0xbe17daac",
+          "features": ["0x3fdbac50", "0x3ee34abe", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10706,
+          "action_id": 4294967295,
+          "score": "0x3e939438",
+          "features": ["0x40ede27d", "0x3f1fca82", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10707,
+          "action_id": 2,
+          "score": "0x3ce4e320",
+          "features": ["0x405f96a6", "0x3eae7a28", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10708,
+          "action_id": 4294967295,
+          "score": "0x3e0426d0",
+          "features": ["0x40ec8e7c", "0x3f2440a9", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10709,
+          "action_id": 4294967295,
+          "score": "0xbe1a0a18",
+          "features": ["0x3f1ceb80", "0x3f5548ed", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10710,
+          "action_id": 4294967295,
+          "score": "0xbe9aba4c",
+          "features": ["0x407a61ee", "0x3d477680", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10711,
+          "action_id": 2,
+          "score": "0x3ebec6e6",
+          "features": ["0x408b763b", "0x3f5944a3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10800,
+          "action_id": 4294967295,
+          "score": "0x3e06da88",
+          "features": ["0x40d87e4b", "0x3efa233e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10801,
+          "action_id": 4294967295,
+          "score": "0xbe263dec",
+          "features": ["0x40a98adf", "0x3ed370ea", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11000,
+          "action_id": 4294967295,
+          "score": "0xbd307950",
+          "features": ["0x40609afa", "0x3f72e978", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11001,
+          "action_id": 4294967295,
+          "score": "0xbe91ad80",
+          "features": ["0x3fe50f24", "0x3f736d53", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11002,
+          "action_id": 4294967295,
+          "score": "0xbee0b488",
+          "features": ["0x3d93ce00", "0x3efb9e82", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11003,
+          "action_id": 1,
+          "score": "0xbe51ce38",
+          "features": ["0x3e960e10", "0x3e460834", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11004,
+          "action_id": 4294967295,
+          "score": "0x3ecb5580",
+          "features": ["0x40ef8bbb", "0x3f6f50d5", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11005,
+          "action_id": 4294967295,
+          "score": "0x3dc493e0",
+          "features": ["0x4038de38", "0x3d37fc50", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11006,
+          "action_id": 4294967295,
+          "score": "0x3ec3d628",
+          "features": ["0x40f70caa", "0x3f647ff1", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11100,
+          "action_id": 4294967295,
+          "score": "0x3e11e90c",
+          "features": ["0x4094191d", "0x3ba14280", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11101,
+          "action_id": 4294967295,
+          "score": "0xbe0d2660",
+          "features": ["0x4041cc76", "0x3f702e5f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11102,
+          "action_id": 4294967295,
+          "score": "0xbe9d2f66",
+          "features": ["0x3f6afa08", "0x3ea9ccaa", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11103,
+          "action_id": 2,
+          "score": "0x3d652d40",
+          "features": ["0x3fd37e18", "0x3f764d31", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11104,
+          "action_id": 4294967295,
+          "score": "0x3ed044fa",
+          "features": ["0x408e273f", "0x3f5d63ed", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11105,
+          "action_id": 4294967295,
+          "score": "0xbeb27ef8",
+          "features": ["0x40bfef94", "0x3ee43f1e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11106,
+          "action_id": 4294967295,
+          "score": "0x3e699fac",
+          "features": ["0x408b12d2", "0x3ed0565a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11107,
+          "action_id": 2,
+          "score": "0x3e508ab4",
+          "features": ["0x4080037f", "0x3b69fc00", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11108,
+          "action_id": 4294967295,
+          "score": "0xbe94e40c",
+          "features": ["0x4082f445", "0x3f114e91", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11109,
+          "action_id": 4294967295,
+          "score": "0x3edfa24e",
+          "features": ["0x40fea632", "0x3f0d6c1e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11110,
+          "action_id": 4294967295,
+          "score": "0x3db53210",
+          "features": ["0x4086b985", "0x3f7e13eb", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11111,
+          "action_id": 2,
+          "score": "0x3ec7ff36",
+          "features": ["0x40e604f8", "0x3e9edb06", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11200,
+          "action_id": 4294967295,
+          "score": "0xbe910fec",
+          "features": ["0x40f9468b", "0x3ebff61a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11201,
+          "action_id": 4294967295,
+          "score": "0x3e7aa1c8",
+          "features": ["0x40c548a2", "0x3f48ef41", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11400,
+          "action_id": 4294967295,
+          "score": "0x3e7a7124",
+          "features": ["0x40c7a73b", "0x3f7db3a3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11401,
+          "action_id": 4294967295,
+          "score": "0xbef8690c",
+          "features": ["0x40feb9e5", "0x3f232757", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11402,
+          "action_id": 4294967295,
+          "score": "0xbbecba80",
+          "features": ["0x40de8654", "0x3ec7f5ac", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11403,
+          "action_id": 1,
+          "score": "0x3ebd4658",
+          "features": ["0x40a42108", "0x3d8adeb8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11404,
+          "action_id": 4294967295,
+          "score": "0xbd5596a0",
+          "features": ["0x40a36cc2", "0x3f0590d8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11405,
+          "action_id": 4294967295,
+          "score": "0x3efc6ecc",
+          "features": ["0x4098b76e", "0x3eff5748", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11406,
+          "action_id": 4294967295,
+          "score": "0x3e919c0e",
+          "features": ["0x403bea62", "0x3e6d10d0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11500,
+          "action_id": 4294967295,
+          "score": "0xbe8a7636",
+          "features": ["0x40e770f2", "0x3f369bfe", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11501,
+          "action_id": 4294967295,
+          "score": "0x3e6cf574",
+          "features": ["0x4074dc78", "0x3e90725e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11502,
+          "action_id": 4294967295,
+          "score": "0xbe5570c0",
+          "features": ["0x4021236e", "0x3f252953", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11503,
+          "action_id": 2,
+          "score": "0x3df2e428",
+          "features": ["0x3f3b50f0", "0x3e15c260", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11504,
+          "action_id": 4294967295,
+          "score": "0xbe46086c",
+          "features": ["0x40df31a0", "0x3d99bf30", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11505,
+          "action_id": 4294967295,
+          "score": "0xbed10c96",
+          "features": ["0x40ec58a1", "0x3f7e8489", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11506,
+          "action_id": 4294967295,
+          "score": "0xbe38e198",
+          "features": ["0x3f122e08", "0x3e67dfa8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11507,
+          "action_id": 2,
+          "score": "0x3ead5558",
+          "features": ["0x40c04319", "0x3f3b4789", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11508,
+          "action_id": 4294967295,
+          "score": "0x3e4f79dc",
+          "features": ["0x40747434", "0x3d50bd90", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11509,
+          "action_id": 4294967295,
+          "score": "0xbeae2998",
+          "features": ["0x40c80018", "0x3e653714", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11510,
+          "action_id": 4294967295,
+          "score": "0xbe9b8710",
+          "features": ["0x3fb41f2c", "0x3e1abab0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11511,
+          "action_id": 2,
+          "score": "0xbe8b285e",
+          "features": ["0x407f77e0", "0x3f7e1b5e", "0x00000000", "0x00000000"]
+        }
+      ],
+      "outcomes": [2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1]
+    }
+  ]
+}
