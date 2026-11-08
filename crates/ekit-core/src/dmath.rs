@@ -120,7 +120,7 @@ const EXP64_MIN: f64 = -708.396_418_532_264;
 
 /// `e^x` in f64, the same bits on every IEEE 754 platform (census sampling;
 /// see `docs/census.md`). `x = k ln2 + r` with `k = round(x log2(e))`
-/// (Cody and Waite, ln2 split into [`LN2_HI_64`] + [`LN2_LO_64`]), `e^r` by
+/// (Cody and Waite, ln2 split into `LN2_HI_64` + `LN2_LO_64`), `e^r` by
 /// its Taylor series to `r^13 / 13!` in Horner form, then scaled by `2^k`
 /// through the exponent bits. Within a few ulp of the true value; `+inf`
 /// above `709.78`, `0` below `-708.39`, `NaN` for `NaN`.

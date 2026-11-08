@@ -28,7 +28,7 @@
 //! **Planned goals** (`plan auto`, see [`crate::plan`]): the table also
 //! keeps each resident's facts (the game's 64-bit word, [`LifeTable::set_facts`])
 //! and its plan state. On the life path, after the goal clock, a resident
-//! whose goal is `plan auto` checks its plan ([`LifeTable::plan_pass_one`]):
+//! whose goal is `plan auto` checks its plan (`LifeTable::plan_pass_one`):
 //! a step whose effects now hold is done; the plan is made again when there
 //! is none, when the next step's `pre` fails, or when a fact a remaining
 //! step or a `want` reads differs from what the plan expected at this step.

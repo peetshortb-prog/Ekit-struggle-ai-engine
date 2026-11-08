@@ -49,7 +49,7 @@
 //! same batch; a commander -> squad leader -> member chain takes one pulse
 //! per level, the delay a radio call has anyway. When several orders reach
 //! one group in one pulse (in one call or several), the board keeps one by
-//! a fixed rule (see [`OrderBoard::commit`]): the slot's own issuer may
+//! a fixed rule (see `OrderBoard::commit`): the slot's own issuer may
 //! always replace its order; another issuer must outrank it (higher
 //! priority, then lower issuer `npc_id`) unless the slot is empty or
 //! expired.
