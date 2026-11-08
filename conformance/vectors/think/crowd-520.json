@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.4.0",
+  "suite_version": "2.5.0",
   "id": "think/crowd-520",
   "kind": "think",
   "description": "520 NPCs in one call: large enough that a threaded thinker splits the batch; decisions must not depend on the thread count.",

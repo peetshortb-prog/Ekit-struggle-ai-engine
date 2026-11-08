@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.4.0",
+  "suite_version": "2.5.0",
   "id": "think/args-outcomes",
   "kind": "think",
   "description": "ekt_think with action outcomes: running decides as none; succeeded and failed end the current verb (no min_commit hold, no switch cost or keep bonus, its cooldown starts); a failed verb is not legal this pulse unless it is the only one; an unknown outcome code fails its row",

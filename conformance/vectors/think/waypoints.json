@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.4.0",
+  "suite_version": "2.5.0",
   "id": "think/waypoints",
   "kind": "think",
   "description": "The lowest-cost legal waypoint among the first waypoint_slots slots; ties to the lowest slot; non-finite costs rank last; none legal gives NO_ID.",

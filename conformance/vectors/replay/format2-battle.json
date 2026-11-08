@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.4.0",
+  "suite_version": "2.5.0",
   "id": "replay/format2-battle",
   "kind": "replay",
   "description": "The same calls written in replay format 2: older files are still read (narrower candidate rows are widened, missing fields read as their defaults).",
@@ -15,6 +15,7 @@
       "mismatched_records": 1,
       "first_mismatch_record": 3,
       "first_mismatch_row": 2,
+      "first_mismatch_kind": 1,
       "dropped_before": 0
     }
   },
@@ -24,6 +25,7 @@
     "records": 4,
     "mode_records": 0,
     "perception_records": 0,
+    "think_records": 0,
     "after_digest_fnv1a64": "0x5dac9b36f48e56e2"
   }
 }

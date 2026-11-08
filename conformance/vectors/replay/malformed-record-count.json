@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.4.0",
+  "suite_version": "2.5.0",
   "id": "replay/malformed-record-count",
   "kind": "replay",
   "description": "A replay file with a header record count that does not match is refused with a plain error, never a crash.",

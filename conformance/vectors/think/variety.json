@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.4.0",
+  "suite_version": "2.5.0",
   "id": "think/variety",
   "kind": "think",
   "description": "variety = N with a non-zero variety_seed draws among the N most likely legal verbs, weighted by probability, from splitmix64(seed, npc_id); seed 0 keeps the best verb; trace reason 'varied'.",

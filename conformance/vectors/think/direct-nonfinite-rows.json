@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.4.0",
+  "suite_version": "2.5.0",
   "id": "think/direct-nonfinite-rows",
   "kind": "think",
   "description": "Without an adapter a row holding NaN or +-inf fails (keeps its last decision, verb_id re-indexed); the others decide.",

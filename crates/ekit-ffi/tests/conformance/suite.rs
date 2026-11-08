@@ -26,7 +26,7 @@ use super::json::{f32_hex, hex_bytes, hex_f32, Json};
 /// Version of the suite (the vector format and the vector set). A vector
 /// that changes meaning bumps the minor version; a format change bumps the
 /// major version.
-pub const SUITE_VERSION: &str = "2.4.0";
+pub const SUITE_VERSION: &str = "2.5.0";
 /// Name written into every manifest and report.
 pub const SUITE_NAME: &str = "ekit-conformance";
 
@@ -670,6 +670,7 @@ pub fn replay_report_json(r: &ReplayReport) -> Json {
         .with("mismatched_records", r.mismatched_records)
         .with("first_mismatch_record", r.first_mismatch_record)
         .with("first_mismatch_row", r.first_mismatch_row)
+        .with("first_mismatch_kind", r.first_mismatch_kind)
         .with("dropped_before", r.dropped_before)
 }
 

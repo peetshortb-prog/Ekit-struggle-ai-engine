@@ -1,0 +1,31 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.5.0",
+  "id": "replay/format12-think-candidate-mismatch",
+  "kind": "replay",
+  "description": "The format12-think file with record 0's chosen candidate index of row 0 changed: the decisions agree, the index does not (first_mismatch_kind 8, candidate).",
+  "covers": ["replay format 12", "replay think", "replay mismatch", "candidate index"],
+  "file": "format12-think-candidate-mismatch.uaereplay",
+  "bytes": 88986,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 4,
+      "rows": 64,
+      "mismatched_records": 1,
+      "first_mismatch_record": 0,
+      "first_mismatch_row": 0,
+      "first_mismatch_kind": 8,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 12,
+    "math_version": 3,
+    "records": 4,
+    "mode_records": 0,
+    "perception_records": 0,
+    "think_records": 4,
+    "after_digest_fnv1a64": "0x37cd7d2454d0a5b0"
+  }
+}

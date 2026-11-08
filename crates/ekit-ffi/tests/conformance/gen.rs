@@ -478,6 +478,7 @@ pub fn generate() -> Out {
                 "spec/brain-v1.md".into(),
                 "spec/decision-math-v3.md".into(),
                 "spec/replay-v7.md".into(),
+                "spec/replay-v12.md".into(),
                 "spec/perception-v1.md".into(),
                 "spec/aihash-v1.md".into(),
             ]),
@@ -3208,6 +3209,7 @@ fn feature_level_15_rejects() -> Vec<(&'static str, String, &'static str)> {
 // ------------------------------------------------------------ replay
 
 /// One recorded perceive call for the replay encoder (format 7).
+#[derive(Clone)]
 pub struct PRec {
     pub config: MemoryConfig,
     pub binding: PerceptionBinding,
@@ -3219,6 +3221,7 @@ pub struct PRec {
 }
 
 /// One recorded call for the replay encoder.
+#[derive(Clone)]
 pub struct Rec {
     pub sv: u64,
     pub stride: usize,
@@ -3231,6 +3234,20 @@ pub struct Rec {
     pub modes: Option<Vec<ModeState>>,
     /// The perceive calls recorded before this call (`RECP`, format 7+).
     pub perception: Vec<PRec>,
+    /// The options of an `ekt_think` call (a `RECT` record, format 12).
+    pub think: Option<ThinkExt>,
+}
+
+/// What a think record adds to a call (spec/replay-v12.md).
+#[derive(Clone)]
+pub struct ThinkExt {
+    /// `0` float rows (`raw`), `1` Q16.16 or `2` Q48.16 (`fixed`).
+    pub input_format: u32,
+    pub fixed: Vec<i64>,
+    pub runs: Option<(Vec<CandidateRun>, Vec<Candidate>)>,
+    pub outcomes: Option<Vec<u32>>,
+    pub chosen: Option<Vec<u32>>,
+    pub checked: bool,
 }
 
 impl Rec {
@@ -3250,6 +3267,7 @@ impl Rec {
             report,
             modes,
             perception: Vec::new(),
+            think: None,
         }
     }
 }
@@ -3384,8 +3402,88 @@ fn noise_words(n: &NoiseEvent) -> Vec<u32> {
     w
 }
 
-/// A replay file in `format` (1 to 7), written field by field as
-/// `spec/replay-v7.md` describes, independently of `ReplayLog`.
+/// One `RECT` record as `spec/replay-v12.md` section 3 lays it out.
+fn encode_think(words: &mut Vec<u32>, r: &Rec, t: &ThinkExt) {
+    let flag = |on: bool, f: u32| if on { f } else { 0 };
+    let flags = flag(r.modes.is_some(), 1)
+        | flag(t.runs.is_some(), 4)
+        | flag(t.outcomes.is_some(), 8)
+        | flag(t.chosen.is_some(), 16)
+        | flag(t.checked, 32);
+    let in_len = if t.input_format == 0 {
+        r.raw.len()
+    } else {
+        t.fixed.len()
+    };
+    let list_len = t.runs.as_ref().map_or(0, |(_, l)| l.len());
+    words.extend_from_slice(&[
+        0x5245_4354, // "RECT"
+        r.cands.len() as u32,
+        r.stride as u32,
+        in_len as u32,
+        r.sv as u32,
+        (r.sv >> 32) as u32,
+        flags,
+        t.input_format,
+        list_len as u32,
+        0,
+        0,
+        0,
+    ]);
+    match t.input_format {
+        0 => words.extend(r.raw.iter().map(|f| f.to_bits())),
+        1 => words.extend(t.fixed.iter().map(|&v| v as i32 as u32)),
+        _ => {
+            for &v in &t.fixed {
+                words.extend_from_slice(&[v as u32, (v as u64 >> 32) as u32]);
+            }
+        }
+    }
+    for c in &r.cands {
+        words.extend(cand_words(c, 12));
+    }
+    for d in r.before.iter().chain(&r.after) {
+        words.extend_from_slice(&[
+            d.verb_id,
+            d.action_id,
+            d.target_id,
+            d.waypoint_id,
+            d.score.to_bits(),
+        ]);
+    }
+    for m in r.modes.iter().flatten() {
+        words.extend_from_slice(&[m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition]);
+    }
+    if let Some((runs, list)) = &t.runs {
+        for run in runs {
+            words.extend_from_slice(&[run.first, run.count]);
+        }
+        for c in list {
+            words.extend_from_slice(&[c.id, c.action_id, c.score.to_bits()]);
+            words.extend(c.features.iter().map(|f| f.to_bits()));
+            words.push(c.reserved);
+        }
+    }
+    words.extend(t.chosen.iter().flatten());
+    words.extend(t.outcomes.iter().flatten());
+    let p = &r.report;
+    words.extend_from_slice(&[
+        p.rows_processed,
+        p.rows_failed,
+        p.rows_no_legal,
+        p.trace_count,
+        p.used_gpu,
+        p.reserved,
+        p.measured_cpu_ns as u32,
+        (p.measured_cpu_ns >> 32) as u32,
+        p.state_version as u32,
+        (p.state_version >> 32) as u32,
+    ]);
+}
+
+/// A replay file in `format` (1 to 7, or 12 with think records), written
+/// field by field as `spec/replay-v7.md` and `spec/replay-v12.md`
+/// describe, independently of `ReplayLog`.
 pub fn encode_replay(
     format: u32,
     brain: &Brain,
@@ -3415,6 +3513,11 @@ pub fn encode_replay(
             for n in &p.noises {
                 words.extend(noise_words(n));
             }
+        }
+        if let Some(t) = &r.think {
+            assert!(format >= 12, "think records need format 12");
+            encode_think(&mut words, r, t);
+            continue;
         }
         let marker = if r.modes.is_some() {
             assert!(format >= 6, "mode records need format 6");
@@ -3584,6 +3687,10 @@ fn replay_vector(out: &mut Out, name: &str, desc: &str, covers: &[&str], bytes: 
             reference.set(
                 "perception_records",
                 f.records.iter().map(|r| r.perception.len()).sum::<usize>(),
+            );
+            reference.set(
+                "think_records",
+                f.records.iter().filter(|r| r.think.is_some()).count(),
             );
             reference.set(
                 "after_digest_fnv1a64",
@@ -3816,6 +3923,7 @@ fn perception_replay(pulses: u32) -> (ReplayLog, Brain, ObservationAdapter, Vec<
                 inputs,
                 noises,
             }],
+            think: None,
         });
     }
     let file = ReplayFile::from_bytes(&log.to_bytes()).unwrap();
@@ -3996,6 +4104,123 @@ pub fn spec_encoder_matches_engine() {
     );
 }
 
+/// Four `ekt_think` calls of the sample role with options, recorded with
+/// `ReplayLog::record_think`; the spec encoder must write the same bytes.
+fn think_replay() -> (Brain, ObservationAdapter, Vec<Rec>) {
+    let brain = Brain::from_text(
+        &SAMPLE_BRAIN
+            .replacen(
+                "  target distance -0.5\n",
+                "  target distance -0.5 curve logistic mid=2 k=1.5\n",
+                1,
+            )
+            .replacen(
+                "  target threat -1.0\n",
+                "  target threat -1.0\n  min_commit 3\n  cooldown 2\n",
+                1,
+            ),
+    )
+    .unwrap();
+    let ad = ObservationAdapter::from_text(SAMPLE_ADAPTER, &brain).unwrap();
+    let n = 16;
+    let mut rng = Rng(0x0012_7ec7);
+    let mut th = CpuThinker::new(&brain, n as u32, 0).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 22, n as u32).unwrap();
+    let mut recs = Vec::new();
+    let mut live = vec![none_dec(); n];
+    for p in 0..4u64 {
+        let mut c = sample_args_call(&mut rng, 140 + p, n);
+        c.before = live.clone();
+        let runs = sample_candidates(&mut rng, n, &[2, 0, 7, 12]);
+        let outcomes: Vec<u32> = (0..n).map(|i| ((i + p as usize) % 4) as u32).collect();
+        let (fmt, fixed): (u32, Vec<i64>) = match p {
+            1 | 3 => (
+                1,
+                c.rows
+                    .iter()
+                    .map(|&x| (f64::from(x) * 65536.0) as i64)
+                    .collect(),
+            ),
+            2 => (
+                2,
+                c.rows
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &x)| {
+                        (f64::from(x) * 65536.0) as i64 * if k % 5 == 0 { 7_000_003 } else { 1 }
+                    })
+                    .collect(),
+            ),
+            _ => (0, Vec::new()),
+        };
+        let q16: Vec<i32> = fixed.iter().map(|&v| v as i32).collect();
+        let inputs = match fmt {
+            0 => Inputs::F32(&c.rows),
+            1 => Inputs::Q16_16(&q16),
+            _ => Inputs::Q48_16(&fixed),
+        };
+        let ext = ThinkExt {
+            input_format: fmt,
+            fixed: fixed.clone(),
+            runs: (p != 2).then(|| runs.clone()),
+            outcomes: (p != 0).then(|| outcomes.clone()),
+            chosen: None,
+            checked: p == 3,
+        };
+        let mut dec = c.before.clone();
+        let mut idx = vec![0u32; n];
+        let mut args = ThinkArgs::new(&c.cands, inputs)
+            .adapter(&ad, c.stride)
+            .state_version(c.sv);
+        if let Some((r, l)) = &ext.runs {
+            args = args.candidates(r, l);
+        }
+        if let Some(o) = &ext.outcomes {
+            args = args.outcomes(o);
+        }
+        let mut report = th
+            .think(&brain, args, ThinkOut::new(&mut dec).candidate(&mut idx))
+            .unwrap();
+        report.measured_cpu_ns = 0;
+        let ext = ThinkExt {
+            chosen: (p != 3 && ext.runs.is_some()).then(|| idx.clone()),
+            ..ext
+        };
+        let mut call =
+            ekit_core::ThinkCall::new(c.sv, inputs, c.stride, &c.cands, &c.before, &dec, &report)
+                .checked(ext.checked);
+        if let Some((r, l)) = &ext.runs {
+            call = call.candidates(r, l);
+        }
+        if let Some(o) = &ext.outcomes {
+            call = call.outcomes(o);
+        }
+        if let Some(ch) = &ext.chosen {
+            call = call.out_candidate(ch);
+        }
+        log.record_think(&call).unwrap();
+        live = dec.clone();
+        recs.push(Rec {
+            sv: c.sv,
+            stride: c.stride,
+            raw: if fmt == 0 { c.rows } else { Vec::new() },
+            cands: c.cands,
+            before: c.before,
+            after: dec,
+            report,
+            modes: None,
+            perception: Vec::new(),
+            think: Some(ext),
+        });
+    }
+    assert_eq!(
+        log.to_bytes(),
+        encode_replay(12, &brain, &ad.to_text(&brain), &recs, 0),
+        "the spec's RECT layout differs from ReplayLog::to_bytes"
+    );
+    (brain, ad, recs)
+}
+
 fn replay_vectors(out: &mut Out) {
     let brain = Brain::from_text(&curved_sample()).unwrap();
     let ad = ObservationAdapter::from_text(SAMPLE_ADAPTER, &brain).unwrap();
@@ -4103,6 +4328,55 @@ fn replay_vectors(out: &mut Out) {
         encode_replay(7, &pbrain, &pad_text, &pt, 0),
     );
 
+    // Format 12: ekt_think calls with their options.
+    let (tbrain, tad, trecs) = think_replay();
+    let tad_text = tad.to_text(&tbrain);
+    let tbytes = encode_replay(12, &tbrain, &tad_text, &trecs, 0);
+    replay_vector(
+        out,
+        "format12-think",
+        "ekt_think calls recorded with ekt_replay_record_think: RECT records hold float, Q16.16 and Q48.16 rows (the integers as given), candidate runs and the candidate list, action outcomes, each row's chosen candidate and the checks flag; the check re-decides each call with its options and compares decisions, report and chosen candidates bit for bit.",
+        &["replay format 12", "replay think", "candidates", "outcomes", "fixed-point rows"],
+        tbytes.clone(),
+    );
+    // Record 1's first row that chose a candidate: that candidate's id
+    // changes in the file, so the row re-decides another target.
+    let mut tt = trecs.clone();
+    let (row, idx) = {
+        let t = tt[1].think.as_ref().unwrap();
+        let chosen = t.chosen.as_ref().unwrap();
+        let row = chosen.iter().position(|&c| c != NO_ID).unwrap();
+        (row, chosen[row])
+    };
+    if let Some((runs, list)) = tt[1].think.as_mut().and_then(|t| t.runs.as_mut()) {
+        list[(runs[row].first + idx) as usize].id += 1;
+    }
+    replay_vector(
+        out,
+        "format12-think-tampered-candidate",
+        &format!("The format12-think file with one candidate's id changed (record 1, the candidate row {row} chose): the check re-decides another target there and record 1 mismatches at row {row}."),
+        &["replay format 12", "replay think", "replay mismatch"],
+        encode_replay(12, &tbrain, &tad_text, &tt, 0),
+    );
+    let mut tc = trecs.clone();
+    let row0 = {
+        let c = tc[0]
+            .think
+            .as_mut()
+            .and_then(|t| t.chosen.as_mut())
+            .unwrap();
+        let r = c.iter().position(|&i| i != NO_ID).unwrap();
+        c[r] ^= 1;
+        r
+    };
+    replay_vector(
+        out,
+        "format12-think-candidate-mismatch",
+        &format!("The format12-think file with record 0's chosen candidate index of row {row0} changed: the decisions agree, the index does not (first_mismatch_kind 8, candidate)."),
+        &["replay format 12", "replay think", "replay mismatch", "candidate index"],
+        encode_replay(12, &tbrain, &tad_text, &tc, 0),
+    );
+
     // Malformed files.
     let good = encode_replay(6, &brain, &ad_text, &recs, 0);
     let mut bad_magic = good.clone();
@@ -4123,6 +4397,12 @@ fn replay_vectors(out: &mut Out) {
     recm5[8..12].copy_from_slice(&5u32.to_le_bytes());
     let mut recp6 = encode_replay(7, &pbrain, &pad_text, &precs, 0);
     recp6[8..12].copy_from_slice(&6u32.to_le_bytes());
+    // A RECT record in a format-11 file; a RECT record with an unknown flag.
+    let mut rect11 = tbytes.clone();
+    rect11[8..12].copy_from_slice(&11u32.to_le_bytes());
+    let tbody = 36 + tbrain.to_bytes().len() + tad_text.len();
+    let mut rect_flags = tbytes.clone();
+    rect_flags[tbody + 24..tbody + 28].copy_from_slice(&0x40u32.to_le_bytes());
     for (name, bytes, what) in [
         ("bad-magic", bad_magic, "a wrong magic"),
         (
@@ -4152,6 +4432,16 @@ fn replay_vectors(out: &mut Out) {
             "perception-record-in-format-6",
             recp6,
             "a RECP record in a format-6 file (perception records start at format 7)",
+        ),
+        (
+            "think-record-in-format-11",
+            rect11,
+            "a RECT record in a format-11 file (think records start at format 12)",
+        ),
+        (
+            "think-record-unknown-flag",
+            rect_flags,
+            "a RECT record whose flags set an unknown bit (64)",
         ),
     ] {
         replay_vector(

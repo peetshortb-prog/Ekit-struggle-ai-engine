@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.4.0",
+  "suite_version": "2.5.0",
   "id": "think/curve-times-after-curve",
   "kind": "think",
   "description": "'feature a 2.0 curve logistic mid=0.5 k=8 times b' plus the raw feature on the same verb: the curved value is its own input column, filled by the engine.",
