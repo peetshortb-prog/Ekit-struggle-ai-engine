@@ -1459,16 +1459,16 @@ impl MemoryTable {
         Ok(words_of(self.row_ref(row)?))
     }
 
-    /// Overwrite `row` with stored words ([`ROW_WORDS`] long).
+    /// Overwrite `row` with stored words ([`ROW_WORDS`] long). Words that
+    /// do not form a valid row ([`check_row_words`]) are refused and change
+    /// nothing.
     pub(crate) fn set_row_words(&mut self, row: u32, w: &[u32]) -> Result<()> {
-        if w.len() < ROW_WORDS {
-            return Err(CoreError::InvalidShape("memory row words cut short"));
-        }
+        let stored = check_row_words(w)?;
         let r = self
             .rows
             .get_mut(row as usize)
             .ok_or(CoreError::InvalidId("memory row out of range"))?;
-        *r = from_words(w);
+        *r = stored;
         Ok(())
     }
 
@@ -1488,7 +1488,34 @@ impl MemoryTable {
     }
 }
 
+/// Decode one stored memory row ([`ROW_WORDS`] words), refusing words that
+/// no perceive call can produce: a ring length over its capacity or a ring
+/// cursor out of range. Every slice and index of a row relies on these, so
+/// stored words (a replay file) pass through here before they are used.
+pub(crate) fn check_row_words(w: &[u32]) -> Result<MemoryRow> {
+    if w.len() < ROW_WORDS {
+        return Err(CoreError::InvalidShape("memory row words cut short"));
+    }
+    let r: MemoryRow = from_words(w);
+    r.validate()?;
+    Ok(r)
+}
+
 impl MemoryRow {
+    /// Ring lengths within capacity and the stimulus cursor in range.
+    fn validate(&self) -> Result<()> {
+        if self.stim_next as usize >= MAX_STIMULI
+            || self.stim_len as usize > MAX_STIMULI
+            || self.searched_len as usize > MAX_SEARCHED
+            || self.known_len as usize > MAX_KNOWN_TARGETS
+        {
+            return Err(CoreError::InvalidInput(
+                "memory row: a ring length or cursor is out of range",
+            ));
+        }
+        Ok(())
+    }
+
     fn reset(&mut self, cfg: &MemoryConfig) {
         *self = MemoryRow {
             last_target_id: NO_ID,
@@ -1610,5 +1637,33 @@ mod tests {
         let mut c = MemoryConfig::default();
         c.reserved[3] = 1;
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn stored_rows_with_out_of_range_rings_are_refused() {
+        let mut m = MemoryTable::new(&MemoryConfig::default(), 2).unwrap();
+        let good = m.row_words(0).unwrap().to_vec();
+        assert!(m.set_row_words(1, &good).is_ok());
+        let fresh = m.row_words(1).unwrap().to_vec();
+        let mut bad = |f: fn(&mut MemoryRow)| {
+            let mut r: MemoryRow = from_words(&good);
+            f(&mut r);
+            assert!(m.set_row_words(1, words_of(&r)).is_err());
+            // Refused words change nothing.
+            assert_eq!(m.row_words(1).unwrap(), &fresh[..]);
+        };
+        bad(|r| r.stim_len = 1000);
+        bad(|r| r.stim_len = MAX_STIMULI as u32 + 1);
+        bad(|r| r.stim_next = MAX_STIMULI as u32);
+        bad(|r| r.stim_next = u32::MAX);
+        bad(|r| r.searched_len = MAX_SEARCHED as u32 + 1);
+        bad(|r| r.known_len = u32::MAX);
+        // Full rings are valid.
+        let mut r: MemoryRow = from_words(&good);
+        r.stim_len = MAX_STIMULI as u32;
+        r.stim_next = MAX_STIMULI as u32 - 1;
+        r.searched_len = MAX_SEARCHED as u32;
+        r.known_len = MAX_KNOWN_TARGETS as u32;
+        assert!(m.set_row_words(1, words_of(&r)).is_ok());
     }
 }

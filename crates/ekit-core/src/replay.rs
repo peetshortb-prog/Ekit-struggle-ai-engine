@@ -21,8 +21,8 @@ use crate::brain::NO_ID;
 use crate::error::{CoreError, Result};
 use crate::modes::ModeState;
 use crate::perception::{
-    from_words, words_of, MemoryConfig, MemoryTable, NoiseEvent, PerceiveInput, PerceptionBinding,
-    BINDING_WORDS, CONFIG_WORDS, INPUT_WORDS, NOISE_WORDS, ROW_WORDS,
+    check_row_words, from_words, words_of, MemoryConfig, MemoryTable, NoiseEvent, PerceiveInput,
+    PerceptionBinding, BINDING_WORDS, CONFIG_WORDS, INPUT_WORDS, NOISE_WORDS, ROW_WORDS,
 };
 use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
 
@@ -545,14 +545,26 @@ pub struct PerceptionRecord {
 
 impl PerceptionRecord {
     /// Re-run the call: a table with the stored rows, perceived with the
-    /// stored inputs.
+    /// stored inputs. The table has one row per input, `inputs[i]` in row
+    /// `i` (a row's result does not depend on its id), so its size is
+    /// bounded by the record rather than by the row ids it names.
     pub fn rerun(&self) -> Result<MemoryTable> {
-        let rows = self.inputs.iter().map(|i| i.row).max().map_or(1, |m| m + 1);
+        let n = self.inputs.len();
+        if self.memory_words.len() != n * ROW_WORDS {
+            return Err(CoreError::Replay(
+                "perception record: memory rows do not match its inputs".into(),
+            ));
+        }
+        let rows = u32::try_from(n.max(1))
+            .map_err(|_| CoreError::Replay("perception record too large".into()))?;
         let mut mem = MemoryTable::new(&self.config, rows)?;
-        for (i, inp) in self.inputs.iter().enumerate() {
+        let mut inputs = self.inputs.clone();
+        for (i, inp) in inputs.iter_mut().enumerate() {
+            // `i < n <= u32::MAX`, checked above.
+            inp.row = i as u32;
             mem.set_row_words(inp.row, &self.memory_words[i * ROW_WORDS..])?;
         }
-        mem.perceive(&self.inputs, &self.noises)?;
+        mem.perceive(&inputs, &self.noises)?;
         Ok(mem)
     }
 
@@ -571,13 +583,16 @@ impl PerceptionRecord {
             return Ok(());
         }
         let a = self.first_row as usize;
-        let b = a + self.inputs.len();
-        if b > cands.len() || b * row_stride > raw.len() {
+        let b = a.checked_add(self.inputs.len());
+        let Some(b) = b.filter(|&b| {
+            b <= cands.len() && b.checked_mul(row_stride).is_some_and(|e| e <= raw.len())
+        }) else {
             return Err(CoreError::Replay(
                 "perception record feeds rows past the decision call".into(),
             ));
-        }
-        let rows: Vec<u32> = self.inputs.iter().map(|i| i.row).collect();
+        };
+        // `rerun` put `inputs[i]` in row `i`.
+        let rows: Vec<u32> = (0..b - a).map(|i| i as u32).collect();
         mem.write_features(
             &self.binding,
             &rows,
@@ -687,6 +702,10 @@ impl ReplayFile {
                 let mut memory_words = Vec::with_capacity(n * ROW_WORDS);
                 let mut inputs = Vec::with_capacity(n);
                 for _ in 0..n {
+                    // Refuse rows no perceive call can produce here, so a
+                    // decoded file is safe to re-run.
+                    check_row_words(&rec[q..q + ROW_WORDS])
+                        .map_err(|_| bad("perception memory row out of range"))?;
                     memory_words.extend_from_slice(&rec[q..q + ROW_WORDS]);
                     q += ROW_WORDS;
                     inputs.push(from_words::<PerceiveInput>(&rec[q..]));

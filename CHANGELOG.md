@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Replay files with a malformed perception memory row (a ring length or
+  cursor past its capacity) are refused by `ReplayFile::from_bytes` instead
+  of panicking the re-run. `PerceptionRecord::rerun` now builds one memory
+  row per input (`inputs[i]` in row `i`) rather than `max(row) + 1` rows, so
+  a crafted row id can no longer overflow or allocate gigabytes.
 - Decisions no longer depend on the host thread's CPU float modes: every
   decision call and worker thread runs with IEEE defaults (no flush-to-zero,
   no denormals-are-zero, round-to-nearest) and restores the host's modes on
