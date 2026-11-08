@@ -38,6 +38,9 @@ after_includes = """
 // * Determinism: the CPU thinker decides bit-identically on every platform
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
+// * Memory and output: every heap allocation goes through the callbacks
+//   given to ekt_set_allocator (set first, once) when there are any. The
+//   library never prints; messages go to ekt_set_log_callback.
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC."""
 
 trailer = """

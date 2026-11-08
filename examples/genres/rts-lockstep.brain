@@ -1,0 +1,76 @@
+# Ekit Brain - starter unit for a lockstep RTS (docs/genres/rts-lockstep.md).
+#
+# One file for every combat unit of a type. The player's commands do not go
+# through the brain's scores: the game turns them into the legal list
+# ('hold position' leaves only hold and attack in range) and a feature
+# (ordered_attack), and the player's stance is the row's style. Every
+# number the game sends must come from simulated state and confirmed
+# inputs (integers or one correctly rounded operation per feature), so
+# every peer builds the same rows.
+#
+# Features (0..1):
+#   hp_ratio        own health
+#   enemy_near      enemies in weapon range, saturating at the unit's limit
+#   outnumbered     enemy strength nearby / (own + enemy), 0.5 = even
+#   rally_far       distance to the rally point / the leash
+#   ordered_attack  1 while the player's attack-move order is active
+# Per target:
+#   distance        0 = in contact, 1 = edge of sight
+#   weakness        1 - that enemy's health ratio
+#   threat          that enemy's damage per second against this unit, scaled
+
+brain_version = 1
+schema_version = 1
+min_format = 13
+waypoint_slots = 4
+confidence_threshold = 0.20
+switch_cost = 0.6
+safe_action = hold
+survive_action = retreat
+features = hp_ratio, enemy_near, outnumbered, rally_far, ordered_attack
+range hp_ratio 0 1
+range enemy_near 0 1
+range outnumbered 0 1
+range rally_far 0 1
+range ordered_attack 0 1
+target_features = distance, weakness, threat
+target_range distance 0 1
+target_range weakness 0 1
+target_range threat 0 1
+styles = aggressive, defensive
+
+action hold
+  bias 0.5
+  feature enemy_near -0.5
+  keep_bonus 0.3
+
+action attack
+  feature enemy_near 2.0
+  feature hp_ratio 1.0
+  feature outnumbered -1.0
+  target weakness 1.0                         # focus fire: finish the hurt one
+  target threat 0.5
+  target distance -1.5
+  consider enemy_near curve step at=0.05      # nobody in range: never
+
+action attack_move
+  bias -0.5
+  feature ordered_attack 2.5
+  feature enemy_near -1.0                     # in contact, attack instead
+  feature hp_ratio 0.5
+
+action regroup
+  feature rally_far 2.0 curve points 0:0 0.5:0.2 1:1   # strayed far from the rally point
+  feature outnumbered 1.0
+  feature ordered_attack -1.0
+
+action retreat
+  feature hp_ratio -3.0 curve clamp lo=0 hi=0.4
+  feature outnumbered 2.0 curve logistic mid=0.75 k=12
+  switch_cost 0.1
+  min_commit 3                                # no dancing at the edge of range
+
+style defensive
+  attack target distance -3.0                 # only what is right in front
+  attack_move bias -1.0
+  hold bias 1.0

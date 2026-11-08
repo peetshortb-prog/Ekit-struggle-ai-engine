@@ -1,0 +1,18 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "brain_reject/waypoint-slots-range",
+  "kind": "brain_reject",
+  "description": "A text brain the loader must refuse with a plain, line-numbered error.",
+  "covers": ["waypoint_slots", "error"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 13\nwaypoint_slots = 9\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\n\naction hold\n  bias 0.25\naction attack\n  feature a 1.0\n  feature b -0.5\naction flee\n  feature c 2.0\n  bias -0.5\n"
+  },
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "line": 4,
+    "message": "brain line 4: waypoint_slots must be between 1 and 8"
+  }
+}

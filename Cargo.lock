@@ -165,6 +165,8 @@ version = "0.1.0"
 dependencies = [
  "ekit-core",
  "ekit-remote",
+ "ekit-sync",
+ "log",
 ]
 
 [[package]]
@@ -175,6 +177,10 @@ dependencies = [
  "memmap2",
  "thiserror",
 ]
+
+[[package]]
+name = "ekit-sync"
+version = "0.1.0"
 
 [[package]]
 name = "equivalent"

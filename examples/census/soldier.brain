@@ -1,0 +1,40 @@
+# Ekit Brain v1 - one soldier brain for a census-generated army
+# (examples/census/soldiers.census).
+#
+# 'bravery', 'caution', 'aggression' and 'loyalty' are per-NPC parameters:
+# the census gives every soldier its own values, the game sends them on the
+# soldier's row, and 'times <param>' scales a term by them. The census also
+# deals the styles: most soldiers are 'regular', a few are 'veteran' or
+# 'coward'.
+
+brain_version = 1
+schema_version = 1
+min_format = 8
+confidence_threshold = 0.0
+safe_action = hold
+survive_action = retreat
+features = threat_level, hp_ratio, ally_down, bravery, caution, aggression, loyalty
+styles = regular, veteran, coward
+
+action hold
+  bias 1.0
+
+action attack
+  feature threat_level 2.0 times bravery
+  feature threat_level 1.0 times aggression
+  feature hp_ratio 1.0
+
+action retreat
+  feature threat_level 3.0 curve logistic mid=0.5 k=10.0 times caution
+  feature hp_ratio -1.0
+
+action cover_ally
+  feature ally_down 2.5 times loyalty
+
+style veteran
+  attack bias 0.5
+  retreat bias -0.5
+
+style coward
+  retreat bias 1.0
+  attack bias -0.5

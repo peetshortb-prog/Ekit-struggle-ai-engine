@@ -24,8 +24,19 @@
 //! person. The engine does not invent biography: memory only holds events
 //! the game pushed. All of this is CPU only and deterministic; it never runs
 //! inside `ekt_engine_tick` or on the GPU.
+//!
+//! **Planned goals** (`plan auto`, see [`crate::plan`]): the table also
+//! keeps each resident's facts (the game's 64-bit word, [`LifeTable::set_facts`])
+//! and its plan state. On the life path, after the goal clock, a resident
+//! whose goal is `plan auto` checks its plan ([`LifeTable::plan_pass_one`]):
+//! a step whose effects now hold is done; the plan is made again when there
+//! is none, when the next step's `pre` fails, or when a fact a remaining
+//! step or a `want` reads differs from what the plan expected at this step.
+//! The plan's next step gets `plan_bonus` like a fixed plan's. The goal is
+//! complete when its wants hold.
 
 use crate::brain::{Brain, MAX_TARGETS, MAX_TARGET_FEATURES, NO_ID, PLAN_LEN};
+use crate::plan::{PlanInfo, PlanReport, PlanStatus, PlanWhy, Planner};
 use crate::thinker::NpcCandidates;
 
 /// The target goal `g` is aimed at when it is picked: the nominated legal
@@ -64,6 +75,19 @@ use crate::error::{CoreError, Result};
 
 /// Fixed number of remembered events per resident.
 pub const MEMORY_LEN: usize = 8;
+
+/// `u32` words of one resident's state ([`LifeTable::row_words`]): goal,
+/// target, the plan, 13 words of clocks and the saved goal, the event ring,
+/// its count and head, the last goal change, then the planner state.
+pub const LIFE_ROW_WORDS: usize = LIFE_ROW_WORDS_V8 + PLAN_STATE_WORDS;
+/// Words of a resident's state in replay formats 8 to 10 (before the
+/// planner): everything [`LIFE_ROW_WORDS`] holds but the planner words,
+/// which read as 0 (no planner state).
+pub const LIFE_ROW_WORDS_V8: usize = 2 + PLAN_LEN + 13 + MEMORY_LEN + 3;
+/// The planner words at the end of a resident's state (replay format 11):
+/// facts and plan facts (2 each), status, why, cap flag, cost bits, nodes,
+/// planned pulse (2).
+const PLAN_STATE_WORDS: usize = 11;
 
 /// Why a resident's goal was (re)picked in the last [`LifeTable::goal_pass`].
 #[repr(u32)]
@@ -138,6 +162,19 @@ pub struct LifeTable {
     mem_head: Vec<u8>,
     /// What the last goal pass did to each resident (for the trace).
     change: Vec<GoalChange>,
+    /// The game's facts per resident (`set_facts`).
+    facts: Vec<u64>,
+    /// The facts the current plan (or failed search) started from.
+    plan_facts: Vec<u64>,
+    /// [`PlanStatus`] per resident.
+    plan_status: Vec<u8>,
+    /// [`PlanWhy`] per resident, and whether the last search hit its cap.
+    plan_why: Vec<u8>,
+    plan_cap: Vec<bool>,
+    /// Diagnostics of the last search: cost, nodes, pulse.
+    plan_cost: Vec<f32>,
+    plan_nodes: Vec<u32>,
+    plan_pulse: Vec<u64>,
 }
 
 fn filled<T: Clone>(n: usize, v: T) -> Result<Vec<T>> {
@@ -169,6 +206,14 @@ impl LifeTable {
             mem_len: filled(n, 0)?,
             mem_head: filled(n, 0)?,
             change: filled(n, GoalChange::None)?,
+            facts: filled(n, 0)?,
+            plan_facts: filled(n, 0)?,
+            plan_status: filled(n, 0)?,
+            plan_why: filled(n, 0)?,
+            plan_cap: filled(n, false)?,
+            plan_cost: filled(n, 0.0)?,
+            plan_nodes: filled(n, 0)?,
+            plan_pulse: filled(n, 0)?,
         })
     }
 
@@ -213,7 +258,83 @@ impl LifeTable {
         self.mem_len[i] = 0;
         self.mem_head[i] = 0;
         self.change[i] = GoalChange::None;
+        self.facts[i] = 0;
+        self.clear_plan_state(i);
         Ok(())
+    }
+
+    fn clear_plan_state(&mut self, i: usize) {
+        self.plan_facts[i] = 0;
+        self.plan_status[i] = 0;
+        self.plan_why[i] = 0;
+        self.plan_cap[i] = false;
+        self.plan_cost[i] = 0.0;
+        self.plan_nodes[i] = 0;
+        self.plan_pulse[i] = 0;
+    }
+
+    /// Report a resident's world facts for the planner: bit `k` is fact `k`
+    /// of the brain's `facts = ...` (bits past the declared facts are
+    /// ignored by the planner but kept). Set them before the life call; they
+    /// stay until set again.
+    pub fn set_facts(&mut self, resident: u32, facts: u64) -> Result<()> {
+        let i = self.check(resident)?;
+        self.facts[i] = facts;
+        Ok(())
+    }
+
+    /// The planner state of one resident.
+    pub fn plan_info(&self, resident: u32) -> Result<PlanInfo> {
+        let i = self.check(resident)?;
+        Ok(PlanInfo {
+            facts: self.facts[i],
+            plan_facts: self.plan_facts[i],
+            planned_pulse: self.plan_pulse[i],
+            status: self.plan_status[i] as u32,
+            why: self.plan_why[i] as u32,
+            cost: self.plan_cost[i],
+            nodes_expanded: self.plan_nodes[i],
+            hit_node_cap: self.plan_cap[i] as u32,
+            reserved: 0,
+        })
+    }
+
+    /// [`Self::push_event`], recorded: the event goes into `log` first (a
+    /// life event; the file becomes replay format 11), so the replay's life
+    /// runs forward through it. The next life record of this resident
+    /// carries its state with the event anyway; recording the event lets the
+    /// replay tell a recorded change from one made behind its back. On error
+    /// nothing is recorded or changed. Allocates nothing.
+    pub fn push_event_recorded(
+        &mut self,
+        log: &mut crate::ReplayLog,
+        resident: u32,
+        event_id: u32,
+    ) -> Result<()> {
+        self.check(resident)?;
+        log.record_life_op(crate::replay::OP_REMEMBER, resident, u64::from(event_id))?;
+        self.push_event(resident, event_id)
+    }
+
+    /// [`Self::clear`], recorded (see [`Self::push_event_recorded`]).
+    pub fn clear_recorded(&mut self, log: &mut crate::ReplayLog, resident: u32) -> Result<()> {
+        self.check(resident)?;
+        log.record_life_op(crate::replay::OP_FORGET, resident, 0)?;
+        self.clear(resident)
+    }
+
+    /// [`Self::set_facts`], recorded (see [`Self::push_event_recorded`]):
+    /// the new facts go into `log` first (a life event; the file becomes
+    /// replay format 11), so the replay's life runs forward through them.
+    pub fn set_facts_recorded(
+        &mut self,
+        log: &mut crate::ReplayLog,
+        resident: u32,
+        facts: u64,
+    ) -> Result<()> {
+        self.check(resident)?;
+        log.record_life_op(crate::replay::OP_SET_FACTS, resident, facts)?;
+        self.set_facts(resident, facts)
     }
 
     /// Snapshot of one resident.
@@ -241,6 +362,127 @@ impl LifeTable {
         })
     }
 
+    /// One resident's whole state as [`LIFE_ROW_WORDS`] opaque words: goal,
+    /// target, plan, step, progress, pulses on goal, deadline, the interrupt
+    /// flag and the goal it saved, the event ring as stored (with its head),
+    /// what the last goal pass did and, since replay format 11, the planner
+    /// state (facts, plan facts, status, why, cap flag, cost, nodes, planned
+    /// pulse). A replay record carries these words for each resident it
+    /// touched, before and after the call, so the call re-decides from them
+    /// alone (replay format 8; 11 with the planner words). The layout is the
+    /// engine's, versioned with the replay format; treat it as opaque.
+    pub fn row_words(&self, resident: u32) -> Result<[u32; LIFE_ROW_WORDS]> {
+        let i = self.check(resident)?;
+        let mut w = [0u32; LIFE_ROW_WORDS];
+        let s = &self.saved[i];
+        w[0] = self.goal[i];
+        w[1] = self.target[i];
+        w[2..2 + PLAN_LEN].copy_from_slice(&self.plan[i]);
+        let mut q = 2 + PLAN_LEN;
+        let mut put = |v: u32| {
+            w[q] = v;
+            q += 1;
+        };
+        put(self.step[i]);
+        put(self.progress[i].to_bits());
+        put(self.pulses[i]);
+        put(self.deadline[i] as u32);
+        put((self.deadline[i] >> 32) as u32);
+        put(u32::from(self.interrupted[i]));
+        put(s.goal);
+        put(s.target);
+        put(s.step);
+        put(s.progress.to_bits());
+        put(s.pulses);
+        put(s.left as u32);
+        put((s.left >> 32) as u32);
+        for &m in &self.memory[i] {
+            put(m);
+        }
+        put(u32::from(self.mem_len[i]));
+        put(u32::from(self.mem_head[i]));
+        put(self.change[i] as u32);
+        // Replay format 11: the planner state.
+        put(self.facts[i] as u32);
+        put((self.facts[i] >> 32) as u32);
+        put(self.plan_facts[i] as u32);
+        put((self.plan_facts[i] >> 32) as u32);
+        put(u32::from(self.plan_status[i]));
+        put(u32::from(self.plan_why[i]));
+        put(u32::from(self.plan_cap[i]));
+        put(self.plan_cost[i].to_bits());
+        put(self.plan_nodes[i]);
+        put(self.plan_pulse[i] as u32);
+        put((self.plan_pulse[i] >> 32) as u32);
+        debug_assert_eq!(q, LIFE_ROW_WORDS);
+        Ok(w)
+    }
+
+    /// Set one resident's whole state from [`Self::row_words`]. Words that
+    /// cannot come from `row_words` (a memory count above [`MEMORY_LEN`], an
+    /// unknown goal change) are refused and nothing changes.
+    pub fn set_row_words(&mut self, resident: u32, w: &[u32]) -> Result<()> {
+        let i = self.check(resident)?;
+        let w = w.get(..LIFE_ROW_WORDS).ok_or(CoreError::InvalidShape(
+            "resident state is LIFE_ROW_WORDS words",
+        ))?;
+        let m = 2 + PLAN_LEN + 13;
+        let (len, head) = (w[m + MEMORY_LEN], w[m + MEMORY_LEN + 1]);
+        let change = match w[m + MEMORY_LEN + 2] {
+            0 => GoalChange::None,
+            1 => GoalChange::Picked,
+            2 => GoalChange::Deadline,
+            3 => GoalChange::Interrupted,
+            4 => GoalChange::Resumed,
+            _ => {
+                return Err(CoreError::InvalidShape(
+                    "resident state: unknown goal change",
+                ))
+            }
+        };
+        if len as usize > MEMORY_LEN || head as usize >= MEMORY_LEN || w[2 + PLAN_LEN + 5] > 1 {
+            return Err(CoreError::InvalidShape("resident state: bad memory ring"));
+        }
+        let p = LIFE_ROW_WORDS_V8;
+        if w[p + 4] > PlanStatus::Failed as u32
+            || w[p + 5] > PlanWhy::FactChanged as u32
+            || w[p + 6] > 1
+        {
+            return Err(CoreError::InvalidShape("resident state: bad planner state"));
+        }
+        let u64_at = |k: usize| u64::from(w[k]) | (u64::from(w[k + 1]) << 32);
+        let b = 2 + PLAN_LEN;
+        self.goal[i] = w[0];
+        self.target[i] = w[1];
+        self.plan[i].copy_from_slice(&w[2..b]);
+        self.step[i] = w[b];
+        self.progress[i] = f32::from_bits(w[b + 1]);
+        self.pulses[i] = w[b + 2];
+        self.deadline[i] = u64_at(b + 3);
+        self.interrupted[i] = w[b + 5] != 0;
+        self.saved[i] = Saved {
+            goal: w[b + 6],
+            target: w[b + 7],
+            step: w[b + 8],
+            progress: f32::from_bits(w[b + 9]),
+            pulses: w[b + 10],
+            left: u64_at(b + 11),
+        };
+        self.memory[i].copy_from_slice(&w[m..m + MEMORY_LEN]);
+        self.mem_len[i] = len as u8;
+        self.mem_head[i] = head as u8;
+        self.change[i] = change;
+        self.facts[i] = u64_at(p);
+        self.plan_facts[i] = u64_at(p + 2);
+        self.plan_status[i] = w[p + 4] as u8;
+        self.plan_why[i] = w[p + 5] as u8;
+        self.plan_cap[i] = w[p + 6] != 0;
+        self.plan_cost[i] = f32::from_bits(w[p + 7]);
+        self.plan_nodes[i] = w[p + 8];
+        self.plan_pulse[i] = u64_at(p + 9);
+        Ok(())
+    }
+
     /// Make this table a copy of `src` without allocating: the rollback
     /// snapshot / restore. Both must have the same
     /// [`Self::max_residents`], else [`CoreError::ShapeMismatch`] and this
@@ -264,6 +506,14 @@ impl LifeTable {
         self.mem_len.copy_from_slice(&src.mem_len);
         self.mem_head.copy_from_slice(&src.mem_head);
         self.change.copy_from_slice(&src.change);
+        self.facts.copy_from_slice(&src.facts);
+        self.plan_facts.copy_from_slice(&src.plan_facts);
+        self.plan_status.copy_from_slice(&src.plan_status);
+        self.plan_why.copy_from_slice(&src.plan_why);
+        self.plan_cap.copy_from_slice(&src.plan_cap);
+        self.plan_cost.copy_from_slice(&src.plan_cost);
+        self.plan_nodes.copy_from_slice(&src.plan_nodes);
+        self.plan_pulse.copy_from_slice(&src.plan_pulse);
         Ok(())
     }
 
@@ -284,8 +534,12 @@ impl LifeTable {
     /// ```
     ///
     /// with `memory` oldest first as [`Self::info`] gives it (`NO_ID` past
-    /// `memory_len`). The last goal pass's change, which only feeds the trace,
-    /// is not part of it. Allocates nothing.
+    /// `memory_len`). A resident with planner state (non-zero facts, plan
+    /// facts or plan status, see [`Self::plan_info`]) adds three words after
+    /// its 17: `facts`, `plan_facts`, `plan_status`; a table that never saw
+    /// the planner hashes exactly as before. The last goal pass's change and
+    /// the plan diagnostics (why, cost, nodes, pulse), which only feed the
+    /// trace and explain, are not part of it. Allocates nothing.
     pub fn state_hash(&self, seed: u64) -> u64 {
         const _: () = assert!(PLAN_LEN == 8 && MEMORY_LEN == 8, "EKIT-AIHASH v1 life rows");
         let pair = |a: u32, b: u32| u64::from(a) | u64::from(b) << 32;
@@ -318,6 +572,11 @@ impl LifeTable {
                 pair(m[6], m[7]),
             ] {
                 h.word(w);
+            }
+            if self.facts[i] | self.plan_facts[i] != 0 || self.plan_status[i] != 0 {
+                h.word(self.facts[i]);
+                h.word(self.plan_facts[i]);
+                h.word(u64::from(self.plan_status[i]));
             }
         }
         h.finish(self.goal.len() as u64)
@@ -353,6 +612,27 @@ impl LifeTable {
         } else {
             pulse.saturating_add(u64::from(def.deadline))
         };
+        self.mark_plan_needed(brain, i);
+    }
+
+    /// A goal was set: a `plan auto` goal needs a plan, any other has none.
+    fn mark_plan_needed(&mut self, brain: &Brain, i: usize) {
+        if brain.planner().auto(self.goal[i]) {
+            self.plan[i] = [NO_ID; PLAN_LEN];
+            self.step[i] = 0;
+            self.plan_status[i] = PlanStatus::Pending as u8;
+            self.plan_why[i] = PlanWhy::GoalSet as u8;
+        } else if self.plan_status[i] != 0 {
+            let f = self.facts[i];
+            self.clear_plan_state(i);
+            self.facts[i] = f;
+        }
+    }
+
+    /// Are goal `g`'s wants met by resident `i`'s facts (a `plan auto` goal)?
+    fn wants_met(&self, brain: &Brain, i: usize, g: u32) -> bool {
+        let pl = brain.planner();
+        pl.auto(g) && pl.goals[g as usize].met(self.facts[i])
     }
 
     /// The life-goal clock for one resident: runs only when due. `features`
@@ -417,6 +697,8 @@ impl LifeTable {
             self.step[i] = s.step;
             self.progress[i] = s.progress;
             self.pulses[i] = s.pulses;
+            // A planned goal plans again from the facts it comes back to.
+            self.mark_plan_needed(brain, i);
             // The paused time does not count against the deadline.
             self.deadline[i] = if s.left == u64::MAX {
                 u64::MAX
@@ -431,7 +713,10 @@ impl LifeTable {
             return; // Stay on interrupt_goal while the flag is up.
         }
         let g = self.goal[i];
-        let due = if g == NO_ID || self.progress[i] >= goals[g as usize].complete_at {
+        let due = if g == NO_ID
+            || self.progress[i] >= goals[g as usize].complete_at
+            || self.wants_met(brain, i, g)
+        {
             Some(GoalChange::Picked)
         } else if pulse >= self.deadline[i] {
             Some(GoalChange::Deadline)
@@ -444,7 +729,8 @@ impl LifeTable {
         let mut best = NO_ID;
         let mut best_u = f32::NEG_INFINITY;
         for (gi, def) in goals.iter().enumerate() {
-            if gi as u32 == ig {
+            // A planned goal whose wants already hold has nothing to do.
+            if gi as u32 == ig || self.wants_met(brain, i, gi as u32) {
                 continue;
             }
             let u = def.bias
@@ -468,8 +754,9 @@ impl LifeTable {
 
     /// Plan clock helper: skip plan steps whose verb is not legal this pulse
     /// (masked or out of range), so a masked step cannot stall the plan.
-    pub(crate) fn skip_illegal_steps(&mut self, i: usize, row_mask: &[f32]) {
-        if self.goal[i] == NO_ID {
+    pub(crate) fn skip_illegal_steps(&mut self, brain: &Brain, i: usize, row_mask: &[f32]) {
+        // A planned step is done by its effects, never skipped.
+        if self.goal[i] == NO_ID || brain.planner().auto(self.goal[i]) {
             return;
         }
         let legal = |v: u32| {
@@ -538,6 +825,9 @@ impl LifeTable {
         };
         self.progress[i] += def.advance.get(verb).copied().unwrap_or(0.0).max(0.0);
         self.pulses[i] = self.pulses[i].saturating_add(1);
+        if brain.planner().auto(g) {
+            return; // A planned step advances when its effects hold.
+        }
         let s = self.step[i] as usize;
         if s < PLAN_LEN && self.plan[i][s] as usize == verb {
             self.step[i] += 1;
@@ -545,6 +835,107 @@ impl LifeTable {
             if self.step[i] as usize >= PLAN_LEN || self.plan[i][self.step[i] as usize] == NO_ID {
                 self.step[i] = 0;
             }
+        }
+    }
+}
+
+impl LifeTable {
+    /// The plan clock of a `plan auto` goal, for resident `i` (after its
+    /// goal pass, before scoring). `inputs` is the row's input columns.
+    ///
+    /// 1. Steps whose effects all hold in the facts are done (in order).
+    /// 2. A plan is needed when the status is `Pending`; when it is `Ready`
+    ///    and a fact read by a remaining step's `pre` or a `want` differs
+    ///    from the facts the plan predicted at this step (this covers the
+    ///    next step's `pre` failing, a want met or lost early, and a
+    ///    finished plan whose wants do not hold); or when it is `Failed` and
+    ///    the facts changed since.
+    /// 3. With a node budget, a row whose search could not be paid in full
+    ///    (`budget - spent < plan_nodes`) is left `Pending` with its
+    ///    previous plan (`plans_deferred`); otherwise the search runs and
+    ///    its expansions are spent.
+    ///
+    /// Deterministic: the result depends on the brain, the facts and the
+    /// inputs only (and, with a budget, on how much earlier rows spent).
+    pub(crate) fn plan_pass_one(
+        &mut self,
+        brain: &Brain,
+        i: usize,
+        inputs: &[f32],
+        planner: &mut Planner,
+        report: &mut PlanReport,
+        pulse: u64,
+    ) {
+        let pl = brain.planner();
+        let g = self.goal[i];
+        if !pl.auto(g) {
+            return;
+        }
+        let goal = pl.goals[g as usize];
+        let facts = self.facts[i] & pl.fact_mask();
+        let len = self.plan[i].iter().take_while(|&&p| p != NO_ID).count();
+        let act = |v: u32| pl.actions.get(v as usize).copied().unwrap_or_default();
+        let why = match PlanStatus::from_u8(self.plan_status[i]) {
+            PlanStatus::Ready => {
+                // Done steps: their effects hold.
+                while (self.step[i] as usize) < len
+                    && act(self.plan[i][self.step[i] as usize]).done_in(facts)
+                {
+                    self.step[i] += 1;
+                }
+                let k = self.step[i] as usize;
+                // What the plan expected now, and which facts it still reads.
+                let mut expect = self.plan_facts[i];
+                for &v in &self.plan[i][..k] {
+                    expect = act(v).apply(expect);
+                }
+                let mut reads = goal.want_on | goal.want_off;
+                for &v in &self.plan[i][k..len] {
+                    reads |= act(v).pre_on | act(v).pre_off;
+                }
+                if (facts ^ expect) & reads == 0 {
+                    return;
+                }
+                if k < len && !act(self.plan[i][k]).applies(facts) {
+                    PlanWhy::StepFailed
+                } else {
+                    PlanWhy::FactChanged
+                }
+            }
+            PlanStatus::Pending => PlanWhy::from_u8(self.plan_why[i]),
+            PlanStatus::Failed => {
+                if facts == self.plan_facts[i] {
+                    return;
+                }
+                PlanWhy::FactChanged
+            }
+            PlanStatus::None => PlanWhy::GoalSet,
+        };
+        self.plan_why[i] = why as u8;
+        if report.node_budget != 0
+            && report.node_budget.saturating_sub(report.nodes_expanded) < pl.max_nodes
+        {
+            // Keep the previous plan; plan in a later call.
+            self.plan_status[i] = PlanStatus::Pending as u8;
+            report.plans_deferred += 1;
+            return;
+        }
+        let r = planner.search(pl, facts, goal, inputs, brain.plan_len());
+        report.nodes_expanded = report.nodes_expanded.saturating_add(r.expanded);
+        self.plan_facts[i] = facts;
+        self.plan_cost[i] = r.cost;
+        self.plan_nodes[i] = r.expanded;
+        self.plan_pulse[i] = pulse;
+        self.plan_cap[i] = r.hit_node_cap;
+        self.step[i] = 0;
+        if r.found {
+            self.plan[i] = r.steps;
+            self.plan_status[i] = PlanStatus::Ready as u8;
+            report.plans_made += 1;
+        } else {
+            self.plan[i] = [NO_ID; PLAN_LEN];
+            self.plan_status[i] = PlanStatus::Failed as u8;
+            report.plans_failed += 1;
         }
     }
 }

@@ -18,12 +18,24 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 # support"); without `remote` every ekt_remote_* entry point returns
 # EKT_STATUS_HOST_SPAWN_FAILED. `--no-default-features` is the CPU-only
 # library: no wgpu, no shader compiler, no helper process.
-default = ["gpu", "remote"]
-gpu = ["ekit-core/gpu", "ekit-remote?/gpu"]
+default = ["gpu", "remote", "alloc-hooks"]
+gpu = ["ekit-core/gpu", "ekit-remote?/gpu", "dep:log"]
 remote = ["dep:ekit-remote"]
+# The console build (docs/consoles.md): `--no-default-features --features
+# console`. CPU-only, no helper process (a compile error if `gpu` or `remote`
+# is on), and the core never asks `std` for the time: the clock is the
+# game's (`ekt_set_clock`) or none.
+console = ["ekit-core/external-clock", "alloc-hooks"]
+# The library's `#[global_allocator]` behind `ekt_set_allocator` and
+# `ekt_memory_stats`. On for the C libraries (default, `console`; add it to a
+# `--no-default-features` C build). A Rust program that depends on the `ekt`
+# crate turns it off (`default-features = false`) and keeps its own
+# allocator: a crate's global allocator would collide with it.
+alloc-hooks = []
 
 [dependencies]
 ekit-core = { path = "../ekit-core" }
+ekit-sync = { path = "../ekit-sync" }
 ekit-remote = { path = "../ekit-remote", optional = true }
 
 # Counts heap allocations with a global allocator: no test harness (its
@@ -31,3 +43,17 @@ ekit-remote = { path = "../ekit-remote", optional = true }
 [[test]]
 name = "compact_alloc"
 harness = false
+# Plain `main`, no test harness: a process-wide counting allocator would
+# charge libtest's own threads to the sync tracer.
+[[test]]
+name = "sync_alloc"
+harness = false
+# wgpu logs through `log`; a GPU build forwards it to `ekt_set_log_callback`.
+log = { version = "0.4.22", optional = true }
+
+# Plain `main`, no test harness: it counts the process's allocations, and
+# libtest's own threads would allocate at random moments.
+[[test]]
+name = "alloc_hooks"
+harness = false
+required-features = ["alloc-hooks"]

@@ -1,0 +1,21 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "brain_reject/include-itself",
+  "kind": "brain_reject",
+  "description": "A composed brain the loader must refuse.",
+  "covers": ["include", "error"],
+  "brain": {
+    "files": {
+      "main.brain": "include main.brain\n"
+    },
+    "main": "main.brain"
+  },
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "line": 1,
+    "message": "brain line 1: main.brain line 1: 'main.brain' includes itself"
+  }
+}

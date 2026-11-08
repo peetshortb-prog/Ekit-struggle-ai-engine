@@ -1,0 +1,37 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "perception/config-nan-value",
+  "kind": "perception",
+  "description": "ekt_memory_create refuses a tuning with a NaN weight (status 2).",
+  "covers": ["perception", "memory config"],
+  "config": {
+    "vision_range": "0x41a00000",
+    "vision_near": "0x3fc00000",
+    "vision_cos_fov": "0x3f441b7c",
+    "vision_cos_peripheral": "0x3e31d0d4",
+    "peripheral_weight": "0x3f000000",
+    "light_floor": "0x3e19999a",
+    "seen_threshold": "0x3eb33333",
+    "hearing_weight": "0x7fc00000",
+    "hearing_threshold": "0x3dcccccd",
+    "suspicion_rise": "0x3e800000",
+    "suspicion_decay": "0x3f733333",
+    "familiarity_rise": "0x3ca3d70a",
+    "familiarity_decay": "0x3f7fbe77",
+    "threat_sight": "0x3dcccccd",
+    "threat_damage": "0x3f800000",
+    "threat_decay": "0x3f7ae148",
+    "search_cell": "0x40000000",
+    "search_decay": "0x3f7d70a4",
+    "search_radius": "0x41000000",
+    "search_full": "0x40800000",
+    "search_skip": "0x3f000000",
+    "max_age": 600
+  },
+  "rows": 1,
+  "expect": {
+    "status": 2
+  },
+  "steps": []
+}
