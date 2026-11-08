@@ -147,8 +147,11 @@ pub use statehash::decisions_hash;
 pub use swap::{BrainSlots, StageReport};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
-    apply_decisions, legal_slot, CpuThinker, Decision, FieldMapping, NpcCandidates,
-    ObservationAdapter, RowStatus, ThinkReport, TraceEntry, TraceReason, MAX_THINKER_BATCH,
-    MAX_THINKER_THREADS, MIN_ROWS_PER_THREAD, TARGET_FEATURE_SLOTS,
+    apply_decisions, legal_slot, q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun,
+    CandidateSet, CpuThinker, Decision, FieldMapping, Inputs, NpcCandidates, ObservationAdapter,
+    RowStatus, SourceSpan, ThinkArgs, ThinkOut, ThinkReport, TraceEntry, TraceReason, Why, WhyTerm,
+    WhyVerb, WhyVeto, MAX_RUN_CANDIDATES, MAX_THINKER_BATCH, MAX_THINKER_THREADS,
+    MIN_ROWS_PER_THREAD, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
+    TARGET_FEATURE_SLOTS, WHY_VERSION,
 };
 pub use train::{train, train_file, TrainFile, TrainLog, TrainOptions, TrainReport, TrainRow};
