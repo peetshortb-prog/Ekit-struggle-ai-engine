@@ -1,0 +1,5 @@
+# frame split
+combat 3   # fights first
+
+ambient 1
+crowd 0.5

@@ -288,7 +288,7 @@ pub unsafe extern "C" fn ekt_remote_destroy(remote: *mut EktRemote) {
     if remote.is_null() {
         return;
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let _ = super::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: from Box::into_raw in ekt_remote_create; released once.
         drop(unsafe { Box::from_raw(remote) });
     }));

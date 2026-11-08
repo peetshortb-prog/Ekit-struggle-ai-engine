@@ -1,0 +1,70 @@
+name: Release checks
+
+# Cheap checks that keep main releasable, on every pull request and merge:
+#   version   the crate version, Cargo.lock, EKT_ABI_VERSION (lib.rs, ekt.h,
+#             ekt_core.h) and CHANGELOG.md agree (scripts/check-version.sh)
+#   c-abi     the pull request's ekt.h is ABI-compatible with the base
+#             branch's, or EKT_ABI_VERSION went up (scripts/check-abi.py)
+#   deny      cargo deny: licences, bans and sources block; RustSec
+#             advisories warn here (a new advisory must not fail unrelated
+#             pull requests) and block in the release workflow
+# A few seconds each, no Rust build. See docs/releasing.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: release-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    name: version / changelog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/check-version.sh
+
+  c-abi:
+    name: C ABI compatible with the base branch
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Base branch's ekt.h
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git show "$BASE_SHA:crates/ekit-ffi/include/ekt.h" > "$RUNNER_TEMP/ekt-base.h"
+      - name: Compare (functions, constants, enumerators, struct layouts)
+        run: python3 scripts/check-abi.py "$RUNNER_TEMP/ekt-base.h" crates/ekit-ffi/include/ekt.h
+
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: licences, bans, sources
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources
+      - name: advisories (warning only here)
+        id: advisories
+        continue-on-error: true
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+      - name: Report advisories
+        if: steps.advisories.outcome == 'failure'
+        run: |
+          echo "::warning title=RustSec advisory::cargo deny check advisories failed; a release is blocked until it is fixed or ignored with a reason in deny.toml."

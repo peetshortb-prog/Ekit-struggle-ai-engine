@@ -21,8 +21,10 @@
 pub mod brain;
 pub mod census;
 mod clock;
+pub mod clock;
 pub mod compact;
 pub mod compose;
+pub mod coord;
 pub mod cpu;
 pub mod crowd;
 pub mod curve;
@@ -36,8 +38,10 @@ pub mod life;
 pub mod lint;
 pub mod modes;
 pub mod perception;
+pub mod plan;
 mod pool;
 pub mod replay;
+pub mod routine;
 pub mod shares;
 pub mod squad;
 pub mod statehash;
@@ -51,6 +55,9 @@ pub use brain::{
     MAX_EVENTS, MAX_LEGAL_VERBS, MAX_REMEMBERS, MAX_TARGETS, MAX_TARGET_FEATURES,
     MAX_TIMING_PULSES, MAX_WAYPOINTS, NO_ID, PLAN_LEN,
 };
+pub use coord::{
+    Coordination, RoleBias, RoleDef, SquadRow, TokenPool, MAX_ROLES, MAX_SEATS, MAX_TOKEN_POOLS,
+};
 pub use crowd::{
     apply_budget, apply_budget_rows, BudgetReport, CrowdCursor, DEFAULT_STARVATION_BOOST,
     FIRST_FRAME_ROWS,
@@ -58,7 +65,7 @@ pub use crowd::{
 pub use curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
-pub use life::{LifeTable, ResidentInfo, MEMORY_LEN};
+pub use life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS, LIFE_ROW_WORDS_V8, MEMORY_LEN};
 pub use modes::{
     CmpOp, Condition, ModeDef, ModeState, Modes, Transition, MAX_CONDITIONS, MAX_MODES,
     MAX_TRANSITIONS,
@@ -68,9 +75,17 @@ pub use perception::{
     PerceptionBinding, SearchWaypoint, SearchedSpot, Stimulus, MAX_KNOWN_TARGETS,
     MAX_PERCEIVE_TARGETS, MAX_SEARCHED, MAX_STIMULI, PERCEPTION_OUTPUTS,
 };
+pub use plan::{
+    PlanAction, PlanDef, PlanGoal, PlanInfo, PlanReport, PlanStatus, PlanWhy, Planner,
+    SearchResult, DEFAULT_PLAN_NODES, MAX_FACTS, MAX_PLAN_NODES,
+};
 pub use replay::{
-    decisions_digest, replay_file, replay_file_with_digest, PerceptionRecord, ReplayFile,
-    ReplayLog, ReplayRecord, ReplayReport,
+    decisions_digest, replay_file, replay_file_with_digest, resident_info, trim_replay, LifeCall,
+    LifeOp, LifeRun, PerceptionRecord, ReplayFile, ReplayLog, ReplayRecord, ReplayReport,
+    RoutineRecord,
+};
+pub use routine::{
+    order_code, OrderBoard, OrderSlot, Routine, RoutineRow, MAX_BLOCKS, MAX_NEEDS, NO_ORDER,
 };
 pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};

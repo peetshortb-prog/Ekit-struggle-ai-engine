@@ -1,0 +1,29 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "replay/format6-mode-mismatch",
+  "kind": "replay",
+  "description": "One stored mode age is off by one: the record mismatches at row 2 although every decision matches.",
+  "covers": ["replay format 6", "replay modes", "replay mismatch"],
+  "file": "format6-mode-mismatch.uaereplay",
+  "bytes": 60199,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 8,
+      "rows": 48,
+      "mismatched_records": 1,
+      "first_mismatch_record": 0,
+      "first_mismatch_row": 2,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 6,
+    "math_version": 3,
+    "records": 8,
+    "mode_records": 8,
+    "perception_records": 0,
+    "after_digest_fnv1a64": "0x9fd7a1041b471754"
+  }
+}

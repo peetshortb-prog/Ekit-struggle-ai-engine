@@ -108,6 +108,14 @@ struct EktFollowReport size=48 align=4
   EktFollowReport.kept @8
   EktFollowReport.reserved @12
   EktFollowReport.reserved_tail @16
+struct EktSquadRow size=32 align=4
+  EktSquadRow.squad_id @0
+  EktSquadRow.role_id @4
+  EktSquadRow.role_age_pulses @8
+  EktSquadRow.token_id @12
+  EktSquadRow.target_id @16
+  EktSquadRow.target_age_pulses @20
+  EktSquadRow.reserved @24
 struct EktReplayReport size=64 align=8
   EktReplayReport.records @0
   EktReplayReport.rows @4
@@ -116,7 +124,11 @@ struct EktReplayReport size=64 align=8
   EktReplayReport.first_mismatch_row @16
   EktReplayReport.dropped_before @20
   EktReplayReport.wall_ns @24
-  EktReplayReport.reserved_tail @32
+  EktReplayReport.first_mismatch_kind @32
+  EktReplayReport.life_records @36
+  EktReplayReport.unrecorded_life_records @40
+  EktReplayReport.first_unrecorded_life_record @44
+  EktReplayReport.reserved_tail @48
 struct EktTrainReport size=64 align=4
   EktTrainReport.rows @0
   EktTrainReport.rows_used @4
@@ -253,6 +265,23 @@ struct EktModeState size=32 align=4
   EktModeState.from_mode_id @8
   EktModeState.transition @12
   EktModeState.reserved_tail @16
+struct EktLifePlanInfo size=48 align=8
+  EktLifePlanInfo.facts @0
+  EktLifePlanInfo.plan_facts @8
+  EktLifePlanInfo.planned_pulse @16
+  EktLifePlanInfo.status @24
+  EktLifePlanInfo.why @28
+  EktLifePlanInfo.cost @32
+  EktLifePlanInfo.nodes_expanded @36
+  EktLifePlanInfo.hit_node_cap @40
+  EktLifePlanInfo.reserved @44
+struct EktPlannerReport size=24 align=4
+  EktPlannerReport.plans_made @0
+  EktPlannerReport.plans_failed @4
+  EktPlannerReport.plans_deferred @8
+  EktPlannerReport.nodes_expanded @12
+  EktPlannerReport.node_budget @16
+  EktPlannerReport.reserved @20
 struct EktMemoryConfig size=128 align=4
   EktMemoryConfig.vision_range @0
   EktMemoryConfig.vision_near @4
@@ -329,6 +358,23 @@ struct EktStimulus size=32 align=4
   EktStimulus.strength @20
   EktStimulus.age_pulses @24
   EktStimulus.reserved @28
+struct EktRoutineRow size=80 align=4
+  EktRoutineRow.needs @0
+  EktRoutineRow.group_id @32
+  EktRoutineRow.lead_group_id @36
+  EktRoutineRow.block_id @40
+  EktRoutineRow.order_code @44
+  EktRoutineRow.order_issuer @48
+  EktRoutineRow.order_ignored @52
+  EktRoutineRow.issued_code @56
+  EktRoutineRow.reserved @60
+struct EktOrderSlot size=32 align=8
+  EktOrderSlot.order_code @0
+  EktOrderSlot.priority @4
+  EktOrderSlot.issuer @8
+  EktOrderSlot.reserved @12
+  EktOrderSlot.issued_pulse @16
+  EktOrderSlot.expires_pulse @24
 struct EktRemoteOptions size=200 align=8
   EktRemoteOptions.ring @0
   EktRemoteOptions.engine @64
@@ -362,3 +408,17 @@ struct EktCensusInfo size=80 align=8
   EktCensusInfo.unfilled_rules @40
   EktCensusInfo.unfilled_npcs @44
   EktCensusInfo.reserved_tail @48
+struct EktAllocator size=64 align=8
+  EktAllocator.malloc_fn @0
+  EktAllocator.realloc_fn @8
+  EktAllocator.free_fn @16
+  EktAllocator.user @24
+  EktAllocator.reserved_tail @32
+struct EktMemoryStats size=72 align=8
+  EktMemoryStats.bytes_live @0
+  EktMemoryStats.bytes_peak @8
+  EktMemoryStats.allocations @16
+  EktMemoryStats.frees @24
+  EktMemoryStats.custom_allocator @32
+  EktMemoryStats.reserved @36
+  EktMemoryStats.reserved_tail @40

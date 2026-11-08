@@ -1,0 +1,79 @@
+# Ekit Brain - a squad of six where at most two attack the player at once.
+#
+# Squad lines (brain format 16) coordinate the NPCs of one batch. They take
+# effect in ekt_thinker_think_squad (Rust: CpuThinker::think_squad), which
+# carries one EktSquadRow per NPC beside its candidates and decision; every
+# other think call decides each NPC alone and ignores them.
+#
+# Tokens (attack tickets, as in Doom 2016 or The Last of Us):
+#   token attack_player max 2      a pool of two tokens per batch
+#   needs_token attack_player      (in an action) the verb needs one
+#   token_priority aggression      (in an action) ranks NPCs on a tie
+# Every NPC first picks as usual. Then each pool hands out its tokens: the
+# NPCs that held one last pulse keep it while they still want it, the rest
+# go by score, then token_priority, then npc_id. An NPC left without a
+# token takes its next-best legal verb this pulse.
+#
+# Roles: rows with the same squad_id share them out every pulse, in the
+# order written. 'role leader max 1 prefer leadership' seats the member with
+# the most leadership; 'role support' (no max) takes everyone left.
+# role_switch_cost keeps last pulse's holder unless a member is clearly
+# better. In an action: 'role_bias <role> <n>' adds to its score for the
+# role's holders, 'only_role <role> ...' makes it legal only for them.
+#
+# Target hysteresis: last pulse's target ranks target_keep_bonus +
+# target_switch_cost higher than the others, and an NPC stays on it for at
+# least target_min_commit pulses while it is nominated and legal.
+
+brain_version = 1
+schema_version = 1
+min_format = 16
+confidence_threshold = 0.05
+switch_cost = 0.25
+safe_action = take_cover
+survive_action = take_cover
+features = hp_ratio, aggression, leadership, agility, threat_level
+target_features = distance, exposure
+role_switch_cost = 0.3
+target_switch_cost = 0.2
+target_keep_bonus = 0.3
+target_min_commit = 2
+
+token attack_player max 2
+
+role leader max 1 prefer leadership
+role flanker max 2 prefer agility
+role support
+
+action take_cover
+  bias 0.2
+  feature threat_level 0.6
+  feature hp_ratio -0.5
+
+action attack
+  bias 0.4
+  feature hp_ratio 1.0
+  feature aggression 1.5
+  feature threat_level -0.3
+  target distance -0.2
+  target exposure 0.8
+  needs_token attack_player
+  token_priority aggression
+
+action flank
+  bias 0.1
+  feature agility 1.0
+  target exposure -0.5
+  only_role flanker leader
+  role_bias flanker 1.0
+
+action suppress
+  bias 0.3
+  feature aggression 0.5
+  target exposure 0.4
+  role_bias support 0.6
+
+action command
+  feature leadership 1.0
+  only_role leader
+  role_bias leader 0.5
