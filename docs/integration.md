@@ -192,8 +192,10 @@ long walk-through run in CI on all three platforms, still uses them.
   or consideration terms; every veto that fired and its kind (mode, routine,
   consider, `min_commit`, `cooldown`, failed outcome); mode, style and
   reason. Fixed size and allocation-free: draw it in an in-game debugger
-  every tick. Each verb, term and veto names its brain line: `rule_id`,
-  line and column (`ekt_brain_rule_span` gives the file).
+  every tick. Each verb names its `action` line by `rule_id` (no span);
+  each term and veto names its brain line: `rule_id`, line and column
+  (`ekt_brain_rule_span` gives the file; rule ids are valid only with the
+  brain hash of the brain that produced them).
 - **Splitting a batch:** `ekt_think_range(thinker, &a, first_row,
   row_count)` decides one range of the same args. Give each worker its own
   thinker and its own copy of the args (with its own `out_report` /

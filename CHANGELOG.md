@@ -4,8 +4,9 @@
 
 - **Determinism checks in `ekt_think`** (on by default; the new
   `EktThinkArgs::flags`, formerly `reserved[0]`, with `EKT_THINK_UNCHECKED`
-  turns them off; the remaining words are now `reserved2[7]`): rows whose `npc_id`s are not strictly increasing are
-  refused (`EKT_STATUS_NPC_ORDER`), and so is a tick that does not advance
+  turns them off; the remaining words are now `reserved2[7]`): rows whose
+  `npc_id`s are not strictly increasing are refused
+  (`EKT_STATUS_NPC_ORDER`), and so is a tick that does not advance
   on the thinker (`EKT_STATUS_TICK_NOT_ADVANCING`; the tick is `pulse` with
   a life table, else `state_version`). Nothing is decided on a refusal.
   `ekt_think_range` checks the order of its own rows and the boundary with
