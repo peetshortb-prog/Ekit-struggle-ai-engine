@@ -2040,7 +2040,9 @@ impl CpuThinker {
             let mut status = check_row(brain, adapter, raw, cand, style_ok, a, &mut dst[..fc]);
             // The routine and squad rows of this call fail the row too.
             if !status.fails_row() {
-                let reserved_ok = routine.as_ref().is_none_or(|(rows, _, _)| rows[r].reserved == [0; 5])
+                let reserved_ok = routine
+                    .as_ref()
+                    .is_none_or(|(rows, _, _)| rows[r].reserved == [0; 5])
                     && squad.as_ref().is_none_or(|sq| sq[r].reserved == [0; 2]);
                 let rt_ok = match routine.as_ref() {
                     None => true,
