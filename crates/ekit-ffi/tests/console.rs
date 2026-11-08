@@ -6,6 +6,9 @@
 //! (Allocation counting is `tests/alloc_hooks.rs`: it needs a process to
 //! itself.)
 
+// The deprecated think calls are still part of the ABI and tested.
+#![allow(deprecated)]
+
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;

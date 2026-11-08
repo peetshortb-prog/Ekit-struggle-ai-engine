@@ -46,7 +46,34 @@ after_includes = """
 // * Memory and output: every heap allocation goes through the callbacks
 //   given to ekt_set_allocator (set first, once) when there are any. The
 //   library never prints; messages go to ekt_set_log_callback.
-// * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC."""
+// * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
+// * Deprecation: calls kept only because v0.1.0 declared them are marked
+//   EKT_DEPRECATED("what to use instead"), so the compiler warns where
+//   they are called. Define EKT_NO_DEPRECATION_WARNINGS before including
+//   the header to silence it, or define EKT_DEPRECATED(msg) yourself.
+#ifndef EKT_DEPRECATED
+#if defined(EKT_NO_DEPRECATION_WARNINGS)
+#define EKT_DEPRECATED(msg)
+#elif defined(__cplusplus) && __cplusplus >= 201402L
+#define EKT_DEPRECATED(msg) [[deprecated(msg)]]
+#elif defined(__GNUC__) || defined(__clang__)
+#define EKT_DEPRECATED(msg) __attribute__((deprecated(msg)))
+#elif defined(_MSC_VER)
+#define EKT_DEPRECATED(msg) __declspec(deprecated(msg))
+#else
+#define EKT_DEPRECATED(msg)
+#endif
+#endif
+//
+// EKT_THINK_ARGS_INIT: an EktThinkArgs with every option off and
+// struct_size set, for `EktThinkArgs a = EKT_THINK_ARGS_INIT;` in C99 or
+// C++11 and later.
+#ifdef __cplusplus
+#define EKT_THINK_ARGS_INIT \\
+  ([] { EktThinkArgs ekt_a_ = {}; ekt_a_.struct_size = (uint32_t)sizeof(EktThinkArgs); return ekt_a_; }())
+#else
+#define EKT_THINK_ARGS_INIT { .struct_size = (uint32_t)sizeof(EktThinkArgs) }
+#endif"""
 
 trailer = """
 // Layout checks (C11 or C++11 and later): each struct's size and field
@@ -334,7 +361,9 @@ EKT_LAYOUT(offsetof(EktThinkReport, used_gpu) == 16);
 EKT_LAYOUT(offsetof(EktThinkReport, reserved) == 20);
 EKT_LAYOUT(offsetof(EktThinkReport, measured_cpu_ns) == 24);
 EKT_LAYOUT(offsetof(EktThinkReport, state_version) == 32);
-EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail) == 40);
+EKT_LAYOUT(offsetof(EktThinkReport, used_threads) == 40);
+EKT_LAYOUT(offsetof(EktThinkReport, think_options) == 44);
+EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail2) == 48);
 
 EKT_LAYOUT(sizeof(EktCandidate) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCandidate) == 4);
@@ -738,3 +767,9 @@ rename_variants = "ScreamingSnakeCase"
 # ekt_core.h skips them and the two headers mix in either order.
 [defines]
 "ekt_core_h" = "EKT_CORE_H"
+
+# The deprecated think calls carry `#[deprecated(note = ...)]`: the header
+# marks them with `EKT_DEPRECATED("...")` (defined after the includes; off
+# with `EKT_NO_DEPRECATION_WARNINGS`).
+[fn]
+deprecated_with_note = "EKT_DEPRECATED({})"

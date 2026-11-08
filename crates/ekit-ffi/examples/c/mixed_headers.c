@@ -42,6 +42,8 @@ int ekt_mixed_headers_check(const EktLife *life, EktDecision *d, const EktSquads
 int ekt_mixed_headers_check(const EktLife *life, EktDecision *d, const EktSquads *squads) {
     uint64_t h = 0;
     uint32_t leader = 0;
+    EktThinkArgs args = EKT_THINK_ARGS_INIT;
+    if (args.struct_size != sizeof args) return 1;
     d->verb_id = EKT_NO_ID;
     if (ekt_squads_leader_of(squads, 0, &leader) != EKT_STATUS_OK) return 1;
     return ekt_life_hash(life, 0, &h) == EKT_STATUS_OK ? 0 : 1;

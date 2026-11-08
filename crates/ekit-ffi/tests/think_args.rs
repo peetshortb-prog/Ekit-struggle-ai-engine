@@ -4,6 +4,9 @@
 //! ranges matches one call, and malformed args are refused before anything
 //! is decided.
 
+// The deprecated think calls are still part of the ABI and tested.
+#![allow(deprecated)]
+
 use std::ptr;
 
 use ekit_core::{
@@ -419,7 +422,19 @@ fn malformed_args_are_refused_before_anything_is_decided() {
     let base = args(&h, &raw, &cands, &mut d);
     let mut a = base;
     a.struct_size -= 8;
-    check(&a, EktStatus::InvalidArgument, "struct_size too small");
+    check(
+        &a,
+        EktStatus::InvalidArgument,
+        "struct_size inside the reserved words",
+    );
+    a.struct_size = std::mem::offset_of!(EktThinkArgs, out_traces) as u32 + 4;
+    check(&a, EktStatus::InvalidArgument, "struct_size inside a field");
+    a.struct_size = std::mem::offset_of!(EktThinkArgs, out_traces) as u32 - 8;
+    check(
+        &a,
+        EktStatus::InvalidArgument,
+        "struct_size without out_decisions",
+    );
     a = base;
     a.reserved[3] = 1;
     check(&a, EktStatus::InvalidArgument, "reserved word");
@@ -514,4 +529,265 @@ fn malformed_args_are_refused_before_anything_is_decided() {
     );
     // SAFETY: live handle, destroyed once.
     unsafe { ekt_thinker_destroy(th) };
+}
+
+#[test]
+fn an_older_smaller_args_struct_reads_the_missing_fields_as_0() {
+    let h = load();
+    let (raw, cands) = batch(21, 30);
+    let n = cands.len();
+    let th = thinker(&h, 64);
+    let mut want = vec![EktDecision::default(); n];
+    let mut want_rep = EktThinkReport::default();
+    let mut a = args(&h, &raw, &cands, &mut want);
+    a.out_report = &mut want_rep;
+    assert_eq!(status(th, &a), EktStatus::Ok);
+    // A header that ended before `input_format`: everything past it (here
+    // set to an option that would change decisions, and a reserved word
+    // that would be refused) is not read.
+    let (runs, list) = candidate_list(n);
+    let outcomes = vec![EKT_OUTCOME_FAILED; n];
+    let mut got = vec![EktDecision::default(); n];
+    let mut got_rep = EktThinkReport::default();
+    let mut a = args(&h, &raw, &cands, &mut got);
+    a.out_report = &mut got_rep;
+    a.candidate_runs = runs.as_ptr().cast();
+    a.candidate_list = list.as_ptr().cast();
+    a.candidate_count = list.len();
+    a.outcomes = outcomes.as_ptr();
+    a.reserved[0] = 1;
+    a.struct_size = std::mem::offset_of!(EktThinkArgs, input_format) as u32;
+    assert_eq!(status(th, &a), EktStatus::Ok);
+    assert_eq!(got, want);
+    assert_eq!(got_rep.think_options, 0);
+    assert_eq!(got_rep.rows_processed, want_rep.rows_processed);
+    // The full size reads them: a different call.
+    a.reserved[0] = 0;
+    a.struct_size = std::mem::size_of::<EktThinkArgs>() as u32;
+    assert_eq!(status(th, &a), EktStatus::Ok);
+    assert_ne!(got, want);
+    assert_eq!(
+        got_rep.think_options,
+        EKT_THINK_OPTION_CANDIDATES | EKT_THINK_OPTION_OUTCOMES
+    );
+    // SAFETY: live handle, destroyed once.
+    unsafe { ekt_thinker_destroy(th) };
+}
+
+/// Output pointers of a call.
+#[derive(Clone, Copy)]
+struct Outs(*mut EktDecision, *mut u32, *mut EktWhy);
+
+/// One args struct shared by worker threads: its inputs are only read, and
+/// each worker writes only its own range of the outputs (what
+/// `ekt_think_range` promises).
+struct Shared(EktThinkArgs);
+// SAFETY: see above; the brain and adapter are read-only once loaded.
+unsafe impl Sync for Shared {}
+
+#[test]
+fn workers_on_threads_split_one_batch_into_disjoint_ranges() {
+    let h = load();
+    let (raw, cands) = batch(31, 97);
+    let n = cands.len();
+    let (runs, list) = candidate_list(n);
+    let outcomes: Vec<u32> = (0..n).map(|r| (r % 4) as u32).collect();
+    let zero_why = || {
+        // SAFETY: plain integers and floats.
+        unsafe { std::mem::zeroed::<EktWhy>() }
+    };
+    let fill = |a: &mut EktThinkArgs, o: Outs| {
+        a.candidate_runs = runs.as_ptr().cast();
+        a.candidate_list = list.as_ptr().cast();
+        a.candidate_count = list.len();
+        a.outcomes = outcomes.as_ptr();
+        a.out_decisions = o.0;
+        a.out_candidate = o.1;
+        a.out_why = o.2;
+        a.why_size = std::mem::size_of::<EktWhy>() as u32;
+    };
+    // One call.
+    let th = thinker(&h, 128);
+    let mut want = vec![EktDecision::default(); n];
+    let mut want_i = vec![0u32; n];
+    let mut want_w = vec![zero_why(); n];
+    let mut a = args(&h, &raw, &cands, &mut want);
+    fill(
+        &mut a,
+        Outs(want.as_mut_ptr(), want_i.as_mut_ptr(), want_w.as_mut_ptr()),
+    );
+    assert_eq!(status(th, &a), EktStatus::Ok);
+    // SAFETY: live handle, destroyed once.
+    unsafe { ekt_thinker_destroy(th) };
+    // Several workers at once on the same output arrays, one thinker each.
+    for split in [vec![49, 48], vec![25, 24, 24, 24], vec![10; 9]] {
+        let mut ranges = Vec::new();
+        let mut at = 0u32;
+        for len in split {
+            let len = len.min(n as u32 - at);
+            ranges.push((at, len));
+            at += len;
+        }
+        if at < n as u32 {
+            ranges.push((at, n as u32 - at));
+        }
+        let mut got = vec![EktDecision::default(); n];
+        let mut got_i = vec![0u32; n];
+        let mut got_w = vec![zero_why(); n];
+        let outs = Outs(got.as_mut_ptr(), got_i.as_mut_ptr(), got_w.as_mut_ptr());
+        let mut base = args(&h, &raw, &cands, &mut []);
+        fill(&mut base, outs);
+        base.batch_rows = n as u32;
+        let base = &Shared(base);
+        std::thread::scope(|s| {
+            for &(first, len) in &ranges {
+                s.spawn(move || {
+                    let mut th = ptr::null_mut();
+                    let mut rep = EktThinkReport::default();
+                    let mut a = base.0;
+                    a.out_report = &mut rep;
+                    // SAFETY: live brain; each worker its own thinker and
+                    // report, a disjoint range of the shared outputs.
+                    unsafe {
+                        assert_eq!(
+                            ekt_thinker_create(a.brain, len, 8, 1, &mut th),
+                            EktStatus::Ok
+                        );
+                        assert_eq!(ekt_think_range(th, &a, first, len), EktStatus::Ok);
+                        ekt_thinker_destroy(th);
+                    }
+                    assert_eq!(
+                        rep.rows_processed + rep.rows_failed + rep.rows_no_legal,
+                        len
+                    );
+                    assert_eq!(rep.used_threads, 0);
+                });
+            }
+        });
+        assert_eq!(got, want, "{ranges:?}");
+        assert_eq!(got_i, want_i);
+        let bytes = |w: &[EktWhy]| -> Vec<u8> {
+            // SAFETY: plain-old-data structs, read as bytes.
+            unsafe {
+                std::slice::from_raw_parts(w.as_ptr().cast::<u8>(), std::mem::size_of_val(w))
+                    .to_vec()
+            }
+        };
+        assert_eq!(bytes(&got_w), bytes(&want_w));
+    }
+}
+
+#[test]
+fn the_report_says_when_worker_threads_decided_the_call() {
+    let h = load();
+    let n = 1024;
+    let (raw, cands) = batch(41, n);
+    let mut th = ptr::null_mut();
+    // SAFETY: live brain, valid out-pointer.
+    assert_eq!(
+        unsafe { ekt_thinker_create(h.brain, n as u32, 8, 4, &mut th) },
+        EktStatus::Ok
+    );
+    let mut d = vec![EktDecision::default(); n];
+    let mut rep = EktThinkReport::default();
+    let mut a = args(&h, &raw, &cands, &mut d);
+    a.out_report = &mut rep;
+    assert_eq!(status(th, &a), EktStatus::Ok);
+    assert_eq!((rep.used_threads, rep.think_options), (1, 0));
+    // An option: one thread.
+    let outcomes = vec![EKT_OUTCOME_RUNNING; n];
+    a.outcomes = outcomes.as_ptr();
+    assert_eq!(status(th, &a), EktStatus::Ok);
+    assert_eq!(
+        (rep.used_threads, rep.think_options),
+        (0, EKT_THINK_OPTION_OUTCOMES)
+    );
+    // SAFETY: live handle, destroyed once.
+    unsafe { ekt_thinker_destroy(th) };
+}
+
+#[test]
+fn replays_refuse_calls_that_used_think_options() {
+    let h = load();
+    let (raw, cands) = batch(51, 12);
+    let n = cands.len();
+    let th = thinker(&h, 64);
+    let mut replay = ptr::null_mut();
+    // SAFETY: live handles, valid out-pointer.
+    assert_eq!(
+        unsafe { ekt_replay_create(h.brain, h.adapter, 1 << 20, 64, &mut replay) },
+        EktStatus::Ok
+    );
+    let record = |before: &[EktDecision], after: &[EktDecision], rep: &EktThinkReport| {
+        // SAFETY: live replay; every array `n` long.
+        unsafe {
+            ekt_replay_record(
+                replay,
+                rep.state_version,
+                EktTensorView {
+                    data: raw.as_ptr(),
+                    len: raw.len(),
+                },
+                FIELDS,
+                cands.as_ptr().cast(),
+                n as u32,
+                before.as_ptr(),
+                after.as_ptr(),
+                rep,
+            )
+        }
+    };
+    let before = vec![EktDecision::default(); n];
+    // SAFETY: plain integers and floats.
+    let mut why = vec![unsafe { std::mem::zeroed::<EktWhy>() }; n];
+    let (runs, list) = candidate_list(n);
+    let outcomes = vec![EKT_OUTCOME_SUCCEEDED; n];
+    let q16: Vec<i32> = raw.iter().map(|x| (x * 65536.0) as i32).collect();
+    for (what, option) in [
+        ("plain", 0),
+        ("why", 0),
+        ("candidates", EKT_THINK_OPTION_CANDIDATES),
+        ("outcomes", EKT_THINK_OPTION_OUTCOMES),
+        ("fixed-point rows", EKT_THINK_OPTION_FIXED_POINT),
+    ] {
+        let mut d = before.clone();
+        let mut rep = EktThinkReport::default();
+        let mut a = args(&h, &raw, &cands, &mut d);
+        a.out_report = &mut rep;
+        match what {
+            "why" => {
+                a.out_why = why.as_mut_ptr();
+                a.why_size = std::mem::size_of::<EktWhy>() as u32;
+            }
+            "candidates" => {
+                a.candidate_runs = runs.as_ptr().cast();
+                a.candidate_list = list.as_ptr().cast();
+                a.candidate_count = list.len();
+            }
+            "outcomes" => a.outcomes = outcomes.as_ptr(),
+            "fixed-point rows" => {
+                a.inputs = EktTensorView {
+                    data: ptr::null(),
+                    len: 0,
+                };
+                a.input_format = EKT_INPUT_Q16_16;
+                a.fixed_inputs = q16.as_ptr().cast();
+                a.fixed_input_len = q16.len();
+            }
+            _ => {}
+        }
+        assert_eq!(status(th, &a), EktStatus::Ok, "{what}");
+        assert_eq!(rep.think_options, option, "{what}");
+        let want = if option == 0 {
+            EktStatus::Ok
+        } else {
+            EktStatus::InvalidArgument
+        };
+        assert_eq!(record(&before, &d, &rep), want, "{what}");
+    }
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        ekt_replay_destroy(replay);
+        ekt_thinker_destroy(th);
+    }
 }

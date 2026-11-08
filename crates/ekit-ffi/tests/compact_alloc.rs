@@ -4,6 +4,9 @@
 //! The expansion buffer is sized at create, so the first compact call
 //! allocates nothing; `ekt_thinker_reserve_compact` covers bigger batches.
 
+// The deprecated think calls are still part of the ABI and tested.
+#![allow(deprecated)]
+
 use std::ptr;
 
 use ekt::*;
