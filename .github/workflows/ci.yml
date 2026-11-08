@@ -406,6 +406,50 @@ jobs:
         # this fails on any drift and names the declarations that differ.
         run: cargo test --locked -p ekit-ffi --no-default-features --test core_header
 
+  msrv:
+    # README promises Rust 1.88: the two crates a game links must build on it.
+    name: MSRV (Rust 1.88) check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.88
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo check ekit-core and ekit-ffi
+        run: cargo check -p ekit-core -p ekit-ffi --locked
+
+  docs:
+    # Broken intra-doc links and malformed rustdoc fail the build.
+    name: rustdoc (ekit-core, warnings denied)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo doc
+        run: cargo doc -p ekit-core --no-deps --locked
+
+  golden-macos:
+    # The determinism promise on Apple ARM for every pull request: only the
+    # golden-battle test (ekit-core, CPU-only), not the whole macOS job.
+    # Skipped where the macOS job runs: its full test run includes it.
+    name: golden battles (macos-latest)
+    if: >-
+      !(github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.macos) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos')))
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Re-decide the golden battles
+        run: cargo test --locked -p ekit-core --test golden -- --nocapture
+
   macos:
     name: macOS (Metal) build/test + C smoke
     # macOS minutes cost about 10x Linux: run on merges to main, or when asked
