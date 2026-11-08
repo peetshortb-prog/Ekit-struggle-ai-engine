@@ -1,0 +1,115 @@
+# Ekit Brain - an AI director (Left 4 Dead-style pacing).
+#
+# One row is the director, not an NPC: it is decided once per pulse
+# (2 pulses a second) over the level as a whole, and every feature is a
+# game-wide aggregate over the players' squad. Its verbs are pacing
+# orders the game carries out with its own spawner and item system.
+#
+#   modes = build_up, peak, relax
+#
+# is the pacing cycle build_up -> peak -> relax -> build_up. The game keeps
+# the director's mode in its candidates row (mode_id, mode_age_pulses) and
+# sends back what the last call returned, like the verb clock. The cycle
+# has a guaranteed rhythm whatever the players do:
+#
+#   * build_up turns into a peak when the squad's intensity reaches 0.7,
+#     and at the latest when the last peak is 75 seconds old;
+#   * a peak lasts 12 to 24 pulses (6 to 12 s), shorter only if the squad
+#     is near breaking (intensity 0.95) and never under min_stay;
+#   * relax lasts 30 to 60 pulses (15 to 30 s) and spawns nothing: its
+#     legal line has no spawn verb;
+#   * build_up holds at least 20 pulses before the next peak.
+#
+# Features the game sends each pulse (see director.adapter):
+#   intensity      the squad's running intensity estimate, 0 (calm) to 1
+#   damage_taken   damage the squad took in the last 5 s, 0 to 1
+#   enemies_near   enemies near the squad, 0 to 1 (40 or more = 1)
+#   ammo_low       share of survivors low on ammo, 0 to 1
+#   recent_deaths  survivors downed in the last 60 s, 0 to 1 (of 4)
+#   since_peak     seconds since the director last ran a peak, 0 to 120
+#                  (the game stops counting at 120)
+#   progress       how far the squad is through the level, 0 to 1
+
+brain_version = 1
+schema_version = 1
+min_format = 15
+confidence_threshold = 0.15
+switch_cost = 0.2
+safe_action = hold
+survive_action = relax
+features = intensity, damage_taken, enemies_near, ammo_low, recent_deaths, since_peak, progress
+range intensity 0 1
+range damage_taken 0 1
+range enemies_near 0 1
+range ammo_low 0 1
+range recent_deaths 0 1
+range since_peak 0 120
+range progress 0 1
+modes = build_up, peak, relax
+
+# Do nothing new this pulse (the level is full enough); the safe verb.
+action hold
+  bias 0.2
+  feature enemies_near 1.5
+
+# Let the level fill: a trickle of wandering commons, ambient threat.
+action build_up
+  bias 0.8
+  feature intensity -0.5
+  feature enemies_near -0.5
+
+# A mob of commons. Committed for 2 pulses, then out for 10.
+action spawn_wave
+  feature since_peak 0.025
+  feature intensity -0.5
+  feature enemies_near -5.0
+  feature progress 0.3
+  min_commit 2
+  cooldown 10
+
+# One special infected. Builds with time since the last peak.
+action spawn_special
+  bias -0.3
+  feature since_peak 0.025
+  feature enemies_near -2.5
+  cooldown 30
+
+# The horde: maximum pressure. The only verb the peak mode allows.
+action peak
+  bias 1.0
+
+# No spawns; the level empties and the squad breathes.
+action relax
+  bias 1.0
+  feature intensity 0.5
+
+# Drop supplies (ammo, health) near the squad.
+action reward
+  bias -0.6
+  feature ammo_low 2.0
+  feature damage_taken 1.0
+  feature recent_deaths 1.0
+  min_commit 2
+  cooldown 40
+
+# The pacing cycle. Order matters: the first transition that applies fires.
+transition build_up -> peak when intensity >= 0.7
+transition build_up -> peak when since_peak >= 75
+transition peak -> relax when intensity >= 0.95
+transition peak -> relax after 24 pulses
+transition relax -> build_up when intensity < 0.3
+transition relax -> build_up after 60 pulses
+
+mode build_up
+  legal build_up spawn_wave spawn_special hold reward
+  min_stay 20
+
+mode peak
+  legal peak
+  min_stay 12
+
+mode relax
+  legal relax reward hold
+  bias relax 0.5
+  bias reward 0.6
+  min_stay 30
