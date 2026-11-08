@@ -3,11 +3,13 @@
 //!
 //! Its own container with its own magic and version, unrelated to the
 //! `.ekreplay` format. Every integer is little-endian; there is no padding.
+//! Version 2 is version 1 with each channel's role and field names in the
+//! channel table; a log writes it only when a channel is described.
 //!
 //! ```text
 //! file header, 48 bytes
 //!   0  magic            8   "EKITSYNC"
-//!   8  version          u32 1
+//!   8  version          u32 1, or 2 when a channel is described
 //!  12  flags            u32 FLAG_HASH_ONLY (1) | FLAG_CANONICAL_NAN (2)
 //!  16  ring_ticks       u32 the log's ring (0: kept from the start)
 //!  20  channel_count    u32
@@ -17,6 +19,8 @@
 //!  40  ticks_truncated  u64 ticks whose records did not fit (session total)
 //! channel table, channel_count entries, by ascending id
 //!   id u32, name_len u32 (0: unnamed), name (name_len UTF-8 bytes)
+//!   version 2 only: role u32 (ROLE_*), fields_len u32, fields (fields_len
+//!   UTF-8 bytes: names joined by commas, empty for none)
 //! ticks, tick_count blocks, by ascending tick
 //!   tick header, 32 bytes
 //!     0  tick           u64
@@ -38,7 +42,8 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::{
-    fnv1a, FLAG_HASH_ONLY, FNV_OFFSET, FORMAT_VERSION, KIND_AIHASH, MAGIC, TICK_RECORDS_DROPPED,
+    fnv1a, FLAG_HASH_ONLY, FNV_OFFSET, FORMAT_VERSION, FORMAT_VERSION_DESCRIBED, KIND_AIHASH,
+    KIND_DECISION, MAGIC, ROLE_AI, ROLE_AUTO, TICK_RECORDS_DROPPED,
 };
 
 /// Bytes of the file header.
@@ -68,6 +73,18 @@ pub struct ChannelSum {
     pub count: u32,
     /// The channel hash.
     pub hash: u64,
+}
+
+/// A described channel's role and field names
+/// ([`crate::SyncLog::describe_channel`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelInfo {
+    /// The channel id.
+    pub channel: u32,
+    /// `ROLE_*`.
+    pub role: u32,
+    /// The names of its records' elements, in order (may be empty).
+    pub fields: Vec<String>,
 }
 
 /// One record.
@@ -128,6 +145,9 @@ pub struct SyncFile {
     pub ticks_truncated: u64,
     /// Channel ids and names (empty when unnamed), by ascending id.
     pub channels: Vec<(u32, String)>,
+    /// Described channels (a role or field names), by ascending id. Empty
+    /// in a version 1 file.
+    pub described: Vec<ChannelInfo>,
     /// Ticks, by ascending number.
     pub ticks: Vec<Tick>,
 }
@@ -207,7 +227,7 @@ impl SyncFile {
         }
         let mut r = Reader { b: bytes, p: 8 };
         let version = r.u32()?;
-        if version != FORMAT_VERSION {
+        if version != FORMAT_VERSION && version != FORMAT_VERSION_DESCRIBED {
             return Err(FileError::UnsupportedVersion(version));
         }
         let body = bytes.len() - TRAILER;
@@ -229,6 +249,7 @@ impl SyncFile {
         let ticks_truncated = r.u64()?;
 
         let mut channels: Vec<(u32, String)> = Vec::new();
+        let mut described: Vec<ChannelInfo> = Vec::new();
         for _ in 0..channel_count {
             let id = r.u32()?;
             let len = r.u32()? as usize;
@@ -240,6 +261,22 @@ impl SyncFile {
                 ));
             }
             channels.push((id, String::from(name)));
+            if version == FORMAT_VERSION_DESCRIBED {
+                let role = r.u32()?;
+                let len = r.u32()? as usize;
+                let fields = core::str::from_utf8(r.take(len)?)
+                    .map_err(|_| FileError::Corrupt("a field list is not UTF-8"))?;
+                if role > ROLE_AI || !crate::fields_ok(fields) {
+                    return Err(FileError::Corrupt("a channel has a bad role or field list"));
+                }
+                if role != ROLE_AUTO || !fields.is_empty() {
+                    described.push(ChannelInfo {
+                        channel: id,
+                        role,
+                        fields: split_fields(fields),
+                    });
+                }
+            }
         }
 
         let mut ticks: Vec<Tick> = Vec::new();
@@ -308,8 +345,134 @@ impl SyncFile {
             ticks_dropped,
             ticks_truncated,
             channels,
+            described,
             ticks,
         })
+    }
+
+    /// Bytes of the file [`SyncFile::to_vec`] writes.
+    fn encoded_len(&self) -> usize {
+        let v2 = !self.described.is_empty();
+        let mut n = FILE_HEADER + TRAILER;
+        for (id, name) in &self.channels {
+            n += 8 + name.len();
+            if v2 {
+                n += 8 + self.info(*id).map_or(0, |i| i.fields.join(",").len());
+            }
+        }
+        for t in &self.ticks {
+            n += TICK_HEADER + t.channels.len() * SUMMARY;
+            n += t
+                .records
+                .iter()
+                .map(|r| RECORD_HEADER + r.data.len())
+                .sum::<usize>();
+        }
+        n
+    }
+
+    /// The `.ekitsync` bytes of this file: what the log that wrote it wrote
+    /// (version 1, or 2 when a channel is described), or a new file for an
+    /// import ([`SyncFile::from_text`]). Every channel a record or summary
+    /// uses must be in [`SyncFile::channels`], and the hashes must be right
+    /// (as [`SyncFile::parse`] checks them).
+    pub fn to_vec(&self) -> Vec<u8> {
+        let v2 = !self.described.is_empty();
+        let mut o: Vec<u8> = Vec::with_capacity(self.encoded_len());
+        o.extend_from_slice(&MAGIC);
+        let version = if v2 {
+            FORMAT_VERSION_DESCRIBED
+        } else {
+            FORMAT_VERSION
+        };
+        for v in [
+            version,
+            self.flags,
+            self.ring_ticks,
+            self.channels.len() as u32,
+            self.ticks.len() as u32,
+            0,
+        ] {
+            o.extend_from_slice(&v.to_le_bytes());
+        }
+        o.extend_from_slice(&self.ticks_dropped.to_le_bytes());
+        o.extend_from_slice(&self.ticks_truncated.to_le_bytes());
+        for (id, name) in &self.channels {
+            o.extend_from_slice(&id.to_le_bytes());
+            o.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            o.extend_from_slice(name.as_bytes());
+            if v2 {
+                let (role, fields) = self
+                    .info(*id)
+                    .map_or((ROLE_AUTO, String::new()), |i| (i.role, i.fields.join(",")));
+                o.extend_from_slice(&role.to_le_bytes());
+                o.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+                o.extend_from_slice(fields.as_bytes());
+            }
+        }
+        for t in &self.ticks {
+            let records_bytes: usize = t.records.iter().map(|r| RECORD_HEADER + r.data.len()).sum();
+            o.extend_from_slice(&t.tick.to_le_bytes());
+            o.extend_from_slice(&t.hash.to_le_bytes());
+            for v in [
+                t.flags,
+                t.channels.len() as u32,
+                t.records.len() as u32,
+                records_bytes as u32,
+            ] {
+                o.extend_from_slice(&v.to_le_bytes());
+            }
+            for r in &t.records {
+                o.extend_from_slice(&r.channel.to_le_bytes());
+                o.extend_from_slice(&r.kind.to_le_bytes());
+                o.extend_from_slice(&0u16.to_le_bytes());
+                o.extend_from_slice(&r.entity.to_le_bytes());
+                o.extend_from_slice(&(r.data.len() as u32).to_le_bytes());
+                o.extend_from_slice(&r.data);
+            }
+            for c in &t.channels {
+                o.extend_from_slice(&c.channel.to_le_bytes());
+                o.extend_from_slice(&c.count.to_le_bytes());
+                o.extend_from_slice(&c.hash.to_le_bytes());
+            }
+        }
+        let sum = fnv1a(FNV_OFFSET, &o);
+        o.extend_from_slice(&sum.to_le_bytes());
+        o
+    }
+
+    /// Channel `id`'s description, if it has one.
+    pub fn info(&self, id: u32) -> Option<&ChannelInfo> {
+        self.described
+            .binary_search_by_key(&id, |c| c.channel)
+            .ok()
+            .map(|i| &self.described[i])
+    }
+
+    /// Channel `id`'s role as given (`ROLE_AUTO` when not described).
+    pub fn channel_role(&self, id: u32) -> u32 {
+        self.info(id).map_or(ROLE_AUTO, |i| i.role)
+    }
+
+    /// Channel `id`'s role as reports use it, and whether it was inferred:
+    /// the described role; else `ROLE_AI` for a channel holding decision or
+    /// AI-hash records, `ROLE_HOST` for any other channel with records, and
+    /// `ROLE_AUTO` (unknown) for a channel with no records in the file.
+    pub fn effective_role(&self, id: u32) -> (u32, bool) {
+        let role = self.channel_role(id);
+        if role != ROLE_AUTO {
+            return (role, false);
+        }
+        let mut any = false;
+        for r in self.ticks.iter().flat_map(|t| &t.records) {
+            if r.channel == id {
+                if r.kind == KIND_DECISION || r.kind == KIND_AIHASH {
+                    return (ROLE_AI, true);
+                }
+                any = true;
+            }
+        }
+        (if any { crate::ROLE_HOST } else { ROLE_AUTO }, true)
     }
 
     /// Channel `id`'s name, if it was given one.
@@ -336,6 +499,14 @@ impl SyncFile {
             .ok()
             .map(|i| &self.ticks[i])
     }
+}
+
+/// `"x,y"` as `["x", "y"]`, `""` as none.
+pub(crate) fn split_fields(fields: &str) -> Vec<String> {
+    if fields.is_empty() {
+        return Vec::new();
+    }
+    fields.split(',').map(String::from).collect()
 }
 
 /// The tick hash from its summaries, and every channel hash from the

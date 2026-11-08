@@ -9,7 +9,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ekit_sync::{
-    SyncLog, SyncOptions, FLAG_CANONICAL_NAN, FLAG_HASH_ONLY, KIND_DECISION, NO_ENTITY,
+    SyncLog, SyncOptions, FLAG_CANONICAL_NAN, FLAG_HASH_ONLY, KIND_DECISION, NO_ENTITY, ROLE_AI,
+    ROLE_HOST,
 };
 
 struct Counting;
@@ -53,6 +54,8 @@ fn session(log: &mut SyncLog, out: &mut [u8]) -> u64 {
         // A new channel now and then, up to the table's size.
         log.record_f64(100 + (t % 50) as u32, 1, 0.5).unwrap();
         log.name_channel(1, "positions").unwrap();
+        log.describe_channel(1, ROLE_HOST, "x,y,z").unwrap();
+        log.describe_channel(5, ROLE_AI, "").unwrap();
         h ^= log.end_tick().unwrap();
         if t.is_multiple_of(500) {
             let n = log.write(out).unwrap();

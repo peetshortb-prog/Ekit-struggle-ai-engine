@@ -67,7 +67,17 @@
 //! records are hashed as given: a struct with padding hashes its padding,
 //! which is a classic false desync (or a real uninitialised value).
 //!
-//! The `.ekitsync` byte layout is in [`file`] and `docs/sync-tracer.md`.
+//! # Host channels and the verdict
+//!
+//! [`SyncLog::describe_channel`] gives a channel a role ([`ROLE_HOST`] game
+//! state, [`ROLE_INPUT`] inputs, [`ROLE_AI`] decisions) and optional field
+//! names for its elements (`"x,y,vx,vy"`). Neither changes a hash. The
+//! first-divergence report then says plainly where the first difference
+//! is: `not the AI: game state channel 'physics' differs first, field
+//! 'vy'`, or `the AI: decision channel 'ai' differs first, entity 7`.
+//!
+//! The `.ekitsync` byte layout is in [`file`] and `docs/sync-tracer.md`; the
+//! `EKIT-SYNC-TEXT 1` interchange other tools export to is in [`text`].
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -78,19 +88,55 @@ extern crate alloc;
 mod diverge;
 pub mod file;
 mod log;
+pub mod text;
 
-pub use diverge::{first_divergence, ChannelDivergence, Divergence, Found, What};
-pub use file::{ChannelSum, FileError, Record, SyncFile, Tick};
+pub use diverge::{first_divergence, ChannelDivergence, Culprit, Divergence, Found, What};
+pub use file::{ChannelInfo, ChannelSum, FileError, Record, SyncFile, Tick};
 pub use log::{SyncLog, SyncOptions, SyncStats};
+pub use text::{channel_id_for, TextError};
 
 use alloc::string::String;
 use core::fmt;
 
 /// First eight bytes of every `.ekitsync` file.
 pub const MAGIC: [u8; 8] = *b"EKITSYNC";
-/// The `.ekitsync` container version this crate writes (and the only one it
-/// reads).
+/// The `.ekitsync` container version of a log whose channels are not
+/// described (what every log wrote before [`SyncLog::describe_channel`]).
 pub const FORMAT_VERSION: u32 = 1;
+/// The `.ekitsync` container version of a log with a described channel:
+/// version 1 plus each channel's role and field names in the channel table.
+/// Written only when a channel is described; both versions are read.
+pub const FORMAT_VERSION_DESCRIBED: u32 = 2;
+
+/// Channel role: not described. Reports infer it: a channel holding Ekit
+/// decision or AI-hash records is the AI's, any other channel with records
+/// is taken for game state (and the report says it guessed).
+pub const ROLE_AUTO: u32 = 0;
+/// Channel role: the game's own simulation state (physics, positions, RNG,
+/// entity counts). A first divergence here is not the AI.
+pub const ROLE_HOST: u32 = 1;
+/// Channel role: inputs (player commands, network input, what the AI is
+/// fed). A first divergence here is not the AI's decisions.
+pub const ROLE_INPUT: u32 = 2;
+/// Channel role: the AI's decisions.
+pub const ROLE_AI: u32 = 3;
+/// The longest field list of [`SyncLog::describe_channel`], in UTF-8 bytes
+/// (names joined by commas).
+pub const MAX_FIELDS_LEN: usize = 255;
+
+/// Short name of a channel role, as the text interchange writes it:
+/// `auto`, `host`, `input`, `ai`.
+pub fn role_name(role: u32) -> &'static str {
+    match role {
+        ROLE_HOST => "host",
+        ROLE_INPUT => "input",
+        ROLE_AI => "ai",
+        _ => "auto",
+    }
+}
+
+/// The names of the five fields of a decision row, in order.
+pub const DECISION_FIELDS: [&str; 5] = ["verb", "action", "target", "waypoint", "score"];
 
 /// Log flag: keep only the per-tick and per-channel hashes, not the record
 /// bytes. A file then still names the first tick and channel that differ,
@@ -147,6 +193,17 @@ pub fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
         h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME);
     }
     h
+}
+
+/// Whether `fields` is a valid field list: empty, or up to
+/// [`MAX_FIELDS_LEN`] bytes of comma-separated names, none empty, no
+/// whitespace.
+pub(crate) fn fields_ok(fields: &str) -> bool {
+    fields.is_empty()
+        || (fields.len() <= MAX_FIELDS_LEN
+            && fields
+                .split(',')
+                .all(|f| !f.is_empty() && !f.contains(char::is_whitespace)))
 }
 
 /// Bytes per element of a record kind (1 for raw bytes and unknown kinds).
@@ -247,6 +304,11 @@ pub enum SyncError {
     TooManyChannels,
     /// A channel name longer than [`MAX_NAME_LEN`] bytes, or empty.
     BadName,
+    /// A channel role other than the `ROLE_*` constants.
+    BadRole,
+    /// A field list longer than [`MAX_FIELDS_LEN`] bytes, with an empty
+    /// name, or with whitespace in a name.
+    BadFields,
     /// A record longer than `u32::MAX` bytes, or a typed record whose length
     /// is not a whole number of elements.
     BadLength,
@@ -269,6 +331,12 @@ impl fmt::Display for SyncError {
             ),
             Self::TooManyChannels => write!(f, "more than {MAX_CHANNELS} channels"),
             Self::BadName => write!(f, "channel names are 1 to {MAX_NAME_LEN} UTF-8 bytes"),
+            Self::BadRole => write!(f, "channel roles are 0 (auto), 1 (host), 2 (input), 3 (ai)"),
+            Self::BadFields => write!(
+                f,
+                "field lists are up to {MAX_FIELDS_LEN} bytes of comma-separated names, \
+                 none empty, no whitespace"
+            ),
             Self::BadLength => write!(
                 f,
                 "record length is over u32::MAX or not a whole number of elements"

@@ -6,9 +6,10 @@ use alloc::vec::Vec;
 
 use crate::file::{FILE_HEADER, RECORD_HEADER, SUMMARY, TICK_HEADER, TRAILER};
 use crate::{
-    fnv1a, SyncError, FLAG_CANONICAL_NAN, FLAG_HASH_ONLY, FNV_OFFSET, FORMAT_VERSION, KIND_BYTES,
-    KIND_DECISION, KIND_F32, KIND_F64, KIND_I32, KIND_I64, KIND_U32, KIND_U64, KNOWN_FLAGS, MAGIC,
-    MAX_CHANNELS, MAX_NAME_LEN, TICK_RECORDS_DROPPED,
+    fnv1a, SyncError, FLAG_CANONICAL_NAN, FLAG_HASH_ONLY, FNV_OFFSET, FORMAT_VERSION,
+    FORMAT_VERSION_DESCRIBED, KIND_BYTES, KIND_DECISION, KIND_F32, KIND_F64, KIND_I32, KIND_I64,
+    KIND_U32, KIND_U64, KNOWN_FLAGS, MAGIC, MAX_CHANNELS, MAX_FIELDS_LEN, MAX_NAME_LEN, ROLE_AI,
+    TICK_RECORDS_DROPPED,
 };
 
 /// How a [`SyncLog`] keeps what it records.
@@ -66,6 +67,11 @@ struct Channel {
     id: u32,
     name_len: u8,
     name: [u8; MAX_NAME_LEN],
+    /// `ROLE_*`.
+    role: u8,
+    fields_len: u8,
+    /// Field names joined by commas.
+    fields: [u8; MAX_FIELDS_LEN],
     /// This tick's hash and record count (valid when `gen == log.gen`).
     hash: u64,
     count: u32,
@@ -135,6 +141,9 @@ impl SyncLog {
             id: 0,
             name_len: 0,
             name: [0; MAX_NAME_LEN],
+            role: 0,
+            fields_len: 0,
+            fields: [0; MAX_FIELDS_LEN],
             hash: 0,
             count: 0,
             gen: 0,
@@ -213,6 +222,8 @@ impl SyncLog {
                 let ci = self.n_channels;
                 self.channels[ci].id = id;
                 self.channels[ci].name_len = 0;
+                self.channels[ci].role = 0;
+                self.channels[ci].fields_len = 0;
                 self.channels[ci].gen = 0;
                 self.channels[ci].last_gen = 0;
                 self.n_channels += 1;
@@ -240,6 +251,41 @@ impl SyncLog {
         c.name[..name.len()].copy_from_slice(name.as_bytes());
         c.name_len = name.len() as u8;
         Ok(())
+    }
+
+    /// Describe channel `id`: its role ([`crate::ROLE_HOST`] game state,
+    /// [`crate::ROLE_INPUT`] inputs, [`crate::ROLE_AI`] decisions,
+    /// [`crate::ROLE_AUTO`] to infer it) and the names of its records'
+    /// elements, joined by commas (`"x,y,vx,vy"`: element 3 of a record is
+    /// `vy`; `""` for none). Reports then say whether the first difference is
+    /// the AI and name the field. Up to [`MAX_FIELDS_LEN`] bytes, no empty
+    /// name, no whitespace. Allowed at any time; changes no hash. A log with
+    /// a described channel writes `.ekitsync` version 2.
+    pub fn describe_channel(&mut self, id: u32, role: u32, fields: &str) -> Result<(), SyncError> {
+        if role > ROLE_AI {
+            return Err(SyncError::BadRole);
+        }
+        if !crate::fields_ok(fields) {
+            return Err(SyncError::BadFields);
+        }
+        let ci = self.channel(id)?;
+        let c = &mut self.channels[ci];
+        c.role = role as u8;
+        c.fields[..fields.len()].copy_from_slice(fields.as_bytes());
+        c.fields_len = fields.len() as u8;
+        Ok(())
+    }
+
+    /// The role given to channel `id` (`ROLE_AUTO` when only named or
+    /// recorded), `None` for a channel the log does not know.
+    pub fn channel_role(&self, id: u32) -> Option<u32> {
+        Some(u32::from(self.channels[self.find(id)?].role))
+    }
+
+    fn described(&self) -> bool {
+        self.channels[..self.n_channels]
+            .iter()
+            .any(|c| c.role != 0 || c.fields_len != 0)
     }
 
     /// The name given to channel `id`, if any.
@@ -690,9 +736,17 @@ impl SyncLog {
 
     /// Bytes of the `.ekitsync` file [`SyncLog::write`] writes now.
     pub fn encoded_len(&self) -> usize {
+        let info = if self.described() { 8 } else { 0 };
         let names: usize = self.channels[..self.n_channels]
             .iter()
-            .map(|c| 8 + usize::from(c.name_len))
+            .map(|c| {
+                8 + usize::from(c.name_len)
+                    + if info > 0 {
+                        info + usize::from(c.fields_len)
+                    } else {
+                        0
+                    }
+            })
             .sum();
         FILE_HEADER + names + self.used + TRAILER
     }
@@ -706,7 +760,13 @@ impl SyncLog {
         }
         let out = &mut out[..needed];
         out[0..8].copy_from_slice(&MAGIC);
-        out[8..12].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
+        let described = self.described();
+        let version = if described {
+            FORMAT_VERSION_DESCRIBED
+        } else {
+            FORMAT_VERSION
+        };
+        out[8..12].copy_from_slice(&version.to_le_bytes());
         out[12..16].copy_from_slice(&self.flags.to_le_bytes());
         out[16..20].copy_from_slice(&self.ring_ticks.to_le_bytes());
         out[20..24].copy_from_slice(&(self.n_channels as u32).to_le_bytes());
@@ -729,6 +789,13 @@ impl SyncLog {
             out[p + 4..p + 8].copy_from_slice(&(nl as u32).to_le_bytes());
             out[p + 8..p + 8 + nl].copy_from_slice(&next.name[..nl]);
             p += 8 + nl;
+            if described {
+                let fl = usize::from(next.fields_len);
+                out[p..p + 4].copy_from_slice(&u32::from(next.role).to_le_bytes());
+                out[p + 4..p + 8].copy_from_slice(&(fl as u32).to_le_bytes());
+                out[p + 8..p + 8 + fl].copy_from_slice(&next.fields[..fl]);
+                p += 8 + fl;
+            }
         }
         self.read_at(self.tail, &mut out[p..p + self.used]);
         p += self.used;

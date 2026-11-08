@@ -351,7 +351,10 @@ fn first_divergence_names_tick_channel_entity_and_value() {
         text.contains("DESYNC at tick 12 on 'positions' (channel 1): value"),
         "{text}"
     );
-    assert!(text.contains("tick       13  'ai' (channel 2)"), "{text}");
+    assert!(
+        text.contains("tick       13  'ai' (channel 2, AI)"),
+        "{text}"
+    );
 
     // The AI channel's decision is decoded field by field.
     let only_ai = |bug: bool| {
@@ -452,9 +455,9 @@ fn damaged_files_are_refused() {
     assert!(SyncFile::parse(&good).is_ok());
     assert_eq!(SyncFile::parse(b"EKREPLAY..."), Err(FileError::BadMagic));
     assert_eq!(SyncFile::parse(&good[..20]), Err(FileError::Truncated));
-    let mut v2 = good.clone();
-    v2[8] = 2;
-    assert_eq!(SyncFile::parse(&v2), Err(FileError::UnsupportedVersion(2)));
+    let mut v3 = good.clone();
+    v3[8] = 3;
+    assert_eq!(SyncFile::parse(&v3), Err(FileError::UnsupportedVersion(3)));
     let mut flip = good.clone();
     let n = flip.len();
     flip[n - 12] ^= 1;
@@ -476,6 +479,10 @@ fn seeds_for_the_fuzz_corpus() {
     let shape = |o: SyncOptions, ticks: u64| {
         let mut log = SyncLog::new(o).unwrap();
         log.name_channel(1, "positions").unwrap();
+        if o.capacity_bytes == 4097 {
+            log.describe_channel(1, ROLE_HOST, "x,y").unwrap();
+            log.describe_channel(4, ROLE_AI, "").unwrap();
+        }
         for t in 0..ticks {
             log.begin_tick(t).unwrap();
             log.record_f32s(1, t % 3, &[t as f32, 0.5]).unwrap();
@@ -497,6 +504,8 @@ fn seeds_for_the_fuzz_corpus() {
         ("ring.ekitsync", shape(opts(600, 3, FLAG_CANONICAL_NAN), 9)),
         ("small_ring.ekitsync", shape(opts(256, 2, 0), 3)),
         ("empty.ekitsync", shape(opts(256, 0, 0), 0)),
+        // Version 2: described channels (4097 asks `shape` to describe).
+        ("described.ekitsync", shape(opts(4097, 0, 0), 3)),
     ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus/sync_file");
     for (name, bytes) in &seeds {
