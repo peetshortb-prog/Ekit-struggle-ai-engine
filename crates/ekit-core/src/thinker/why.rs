@@ -7,7 +7,10 @@
 use super::{
     eff_clock, CpuThinker, NpcCandidates, RowStatus, TraceReason, MAX_TARGET_FEATURES, NO_ID,
 };
-use crate::brain::{consideration_factor, Brain};
+use crate::brain::{
+    consideration_factor, Brain, RULE_ACTION, RULE_CONSIDER, RULE_COOLDOWN, RULE_MIN_COMMIT,
+    RULE_TERM,
+};
 
 use super::args::{CandidateSet, OUTCOME_FAILED};
 
@@ -48,7 +51,9 @@ pub const WHY_VETO_OUTCOME: u32 = 6;
 pub const WHY_VETO_OTHER: u32 = 7;
 
 /// Where a line is in the brain's source text. All zero = not known: the
-/// brain carries no source map (line and column count from 1).
+/// brain carries no source map (line and column count from 1). The file is
+/// the rule's ([`crate::brain::SourceMap::rule`] by the `rule_id` next to
+/// the span).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SourceSpan {
@@ -96,8 +101,9 @@ pub struct WhyVerb {
     /// Number of its terms (the largest by magnitude, at most
     /// `WHY_TERMS_PER_VERB`).
     pub term_count: u32,
-    /// Always 0.
-    pub reserved: u32,
+    /// The stable id of its `action` line ([`crate::brain::rule_id`]), 0
+    /// when the brain has no source map.
+    pub rule_id: u32,
 }
 
 /// One term of a verb.
@@ -119,10 +125,12 @@ pub struct WhyTerm {
     /// What it adds to the logit (feature terms) or multiplies the score by
     /// (considerations).
     pub contribution: f32,
-    /// The line it comes from (not known yet: all zero).
+    /// The line it comes from: the action's `feature` line, the row's
+    /// style's `<action> feature` line when that style set the weight, or
+    /// the `consider` line (all zero without a source map).
     pub span: SourceSpan,
-    /// Always 0.
-    pub reserved: u32,
+    /// That line's stable id ([`crate::brain::rule_id`]), 0 when unknown.
+    pub rule_id: u32,
 }
 
 /// One verb of the row's legal list the brain took out this pulse.
@@ -136,10 +144,13 @@ pub struct WhyVeto {
     /// Kind-specific: the `consider` line, the verb `min_commit` holds, or
     /// `NO_ID`.
     pub source: u32,
-    /// The line that vetoed it (not known yet: all zero).
+    /// The line that vetoed it: the `consider` line, or the `min_commit`
+    /// / `cooldown` line (all zero for other kinds or without a source map).
     pub span: SourceSpan,
+    /// That line's stable id ([`crate::brain::rule_id`]), 0 when unknown.
+    pub rule_id: u32,
     /// Always 0.
-    pub reserved: [u32; 3],
+    pub reserved2: [u32; 2],
 }
 
 /// Why one row decided what it did (version [`WHY_VERSION`]).
@@ -248,6 +259,7 @@ impl CpuThinker {
         out.target_id = x.target_id;
         out.candidate_index = x.candidate_index;
         let cons = brain.scoring() == crate::brain::Scoring::Considerations;
+        let map = brain.source_map();
         let mask = &self.mask_buf[r * a..(r + 1) * a];
         let legal = |v: usize| mask[v].is_finite() && mask[v] > 0.0;
         let rank_row = if cons {
@@ -296,6 +308,7 @@ impl CpuThinker {
             vb.target_id = NO_ID;
             vb.candidate_index = NO_ID;
             vb.term_first = nt as u32;
+            vb.rule_id = map.span(RULE_ACTION, v as u32, 0).0;
             // The verb's target or candidate, as the call chose it.
             let (tid, ci, tterm) = self.verb_target(brain, r, v, cand, x.cset);
             vb.target_id = tid;
@@ -323,6 +336,7 @@ impl CpuThinker {
                     used[k] = ci;
                     let c = &brain.considers()[ci];
                     let xv = feats[c.feature as usize];
+                    let (rule_id, line, column) = map.span(RULE_CONSIDER, ci as u32, 0);
                     out.terms[nt] = WhyTerm {
                         action_id: v as u32,
                         kind: WHY_TERM_CONSIDER,
@@ -331,7 +345,8 @@ impl CpuThinker {
                         value: xv,
                         weight: c.kind.apply(xv),
                         contribution: fv,
-                        ..WhyTerm::default()
+                        span: SourceSpan { line, column },
+                        rule_id,
                     };
                     nt += 1;
                 }
@@ -397,6 +412,12 @@ impl CpuThinker {
                     let Some((k, _)) = best else { break };
                     used[t] = k;
                     let wk = w[k * a + v];
+                    // The row's style's `feature` line when it set this
+                    // weight, else the action's own line.
+                    let (rule_id, line, column) = match map.style_span(style, v as u32, k as u32) {
+                        (0, _, _) => map.span(RULE_TERM, v as u32, k as u32),
+                        s => s,
+                    };
                     out.terms[nt] = WhyTerm {
                         action_id: v as u32,
                         kind: WHY_TERM_FEATURE,
@@ -409,7 +430,8 @@ impl CpuThinker {
                         value: feats[k],
                         weight: wk,
                         contribution: feats[k] * wk,
-                        ..WhyTerm::default()
+                        span: SourceSpan { line, column },
+                        rule_id,
                     };
                     nt += 1;
                 }
@@ -433,10 +455,18 @@ impl CpuThinker {
             let (kind, source) = self.veto_of(brain, r, v, cand, x.outcome);
             out.vetoes_total += 1;
             if nv < WHY_MAX_VETOES {
+                let (rule_id, line, column) = match kind {
+                    WHY_VETO_CONSIDER if source != NO_ID => map.span(RULE_CONSIDER, source, 0),
+                    WHY_VETO_MIN_COMMIT => map.span(RULE_MIN_COMMIT, source, 0),
+                    WHY_VETO_COOLDOWN => map.span(RULE_COOLDOWN, v as u32, 0),
+                    _ => (0, 0, 0),
+                };
                 out.vetoes[nv] = WhyVeto {
                     action_id: v as u32,
                     kind,
                     source,
+                    span: SourceSpan { line, column },
+                    rule_id,
                     ..WhyVeto::default()
                 };
                 nv += 1;

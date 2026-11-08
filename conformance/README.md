@@ -6,9 +6,9 @@ from) and the exact outputs the reference engine produced (decision bits,
 report counts, traces, statuses). An implementation of Ekit, in any
 language, conforms to a suite version when it passes every vector of it.
 
-Suite 2.3.0: **217 vectors**, for brain feature level 18 (binary brain
-format 18), decision math 3, replay formats 1 to 7, perception 1 and
-AIHASH 1, as the reference engine writes them at brain format 18 / replay
+Suite 2.4.0: **217 vectors**, for brain feature level 18 (binary brain
+format 19), decision math 3, replay formats 1 to 7, perception 1 and
+AIHASH 1, as the reference engine writes them at brain format 19 / replay
 format 11. The [specifications](../spec/README.md) are at revision 2 and do
 not yet describe brain formats 16 to 18 or replay formats 8 to 11 (squad,
 routine and planner lines, life records).
@@ -24,7 +24,12 @@ routine and planner lines, life records).
 | `perception` | 9 (249 steps) | The memory helpers: `ekt_memory_create`, `_perceive`, `_view`, `_known_target`, `_stimulus`, `_write_features`, `_write_target_features`, `_mark_searched`, `_reset_row`, `_propose_search` | yes |
 | `exp` | 1 (2,306 cases) | The engine's `exp`, bit for bit | no (reference-only) |
 | `curve` | 1 (12 curves x 24 inputs) | Every curve kind on edge inputs | no (reference-only) |
-| `brain_binary` | 5 | A text brain's binary form (format 18), byte for byte | no (reference-only) |
+| `brain_binary` | 5 | A text brain's binary form (format 19, with its source map), byte for byte, and its brain hash (EKIT-BRAINHASH v1, `ekt_brain_hash`) | no (reference-only) |
+
+2.4.0 re-recorded every vector at brain format 19 (the source map,
+style-block lines included as `EKT_RULE_STYLE` rules;
+`brain_reject/binary-format-20` is now the too-new format) and added
+`brain_hash` to each `brain_binary` vector; no expected decision changed.
 
 2.3.0 added 6 `think` vectors for the options of the 1.0 args call
 `ekt_think` (`think/args-*`): candidate scoring (`candidate_runs`,
@@ -236,8 +241,9 @@ A binding is `{"columns": [10 ids], "familiarity_slot": ...,
 * `exp`: `cases` is a list of `[x, exp(x)]` bit pairs.
 * `curve`: `cases` is a list of `{"curve": "<text after 'curve'>",
   "points": [[x, y], ...]}`.
-* `brain_binary`: `binary_hex` is `brain.text`'s binary form (format 15);
-  loading it gives the same brain.
+* `brain_binary`: `binary_hex` is `brain.text`'s binary form (format 19);
+  loading it gives the same brain; `brain_hash` is the hex EKIT-BRAINHASH v1
+  of either (spec/brain-v1.md section 18).
 
 ## Running the suite against your library: `certify`
 

@@ -419,7 +419,10 @@ fn malformed_args_are_refused_before_anything_is_decided() {
         unsafe { ekt_think(th, ptr::null()) },
         EktStatus::NullPointer
     );
-    let base = args(&h, &raw, &cands, &mut d);
+    // The calls below that succeed repeat one tick: no tick check here
+    // (tests/determinism.rs covers it).
+    let mut base = args(&h, &raw, &cands, &mut d);
+    base.flags = EKT_THINK_UNCHECKED;
     let mut a = base;
     a.struct_size -= 8;
     check(
@@ -436,7 +439,7 @@ fn malformed_args_are_refused_before_anything_is_decided() {
         "struct_size without out_decisions",
     );
     a = base;
-    a.reserved[3] = 1;
+    a.reserved2[3] = 1;
     check(&a, EktStatus::InvalidArgument, "reserved word");
     a = base;
     a.input_format = 9;
@@ -508,7 +511,7 @@ fn malformed_args_are_refused_before_anything_is_decided() {
     let mut fresh = vec![EktDecision::default(); 4];
     let a = args(&h, &raw, &cands, &mut fresh);
     let mut bad = a;
-    bad.reserved[0] = 1;
+    bad.reserved2[0] = 1;
     check(&bad, EktStatus::InvalidArgument, "reserved again");
     assert_eq!(fresh, untouched);
     // A bigger struct from a newer header: fine while its new bytes are 0.
@@ -543,8 +546,8 @@ fn an_older_smaller_args_struct_reads_the_missing_fields_as_0() {
     a.out_report = &mut want_rep;
     assert_eq!(status(th, &a), EktStatus::Ok);
     // A header that ended before `input_format`: everything past it (here
-    // set to an option that would change decisions, and a reserved word
-    // that would be refused) is not read.
+    // set to an option that would change decisions, `flags` turning the
+    // checks off, and a reserved word that would be refused) is not read.
     let (runs, list) = candidate_list(n);
     let outcomes = vec![EKT_OUTCOME_FAILED; n];
     let mut got = vec![EktDecision::default(); n];
@@ -555,23 +558,38 @@ fn an_older_smaller_args_struct_reads_the_missing_fields_as_0() {
     a.candidate_list = list.as_ptr().cast();
     a.candidate_count = list.len();
     a.outcomes = outcomes.as_ptr();
-    a.reserved[0] = 1;
+    a.flags = EKT_THINK_UNCHECKED;
+    a.reserved2[0] = 1;
     a.struct_size = std::mem::offset_of!(EktThinkArgs, input_format) as u32;
-    assert_eq!(status(th, &a), EktStatus::Ok);
+    // `flags` reads as 0: the checks are on, and the tick did not advance.
+    assert_eq!(status(th, &a), EktStatus::TickNotAdvancing);
+    // So does a header that ended just before `flags`.
+    a.reserved2[0] = 0;
+    a.struct_size = std::mem::offset_of!(EktThinkArgs, flags) as u32;
+    assert_eq!(status(th, &a), EktStatus::TickNotAdvancing);
+    // On a fresh thinker the same short call decides as the plain one.
+    a.reserved2[0] = 1;
+    a.struct_size = std::mem::offset_of!(EktThinkArgs, input_format) as u32;
+    let th2 = thinker(&h, 64);
+    assert_eq!(status(th2, &a), EktStatus::Ok);
     assert_eq!(got, want);
     assert_eq!(got_rep.think_options, 0);
     assert_eq!(got_rep.rows_processed, want_rep.rows_processed);
-    // The full size reads them: a different call.
-    a.reserved[0] = 0;
+    // The full size reads them all: `flags` lets the same tick through,
+    // and the options make a different call.
+    a.reserved2[0] = 0;
     a.struct_size = std::mem::size_of::<EktThinkArgs>() as u32;
-    assert_eq!(status(th, &a), EktStatus::Ok);
+    assert_eq!(status(th2, &a), EktStatus::Ok);
     assert_ne!(got, want);
     assert_eq!(
         got_rep.think_options,
         EKT_THINK_OPTION_CANDIDATES | EKT_THINK_OPTION_OUTCOMES
     );
-    // SAFETY: live handle, destroyed once.
-    unsafe { ekt_thinker_destroy(th) };
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        ekt_thinker_destroy(th);
+        ekt_thinker_destroy(th2);
+    }
 }
 
 /// Output pointers of a call.
@@ -697,6 +715,7 @@ fn the_report_says_when_worker_threads_decided_the_call() {
     // An option: one thread.
     let outcomes = vec![EKT_OUTCOME_RUNNING; n];
     a.outcomes = outcomes.as_ptr();
+    a.state_version += 1;
     assert_eq!(status(th, &a), EktStatus::Ok);
     assert_eq!(
         (rep.used_threads, rep.think_options),
@@ -743,17 +762,21 @@ fn replays_refuse_calls_that_used_think_options() {
     let (runs, list) = candidate_list(n);
     let outcomes = vec![EKT_OUTCOME_SUCCEEDED; n];
     let q16: Vec<i32> = raw.iter().map(|x| (x * 65536.0) as i32).collect();
-    for (what, option) in [
+    for (tick, (what, option)) in [
         ("plain", 0),
         ("why", 0),
         ("candidates", EKT_THINK_OPTION_CANDIDATES),
         ("outcomes", EKT_THINK_OPTION_OUTCOMES),
         ("fixed-point rows", EKT_THINK_OPTION_FIXED_POINT),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let mut d = before.clone();
         let mut rep = EktThinkReport::default();
         let mut a = args(&h, &raw, &cands, &mut d);
         a.out_report = &mut rep;
+        a.state_version = tick as u64 + 1;
         match what {
             "why" => {
                 a.out_why = why.as_mut_ptr();

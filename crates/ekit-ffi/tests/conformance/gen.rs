@@ -2931,7 +2931,7 @@ fn reject_vectors(out: &mut Out) {
     for (name, bytes) in [
         ("binary-bad-magic", bad_magic),
         ("binary-format-8", bad_version),
-        ("binary-format-19", too_new),
+        ("binary-format-20", too_new),
         ("binary-truncated", truncated),
         ("binary-trailing-byte", trailing),
         ("binary-nan-weight", nan_weight),
@@ -4337,11 +4337,12 @@ fn binary_vectors(out: &mut Out) {
         let v = head(
             &id,
             "brain_binary",
-            &format!("{desc} Its binary form (UAEBRN01, format {BRAIN_FORMAT_VERSION}), byte for byte (spec/replay-v7.md, 'Binary brain')."),
+            &format!("{desc} Its binary form (UAEBRN01, format {BRAIN_FORMAT_VERSION}), byte for byte (spec/replay-v7.md, 'Binary brain'; the source map in spec/brain-v1.md section 18), and its brain hash (EKIT-BRAINHASH v1)."),
             &["binary brain"],
         )
         .with("brain", Src::Text(text).json())
-        .with("binary_hex", bytes_hex(&bytes));
+        .with("binary_hex", bytes_hex(&bytes))
+        .with("brain_hash", bytes_hex(&brain.brain_hash()));
         out.put("brain_binary", &id, v);
     }
 }

@@ -138,6 +138,14 @@
 // (`EKT_ROW_STATUS_RESERVED_SET`).
 #define EKT_OUTCOME_FAILED 3
 
+// `EktThinkArgs::flags`: skip the determinism checks (NPC id order, an
+// advancing tick). Off (0) by default: `ekt_think` refuses rows whose
+// `npc_id`s are not strictly increasing (`EKT_STATUS_NPC_ORDER`) and a
+// tick that does not advance on the thinker
+// (`EKT_STATUS_TICK_NOT_ADVANCING`). The deprecated think calls never
+// check.
+#define EKT_THINK_UNCHECKED 1
+
 // Most candidates one `EktCandidateRun` may hold.
 #define EKT_MAX_RUN_CANDIDATES 1024
 
@@ -293,6 +301,39 @@
 // `k` of the word `ekt_life_set_facts` takes); 0 names for a brain without
 // a planner.
 #define EKT_NAME_FACT 12
+
+// `ekt_brain_name` kinds: the source files of the brain's source map, by
+// the file index `ekt_brain_rule_span` gives: 0 the brain file itself
+// (empty for a brain loaded from a buffer), then each `include`d file as
+// written. 0 names for a brain without a source map.
+#define EKT_NAME_SOURCE_FILE 13
+
+// `ekt_brain_rule_span` kinds (bits 28..31 of a rule id): an `action` line.
+#define EKT_RULE_ACTION 1
+
+// Rule kind: an action's `feature` line (a = action, b = input column).
+#define EKT_RULE_TERM 2
+
+// Rule kind: a `consider` line (a = its index).
+#define EKT_RULE_CONSIDER 3
+
+// Rule kind: an action's `target` line (a = action, b = target feature).
+#define EKT_RULE_TARGET 4
+
+// Rule kind: the line that made a curve column (a = the curve's index).
+#define EKT_RULE_CURVE 5
+
+// Rule kind: an action's `min_commit` line (a = action).
+#define EKT_RULE_MIN_COMMIT 6
+
+// Rule kind: an action's `cooldown` line (a = action).
+#define EKT_RULE_COOLDOWN 7
+
+// Rule kind: a line of a `style` block, packed as `8 << 28 | style << 25 |
+// action << 13 | slot` (style 1 to 7; slot = the input column of a
+// `feature` line, 0x1fff for `bias` / `weight`, 0x1ff0 + k for `target`
+// k). `EktWhyTerm` carries it when the row's style set the weight.
+#define EKT_RULE_STYLE 8
 
 // Most planner facts one brain may declare: one 64-bit word per resident.
 #define EKT_MAX_FACTS 64
@@ -567,6 +608,18 @@ typedef enum EktStatus {
   // `EKT_STATUS_NO_ADAPTER` (built in, but no device on this machine),
   // retrying elsewhere does not help: link a library built with it.
   EKT_STATUS_UNSUPPORTED = 16,
+  // `ekt_think` (checks on): the rows' `npc_id`s are not strictly
+  // increasing (an NPC listed twice, or out of order). Sort the rows by
+  // `npc_id`. Nothing was decided.
+  EKT_STATUS_NPC_ORDER = 17,
+  // `ekt_think` (checks on): the call's tick (`pulse` with a life table,
+  // else `state_version`) is not past the last checked call's on this
+  // thinker (`ekt_think_range`: not before it). Nothing was decided.
+  EKT_STATUS_TICK_NOT_ADVANCING = 18,
+  // `ekt_restore`: the buffer is not a snapshot this library wrote, is
+  // cut short or corrupt, or was taken of tables of another size or
+  // tuning. Nothing was restored.
+  EKT_STATUS_BAD_SNAPSHOT = 19,
   // Never returned. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit; treat any
   // code you do not know as an error.
@@ -1185,7 +1238,8 @@ typedef struct EktCandidateRun {
 
 #if !defined(EKT_CORE_H)
 // Where a brain line is in its source text. All zero = not known (the
-// brain carries no source map); line and column count from 1.
+// brain carries no source map); line and column count from 1. The file is
+// the rule's: `ekt_brain_rule_span` with the `rule_id` next to the span.
 typedef struct EktSourceSpan {
   // Line, from 1; 0 = unknown.
   uint32_t line;
@@ -1230,8 +1284,9 @@ typedef struct EktWhyVerb {
   // Number of its terms (the largest by magnitude, at most
   // `EKT_WHY_TERMS_PER_VERB`).
   uint32_t term_count;
-  // Always 0.
-  uint32_t reserved;
+  // The stable id of its `action` line (`ekt_brain_rule_span`), 0 when
+  // the brain has no source map.
+  uint32_t rule_id;
 } EktWhyVerb;
 #endif
 
@@ -1253,10 +1308,13 @@ typedef struct EktWhyTerm {
   // What it adds to the logit (feature terms) or multiplies the score by
   // (considerations).
   float contribution;
-  // The brain line it comes from (all zero until brains carry source maps).
+  // The brain line it comes from: the action's `feature` line, the
+  // row's style's `<action> feature` line when that style set the weight
+  // (`EKT_RULE_STYLE`), or the `consider` line (all zero without a source
+  // map).
   struct EktSourceSpan span;
-  // Always 0.
-  uint32_t reserved;
+  // That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
+  uint32_t rule_id;
 } EktWhyTerm;
 #endif
 
@@ -1270,11 +1328,14 @@ typedef struct EktWhyVeto {
   // Kind-specific: the `consider` line, the verb `min_commit` holds, or
   // `EKT_NO_ID`.
   uint32_t source;
-  // The brain line that vetoed it (all zero until brains carry source
-  // maps).
+  // The brain line that vetoed it: the `consider` line, or the
+  // `min_commit` / `cooldown` line (all zero for other kinds or without a
+  // source map).
   struct EktSourceSpan span;
+  // That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
+  uint32_t rule_id;
   // Always 0.
-  uint32_t reserved[3];
+  uint32_t reserved2[2];
 } EktWhyVeto;
 #endif
 
@@ -1337,9 +1398,11 @@ typedef struct EktWhy {
 // smaller size (an older header) is accepted when it ends where a field
 // starts, at or past `offsetof(EktThinkArgs, out_traces)`: every field at
 // or past `struct_size` reads as 0 (off), so a program built against an
-// older header keeps working with a newer library. A larger size (a newer
-// header) is accepted when every byte past this library's
-// `sizeof(EktThinkArgs)` is 0.
+// older header keeps working with a newer library. `flags` reads as 0
+// too, and 0 is its default: a caller whose header ends before `flags`
+// gets the determinism checks, as every caller that leaves `flags` 0
+// does. A larger size (a newer header) is accepted when every byte past
+// this library's `sizeof(EktThinkArgs)` is 0.
 typedef struct EktThinkArgs {
   // `sizeof(EktThinkArgs)` as the caller was compiled (see Versioning
   // above).
@@ -1405,8 +1468,10 @@ typedef struct EktThinkArgs {
   const uint32_t *outcomes;
   // NULL, or `batch_rows` why snapshots of `why_size` bytes each.
   struct EktWhy *out_why;
+  // `EKT_THINK_*` flags; 0 = the determinism checks on.
+  uint64_t flags;
   // Must be 0.
-  uint64_t reserved[8];
+  uint64_t reserved2[7];
 } EktThinkArgs;
 #endif
 
@@ -2767,6 +2832,41 @@ enum EktStatus ekt_brain_name(const struct EktBrain *brain,
                               size_t buf_len,
                               size_t *out_len);
 
+// The brain hash (EKIT-BRAINHASH v1, `spec/brain-v1.md`): SHA-256 of the
+// brain's canonical binary form, 32 bytes into `out_hash`. Comments, blank
+// lines, spacing and where lines are do not change it; anything that can
+// change a decision does (a weight, a curve, the order of `consider` lines
+// or of curve columns, a name). Compare it between machines or against
+// the hash a replay was recorded with. `out_hash` is zeroed on failure.
+//
+// # Safety
+// `brain` must be a live handle; `out_hash` valid for 32 writes.
+enum EktStatus ekt_brain_hash(const struct EktBrain *brain, uint8_t *out_hash);
+
+// Where rule `rule_id` is in the brain's source: `*out_file` (an index
+// for `ekt_brain_name` with `EKT_NAME_SOURCE_FILE`) and `*out_span` (line
+// and column, from 1). Rule ids come from `EktWhy` (`rule_id` of a verb,
+// term or veto) or are built as `kind << 28 | a << 14 | b` from
+// `EKT_RULE_*` (`EKT_RULE_STYLE` packs differently; `spec/brain-v1.md`,
+// "Source map"). Ids are positional (action, column, curve or `consider`
+// index): they survive edits to comments, blank lines and unrelated
+// blocks, but an id is only valid together with the brain hash
+// (`ekt_brain_hash`) of the brain that produced it. Resolving an id
+// against a brain with another hash is unsupported: it may name another
+// rule. A tool that stores ids (with a replay, a desync report) stores the
+// hash too and compares it with `ekt_brain_hash` of `brain` before
+// calling this. `EKT_STATUS_INVALID_ARGUMENT` when the brain has no such
+// rule (or no source map); outputs are zeroed on failure. Allocates
+// nothing.
+//
+// # Safety
+// `brain` must be a live handle; `out_file` and `out_span` NULL or valid
+// for a write.
+enum EktStatus ekt_brain_rule_span(const struct EktBrain *brain,
+                                   uint32_t rule_id,
+                                   uint32_t *out_file,
+                                   struct EktSourceSpan *out_span);
+
 // Lint `brain`: lines that load fine but may not do what they look like
 // (`remember` and `goal` lines a plain think call ignores, features and
 // target features nothing weighs, events no `remember` line uses, verbs
@@ -3041,15 +3141,25 @@ void ekt_thinker_destroy(struct EktThinker *thinker);
 // Refused before anything is decided: a `struct_size` that is not a size
 // of `EktThinkArgs` (see its Versioning note), or bytes past this
 // library's struct that are not 0, a non-zero `reserved` word, an unknown
-// `input_format`, a `why_size` that is not a published `EktWhy` size, a
-// candidate run past the end of `candidate_list` or longer than
-// `EKT_MAX_RUN_CANDIDATES`, a candidate's reserved word set. A row with an
-// outcome above `EKT_OUTCOME_FAILED` fails (it keeps its decision).
+// `flags` bit, an unknown `input_format`, a `why_size` that is not a
+// published `EktWhy` size, a candidate run past the end of
+// `candidate_list` or longer than `EKT_MAX_RUN_CANDIDATES`, a candidate's
+// reserved word set. A row with an outcome above `EKT_OUTCOME_FAILED`
+// fails (it keeps its decision).
+//
+// Determinism checks (on unless `flags` has `EKT_THINK_UNCHECKED`, so on
+// for a caller whose `struct_size` ends before `flags`), also before
+// anything is decided: rows whose `npc_id`s are not strictly increasing
+// (`EKT_STATUS_NPC_ORDER`), and a tick (`pulse` with a life table, else
+// `state_version`) not greater than the last checked call's on this
+// thinker (`EKT_STATUS_TICK_NOT_ADVANCING`). `ekt_restore` puts the
+// thinker's last tick back with the rest of a snapshot.
 //
 // Threads: a thinker with worker threads splits only a call with no
 // option set (the report says `used_threads = 1`); a call with any option
 // runs on the calling thread. Split such a call yourself with
-// `ekt_think_range`, one thinker per worker. Allocates nothing.
+// `ekt_think_range`, one thinker per worker. Allocates nothing and reads
+// no clock (the report's `measured_cpu_ns` is 0).
 //
 // Replays do not record the candidate, outcome or fixed-point options
 // yet: the report of a call that used one says so (`think_options`), and
@@ -3078,6 +3188,16 @@ enum EktStatus ekt_think(struct EktThinker *thinker, const struct EktThinkArgs *
 //
 // `EKT_STATUS_INVALID_ARGUMENT` for a range outside the batch or with
 // `life` set (a life batch is decided by one `ekt_think` call).
+//
+// Determinism checks (as `ekt_think`, unless `EKT_THINK_UNCHECKED`): the
+// `npc_id` order check covers the range's rows and the boundary with the
+// row before `first_row`, so the ranges of a split batch check each
+// adjacent pair once (O(batch_rows) in all). The tick check accepts the
+// thinker's current tick as well as a newer one (the ranges of one batch
+// may share a thinker); only a later `ekt_think`, or a range call with a
+// newer tick, advances it. A batch repeated through range calls with the
+// same tick is therefore not detected: a game that decides each tick in
+// one call should use `ekt_think`.
 //
 // # Safety
 // As `ekt_think`. Ranges decided at the same time must not overlap.
@@ -3304,6 +3424,45 @@ enum EktStatus ekt_decisions_hash(const struct EktDecision *decisions,
                                   uint32_t rows,
                                   uint64_t seed,
                                   uint64_t *out_hash);
+
+// Per-NPC decision hashes, for narrowing a desync to the NPC:
+// `out_hashes[r]` is `ekt_decisions_hash` of the one-row batch
+// `decisions[r]` from `seed`. When two peers' tick hashes differ, the rows
+// whose hashes differ are the NPCs that diverged; then
+// `ekt_thinker_row_inputs` names the input column and the row's `EktWhy`
+// the brain rule. Allocates nothing.
+//
+// # Safety
+// `decisions` valid for `rows` reads and `out_hashes` for `rows` writes
+// (both may be NULL when `rows` is 0), not overlapping.
+enum EktStatus ekt_npc_hashes(const struct EktDecision *decisions,
+                              uint32_t rows,
+                              uint64_t seed,
+                              uint64_t *out_hashes);
+
+// The input columns row `row` of the thinker's last call was scored on
+// (features after the adapter, then each curve or `times` column, as
+// `ekt_brain_name` with `EKT_NAME_INPUT` names them) and their input hash
+// from `seed` (`spec/aihash-v1.md`, "Attribution"). Compare a desynced
+// NPC's input hash between peers; if it differs, the first column that
+// differs is the feature that diverged, else the inputs agree and the
+// decision's `EktWhy` rule ids point at the brain lines. `out_inputs` may
+// be NULL (`capacity` 0); `*out_count` gets the number of columns.
+// `EKT_STATUS_INVALID_ARGUMENT` for a row the last call did not score
+// (past the batch, failed, no legal verb, or a call on worker threads);
+// `EKT_STATUS_CAPACITY_EXCEEDED` when `capacity` is too small (the hash
+// and count are still written). Allocates nothing.
+//
+// # Safety
+// `thinker` a live handle; `out_hash` and `out_count` NULL or valid for a
+// write; `out_inputs` valid for `capacity` writes.
+enum EktStatus ekt_thinker_row_inputs(const struct EktThinker *thinker,
+                                      uint32_t row,
+                                      uint64_t seed,
+                                      uint64_t *out_hash,
+                                      float *out_inputs,
+                                      uint32_t capacity,
+                                      uint32_t *out_count);
 
 // Steps a goal's plan may have in this brain: the file's `plan_len`
 // (`1..=EKT_PLAN_LEN`, 4 when the file does not say). `EktResidentInfo.plan`
@@ -4513,6 +4672,43 @@ enum EktStatus ekt_memory_known_target(const struct EktMemory *memory,
 // # Safety
 // `memory` must be a live handle; `out_hash` valid for a write.
 enum EktStatus ekt_memory_hash(const struct EktMemory *memory, uint64_t seed, uint64_t *out_hash);
+
+// Write everything a re-think depends on into `buf`: the thinker's last
+// checked tick, every resident of the life table and every row of the
+// perception memory table (each handle may be NULL, not all three). The
+// NPCs' own clocks and modes are in the game's `EktNpcCandidates` and roll
+// back with the game. With `buf` NULL (and `len` 0) only `*out_size` is
+// written: the bytes a snapshot of these handles takes. Otherwise `len`
+// must be at least that (`EKT_STATUS_CAPACITY_EXCEEDED`, with `*out_size`
+// still written) and `*out_size` gets the bytes written. The format is
+// versioned (`spec/snapshot-v1.md`); allocates nothing. Restore with
+// `ekt_restore` and the same handles.
+//
+// # Safety
+// Each non-NULL handle must be live; `buf` NULL or valid for `len`
+// writes; `out_size` NULL or valid for a write.
+enum EktStatus ekt_snapshot(const struct EktThinker *thinker,
+                            const struct EktLife *life,
+                            const struct EktMemory *memory,
+                            uint8_t *buf,
+                            size_t len,
+                            size_t *out_size);
+
+// Put back what `ekt_snapshot` wrote, into the same kinds of handles (the
+// same ones NULL) of the same sizes: the thinker's last checked tick, the
+// life table, the memory table. The whole buffer is checked first (magic,
+// version, size, checksum, every row); on `EKT_STATUS_BAD_SNAPSHOT`
+// nothing changed. Allocates nothing. Snapshot at tick T, run, restore,
+// run the same ticks again: the same decisions and hashes, bit for bit.
+//
+// # Safety
+// Each non-NULL handle must be live and not in use; `buf` valid for `len`
+// reads.
+enum EktStatus ekt_restore(struct EktThinker *thinker,
+                           struct EktLife *life,
+                           struct EktMemory *memory,
+                           const uint8_t *buf,
+                           size_t len);
 
 // Static, NUL-terminated name of perception output `output`
 // (`EKT_PERCEPTION_*`: `"suspicion"`, ...), the part after `perceive.` in
@@ -5782,7 +5978,7 @@ EKT_LAYOUT(offsetof(EktWhyVerb, target_id) == 36);
 EKT_LAYOUT(offsetof(EktWhyVerb, candidate_index) == 40);
 EKT_LAYOUT(offsetof(EktWhyVerb, term_first) == 44);
 EKT_LAYOUT(offsetof(EktWhyVerb, term_count) == 48);
-EKT_LAYOUT(offsetof(EktWhyVerb, reserved) == 52);
+EKT_LAYOUT(offsetof(EktWhyVerb, rule_id) == 52);
 
 EKT_LAYOUT(sizeof(EktWhyTerm) == 40);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhyTerm) == 4);
@@ -5794,7 +5990,7 @@ EKT_LAYOUT(offsetof(EktWhyTerm, value) == 16);
 EKT_LAYOUT(offsetof(EktWhyTerm, weight) == 20);
 EKT_LAYOUT(offsetof(EktWhyTerm, contribution) == 24);
 EKT_LAYOUT(offsetof(EktWhyTerm, span) == 28);
-EKT_LAYOUT(offsetof(EktWhyTerm, reserved) == 36);
+EKT_LAYOUT(offsetof(EktWhyTerm, rule_id) == 36);
 
 EKT_LAYOUT(sizeof(EktWhyVeto) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhyVeto) == 4);
@@ -5802,7 +5998,8 @@ EKT_LAYOUT(offsetof(EktWhyVeto, action_id) == 0);
 EKT_LAYOUT(offsetof(EktWhyVeto, kind) == 4);
 EKT_LAYOUT(offsetof(EktWhyVeto, source) == 8);
 EKT_LAYOUT(offsetof(EktWhyVeto, span) == 12);
-EKT_LAYOUT(offsetof(EktWhyVeto, reserved) == 20);
+EKT_LAYOUT(offsetof(EktWhyVeto, rule_id) == 20);
+EKT_LAYOUT(offsetof(EktWhyVeto, reserved2) == 24);
 
 EKT_LAYOUT(sizeof(EktWhy) == 1216);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhy) == 4);
@@ -5854,7 +6051,8 @@ EKT_LAYOUT64(offsetof(EktThinkArgs, candidate_count) == 160);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_candidate) == 168);
 EKT_LAYOUT64(offsetof(EktThinkArgs, outcomes) == 176);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_why) == 184);
-EKT_LAYOUT64(offsetof(EktThinkArgs, reserved) == 192);
+EKT_LAYOUT64(offsetof(EktThinkArgs, flags) == 192);
+EKT_LAYOUT64(offsetof(EktThinkArgs, reserved2) == 200);
 
 EKT_LAYOUT(sizeof(EktExplainTerm) == 24);
 EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTerm) == 4);

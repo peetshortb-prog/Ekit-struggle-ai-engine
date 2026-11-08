@@ -190,6 +190,13 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_think_args
           ./target/ekt_think_args 2>&1 | tee think_args.log
           grep -q '^ok: ' think_args.log
+      - name: Build and run the C rollback example (snapshot, restore, rule spans)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/rollback.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_rollback
+          ./target/ekt_rollback 2>&1 | tee rollback.log
+          grep -q '^ok: ' rollback.log
       - name: Build and run C console smoke (game allocator, log sink, clock, memory I/O)
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -273,6 +280,13 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_think_args_cpu_only
           ./target/ekt_think_args_cpu_only 2>&1 | tee think_args_cpu_only.log
           grep -q '^ok: ' think_args_cpu_only.log
+      - name: Build and run the C rollback example (snapshot, restore, rule spans)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/rollback.c target/release/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_rollback_cpu_only
+          ./target/ekt_rollback_cpu_only 2>&1 | tee rollback_cpu_only.log
+          grep -q '^ok: ' rollback_cpu_only.log
       - name: Build and run the C sync-tracer demo against it
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \

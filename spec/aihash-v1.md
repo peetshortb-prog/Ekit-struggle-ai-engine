@@ -84,8 +84,26 @@ hashed. A fresh table of 3 residents hashes to `0xaace172ec0bed2d0` from seed
 The life vectors chain the two: after each life call they check
 `ekt_life_hash(life, ekt_decisions_hash(decisions, pulse))`.
 
+## 4. Attribution (`ekt_npc_hashes`, `ekt_thinker_row_inputs`)
+
+Two hashes narrow a mismatching tick hash down, built from the same lanes
+(nothing above changes):
+
+* **Per-NPC decision hash**: `ekt_npc_hashes` writes, for each row `r`,
+  the section 2 hash of the one-row batch `decisions[r]` (same `seed`).
+  The rows whose hashes differ between two peers are the NPCs that
+  diverged.
+* **Row input hash**: the input columns a row was scored on (the brain's
+  features after the adapter, then each curve / `times` column, `n`
+  values) feed the lanes in pairs, `bits(x[2k]) | bits(x[2k+1]) << 32`, a
+  last odd value as `bits(x[n-1])`; `rows` in the finish is `n`. If it
+  differs between peers, the first differing column is the input that
+  diverged (the game's simulation, not the AI); if it agrees while the
+  decision differs, the row's `EktWhy` rule ids name the brain lines.
+
 ## Revision history
 
 | Revision | Suite | Changes |
 |---|---|---|
 | 1 | 2.0.0 | First version (engine PR #79). |
+| 2 | 2.4.0 | Section 4: the per-NPC decision hash and the row input hash (attribution). Sections 1 to 3 unchanged. |

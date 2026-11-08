@@ -255,6 +255,10 @@ pub struct ThinkArgs<'a> {
     pub candidates: Option<CandidateSet<'a>>,
     /// Per row, the outcome of its current action (`OUTCOME_*`), or `None`.
     pub outcomes: Option<&'a [u32]>,
+    /// The determinism checks ([`Self::checked`]); off unless set.
+    pub checked: bool,
+    /// Measure the call's time ([`Self::timed`]); off unless set.
+    pub timed: bool,
 }
 
 impl<'a> ThinkArgs<'a> {
@@ -270,6 +274,47 @@ impl<'a> ThinkArgs<'a> {
             life: None,
             candidates: None,
             outcomes: None,
+            checked: false,
+            timed: false,
+        }
+    }
+
+    /// Read the clock for the report's `measured_cpu_ns` (off by default:
+    /// the decision path reads no clock; the deprecated C calls, which
+    /// promised a self-timed report, turn it on). Decisions are the same
+    /// either way.
+    pub fn timed(mut self, on: bool) -> Self {
+        self.timed = on;
+        self
+    }
+
+    /// Turn the determinism checks on or off (off by default here; the C
+    /// API's `ekt_think` turns them on). A checked call refuses, before it
+    /// decides anything:
+    ///
+    /// * rows whose `npc_id`s are not strictly increasing (a repeated or
+    ///   out-of-order NPC): [`CoreError::NpcOrder`]
+    ///   ([`CpuThinker::think_range`]: its own rows and the row before
+    ///   them);
+    /// * a tick that does not advance on this thinker: the call's tick is
+    ///   its life pulse with a life table, else its `state_version`, and
+    ///   must be greater than the last checked call's
+    ///   ([`CpuThinker::think_range`]: at least equal, so one tick's ranges
+    ///   may share a thinker; a batch repeated through range calls is
+    ///   therefore not detected): [`CoreError::TickNotAdvancing`].
+    ///
+    /// The first checked call on a thinker (or after
+    /// [`CpuThinker::reset_tick`]) may have any tick.
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = on;
+        self
+    }
+
+    /// The call's tick: the life pulse, else the state version.
+    fn tick(&self) -> u64 {
+        match &self.life {
+            Some((_, _, pulse)) => *pulse,
+            None => self.state_version,
         }
     }
 
@@ -386,7 +431,48 @@ pub(crate) struct Extras<'a> {
     pub why: Option<&'a mut [Why]>,
 }
 
+/// `npcs` sorted by strictly increasing `npc_id`; `first` is the batch
+/// row of `npcs[0]` (for the error's row).
+fn check_order(npcs: &[NpcCandidates], first: usize) -> Result<()> {
+    for (r, w) in npcs.windows(2).enumerate() {
+        if w[1].npc_id <= w[0].npc_id {
+            return Err(CoreError::NpcOrder {
+                row: (first + r + 1) as u32,
+                npc_id: w[1].npc_id,
+            });
+        }
+    }
+    Ok(())
+}
+
 impl CpuThinker {
+    /// The tick of the last checked call ([`ThinkArgs::checked`]), `None`
+    /// before the first.
+    pub fn last_tick(&self) -> Option<u64> {
+        self.last_tick
+    }
+
+    /// Forget the last checked tick (a new match, a load): the next checked
+    /// call may have any tick.
+    pub fn reset_tick(&mut self) {
+        self.last_tick = None;
+    }
+
+    /// Set the last checked tick (a restored snapshot).
+    pub(crate) fn set_last_tick(&mut self, t: Option<u64>) {
+        self.last_tick = t;
+    }
+
+    /// The tick checks of a checked call; `equal_ok` for a range.
+    fn check_tick(&self, tick: u64, equal_ok: bool) -> Result<()> {
+        match self.last_tick {
+            Some(last) if tick < last || (tick == last && !equal_ok) => {
+                Err(CoreError::TickNotAdvancing { last, tick })
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Decide every row of `args` (one call for every decision path:
     /// plain, life, candidate scoring, outcomes, fixed-point rows, why).
     ///
@@ -396,8 +482,42 @@ impl CpuThinker {
     /// caller's thread (split it yourself with [`Self::think_range`]). The
     /// report's `think_options` lists the options used that change
     /// decisions (the replay log refuses those calls for now). Allocates
-    /// nothing.
+    /// nothing and reads no clock unless [`ThinkArgs::timed`] (else the
+    /// report's `measured_cpu_ns` is 0). With [`ThinkArgs::checked`] it
+    /// first runs the determinism checks.
     pub fn think(
+        &mut self,
+        brain: &Brain,
+        args: ThinkArgs<'_>,
+        out: ThinkOut<'_>,
+    ) -> Result<ThinkReport> {
+        let checked = args.checked.then(|| args.tick());
+        if let Some(tick) = checked {
+            check_order(args.npcs, 0)?;
+            self.check_tick(tick, false)?;
+        }
+        self.think_body(brain, args, out, checked)
+    }
+
+    /// [`Self::think`] after its checks; `tick` is a checked call's, set
+    /// as the thinker's last tick when the call succeeds.
+    fn think_body(
+        &mut self,
+        brain: &Brain,
+        args: ThinkArgs<'_>,
+        out: ThinkOut<'_>,
+        tick: Option<u64>,
+    ) -> Result<ThinkReport> {
+        self.no_clock = !args.timed;
+        let r = self.think_unclocked(brain, args, out);
+        self.no_clock = false;
+        if let (Ok(_), Some(t)) = (&r, tick) {
+            self.last_tick = Some(t);
+        }
+        r
+    }
+
+    fn think_unclocked(
         &mut self,
         brain: &Brain,
         args: ThinkArgs<'_>,
@@ -517,6 +637,14 @@ impl CpuThinker {
             .checked_add(row_count as usize)
             .filter(|&hi| hi <= b)
             .ok_or(CoreError::InvalidShape("row range outside the batch"))?;
+        let checked = args.checked.then(|| args.tick());
+        if let Some(tick) = checked {
+            // The range's rows and the boundary with the row before it:
+            // over a split batch every adjacent pair is checked once.
+            let from = lo.saturating_sub(1);
+            check_order(&args.npcs[from..hi], from)?;
+            self.check_tick(tick, true)?;
+        }
         let full = [
             args.outcomes.map(<[u32]>::len),
             args.candidates.map(|c| c.runs.len()),
@@ -555,7 +683,9 @@ impl CpuThinker {
                 list: c.list,
             }),
             outcomes: args.outcomes.map(|o| &o[lo..hi]),
+            checked: false,
+            timed: args.timed,
         };
-        self.think(brain, sub, out)
+        self.think_body(brain, sub, out, checked)
     }
 }

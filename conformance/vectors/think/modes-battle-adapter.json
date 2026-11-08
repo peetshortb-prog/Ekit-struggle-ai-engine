@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "think/modes-battle-adapter",
   "kind": "think",
   "description": "The modes battle behind an adapter (so certify's replay round trip records it with ekt_replay_record_modes).",

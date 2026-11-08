@@ -108,6 +108,33 @@ impl Lanes {
     }
 }
 
+/// Per-NPC decision hashes: `out[r]` is the EKIT-AIHASH v1 of the one-row
+/// batch `decisions[r]` from `seed`. Where two machines' tick hashes
+/// ([`decisions_hash`]) differ, the rows whose hashes differ are the NPCs
+/// that diverged. `out` must be as long as `decisions`. No allocation.
+pub fn npc_hashes(decisions: &[Decision], seed: u64, out: &mut [u64]) {
+    for (o, d) in out.iter_mut().zip(decisions) {
+        *o = decisions_hash(std::slice::from_ref(d), seed);
+    }
+}
+
+/// The input hash of one row's input columns
+/// ([`crate::CpuThinker::row_inputs`]): the lanes are fed the values' bits
+/// in pairs (`inputs[2k] | inputs[2k + 1] << 32`, a last odd value with 0
+/// above it), finished with the number of values. Equal rows hash equal;
+/// on a mismatch compare the columns. No allocation.
+pub fn inputs_hash(inputs: &[f32], seed: u64) -> u64 {
+    let mut h = Lanes::new(seed);
+    let (pairs, rest) = inputs.as_chunks::<2>();
+    for p in pairs {
+        h.word(u64::from(p[0].to_bits()) | u64::from(p[1].to_bits()) << 32);
+    }
+    if let [x] = rest {
+        h.word(u64::from(x.to_bits()));
+    }
+    h.finish(inputs.len() as u64)
+}
+
 /// EKIT-AIHASH v1 of `decisions`, from `seed` (module docs). Every field of
 /// every row counts, in row order; the score by its exact bits. Pure integer
 /// arithmetic, no allocation.

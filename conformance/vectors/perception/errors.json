@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "perception/errors",
   "kind": "perception",
   "description": "Refused calls change nothing: a row named twice, a row out of range, a non-finite position, an unknown flag, more than 4 targets, a non-finite light, a non-finite noise (status 2); bad rows for view, stimulus, mark_searched and reset; a binding column past the row stride (2), a raw buffer too short (3), a memory row out of range (2), a target feature slot out of range (2).",

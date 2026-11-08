@@ -49,7 +49,7 @@ and the trainer need no GPU and no `wgpu`. The features:
   are experimental, see [api-1.0.md](api-1.0.md#cargo-features)); the
   default build is the CPU-only library plus `alloc-hooks`, and
   `--no-default-features` drops `alloc-hooks` too. Every build has the
-  **same header and the same 242 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
+  **same header and the same 248 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
   with `ekt_last_error_message` saying "built without GPU support", and a
   `ekt_remote_*` entry point returns `EKT_STATUS_UNSUPPORTED` too. A C
   program links against either library without changing a line.
@@ -192,7 +192,10 @@ long walk-through run in CI on all three platforms, still uses them.
   or consideration terms; every veto that fired and its kind (mode, routine,
   consider, `min_commit`, `cooldown`, failed outcome); mode, style and
   reason. Fixed size and allocation-free: draw it in an in-game debugger
-  every tick. Source spans are 0 until brains carry source maps.
+  every tick. Each verb names its `action` line by `rule_id` (no span);
+  each term and veto names its brain line: `rule_id`, line and column
+  (`ekt_brain_rule_span` gives the file; rule ids are valid only with the
+  brain hash of the brain that produced them).
 - **Splitting a batch:** `ekt_think_range(thinker, &a, first_row,
   row_count)` decides one range of the same args. Give each worker its own
   thinker and its own copy of the args (with its own `out_report` /

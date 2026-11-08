@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "life/goal-targets",
   "kind": "life",
   "description": "A goal's own 'target <feature> <weight>' lines choose the target it is aimed at when it is picked (a non-finite term skips the slot); goals without them take the best game score.",

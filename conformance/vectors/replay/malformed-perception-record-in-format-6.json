@@ -1,12 +1,12 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "replay/malformed-perception-record-in-format-6",
   "kind": "replay",
   "description": "A replay file with a RECP record in a format-6 file (perception records start at format 7) is refused with a plain error, never a crash.",
   "covers": ["replay error"],
   "file": "malformed-perception-record-in-format-6.uaereplay",
-  "bytes": 55764,
+  "bytes": 56000,
   "expect": {
     "status": 2
   },

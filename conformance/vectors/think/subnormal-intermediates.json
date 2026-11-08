@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "think/subnormal-intermediates",
   "kind": "think",
   "description": "Products and logits in the subnormal range decide as IEEE 754 says (no flush to zero).",

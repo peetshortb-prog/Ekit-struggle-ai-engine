@@ -124,6 +124,26 @@ pub enum CoreError {
         /// Why it is bad.
         status: crate::thinker::RowStatus,
     },
+    /// A checked think call ([`crate::ThinkArgs::checked`]) was given NPC
+    /// ids that are not strictly increasing: a row repeats an earlier id or
+    /// comes before it. Nothing was decided.
+    #[error("row {row}: npc_id {npc_id} is not greater than the previous row's (sort the rows by npc_id, each once)")]
+    NpcOrder {
+        /// The first row out of order.
+        row: u32,
+        /// Its id.
+        npc_id: u32,
+    },
+    /// A checked think call's tick (its life pulse, else its
+    /// `state_version`) did not advance past the last checked call on this
+    /// thinker. Nothing was decided.
+    #[error("tick {tick} does not advance past the thinker's last tick {last}")]
+    TickNotAdvancing {
+        /// The thinker's last checked tick.
+        last: u64,
+        /// The call's tick.
+        tick: u64,
+    },
 }
 
 impl CoreError {

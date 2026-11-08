@@ -627,6 +627,8 @@ pub struct CpuThinker {
     /// Rows the last call scored in this workspace (`0` after a call that
     /// went to the worker threads or failed), for [`Self::row_scores`].
     scored_rows: u32,
+    /// Input columns per row of `feat_buf` in the last scored call.
+    scored_width: u32,
     /// Per row: the verb the brain scored highest before the mask (for the trace).
     raw_top: Vec<u32>,
     /// `[max_batch * action_count]` `consider` factors of the last call.
@@ -659,6 +661,12 @@ pub struct CpuThinker {
     status_rows: u32,
     /// Refuse a batch with a bad row instead of failing just that row.
     strict: bool,
+    /// The tick of the last checked think call ([`ThinkArgs::checked`]),
+    /// `None` before the first. Part of [`crate::snapshot`].
+    last_tick: Option<u64>,
+    /// Set while a [`Self::think`] call runs: the report's
+    /// `measured_cpu_ns` is 0 and no clock is read.
+    no_clock: bool,
     /// Worker threads (none for a single-threaded thinker).
     pool: Option<crate::pool::ThinkPool>,
     /// Per row of the current call: the supervisor's pick before it is
@@ -832,6 +840,7 @@ impl CpuThinker {
             tw_len: try_filled(mul(MAX_STYLES, a)?, 0u8)?,
             row_style: try_filled(b, 0u8)?,
             scored_rows: 0,
+            scored_width: 0,
             raw_top: try_filled(b, 0u32)?,
             gate: try_filled(mul(b, a)?, 1.0f32)?,
             cons_mod: try_filled(a, 0.0f32)?,
@@ -848,6 +857,8 @@ impl CpuThinker {
             row_status: try_filled(b, RowStatus::Ok)?,
             status_rows: 0,
             strict: false,
+            last_tick: None,
+            no_clock: false,
             pool: None,
             pick_verb: try_filled(b, NO_ID)?,
             pick_score: try_filled(b, 0.0f32)?,
@@ -1031,6 +1042,21 @@ impl CpuThinker {
         }
         let a = self.layer_sig[self.num_layers - 1].1 as usize;
         self.probs.get(row as usize * a..(row as usize + 1) * a)
+    }
+
+    /// The input columns `row` of the most recent call was scored on: the
+    /// brain's features after the adapter, then each curve or `times`
+    /// column (`input_count()` values, as `EKT_NAME_INPUT` names them).
+    /// Two machines whose decisions for a row differ compare these first:
+    /// a column that differs is the input that diverged
+    /// ([`crate::statehash::inputs_hash`] compares a row in one number).
+    /// `None` exactly where [`Self::row_scores`] is.
+    pub fn row_inputs(&self, row: u32) -> Option<&[f32]> {
+        if row >= self.scored_rows || !self.row_valid[row as usize] {
+            return None;
+        }
+        let f = self.scored_width as usize;
+        self.feat_buf.get(row as usize * f..(row as usize + 1) * f)
     }
 
     /// Run a deterministic, zero-allocation CPU batch decision pass over `batch_rows` NPCs.
@@ -1717,7 +1743,7 @@ impl CpuThinker {
         out_decisions: &mut [Decision],
         batch_rows: u32,
     ) -> Result<ThinkReport> {
-        let t0 = Instant::now();
+        let t0 = (!self.no_clock).then(Instant::now);
         let b = batch_rows as usize;
         // think_batch only comes here with a pool.
         let Some(pool) = self.pool.take() else {
@@ -1825,7 +1851,7 @@ impl CpuThinker {
         }
         self.status_rows = batch_rows;
         rep.trace_count = self.traces.len() as u32;
-        rep.measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        rep.measured_cpu_ns = t0.map_or(0, |t| t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         rep.state_version = state_version;
         rep.used_threads = 1;
         self.mode_rows = batch_rows;
@@ -2052,7 +2078,7 @@ impl CpuThinker {
         mut routine: Option<RoutineIo<'_>>,
         mut ext: Extras<'_>,
     ) -> Result<ThinkReport> {
-        let t0 = Instant::now();
+        let t0 = (!self.no_clock).then(Instant::now);
         self.scored_rows = 0;
         self.mode_rows = 0;
         self.status_rows = 0;
@@ -2801,6 +2827,7 @@ impl CpuThinker {
             *p = dmath::canonical_nan(*p);
         }
         self.scored_rows = batch_rows;
+        self.scored_width = f as u32;
 
         // 3. Supervisor veto, target/waypoint selection, and sampled trace recording.
         self.traces.clear();
@@ -3057,7 +3084,7 @@ impl CpuThinker {
                 }
             }
         }
-        let measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let measured_cpu_ns = t0.map_or(0, |t| t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         self.mode_rows = batch_rows;
         Ok(ThinkReport {
             reserved_tail2: Default::default(),
