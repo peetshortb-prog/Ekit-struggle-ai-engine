@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Renamed reserved fields that shrank; layout unchanged.
+  `EktBudgetReport.reserved_tail` -> `reserved_tail2` (`[7]`),
+  `EktNpcCandidates.reserved` -> `reserved2` (`[1]`),
+  `EktReplayReport.reserved_tail` -> `reserved_tail2` (`[4]`),
+  `EktTraceEntry.reserved_tail` -> `reserved_tail2` (`[1]`), and the same
+  fields of the `ekit-core` mirrors. Sizes and offsets are unchanged; C code
+  that wrote these words by name needs the new name. `check-abi.py` against
+  v0.1.0 passes again. The conformance vectors keep their `"reserved"` key.
+
 - Conformance suite 2.2.0: vectors re-recorded for brain format 18 / replay
   format 11; decisions unchanged. Binary brains and the brain inside each
   replay vector are format 18 bytes; `brain_reject/min-format-too-new` uses

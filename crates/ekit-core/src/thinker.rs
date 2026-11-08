@@ -395,7 +395,7 @@ pub struct TraceEntry {
     /// 0 = none.
     pub mode_transition: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 1],
+    pub reserved_tail2: [u32; 1],
 }
 
 /// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
@@ -474,7 +474,7 @@ pub struct NpcCandidates {
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
     /// for a later version is never silently misread.
-    pub reserved: [u32; 1],
+    pub reserved2: [u32; 1],
 }
 
 impl Default for NpcCandidates {
@@ -502,7 +502,7 @@ impl Default for NpcCandidates {
             variety_seed: 0,
             mode_id: 0,
             mode_age_pulses: 0,
-            reserved: [0; 1],
+            reserved2: [0; 1],
         }
     }
 }
@@ -2790,7 +2790,7 @@ impl CpuThinker {
                 };
                 let ms = self.modes_out[r];
                 self.traces.push(TraceEntry {
-                    reserved_tail: Default::default(),
+                    reserved_tail2: Default::default(),
                     mode_id: ms.mode_id,
                     mode_from_id: ms.from_mode_id,
                     mode_transition: ms.transition,
@@ -2932,7 +2932,7 @@ fn check_row(
     if lc > MAX_LEGAL_VERBS {
         return RowStatus::TooManyLegal;
     }
-    if cand.reserved != [0; 1] {
+    if cand.reserved2 != [0; 1] {
         return RowStatus::ReservedSet;
     }
     // A mode brain needs a mode it has; any other brain, zeros.
@@ -4317,7 +4317,7 @@ mod tests {
         let brain = Brain::from_text(BRAIN).unwrap();
         let raw = [100.0, 10.0, 5.0, 0.0, 0.5, 100.0, 10.0, 5.0, 0.0, 0.5];
         let mut future = cand(2);
-        future.reserved[0] = 1;
+        future.reserved2[0] = 1;
         let kept = Decision {
             verb_id: 9,
             action_id: 9,
@@ -4349,7 +4349,7 @@ mod tests {
         let mut raw = good.repeat(8);
         raw[good.len()] = f32::INFINITY;
         let mut rows: Vec<NpcCandidates> = (0..8).map(cand).collect();
-        rows[2].reserved[0] = 1;
+        rows[2].reserved2[0] = 1;
         rows[3].legal_count = MAX_LEGAL_VERBS as u32 + 1;
         rows[4].mode_id = 1;
         rows[5].style_id = 7;
@@ -4425,7 +4425,7 @@ mod tests {
         let n = 1024usize;
         let raw = [100.0, 10.0, 5.0, 0.0, 0.5].repeat(n);
         let mut rows: Vec<NpcCandidates> = (0..n as u32).map(cand).collect();
-        rows[900].reserved[0] = 1;
+        rows[900].reserved2[0] = 1;
         let mut th = CpuThinker::with_threads(&brain, n as u32, 8, 4).unwrap();
         assert!(th.threads() > 1);
         let mut dec = vec![Decision::default(); n];

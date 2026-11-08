@@ -76,18 +76,18 @@ fn items() -> Vec<Item> {
         struct EktResidentInfo { goal_id, goal_target_id, plan, plan_step, interrupted, progress, pulses_on_goal, deadline_pulse, memory, memory_len, reserved }
         struct EktStageReport { replay_rows, changed_rows, brain_version, reserved, reserved_tail }
         struct EktWarmupReport { graphs, dispatches, wall_ns, first_run_ns, second_run_ns, reserved_tail }
-        struct EktBudgetReport { rows_decided, rows_processed, rows_failed, rows_no_legal, trace_count, first_row, next_row, next_row_cap, chunks, overrun, budget_ns, spent_ns, state_version, wall_clock, reserved_tail }
+        struct EktBudgetReport { rows_decided, rows_processed, rows_failed, rows_no_legal, trace_count, first_row, next_row, next_row_cap, chunks, overrun, budget_ns, spent_ns, state_version, wall_clock, reserved_tail2 }
         struct EktCutoffReport { sizes_measured, cutoff_rows, gpu_max_batch, runs, wall_ns, rows, cpu_ns, gpu_ns, reserved_tail }
         struct EktSharesReport { budget_ns, spent_ns, remaining_ns, brains_done, overrun, frames, overruns, reserved_tail }
         struct EktFollowReport { followers, copied, kept, reserved, reserved_tail }
         struct EktSquadRow { squad_id, role_id, role_age_pulses, token_id, target_id, target_age_pulses, reserved }
-        struct EktReplayReport { records, rows, mismatched_records, first_mismatch_record, first_mismatch_row, dropped_before, wall_ns, first_mismatch_kind, life_records, unrecorded_life_records, first_unrecorded_life_record, reserved_tail }
+        struct EktReplayReport { records, rows, mismatched_records, first_mismatch_record, first_mismatch_row, dropped_before, wall_ns, first_mismatch_kind, life_records, unrecorded_life_records, first_unrecorded_life_record, reserved_tail2 }
         struct EktTrainReport { rows, rows_used, rows_skipped, passes, weights_changed, dropped_before, mean_reward, max_abs_change, reserved_tail }
         enum EktTraceReason;
         enum EktRowStatus;
         struct EktDecision { verb_id, action_id, target_id, waypoint_id, score }
-        struct EktTraceEntry { npc_id, goal_id, plan_step, action_id, target_id, waypoint_id, score, top_feature_id, reason, goal_age_pulses, style_id, mode_id, mode_from_id, mode_transition, reserved_tail }
-        struct EktNpcCandidates { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, target_ids, target_scores, target_mask, waypoint_ids, waypoint_costs, waypoint_mask, legal_count, legal_verbs, target_features, verb_age_pulses, prev_verb_id, variety_seed, mode_id, mode_age_pulses, reserved }
+        struct EktTraceEntry { npc_id, goal_id, plan_step, action_id, target_id, waypoint_id, score, top_feature_id, reason, goal_age_pulses, style_id, mode_id, mode_from_id, mode_transition, reserved_tail2 }
+        struct EktNpcCandidates { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, target_ids, target_scores, target_mask, waypoint_ids, waypoint_costs, waypoint_mask, legal_count, legal_verbs, target_features, verb_age_pulses, prev_verb_id, variety_seed, mode_id, mode_age_pulses, reserved2 }
         struct EktCompactRow { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, verb_age_pulses, prev_verb_id, variety_seed, first_target, target_count, first_waypoint, waypoint_count, first_legal, legal_count, mode_id, mode_age_pulses, reserved }
         struct EktCompactTarget { id, score, features }
         struct EktCompactWaypoint { id, cost }

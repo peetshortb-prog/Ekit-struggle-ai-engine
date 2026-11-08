@@ -55,6 +55,13 @@ games must not mix versions.
   its name keeps its offset and type (sizes and offsets are compiled, not
   guessed). Additions pass. Renaming a reserved field passes (that is how
   ABI 1 grows). Anything else fails unless `EKT_ABI_VERSION` went up.
+  Naming rule: when new fields take words from a reserved array, the array
+  that is left gets the next number (`reserved` -> `reserved2`,
+  `reserved_tail` -> `reserved_tail2`, then `reserved_tail3`, ...), in the
+  Rust struct, the `ekit-core` mirror, both headers, the `EKT_LAYOUT` lines
+  in `cbindgen.toml` and `tests/abi_layout.{rs,txt}`. A shrunk array that
+  keeps its old name has a new offset and type under that name, and the
+  check fails.
   Run it by hand: `python3 scripts/check-abi.py old/ekt.h crates/ekit-ffi/include/ekt.h`.
 - `cbindgen` header sync and `ekt_core.h` byte-identity (CI `header` job).
 - `cargo deny check` (`deny.toml`): permissive licences only (MIT,

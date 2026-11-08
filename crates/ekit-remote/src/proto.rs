@@ -610,7 +610,7 @@ pub fn cand_to_words(c: &NpcCandidates, out: &mut [u32]) {
     put(c.variety_seed);
     put(c.mode_id);
     put(c.mode_age_pulses);
-    c.reserved.iter().for_each(|&v| put(v));
+    c.reserved2.iter().for_each(|&v| put(v));
 }
 
 /// Decode candidates from `w` (`CAND_WORDS` words). Any bit pattern is a valid value.
@@ -662,7 +662,7 @@ pub fn cand_from_words(w: &[u32]) -> NpcCandidates {
     c.variety_seed = w[i + 2];
     c.mode_id = w[i + 3];
     c.mode_age_pulses = w[i + 4];
-    c.reserved.copy_from_slice(&w[i + 5..i + 6]);
+    c.reserved2.copy_from_slice(&w[i + 5..i + 6]);
     c
 }
 
@@ -706,7 +706,7 @@ pub fn trace_to_words(t: &TraceEntry, out: &mut [u32]) {
 /// Decode a trace entry from `w` (`TRACE_WORDS` words).
 pub fn trace_from_words(w: &[u32]) -> TraceEntry {
     TraceEntry {
-        reserved_tail: Default::default(),
+        reserved_tail2: Default::default(),
         npc_id: w[0],
         goal_id: w[1],
         plan_step: w[2],

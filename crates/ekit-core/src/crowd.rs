@@ -125,7 +125,7 @@ pub struct BudgetReport {
     /// fixed-rows frame. (Was the first reserved word, always 0.)
     pub wall_clock: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 7],
+    pub reserved_tail2: [u32; 7],
 }
 
 /// `n` copies of `v`, or `None` if the memory is not there.

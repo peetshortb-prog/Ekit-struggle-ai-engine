@@ -1335,7 +1335,7 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             variety_seed: 0,
             mode_id: 0,
             mode_age_pulses: 0,
-            reserved: [0; 1],
+            reserved2: [0; 1],
         };
         let mut c1 = base_cand;
         c1.legal_count = 4;
@@ -1531,7 +1531,7 @@ fn hot_swap_through_c_abi() {
         variety_seed: 0,
         mode_id: 0,
         mode_age_pulses: 0,
-        reserved: [0; 1],
+        reserved2: [0; 1],
     };
     c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
 
@@ -4228,7 +4228,7 @@ fn plain_cand(npc_id: u32) -> EktNpcCandidates {
         variety_seed: 0,
         mode_id: 0,
         mode_age_pulses: 0,
-        reserved: [0],
+        reserved2: [0],
     }
 }
 
@@ -4249,7 +4249,7 @@ fn row_status_and_strict_mode_through_c_abi() {
         let mut feats = [1.0f32, 0.5, 0.2, 0.0, 0.0].repeat(8);
         feats[5] = f32::INFINITY;
         let mut rows: Vec<EktNpcCandidates> = (0..8).map(plain_cand).collect();
-        rows[2].reserved[0] = 1;
+        rows[2].reserved2[0] = 1;
         rows[3].legal_count = EKT_MAX_LEGAL_VERBS as u32 + 1;
         rows[4].mode_id = 1;
         rows[5].style_id = 7;

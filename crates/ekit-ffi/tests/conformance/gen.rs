@@ -988,8 +988,8 @@ fn think_vectors(out: &mut Out) {
         vec![lc],
     );
     let mut rc = abc_call(22, &ABC_ROWS[..3], &[0, 1, 2]);
-    rc.cands[1].reserved = [1];
-    rc.cands[2].reserved = [0x8000_0000];
+    rc.cands[1].reserved2 = [1];
+    rc.cands[2].reserved2 = [0x8000_0000];
     think(
         out,
         "think/reserved-words",
@@ -3302,7 +3302,7 @@ fn cand_words(c: &NpcCandidates, format: u32) -> Vec<u32> {
         w.push(c.variety_seed);
         w.push(c.mode_id);
         w.push(c.mode_age_pulses);
-        w.extend_from_slice(&c.reserved);
+        w.extend_from_slice(&c.reserved2);
     }
     w
 }

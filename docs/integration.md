@@ -557,12 +557,16 @@ functions, and new meanings for reserved words (0 = the old behaviour), keep
 it at 1; only a breaking change would make it 2.
 
 - **Room to grow.** Every struct a game fills ends in reserved words that
-  must be 0 (`EktNpcCandidates.reserved[1]`, `reserved_tail[4]` on
+  must be 0 (`EktNpcCandidates.reserved2[1]`, `reserved_tail[4]` on
   `EktRingConfig`, `EktEngineOptions`, `EktSliceOptions`,
   `EktRemoteOptions`); every report the library fills ends in reserved
-  words it writes as 0 (`reserved_tail[8]` on the reports,
-  `reserved_tail[1]` on `EktTraceEntry`; modes took the rest, see
+  words it writes as 0 (`reserved_tail[8]` on most reports,
+  `reserved_tail2[1]` on `EktTraceEntry`; modes took the rest, see
   [modes](designer-guide.md#9-modes-alert-levels-and-other-states)). A
+  reserved field that gives up words is renamed (`reserved` becomes
+  `reserved2`, `reserved_tail` becomes `reserved_tail2`, and so on) while
+  its end offset and the struct size stay put, so code that touched the
+  old words stops compiling instead of reading a moved field. A
   later version gives a reserved word a meaning, with 0 meaning the old
   behaviour. A non-zero input word is
   refused (`EKT_STATUS_INVALID_ARGUMENT` for options; for a candidate row,

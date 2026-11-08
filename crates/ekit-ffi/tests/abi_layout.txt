@@ -83,7 +83,7 @@ struct EktBudgetReport size=96 align=8
   EktBudgetReport.spent_ns @48
   EktBudgetReport.state_version @56
   EktBudgetReport.wall_clock @64
-  EktBudgetReport.reserved_tail @68
+  EktBudgetReport.reserved_tail2 @68
 struct EktCutoffReport size=216 align=8
   EktCutoffReport.sizes_measured @0
   EktCutoffReport.cutoff_rows @4
@@ -129,7 +129,7 @@ struct EktReplayReport size=64 align=8
   EktReplayReport.life_records @36
   EktReplayReport.unrecorded_life_records @40
   EktReplayReport.first_unrecorded_life_record @44
-  EktReplayReport.reserved_tail @48
+  EktReplayReport.reserved_tail2 @48
 struct EktTrainReport size=64 align=4
   EktTrainReport.rows @0
   EktTrainReport.rows_used @4
@@ -163,7 +163,7 @@ struct EktTraceEntry size=60 align=4
   EktTraceEntry.mode_id @44
   EktTraceEntry.mode_from_id @48
   EktTraceEntry.mode_transition @52
-  EktTraceEntry.reserved_tail @56
+  EktTraceEntry.reserved_tail2 @56
 struct EktNpcCandidates size=1156 align=4
   EktNpcCandidates.npc_id @0
   EktNpcCandidates.interrupt @4
@@ -187,7 +187,7 @@ struct EktNpcCandidates size=1156 align=4
   EktNpcCandidates.variety_seed @1140
   EktNpcCandidates.mode_id @1144
   EktNpcCandidates.mode_age_pulses @1148
-  EktNpcCandidates.reserved @1152
+  EktNpcCandidates.reserved2 @1152
 struct EktCompactRow size=96 align=4
   EktCompactRow.npc_id @0
   EktCompactRow.interrupt @4

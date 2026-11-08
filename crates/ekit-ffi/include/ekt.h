@@ -792,7 +792,7 @@ typedef struct EktNpcCandidates {
   // Reserved for fields added after the ABI freeze. Must be 0: a row with
   // a non-zero word fails (it keeps its last decision), so a game built
   // for a later version is never silently misread.
-  uint32_t reserved[1];
+  uint32_t reserved2[1];
 } EktNpcCandidates;
 #endif
 
@@ -969,7 +969,7 @@ typedef struct EktTraceEntry {
   // 0 = none.
   uint32_t mode_transition;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[1];
+  uint32_t reserved_tail2[1];
 } EktTraceEntry;
 #endif
 
@@ -1257,7 +1257,7 @@ typedef struct EktBudgetReport {
   // the first reserved word, always 0.)
   uint32_t wall_clock;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[7];
+  uint32_t reserved_tail2[7];
 } EktBudgetReport;
 #endif
 
@@ -1329,7 +1329,7 @@ typedef struct EktReplayReport {
   // The first such record (`UINT32_MAX` if none).
   uint32_t first_unrecorded_life_record;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[4];
+  uint32_t reserved_tail2[4];
 } EktReplayReport;
 #endif
 
@@ -5093,7 +5093,7 @@ EKT_LAYOUT(offsetof(EktBudgetReport, budget_ns) == 40);
 EKT_LAYOUT(offsetof(EktBudgetReport, spent_ns) == 48);
 EKT_LAYOUT(offsetof(EktBudgetReport, state_version) == 56);
 EKT_LAYOUT(offsetof(EktBudgetReport, wall_clock) == 64);
-EKT_LAYOUT(offsetof(EktBudgetReport, reserved_tail) == 68);
+EKT_LAYOUT(offsetof(EktBudgetReport, reserved_tail2) == 68);
 
 EKT_LAYOUT(sizeof(EktCutoffReport) == 216);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCutoffReport) == 8);
@@ -5149,7 +5149,7 @@ EKT_LAYOUT(offsetof(EktReplayReport, first_mismatch_kind) == 32);
 EKT_LAYOUT(offsetof(EktReplayReport, life_records) == 36);
 EKT_LAYOUT(offsetof(EktReplayReport, unrecorded_life_records) == 40);
 EKT_LAYOUT(offsetof(EktReplayReport, first_unrecorded_life_record) == 44);
-EKT_LAYOUT(offsetof(EktReplayReport, reserved_tail) == 48);
+EKT_LAYOUT(offsetof(EktReplayReport, reserved_tail2) == 48);
 
 EKT_LAYOUT(sizeof(EktTrainReport) == 64);
 EKT_LAYOUT64(EKT_ALIGNOF(EktTrainReport) == 4);
@@ -5187,7 +5187,7 @@ EKT_LAYOUT(offsetof(EktTraceEntry, style_id) == 40);
 EKT_LAYOUT(offsetof(EktTraceEntry, mode_id) == 44);
 EKT_LAYOUT(offsetof(EktTraceEntry, mode_from_id) == 48);
 EKT_LAYOUT(offsetof(EktTraceEntry, mode_transition) == 52);
-EKT_LAYOUT(offsetof(EktTraceEntry, reserved_tail) == 56);
+EKT_LAYOUT(offsetof(EktTraceEntry, reserved_tail2) == 56);
 
 EKT_LAYOUT(sizeof(EktNpcCandidates) == 1156);
 EKT_LAYOUT64(EKT_ALIGNOF(EktNpcCandidates) == 4);
@@ -5213,7 +5213,7 @@ EKT_LAYOUT(offsetof(EktNpcCandidates, prev_verb_id) == 1136);
 EKT_LAYOUT(offsetof(EktNpcCandidates, variety_seed) == 1140);
 EKT_LAYOUT(offsetof(EktNpcCandidates, mode_id) == 1144);
 EKT_LAYOUT(offsetof(EktNpcCandidates, mode_age_pulses) == 1148);
-EKT_LAYOUT(offsetof(EktNpcCandidates, reserved) == 1152);
+EKT_LAYOUT(offsetof(EktNpcCandidates, reserved2) == 1152);
 
 EKT_LAYOUT(sizeof(EktCompactRow) == 96);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCompactRow) == 4);

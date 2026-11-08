@@ -791,7 +791,7 @@ pub struct EktBudgetReport {
     /// the first reserved word, always 0.)
     pub wall_clock: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 7],
+    pub reserved_tail2: [u32; 7],
 }
 
 /// What `ekt_engine_measure_cutoff` measured on this machine. Index
@@ -928,7 +928,7 @@ pub struct EktReplayReport {
     /// The first such record (`UINT32_MAX` if none).
     pub first_unrecorded_life_record: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 4],
+    pub reserved_tail2: [u32; 4],
 }
 
 /// What `ekt_train_file` did.
@@ -1073,7 +1073,7 @@ pub struct EktTraceEntry {
     /// 0 = none.
     pub mode_transition: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 1],
+    pub reserved_tail2: [u32; 1],
 }
 
 /// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
@@ -1152,7 +1152,7 @@ pub struct EktNpcCandidates {
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
     /// for a later version is never silently misread.
-    pub reserved: [u32; 1],
+    pub reserved2: [u32; 1],
 }
 
 /// One NPC of a compact batch (`ekt_thinker_think_compact`): the scalar
@@ -8994,7 +8994,7 @@ mirror!(
         spent_ns,
         state_version,
         wall_clock,
-        reserved_tail
+        reserved_tail2
     }
 );
 mirror!(
@@ -9044,7 +9044,7 @@ mirror!(
         life_records,
         unrecorded_life_records,
         first_unrecorded_life_record,
-        reserved_tail
+        reserved_tail2
     }
 );
 mirror!(
@@ -9085,7 +9085,7 @@ mirror!(
         mode_id,
         mode_from_id,
         mode_transition,
-        reserved_tail
+        reserved_tail2
     }
 );
 mirror!(
@@ -9112,7 +9112,7 @@ mirror!(
         variety_seed,
         mode_id,
         mode_age_pulses,
-        reserved
+        reserved2
     }
 );
 mirror!(

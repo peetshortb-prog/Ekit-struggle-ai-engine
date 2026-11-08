@@ -336,7 +336,7 @@ pub struct ReplayReport {
     /// The first such record (`u32::MAX` if none).
     pub first_unrecorded_life_record: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 4],
+    pub reserved_tail2: [u32; 4],
 }
 
 impl ReplayLog {
