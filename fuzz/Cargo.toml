@@ -76,3 +76,10 @@ path = "fuzz_targets/remote_proto.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "shares_text"
+path = "fuzz_targets/shares_text.rs"
+test = false
+doc = false
+bench = false
