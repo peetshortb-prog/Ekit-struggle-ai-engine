@@ -2521,7 +2521,10 @@ fn reject_vectors(out: &mut Out) {
         ),
         (
             "min-format-too-new",
-            ok.replace("min_format = 13", "min_format = 19"),
+            ok.replace(
+                "min_format = 13",
+                &format!("min_format = {}", BRAIN_FORMAT_VERSION + 1),
+            ),
             "min_format",
         ),
         (
@@ -2915,7 +2918,8 @@ fn reject_vectors(out: &mut Out) {
     let mut bad_version = good.clone();
     bad_version[8..12].copy_from_slice(&8u32.to_le_bytes());
     let mut too_new = good.clone();
-    too_new[8..12].copy_from_slice(&19u32.to_le_bytes());
+    // One past the current format, so the vector stays "too new".
+    too_new[8..12].copy_from_slice(&(BRAIN_FORMAT_VERSION + 1).to_le_bytes());
     let truncated = good[..good.len() - 4].to_vec();
     let mut trailing = good.clone();
     trailing.push(0);

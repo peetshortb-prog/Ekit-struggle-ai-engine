@@ -194,7 +194,7 @@ jobs:
           ./target/ekt_sync_two_machines 2>&1 | tee sync_two_machines.log
           grep -q '^ok: the tracer named tick ' sync_two_machines.log
       - name: Run the Rust sync-tracer demo (two machines, hash map order)
-        run: cargo run -p ekit-sync --example two_machines
+        run: cargo run -p ekit-sync --locked --example two_machines
 
   cpu_only:
     name: CPU-only build (no wgpu) + C thinker example
@@ -224,7 +224,7 @@ jobs:
         run: |
           cargo tree -p ekit-sync -e normal --prefix none | tee sync-deps.txt
           [ "$(wc -l < sync-deps.txt)" -eq 1 ] || { echo "::error::ekit-sync must depend on nothing"; exit 1; }
-          cargo test -p ekit-sync
+          cargo test -p ekit-sync --locked
       - name: Build the CPU-only ekit-ffi (release)
         run: |
           cargo build --locked -p ekit-ffi --release --no-default-features --features alloc-hooks
@@ -341,14 +341,14 @@ jobs:
           grep -q 'the_considerations_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
           grep -q 'the_golden_censuses_generate_the_same_bits_on_every_platform ... ok' wasm-test.log
           grep -q 'the_squad_battle_decides_the_same_bits_on_every_platform ... ok' wasm-test.log
-          cargo test -p ekit-sync --target wasm32-wasip1 --test sync 2>&1 | tee wasm-sync.log
+          cargo test -p ekit-sync --locked --target wasm32-wasip1 --test sync 2>&1 | tee wasm-sync.log
           grep -q 'tick_hash_is_the_documented_one_and_never_changes ... ok' wasm-sync.log
       - name: Build the CPU-only C library for wasm32-wasip1 and wasm32-unknown-unknown
         run: |
           cargo build --locked -p ekit-ffi --release --no-default-features --features alloc-hooks --target wasm32-wasip1
           cargo build --locked -p ekit-ffi --release --no-default-features --features alloc-hooks --target wasm32-unknown-unknown
           cargo build --locked -p ekit-core --release --target wasm32-unknown-unknown
-          cargo build -p ekit-sync --release --target wasm32-unknown-unknown
+          cargo build -p ekit-sync --locked --release --target wasm32-unknown-unknown
           ls -l target/wasm32-wasip1/release/libekt.a target/wasm32-wasip1/release/ekt.wasm \
             target/wasm32-unknown-unknown/release/libekt.a target/wasm32-unknown-unknown/release/ekt.wasm
       - name: A C program linked against libekt.a (wasi-sdk) re-decides the golden battles

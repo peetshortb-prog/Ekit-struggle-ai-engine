@@ -177,7 +177,16 @@ fn null_and_bad_arguments_are_reported() {
             ekt_ticket_release(ptr::null_mut(), t),
             EktStatus::NullPointer
         );
-        for (code, text) in [(8, "ring busy"), (9, "not ready"), (10, "invalid ticket")] {
+        for (code, text) in [
+            (8, "ring busy"),
+            (9, "not ready"),
+            (10, "invalid ticket"),
+            (
+                15,
+                "allocator locked: ekt_set_allocator must come first, once",
+            ),
+            (16, "not supported by this build"),
+        ] {
             assert_eq!(CStr::from_ptr(ekt_status_str(code)).to_str().unwrap(), text);
         }
 
