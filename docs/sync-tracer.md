@@ -241,8 +241,11 @@ Its own container with its own magic, unrelated to the `.ekreplay` replay
 format (which this does not change). Version 2 is version 1 with each
 channel's role and field names in the channel table; a log writes it only
 when a channel is described, so every other log still writes the same
-version 1 bytes as before. Readers read both; a version 1 file reads as
-every channel undescribed. Every integer is little-endian; there
+version 1 bytes as before. This version's readers read both; a version 1
+file reads as every channel undescribed. Older tools (`ekit-check`,
+`ekit-view`, `ekit-sync` and the Workbench before this release) read only
+version 1 and refuse a version 2 file, so leave channels undescribed while
+a peer or tool is older. Every integer is little-endian; there
 is no padding. A reader refuses another magic, another version, a bad
 checksum, and any tick or channel hash that does not match what the file
 holds.
@@ -309,7 +312,9 @@ diverge (or share no tick), 2 for a bad file, like the replay comparison.
 Fatelock compares traces from other tools through **EKIT-SYNC-TEXT 1**, a
 line-based text form of a `.ekitsync` file that any language can write
 (the spec is in `crates/ekit-sync/src/text.rs`; `SyncFile::from_text` /
-`to_text` in Rust):
+`to_text` in Rust). The first line is the header `ekit-sync-text 1`; case
+does not matter (`EKIT-SYNC-TEXT 1` reads the same), and Fatelock writes it
+in lower case:
 
 ```text
 ekit-sync-text 1

@@ -28,12 +28,22 @@
   decision channel 'ai' differs first, entity 7, field 'action'`);
   undescribed channels are inferred and the report says so.
   `EktSyncDivergence.reserved` is now `culprit` (`EKT_SYNC_CULPRIT_*`, 0 as
-  before); `ekt_sync_report` returns the text report. A log with a described
-  channel writes `.ekitsync` version 2 (roles and fields in the channel
-  table); other logs still write version 1, byte for byte. New
-  EKIT-SYNC-TEXT 1 interchange and a dependency-free `ekit-sync` command
-  line (`diff`, `import`, `text`) to bring in GGRS, Tickwise and Photon
-  Quantum checksums; `examples/ggrs_adapter.rs`.
+  before); `ekt_sync_report` returns the text report.
+  `ekt_sync_describe_channel` and the `EKT_SYNC_ROLE_*` constants are in the
+  1.0 core (`ekt_core.h`, 38 functions); `ekt_sync_report` and
+  `EKT_SYNC_CULPRIT_*` are experimental, like `ekt_sync_first_divergence`.
+  An AI verdict says the game state and inputs agree only when such
+  channels were recorded, and a verdict on an inferred role says so.
+- **`.ekitsync` version 2.** A log with a described channel writes
+  `.ekitsync` version 2 (roles and fields in the channel table), which only
+  this version's tools read: older `ekit-check`, `ekit-view`, `ekit-sync`
+  and Workbench builds refuse it as an unknown version. A log that
+  describes no channel still writes version 1, byte for byte, so leave
+  channels undescribed while a peer or tool is older.
+- New `EKIT-SYNC-TEXT 1` interchange (first line `ekit-sync-text 1`, read
+  in any case, written in lower case) and a dependency-free `ekit-sync`
+  command line (`diff`, `import`, `text`) to bring in GGRS, Tickwise and
+  Photon Quantum checksums; `examples/ggrs_adapter.rs`.
 
 - Renamed reserved fields that shrank; layout unchanged.
   `EktBudgetReport.reserved_tail` -> `reserved_tail2` (`[7]`),

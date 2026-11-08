@@ -13,6 +13,9 @@
 //! sum <channel> <count> <hash>              a channel's summary only
 //! ```
 //!
+//! * The first line is the header `ekit-sync-text 1`, in any case
+//!   (`EKIT-SYNC-TEXT 1` reads the same); [`SyncFile::to_text`] writes it
+//!   in lower case.
 //! * `<id>`: a number, or `*` for the id [`channel_id_for`] derives from
 //!   the name (the same on every machine, so two exports line up).
 //! * `<role>`: `auto`, `host` (game state), `input`, `ai`.
@@ -51,8 +54,19 @@ use crate::{
     NO_ENTITY, ROLE_AI, ROLE_AUTO, ROLE_HOST, ROLE_INPUT, TICK_RECORDS_DROPPED,
 };
 
-/// The first line of every `EKIT-SYNC-TEXT 1` file.
+/// The first line of every `EKIT-SYNC-TEXT 1` file, as written (reading
+/// ignores case).
 pub const TEXT_HEADER: &str = "ekit-sync-text 1";
+
+/// Whether `line` is the header: `ekit-sync-text 1` in any case, words
+/// separated by any whitespace.
+fn is_header(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    matches!(
+        (words.next(), words.next(), words.next()),
+        (Some(w), Some("1"), None) if w.eq_ignore_ascii_case("ekit-sync-text")
+    )
+}
 
 /// The channel id `channel * <role> <name>` gets: the low 32 bits of the
 /// FNV-1a 64 hash of the name's bytes.
@@ -258,8 +272,7 @@ impl SyncFile {
             .by_ref()
             .find(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
         match first {
-            Some((_, l)) if l.split_whitespace().collect::<Vec<_>>() == ["ekit-sync-text", "1"] => {
-            }
+            Some((_, l)) if is_header(l) => {}
             Some((n, _)) => {
                 return Err(err(
                     n,

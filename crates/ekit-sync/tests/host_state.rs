@@ -493,6 +493,10 @@ fn hand_written_text_imports_and_compares() {
     let a = SyncFile::from_text(HOST_TEXT).unwrap();
     let b = SyncFile::from_text(&HOST_TEXT.replace("r 2 2 f32 2 4", "r 2 2 f32 2.5 4")).unwrap();
     assert_eq!(a.ticks.len(), 2);
+    // The header reads in any case.
+    let upper = HOST_TEXT.replacen("ekit-sync-text 1", "EKIT-SYNC-TEXT 1", 1);
+    assert_ne!(upper, HOST_TEXT);
+    assert_eq!(SyncFile::from_text(&upper).unwrap(), a);
     // `*` ids come from the name, the same on every machine.
     let id = channel_id_for(b"npc-actions");
     assert_eq!(a.channel_name(id), Some("npc-actions"));
@@ -513,6 +517,7 @@ fn hand_written_text_imports_and_compares() {
 fn bad_text_names_the_line() {
     for (text, want) in [
         ("ekit-sync-text 2\n", "line 1"),
+        ("EKIT-SYNC-TEXT 1 extra\n", "line 1"),
         ("hello\n", "line 1"),
         ("ekit-sync-text 1\nr 1 - u32 1\n", "line 2"),
         ("ekit-sync-text 1\ntick 1\nr 9 - u32 1\n", "line 3"),
