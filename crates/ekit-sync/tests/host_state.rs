@@ -487,3 +487,50 @@ fn bad_text_names_the_line() {
         assert!(e.contains(want), "{text:?}: {e}");
     }
 }
+
+/// What a Tickwise exporter writes (docs/sync-tracer.md): one channel per
+/// state-dump path (`*` ids from the path), the per-tick light hash, and
+/// the input frames on an input channel.
+fn tickwise_export(vx: &str, input: &str) -> String {
+    format!(
+        "ekit-sync-text 1
+channel * input tickwise.input
+channel * host tickwise.light_hash
+channel * host players[2].velocity.x
+channel * host players[2].alive
+channel * host players.len
+tick 120
+r tickwise.input - bytes 0a01
+r tickwise.light_hash - u64 0x9e3779b97f4a7c15
+r players[2].velocity.x - f32 3.5
+r players[2].alive - u32 1
+r players.len - u64 4
+tick 121
+r tickwise.input - bytes {input}
+r tickwise.light_hash - u64 0x1234
+r players[2].velocity.x - f32 {vx}
+r players[2].alive - u32 1
+r players.len - u64 4
+"
+    )
+}
+
+#[test]
+fn a_tickwise_style_export_names_the_dump_path_or_the_inputs() {
+    let a = SyncFile::from_text(&tickwise_export("3.5", "0a01")).unwrap();
+    let state = SyncFile::from_text(&tickwise_export("3.25", "0a01")).unwrap();
+    let d = first_divergence(&a, &state);
+    assert_eq!((d.tick, d.culprit), (121, Culprit::Host));
+    assert_eq!(d.channel, channel_id_for(b"players[2].velocity.x"));
+    let text = d.to_text(&a, &state, "a", "b");
+    assert!(
+        text.contains("not the AI: game state channel 'players[2].velocity.x' differs first"),
+        "{text}"
+    );
+    let inputs = SyncFile::from_text(&tickwise_export("3.25", "0a02")).unwrap();
+    let d = first_divergence(&a, &inputs);
+    assert_eq!((d.tick, d.culprit), (121, Culprit::Input));
+    assert_eq!(d.byte_offset, Some(1));
+    // Round trip through the binary file.
+    assert_eq!(SyncFile::parse(&a.to_vec()).unwrap(), a);
+}
