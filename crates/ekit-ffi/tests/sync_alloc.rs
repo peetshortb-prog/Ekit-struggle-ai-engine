@@ -6,37 +6,19 @@
 //! Own test binary with no test harness (`harness = false`): the counter is
 //! process-wide, and libtest's own threads would allocate at random moments.
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use ekt::*;
 
-struct Counting;
-
-static ALLOCS: AtomicU64 = AtomicU64::new(0);
-
-// SAFETY: forwards to the system allocator; only counts.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: same contract as the caller's.
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        // SAFETY: same contract as the caller's.
-        unsafe { System.dealloc(p, l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        // SAFETY: same contract as the caller's.
-        unsafe { System.realloc(p, l, n) }
-    }
+/// Allocations so far, from the library's own counting allocator
+/// (`alloc-hooks`, on by default for the C library).
+fn allocs() -> u64 {
+    let mut st = EktMemoryStats::default();
+    // SAFETY: live local.
+    assert_eq!(unsafe { ekt_memory_stats(&mut st) }, EktStatus::Ok);
+    st.allocations
 }
-
-#[global_allocator]
-static A: Counting = Counting;
 
 fn ok(s: EktStatus) {
     assert_eq!(s, EktStatus::Ok);
@@ -70,7 +52,7 @@ fn main() {
             unsafe { ekt_sync_end_tick(log, ptr::null_mut()) },
             EktStatus::Ok
         );
-        let before = ALLOCS.load(Ordering::Relaxed);
+        let before = allocs();
         let mut acc = 0u64;
         for t in 0..1_000u64 {
             let pos = [t as f32, 1.0, 2.0];
@@ -119,7 +101,7 @@ fn main() {
                 }
             }
         }
-        let after = ALLOCS.load(Ordering::Relaxed);
+        let after = allocs();
         assert_eq!(
             after - before,
             0,
