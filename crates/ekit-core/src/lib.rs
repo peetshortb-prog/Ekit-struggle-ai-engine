@@ -36,6 +36,7 @@ pub mod life;
 pub mod lint;
 pub mod modes;
 pub mod perception;
+pub mod plan;
 mod pool;
 pub mod replay;
 pub mod routine;
@@ -62,7 +63,7 @@ pub use crowd::{
 pub use curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 pub use error::{CoreError, Result};
 pub use graph::{Graph, Op, ValueId};
-pub use life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS, MEMORY_LEN};
+pub use life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS, LIFE_ROW_WORDS_V8, MEMORY_LEN};
 pub use modes::{
     CmpOp, Condition, ModeDef, ModeState, Modes, Transition, MAX_CONDITIONS, MAX_MODES,
     MAX_TRANSITIONS,
@@ -71,6 +72,10 @@ pub use perception::{
     KnownTarget, MemoryConfig, MemoryTable, MemoryView, NoiseEvent, PerceiveInput, PerceiveTarget,
     PerceptionBinding, SearchWaypoint, SearchedSpot, Stimulus, MAX_KNOWN_TARGETS,
     MAX_PERCEIVE_TARGETS, MAX_SEARCHED, MAX_STIMULI, PERCEPTION_OUTPUTS,
+};
+pub use plan::{
+    PlanAction, PlanDef, PlanGoal, PlanInfo, PlanReport, PlanStatus, PlanWhy, Planner,
+    SearchResult, DEFAULT_PLAN_NODES, MAX_FACTS, MAX_PLAN_NODES,
 };
 pub use replay::{
     decisions_digest, replay_file, replay_file_with_digest, resident_info, trim_replay, LifeCall,

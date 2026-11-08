@@ -143,10 +143,11 @@ pub const EKT_PLAN_LEN: usize = 8;
 pub const EKT_MEMORY_LEN: usize = 8;
 
 /// `u32` words of one resident's whole state as `ekt_life_save_rows` copies
-/// it (goal, plan, clocks, the goal an interrupt saved, the event ring). The
-/// words are opaque: a replay record carries them (replay format 8) and only
-/// the engine reads them.
-pub const EKT_LIFE_ROW_WORDS: usize = 34;
+/// it (goal, plan, clocks, the goal an interrupt saved, the event ring, the
+/// planner state). The words are opaque: a replay record carries them
+/// (replay format 11; 34 words without the planner state in formats 8 to
+/// 10) and only the engine reads them.
+pub const EKT_LIFE_ROW_WORDS: usize = 45;
 
 /// `EktReplayReport::first_mismatch_kind`: nothing differed.
 pub const EKT_REPLAY_MISMATCH_NONE: u32 = 0;
@@ -204,6 +205,36 @@ pub const EKT_MAX_NEEDS: usize = 8;
 /// `EktRoutineRow::order_code` / `EktOrderSlot::order_code` value meaning
 /// "no order".
 pub const EKT_NO_ORDER: u32 = 0;
+/// `ekt_brain_name` kinds: planner facts (`facts = ...`), by fact id (bit
+/// `k` of the word `ekt_life_set_facts` takes); 0 names for a brain without
+/// a planner.
+pub const EKT_NAME_FACT: u32 = 12;
+/// Most planner facts one brain may declare: one 64-bit word per resident.
+pub const EKT_MAX_FACTS: usize = 64;
+/// Largest `plan_nodes` (planner expansions per search) a brain may set.
+pub const EKT_MAX_PLAN_NODES: u32 = 1024;
+
+/// `EktLifePlanInfo::status`: the goal is not `plan auto` (or none).
+pub const EKT_PLANNER_NONE: u32 = 0;
+/// `EktLifePlanInfo::status`: the plan in the resident's plan slots is current.
+pub const EKT_PLANNER_READY: u32 = 1;
+/// `EktLifePlanInfo::status`: a plan is needed and not made yet (the goal
+/// just changed, or the call's planner node budget ran out); the plan slots
+/// keep the previous plan.
+pub const EKT_PLANNER_PENDING: u32 = 2;
+/// `EktLifePlanInfo::status`: the last search found no plan; it is retried
+/// when the facts change.
+pub const EKT_PLANNER_FAILED: u32 = 3;
+/// `EktLifePlanInfo::why`: no plan was made yet.
+pub const EKT_PLANNER_WHY_NONE: u32 = 0;
+/// `EktLifePlanInfo::why`: the goal was picked, interrupted into or resumed.
+pub const EKT_PLANNER_WHY_GOAL_SET: u32 = 1;
+/// `EktLifePlanInfo::why`: the next step's `pre` no longer held.
+pub const EKT_PLANNER_WHY_STEP_FAILED: u32 = 2;
+/// `EktLifePlanInfo::why`: a fact the plan read (a later step's `pre` or a
+/// `want`) was not what the plan expected, or a failed search's facts
+/// changed.
+pub const EKT_PLANNER_WHY_FACT_CHANGED: u32 = 3;
 
 /// `EktResidentInfo::deadline_pulse` value meaning "no deadline".
 pub const EKT_NO_DEADLINE: u64 = 0xFFFF_FFFF_FFFF_FFFF;
@@ -827,7 +858,7 @@ pub struct EktReplayReport {
     /// What differed first: `EKT_REPLAY_MISMATCH_*` (`_NONE` when nothing
     /// did).
     pub first_mismatch_kind: u32,
-    /// Records of calls on the life path (replay format 8).
+    /// Records of calls on the life path (replay format 8 and later).
     pub life_records: u32,
     /// Life records whose residents started from a state the previous
     /// records and the recorded life events do not explain: the table
@@ -1246,6 +1277,53 @@ pub struct EktModeState {
     pub transition: u32,
     /// Written as 0.
     pub reserved_tail: [u32; 4],
+}
+
+/// One resident's planner state (`ekt_life_plan_info`), as the last life
+/// call left it. The plan itself is `EktResidentInfo.plan` / `plan_step`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EktLifePlanInfo {
+    /// The facts the game last reported (`ekt_life_set_facts`).
+    pub facts: u64,
+    /// The facts the current plan (or failed search) started from.
+    pub plan_facts: u64,
+    /// The pulse the plan was made.
+    pub planned_pulse: u64,
+    /// `EKT_PLANNER_*` status.
+    pub status: u32,
+    /// `EKT_PLANNER_WHY_*`: why the plan was (last) made.
+    pub why: u32,
+    /// The plan's cost: its steps' costs summed in step order.
+    pub cost: f32,
+    /// Nodes the search that made it expanded.
+    pub nodes_expanded: u32,
+    /// Non-zero when that search stopped at `plan_nodes` without a plan.
+    pub hit_node_cap: u32,
+    /// Written as 0.
+    pub reserved: u32,
+}
+
+/// What the planner did in a thinker's last life call
+/// (`ekt_thinker_planner_report`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EktPlannerReport {
+    /// Searches that found a plan.
+    pub plans_made: u32,
+    /// Searches that found none (none within `plan_len` steps, or
+    /// `plan_nodes` was hit).
+    pub plans_failed: u32,
+    /// Rows that needed a plan but were left for a later call because the
+    /// node budget left could not pay a full search; they keep their
+    /// previous plan.
+    pub plans_deferred: u32,
+    /// Nodes expanded by every search of the call.
+    pub nodes_expanded: u32,
+    /// The call's node budget (`0` = none).
+    pub node_budget: u32,
+    /// Written as 0.
+    pub reserved: u32,
 }
 
 thread_local! {
@@ -3250,6 +3328,7 @@ fn brain_names(b: &Brain, kind: u32) -> Result<std::borrow::Cow<'_, [String]>, E
                 .flat_map(|s| s.blocks.iter().map(|x| x.name.clone()))
                 .collect(),
         ),
+        EKT_NAME_FACT => Cow::Borrowed(&b.planner().facts),
         _ => return Err(fail(EktStatus::InvalidArgument, "unknown name kind")),
     })
 }
@@ -4814,7 +4893,7 @@ pub unsafe extern "C" fn ekt_life_clear(life: *mut EktLife, resident: u32) -> Ek
 }
 
 /// `ekt_life_push_event`, recorded: the event goes into `replay` first (a
-/// life event; the file becomes replay format 8), then into the table, so
+/// life event; the file becomes replay format 11), then into the table, so
 /// the replay runs life forward through it. A game that records life calls
 /// (`ekt_replay_record_life`) should push every event this way: the next
 /// life record of the resident carries its state with the event anyway, but
@@ -5024,6 +5103,209 @@ pub unsafe extern "C" fn ekt_life_copy(dst: *mut EktLife, src: *const EktLife) -
         let s =
             unsafe { src.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "src is NULL"))?;
         d.inner.copy_from(&s.inner).map_err(map_err)
+    })
+}
+
+/// Report `resident`'s world facts for the planner: bit `k` is fact `k` of
+/// the brain's `facts = ...` (`ekt_brain_name` with `EKT_NAME_FACT`). Set
+/// them before `ekt_thinker_think_life`; they stay until set again
+/// (`ekt_life_clear` zeroes them). A resident whose goal is `plan auto`
+/// plans from them: its plan is made again when the next step's `pre`
+/// fails or a fact the plan reads is not what it expected. Copied by
+/// `ekt_life_copy` and hashed by `ekt_life_hash`. Replay: every life record
+/// carries each resident's facts before and after the call (replay format
+/// 11); set them with `ekt_life_set_facts_recorded` so the replay also sees
+/// them between calls.
+///
+/// # Safety
+/// `life` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_set_facts(
+    life: *mut EktLife,
+    resident: u32,
+    facts: u64,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let l =
+            unsafe { life.as_mut() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        l.inner.set_facts(resident, facts).map_err(map_err)
+    })
+}
+
+/// `ekt_life_set_facts`, recorded (see `ekt_life_push_event_recorded`): the
+/// facts go into `replay` first (a life event; the file becomes replay
+/// format 11), then into the table. On error nothing is recorded or
+/// changed. Allocates nothing.
+///
+/// # Safety
+/// `life` and `replay` must be live handles.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_set_facts_recorded(
+    life: *mut EktLife,
+    replay: *mut EktReplay,
+    resident: u32,
+    facts: u64,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let l =
+            unsafe { life.as_mut() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        // SAFETY: as above.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        l.inner
+            .set_facts_recorded(&mut r.inner, resident, facts)
+            .map_err(map_err)
+    })
+}
+
+/// Read one resident's planner state: its facts, the facts its plan started
+/// from, status, why the plan was made, cost, nodes and pulse.
+///
+/// # Safety
+/// `life` must be a live handle; `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_plan_info(
+    life: *const EktLife,
+    resident: u32,
+    out: *mut EktLifePlanInfo,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        if !out.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out is misaligned"));
+        }
+        let i = l.inner.plan_info(resident).map_err(map_err)?;
+        let o = EktLifePlanInfo {
+            facts: i.facts,
+            plan_facts: i.plan_facts,
+            planned_pulse: i.planned_pulse,
+            status: i.status,
+            why: i.why,
+            cost: i.cost,
+            nodes_expanded: i.nodes_expanded,
+            hit_node_cap: i.hit_node_cap,
+            reserved: 0,
+        };
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out.write(o) };
+        Ok(())
+    })
+}
+
+/// Why `resident` follows its plan, as plain lines: its goal and wants,
+/// the facts, the plan (steps, next step, cost, nodes, the pulse it was
+/// made and why), or why there is none (nothing within `plan_len`, the node
+/// cap, the call's node budget). `brain` is the brain the table was last
+/// decided with. Writes the text into `buf` (up to `buf_len` bytes, always
+/// NUL-terminated when `buf_len > 0`); `*out_len` (may be NULL) is its full
+/// length. Tools use: it allocates.
+///
+/// # Safety
+/// `brain` and `life` live handles; `buf` valid for `buf_len` writes (NULL
+/// allowed when `buf_len == 0`); `out_len` NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_explain_plan(
+    brain: *const EktBrain,
+    life: *const EktLife,
+    resident: u32,
+    buf: *mut c_char,
+    buf_len: usize,
+    out_len: *mut usize,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        // SAFETY: as above.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        let text = ekit_core::explain::plan_text(&b.inner, &l.inner, resident).map_err(map_err)?;
+        let bytes = text.as_bytes();
+        if !out_len.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_len.write(bytes.len()) };
+        }
+        if buf_len > 0 {
+            if buf.is_null() {
+                return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+            }
+            let n = bytes.len().min(buf_len - 1);
+            // SAFETY: `buf` is non-null and valid for `buf_len` writes.
+            unsafe {
+                ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
+                buf.add(n).write(0);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Cap the planner's node expansions per `ekt_thinker_think_life` call,
+/// across all rows (`0`, the default, = no cap): a budget like a time
+/// budget, but clock-free. Rows plan in batch order; a row that needs a
+/// plan when less than its brain's `plan_nodes` is left is deferred
+/// (`EKT_PLANNER_PENDING`): it keeps its previous plan and plans in a later
+/// call. A row that does plan gets exactly the plan it would without a
+/// budget. Which rows plan depends on the batch order: keep it fixed for
+/// lockstep.
+///
+/// # Safety
+/// `thinker` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_set_planner_budget(
+    thinker: *mut EktThinker,
+    nodes: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let t = unsafe { thinker.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        t.inner.set_plan_budget(nodes);
+        Ok(())
+    })
+}
+
+/// What the planner did in the thinker's last decision call: plans made,
+/// failed and deferred, nodes expanded, and the budget (only the budget is
+/// non-zero after a call that is not `ekt_thinker_think_life`, or for a
+/// brain without a planner).
+///
+/// # Safety
+/// `thinker` must be a live handle; `out` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_thinker_planner_report(
+    thinker: *const EktThinker,
+    out: *mut EktPlannerReport,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let t = unsafe { thinker.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "thinker is NULL"))?;
+        if out.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out is NULL"));
+        }
+        if !out.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out is misaligned"));
+        }
+        let r = t.inner.plan_report();
+        let o = EktPlannerReport {
+            plans_made: r.plans_made,
+            plans_failed: r.plans_failed,
+            plans_deferred: r.plans_deferred,
+            nodes_expanded: r.nodes_expanded,
+            node_budget: r.node_budget,
+            reserved: 0,
+        };
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out.write(o) };
+        Ok(())
     })
 }
 
@@ -6822,7 +7104,7 @@ pub unsafe extern "C" fn ekt_replay_record_squad(
     })
 }
 
-/// Record one `ekt_thinker_think_life` call (replay format 8): what
+/// Record one `ekt_thinker_think_life` call (replay format 11): what
 /// `ekt_replay_record` stores, each row's mode after the call (`modes`,
 /// `batch_rows` long from `ekt_thinker_modes`, or NULL for a brain without
 /// modes), the call's `pulse` and `residents`, each row's resident state
@@ -6927,6 +7209,27 @@ pub unsafe extern "C" fn ekt_replay_record_life(
                 &l.inner,
             )
             .map_err(map_err)
+    })
+}
+
+/// The planner node budget the life calls recorded from now on ran with:
+/// pass the thinker's (`ekt_thinker_set_planner_budget`) so the replay
+/// defers the same rows (replay format 11 stores it in each life record).
+/// `0`, the default, = none.
+///
+/// # Safety
+/// `replay` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_replay_set_planner_budget(
+    replay: *mut EktReplay,
+    nodes: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        r.inner.set_plan_budget(nodes);
+        Ok(())
     })
 }
 
@@ -7065,7 +7368,7 @@ unsafe fn path_arg<'a>(p: *const c_char) -> Result<&'a str, EktStatus> {
 /// call, and its state before the call against what the previous records
 /// and the recorded life events left, counted in `unrecorded_life_records`).
 /// The first mismatch is named in `*out_report`, with its kind
-/// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 10 reads. A file that cannot be read or decoded returns
+/// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 11 reads. A file that cannot be read or decoded returns
 /// `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 ///
 /// # Safety
@@ -8774,6 +9077,19 @@ const _: () = assert!(
         && EKT_REPLAY_MISMATCH_ROUTINE == ekit_core::replay::mismatch::ROUTINE
         && std::mem::offset_of!(EktReplayReport, first_unrecorded_life_record)
             == std::mem::offset_of!(ekit_core::ReplayReport, first_unrecorded_life_record)
+);
+const _: () = assert!(
+    std::mem::size_of::<EktLifePlanInfo>() == std::mem::size_of::<ekit_core::PlanInfo>()
+        && std::mem::size_of::<EktLifePlanInfo>() == 48
+        && std::mem::offset_of!(EktLifePlanInfo, status)
+            == std::mem::offset_of!(ekit_core::PlanInfo, status)
+        && std::mem::size_of::<EktPlannerReport>() == std::mem::size_of::<ekit_core::PlanReport>()
+        && std::mem::size_of::<EktPlannerReport>() == 24
+        && EKT_MAX_FACTS == ekit_core::MAX_FACTS
+        && EKT_MAX_PLAN_NODES == ekit_core::MAX_PLAN_NODES
+        && EKT_PLANNER_FAILED == ekit_core::PlanStatus::Failed as u32
+        && EKT_PLANNER_PENDING == ekit_core::PlanStatus::Pending as u32
+        && EKT_PLANNER_WHY_FACT_CHANGED == ekit_core::PlanWhy::FactChanged as u32
 );
 const _: () =
     assert!(std::mem::size_of::<EktNpcCandidates>() == std::mem::size_of::<NpcCandidates>());

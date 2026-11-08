@@ -1,4 +1,4 @@
-//! Replay format 8: a recording of calls on the life path re-decides bit for
+//! Replay format 8 (11 with the planner words): a recording of calls on the life path re-decides bit for
 //! bit (decisions, modes and every resident's state after each call), any
 //! trimmed window of it re-decides on its own, and the replay says what
 //! differed first when something did.
@@ -7,7 +7,9 @@ mod common;
 
 use common::life_battle::{self, Faults, PULSES, ROWS};
 use ekit_core::replay::mismatch;
-use ekit_core::{resident_info, trim_replay, Brain, LifeOp, ReplayFile, LIFE_ROW_WORDS, NO_ID};
+use ekit_core::{
+    resident_info, trim_replay, Brain, LifeOp, ReplayFile, LIFE_ROW_WORDS, LIFE_ROW_WORDS_V8, NO_ID,
+};
 
 fn version(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes[8..12].try_into().unwrap())
@@ -16,7 +18,7 @@ fn version(bytes: &[u8]) -> u32 {
 #[test]
 fn a_life_recording_re_decides_decisions_and_resident_state() {
     let (bytes, _, table) = life_battle::record(8 << 20, Faults::default());
-    assert_eq!(version(&bytes), 8);
+    assert_eq!(version(&bytes), 11);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.records.len() as u64, PULSES);
     assert!(file.records.iter().all(|r| r.life.is_some()));
@@ -70,7 +72,7 @@ fn life_really_ran_goals_plans_memory_and_deadlines() {
             remembered |= i.memory_len > 0;
             interrupted |= i.interrupted != 0;
             // The last word is the goal pass's change: 2 = deadline passed.
-            deadline |= l.row_after(k)[LIFE_ROW_WORDS - 1] == 2;
+            deadline |= l.row_after(k)[LIFE_ROW_WORDS_V8 - 1] == 2;
         }
     }
     for g in ["stay_close", "make_camp", "survive"] {
@@ -194,7 +196,7 @@ fn a_resident_that_comes_out_differently_is_named() {
 
 #[test]
 fn a_log_without_life_keeps_its_old_format() {
-    // Life events alone make a format-8 file; no life at all stays 6.
+    // Life events alone make a format-11 file; no life at all stays 6.
     let brain = Brain::from_text(life_battle::COMPANION).unwrap();
     let ad =
         ekit_core::ObservationAdapter::from_text(life_battle::COMPANION_ADAPTER, &brain).unwrap();
@@ -203,7 +205,7 @@ fn a_log_without_life_keeps_its_old_format() {
     let mut log2 = log.clone();
     let mut t = ekit_core::LifeTable::new(4).unwrap();
     t.push_event_recorded(&mut log2, 2, 1).unwrap();
-    assert_eq!(version(&log2.to_bytes()), 8);
+    assert_eq!(version(&log2.to_bytes()), 11);
     // A bad resident is refused and records nothing.
     assert!(t.push_event_recorded(&mut log2, 9, 1).is_err());
     assert!(t.clear_recorded(&mut log2, 9).is_err());
@@ -223,7 +225,7 @@ fn resident_words_round_trip_and_bad_words_are_refused() {
         assert_eq!(t.info(r).unwrap(), table.info(r).unwrap());
     }
     let mut w = table.row_words(12).unwrap();
-    w[LIFE_ROW_WORDS - 3] = 9; // more remembered events than the ring holds
+    w[LIFE_ROW_WORDS_V8 - 3] = 9; // more remembered events than the ring holds
     assert!(t.set_row_words(12, &w).is_err());
     assert!(t.set_row_words(12, &w[..5]).is_err());
     assert_eq!(t.row_words(12).unwrap(), table.row_words(12).unwrap());
@@ -255,9 +257,13 @@ fn a_decoded_life_file_re_encodes_to_the_same_bytes() {
                     t.push_event_recorded(&mut log, resident, event).unwrap()
                 }
                 LifeOp::Forget { resident } => t.clear_recorded(&mut log, resident).unwrap(),
+                LifeOp::SetFacts { resident, facts } => {
+                    t.set_facts_recorded(&mut log, resident, facts).unwrap()
+                }
             }
         }
         let l = r.life.as_ref().unwrap();
+        log.set_plan_budget(l.plan_budget);
         log.record_life_words(
             r.state_version,
             &r.raw,

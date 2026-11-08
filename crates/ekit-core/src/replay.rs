@@ -20,7 +20,7 @@ use crate::brain::Brain;
 use crate::brain::NO_ID;
 use crate::coord::SquadRow;
 use crate::error::{CoreError, Result};
-use crate::life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS};
+use crate::life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS, LIFE_ROW_WORDS_V8};
 use crate::modes::ModeState;
 use crate::perception::{
     from_words, words_of, MemoryConfig, MemoryTable, NoiseEvent, PerceiveInput, PerceptionBinding,
@@ -61,13 +61,23 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// records ([`ReplayLog::record_routine`]): the call's pulse, every row's
 /// [`RoutineRow`] before and after, the order board before the call and
 /// each row's mode; only a log that holds one is written as format 10.
-pub const REPLAY_FORMAT_VERSION: u32 = 10;
+/// Version 11 (the planner, brain format 18) widens life records: each
+/// resident's state carries the planner words too ([`LIFE_ROW_WORDS`]; 34
+/// words in formats 8 to 10, read with the planner words 0), a life record
+/// carries the planner node budget the call ran with
+/// ([`ReplayLog::set_plan_budget`]), and a life event may set a resident's
+/// facts ([`LifeTable::set_facts_recorded`]). A log with life records or
+/// events is written as format 11.
+pub const REPLAY_FORMAT_VERSION: u32 = 11;
 /// Format written when the log holds a routine record.
 pub const REPLAY_FORMAT_ROUTINE: u32 = 10;
 /// First replay format that may hold life records and events.
 const LIFE_FORMAT: u32 = 8;
 /// First replay format that may hold squad records.
 const SQUAD_FORMAT: u32 = 9;
+/// First replay format whose life records carry the planner words and the
+/// node budget, and whose life events may set facts.
+const LIFE_PLAN_FORMAT: u32 = 11;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
@@ -105,15 +115,30 @@ const PHEAD_WORDS: usize = 4;
 /// then the call's flags and pulse, each row's resident and every row's
 /// resident state before and after the call.
 const RECORD_MARKER_LIFE: u32 = 0x5245_434c; // "RECL"
-/// Life record header words: the plain header, flags, pulse (2).
-const LHEAD_WORDS: usize = HEAD_WORDS + 3;
+/// Life record header words: the plain header, flags, pulse (2), planner
+/// node budget (format 11).
+const LHEAD_WORDS: usize = HEAD_WORDS + 4;
+/// Life record header words in formats 8 to 10 (no node budget).
+const LHEAD_WORDS_V8: usize = HEAD_WORDS + 3;
 /// Life record flag: each row's [`ModeState`] follows the decisions.
 const LIFE_FLAG_MODES: u32 = 1;
-/// A life event between calls (format 8): marker, op, resident, value.
+/// A life event between calls (format 8): marker, op, resident, value
+/// (and, for [`OP_SET_FACTS`], the facts' high word).
 const RECORD_MARKER_LIFE_OP: u32 = 0x5245_434f; // "RECO"
 const OP_WORDS: usize = 4;
 pub(crate) const OP_REMEMBER: u32 = 1;
 pub(crate) const OP_FORGET: u32 = 2;
+/// Set a resident's facts (format 11): five words, the facts low then high.
+pub(crate) const OP_SET_FACTS: u32 = 3;
+
+/// Words of a life event with op `op`.
+fn op_words(op: u32) -> usize {
+    if op == OP_SET_FACTS {
+        OP_WORDS + 1
+    } else {
+        OP_WORDS
+    }
+}
 
 /// What differed first in a replay ([`ReplayReport::first_mismatch_kind`]).
 pub mod mismatch {
@@ -264,6 +289,9 @@ pub struct ReplayLog {
     squad_records: u64,
     /// Routine records held (the file is format 10 only with one).
     routines: u64,
+    /// The planner node budget life records are stored with
+    /// ([`Self::set_plan_budget`]).
+    plan_budget: u32,
     /// Life records held (counted in `records` too) and life events held
     /// (not counted in `records`).
     lives: u64,
@@ -342,9 +370,17 @@ impl ReplayLog {
             perceptions: 0,
             squad_records: 0,
             routines: 0,
+            plan_budget: 0,
             lives: 0,
             life_ops: 0,
         })
+    }
+
+    /// The planner node budget the life calls recorded from now on ran with:
+    /// set it to the thinker's ([`CpuThinker::set_plan_budget`]) so the
+    /// replay defers the same rows. `0` (the default) = none.
+    pub fn set_plan_budget(&mut self, nodes: u32) {
+        self.plan_budget = nodes;
     }
 
     /// Records held now.
@@ -526,8 +562,7 @@ impl ReplayLog {
     /// re-decides the call from `life_before` and checks the decisions, the
     /// modes and every resident's state after the call bit for bit, so the
     /// record needs nothing before it: a window that starts here re-decides.
-    /// Allocates nothing. The file becomes replay format 8 (9 when it also
-    /// holds squad records).
+    /// Allocates nothing. The file becomes replay format 11.
     #[allow(clippy::too_many_arguments)]
     pub fn record_life(
         &mut self,
@@ -649,24 +684,29 @@ impl ReplayLog {
     /// Store one life event (see [`LifeTable::push_event_recorded`] and
     /// [`LifeTable::clear_recorded`], which have checked it). Allocates
     /// nothing.
-    pub(crate) fn record_life_op(&mut self, op: u32, resident: u32, value: u32) -> Result<()> {
+    pub(crate) fn record_life_op(&mut self, op: u32, resident: u32, value: u64) -> Result<()> {
         let cap = self.ring.len();
-        if OP_WORDS > cap {
+        let n = op_words(op);
+        if n > cap {
             return Err(CoreError::CapacityExceeded(
                 "a life event is larger than the replay ring",
             ));
         }
-        while cap - self.len < OP_WORDS {
+        while cap - self.len < n {
             self.drop_oldest();
         }
         let pos = (self.head + self.len) % cap;
-        for (k, v) in [RECORD_MARKER_LIFE_OP, op, resident, value]
-            .into_iter()
-            .enumerate()
-        {
+        let words = [
+            RECORD_MARKER_LIFE_OP,
+            op,
+            resident,
+            value as u32,
+            (value >> 32) as u32,
+        ];
+        for (k, &v) in words[..n].iter().enumerate() {
             self.ring[(pos + k) % cap] = v;
         }
-        self.len += OP_WORDS;
+        self.len += n;
         self.life_ops += 1;
         Ok(())
     }
@@ -745,6 +785,7 @@ impl ReplayLog {
             put(if modes.is_some() { LIFE_FLAG_MODES } else { 0 });
             put(pulse as u32);
             put((pulse >> 32) as u32);
+            put(self.plan_budget);
         }
         for &f in raw {
             put(f.to_bits());
@@ -867,8 +908,9 @@ impl ReplayLog {
     fn drop_oldest(&mut self) {
         let cap = self.ring.len();
         if self.ring[self.head] == RECORD_MARKER_LIFE_OP {
-            self.head = (self.head + OP_WORDS) % cap;
-            self.len -= OP_WORDS;
+            let n = op_words(self.ring[(self.head + 1) % cap]);
+            self.head = (self.head + n) % cap;
+            self.len -= n;
             self.life_ops -= 1;
             return;
         }
@@ -924,16 +966,16 @@ impl ReplayLog {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + self.brain.len() + self.adapter.len() + self.len * 4);
         out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
-        // Format 10 only when it holds routine records, 9 only when it
-        // holds squad records, 8 only when it holds life records or events,
-        // 7 only when it holds perception records: older readers still read
-        // every other log.
-        let version = if self.routines > 0 {
+        // Format 11 when it holds life records or events (their rows carry
+        // the planner words), else 10 only with routine records, 9 only with
+        // squad records, 7 only with perception records: older readers still
+        // read every other log.
+        let version = if self.lives > 0 || self.life_ops > 0 {
+            LIFE_PLAN_FORMAT
+        } else if self.routines > 0 {
             REPLAY_FORMAT_ROUTINE
         } else if self.squad_records > 0 {
             SQUAD_FORMAT
-        } else if self.lives > 0 || self.life_ops > 0 {
-            LIFE_FORMAT
         } else if self.perceptions > 0 {
             7
         } else {
@@ -1144,6 +1186,8 @@ impl ReplayRecord {
         match &self.life {
             Some(l) => {
                 let (mut table, local) = l.table_before()?;
+                // The planner defers the rows the recorded budget deferred.
+                th.set_plan_budget(l.plan_budget);
                 let rep = th.think_batch_life(
                     brain,
                     &mut table,
@@ -1219,6 +1263,9 @@ pub struct LifeCall {
     pub before: Vec<u32>,
     /// Each row's resident state after the call, as the game's table held it.
     pub after: Vec<u32>,
+    /// The planner node budget the call ran with
+    /// ([`ReplayLog::set_plan_budget`]; 0 = none, and before format 11).
+    pub plan_budget: u32,
 }
 
 impl LifeCall {
@@ -1284,7 +1331,7 @@ pub fn resident_info(words: &[u32]) -> Result<ResidentInfo> {
     t.info(0)
 }
 
-/// One life event recorded between calls (format 8).
+/// One life event recorded between calls (format 8; `SetFacts` format 11).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LifeOp {
     /// [`LifeTable::push_event_recorded`]: the game reported `event` for
@@ -1300,13 +1347,23 @@ pub enum LifeOp {
         /// Resident index in the game's table.
         resident: u32,
     },
+    /// [`LifeTable::set_facts_recorded`]: the game reported `resident`'s
+    /// facts for the planner.
+    SetFacts {
+        /// Resident index in the game's table.
+        resident: u32,
+        /// The facts word.
+        facts: u64,
+    },
 }
 
 impl LifeOp {
     /// The resident it changed.
     pub fn resident(&self) -> u32 {
         match *self {
-            LifeOp::Remember { resident, .. } | LifeOp::Forget { resident } => resident,
+            LifeOp::Remember { resident, .. }
+            | LifeOp::Forget { resident }
+            | LifeOp::SetFacts { resident, .. } => resident,
         }
     }
 
@@ -1317,6 +1374,7 @@ impl LifeOp {
         match *self {
             LifeOp::Remember { event, .. } => t.push_event(0, event)?,
             LifeOp::Forget { .. } => t.clear(0)?,
+            LifeOp::SetFacts { facts, .. } => t.set_facts(0, facts)?,
         }
         *words = t.row_words(0)?;
         Ok(())
@@ -1519,18 +1577,22 @@ impl ReplayFile {
         let mut pending_ops: Vec<LifeOp> = Vec::new();
         while p < w.len() {
             if w[p] == RECORD_MARKER_LIFE_OP && version >= LIFE_FORMAT {
-                let rec = w
-                    .get(p..p + OP_WORDS)
-                    .ok_or_else(|| bad("life event cut short"))?;
-                pending_ops.push(match rec[1] {
+                let op = *w.get(p + 1).ok_or_else(|| bad("life event cut short"))?;
+                let n = op_words(op);
+                let rec = w.get(p..p + n).ok_or_else(|| bad("life event cut short"))?;
+                pending_ops.push(match op {
                     OP_REMEMBER => LifeOp::Remember {
                         resident: rec[2],
                         event: rec[3],
                     },
                     OP_FORGET => LifeOp::Forget { resident: rec[2] },
+                    OP_SET_FACTS if version >= LIFE_PLAN_FORMAT => LifeOp::SetFacts {
+                        resident: rec[2],
+                        facts: u64::from(rec[3]) | (u64::from(rec[4]) << 32),
+                    },
                     _ => return Err(bad("unknown life event")),
                 });
-                p += OP_WORDS;
+                p += n;
                 continue;
             }
             if w[p] == RECORD_MARKER_PERCEPTION && version >= 7 {
@@ -1595,16 +1657,27 @@ impl ReplayFile {
                 groups = x[2] as usize;
                 q = HEAD_WORDS + ROUTINE_HEAD_WORDS;
             }
+            // Life rows: 34 words before format 11, then with the planner
+            // words (and the node budget in the header).
+            let (lhead, lrw) = if version >= LIFE_PLAN_FORMAT {
+                (LHEAD_WORDS, LIFE_ROW_WORDS)
+            } else {
+                (LHEAD_WORDS_V8, LIFE_ROW_WORDS_V8)
+            };
+            let mut plan_budget = 0u32;
             if is_life {
                 let lh = w
-                    .get(p..p + LHEAD_WORDS)
+                    .get(p..p + lhead)
                     .ok_or_else(|| bad("life record header cut short"))?;
                 if lh[HEAD_WORDS] & !LIFE_FLAG_MODES != 0 {
                     return Err(bad("unknown life record flags"));
                 }
                 with_modes = lh[HEAD_WORDS] & LIFE_FLAG_MODES != 0;
                 pulse = u64::from(lh[HEAD_WORDS + 1]) | (u64::from(lh[HEAD_WORDS + 2]) << 32);
-                q = LHEAD_WORDS;
+                if lhead > LHEAD_WORDS_V8 {
+                    plan_budget = lh[HEAD_WORDS + 3];
+                }
+                q = lhead;
             }
             let mw = if with_modes {
                 MODE_WORDS
@@ -1614,7 +1687,7 @@ impl ReplayFile {
                 0
             };
             let lw = if is_life {
-                1 + 2 * LIFE_ROW_WORDS
+                1 + 2 * lrw
             } else if with_routine {
                 2 * RROW_WORDS
             } else {
@@ -1690,12 +1763,27 @@ impl ReplayFile {
             let life = is_life.then(|| {
                 let residents = rec[q..q + rows].to_vec();
                 let b = q + rows;
-                let a = b + rows * LIFE_ROW_WORDS;
+                let a = b + rows * lrw;
+                // Older rows widen with the planner words 0 (no planner state).
+                let widen = |words: &[u32]| -> Vec<u32> {
+                    if lrw == LIFE_ROW_WORDS {
+                        return words.to_vec();
+                    }
+                    let mut v = vec![0u32; rows * LIFE_ROW_WORDS];
+                    for (dst, src) in v
+                        .chunks_exact_mut(LIFE_ROW_WORDS)
+                        .zip(words.chunks_exact(lrw))
+                    {
+                        dst[..lrw].copy_from_slice(src);
+                    }
+                    v
+                };
                 LifeCall {
                     pulse,
                     residents,
-                    before: rec[b..a].to_vec(),
-                    after: rec[a..a + rows * LIFE_ROW_WORDS].to_vec(),
+                    before: widen(&rec[b..a]),
+                    after: widen(&rec[a..a + rows * lrw]),
+                    plan_budget,
                 }
             });
             let routine = with_routine.then(|| {
@@ -1775,7 +1863,7 @@ impl ReplayFile {
     /// re-decided, oldest record first. When the report has no mismatch this
     /// is also the digest of the file's recorded decisions; the desync-check
     /// kit compares it with the committed golden digest. After a life
-    /// record's decisions (replay format 8) the digest also takes, as 8
+    /// record's decisions (replay format 8 and later) the digest also takes, as 8
     /// little-endian bytes, the EKIT-AIHASH v1 life hash
     /// ([`LifeTable::state_hash`], seed 0) of the record's residents after
     /// the call, each resident once in the order the call first named it: a

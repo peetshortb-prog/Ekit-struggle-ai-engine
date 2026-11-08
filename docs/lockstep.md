@@ -115,6 +115,12 @@ saved pulses,  saved pulses left,  memory_len,
 memory[0] | memory[1] << 32, ..., memory[6] | memory[7] << 32     (oldest first, EKT_NO_ID past memory_len)
 ```
 
+A resident with planner state (non-zero facts, plan facts or plan status:
+a brain with `facts = ...` and `ekt_life_set_facts`) adds three more words
+right after its 17: `facts`, `plan_facts`, `plan_status`
+(`EktLifePlanInfo`). A table that never saw the planner hashes exactly as
+before, so every test vector below still holds.
+
 Test vectors (from `crates/ekit-core/src/statehash.rs`, which an
 independent implementation of the text above reproduced): no rows, seed 0:
 `0x5d387212dd445ee0`; a fresh 3-resident life table, seed 0:

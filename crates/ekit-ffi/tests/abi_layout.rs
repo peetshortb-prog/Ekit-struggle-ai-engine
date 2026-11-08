@@ -90,6 +90,8 @@ fn items() -> Vec<Item> {
         struct EktExplainVerb { action_id, legal, target_id, timing_veto, bias, target_term, goal_term, memory_term, switch_term, consider, logit, probability, first_term, term_count, mode_term, reserved_tail }
         struct EktExplainReport { decision, reason, style_id, verb_count, term_count, mode_id, mode_from_id, mode_transition, mode_age_pulses, reserved_tail }
         struct EktModeState { mode_id, mode_age_pulses, from_mode_id, transition, reserved_tail }
+        struct EktLifePlanInfo { facts, plan_facts, planned_pulse, status, why, cost, nodes_expanded, hit_node_cap, reserved }
+        struct EktPlannerReport { plans_made, plans_failed, plans_deferred, nodes_expanded, node_budget, reserved }
         struct EktMemoryConfig { vision_range, vision_near, vision_cos_fov, vision_cos_peripheral, peripheral_weight, light_floor, seen_threshold, hearing_weight, hearing_threshold, suspicion_rise, suspicion_decay, familiarity_rise, familiarity_decay, threat_sight, threat_damage, threat_decay, search_cell, search_decay, search_radius, search_full, search_skip, max_age, reserved }
         struct EktPerceiveTarget { target_id, hostile, occluded, pos, light, cover, reserved }
         struct EktNoiseEvent { pos, loudness, radius, source_id, reserved }

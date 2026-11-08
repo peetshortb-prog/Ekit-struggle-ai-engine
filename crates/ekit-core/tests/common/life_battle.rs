@@ -274,11 +274,23 @@ pub fn record(ring_bytes: usize, faults: Faults) -> (Vec<u8>, u64, LifeTable) {
             ] {
                 eat(&mut h, w);
             }
-            for w in life.row_words(residents[i]).unwrap() {
+            for &w in digest_words(&life.row_words(residents[i]).unwrap()) {
                 eat(&mut h, w);
             }
         }
         live = fresh;
     }
     (log.to_bytes(), h, life)
+}
+
+/// The resident words the life battle's digest takes: the state of replay
+/// formats 8 to 10, then the planner words only when there are any (this
+/// battle has no planner, so the digest is the same for both layouts).
+pub fn digest_words(w: &[u32]) -> &[u32] {
+    let v8 = ekit_core::LIFE_ROW_WORDS_V8;
+    if w[v8..].iter().all(|&x| x == 0) {
+        &w[..v8]
+    } else {
+        w
+    }
 }

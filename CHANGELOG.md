@@ -120,6 +120,49 @@
   Not yet: routine terms in `ekt_explain_row`, routine calls through
   `ekit-remote`, and needs or orders on the life, compact, threaded or GPU
   calls (they read every need as 0 and no order; schedules work there).
+- Bounded, deterministic planner (brain format 18, replay format 11; GOAP-like, for
+  companions and immersive-sim NPCs). `facts = a, b, ...` (up to 64) names
+  world facts the game reports per resident as one 64-bit word
+  (`ekt_life_set_facts`, `LifeTable::set_facts`); actions get `pre` and
+  `eff` lines (`!x` = false) and a cost (`cost <n>`, default 1, plus
+  `cost_feature <feature> <weight> [curve ...] [times ...]` per row); a goal
+  with `want <facts>` and `plan auto` has its plan found at runtime: A*
+  over fact words, at most `plan_len` steps (1..8) and `plan_nodes`
+  expansions (1..1024, default 256), admissible heuristic, a total
+  tie-break order (f, then higher g, then action id, then fact word, then
+  depth), a fixed-function node index (no seeds, no clocks), `f32` costs
+  summed in step order: the cheapest plan within the bounds, bit-identical
+  everywhere. The plan fills the resident's plan slots and its next step
+  gets `plan_bonus` like a fixed plan; a step is done when its effects show
+  in the facts; the plan is made again when the next step's `pre` fails or
+  a fact a remaining step or a want reads is not what the plan expected.
+  The goal completes when its wants hold. Per-call node budget across rows
+  (`ekt_thinker_set_planner_budget`, `CpuThinker::set_plan_budget`): a row
+  that cannot pay a full search keeps its previous plan and plans later;
+  `ekt_thinker_planner_report` (`EktPlannerReport`). `ekt_life_plan_info`
+  (`EktLifePlanInfo`: facts, plan facts, status, why, cost, nodes, pulse)
+  and `ekt_life_explain_plan` (text); `EKT_NAME_FACT` (12), `EKT_MAX_FACTS`,
+  `EKT_MAX_PLAN_NODES`, `EKT_PLANNER_*`. `ekt_life_copy` copies the plan
+  state; `ekt_life_hash` adds three words for a resident with planner state
+  (tables without it hash as before). New lints `unreachable-want`,
+  `impossible-pre`, `fact-never-set`. `examples/companion_planner.brain`
+  (fetch the medkit, open the door, heal the player, regroup) and
+  `tests/planner.rs`: optimal against brute force on 400 random problems,
+  the same under row shuffles, node budget and cap, replanning, rollback,
+  and a 300-pulse golden digest. Life replays (replay format 11): each
+  resident's recorded state carries the facts and plan state
+  (`EKT_LIFE_ROW_WORDS` / `LIFE_ROW_WORDS` 34 -> 45; format 8 to 10 life
+  records still load, the planner words read as 0), each life record
+  carries the planner node budget the call ran with
+  (`ekt_replay_set_planner_budget`, `ReplayLog::set_plan_budget`), and
+  `ekt_life_set_facts_recorded` / `LifeTable::set_facts_recorded` records a
+  facts change between calls (`LifeOp::SetFacts`); a log with life records
+  is written as format 11. `tests/golden/battle-life.ekreplay` is
+  re-recorded as format 11 and the format-8 file is kept as
+  `battle-life-format8.ekreplay` (same digest). C ABI stays 1
+  (functions and structs only added); decision math unchanged (3); older
+  brains and replays decide exactly as before (every golden digest
+  unchanged).
 - Specifications and a conformance suite: `spec/` writes down the brain
   language (`brain-v1`, feature level 15: considerations scoring, modes,
   declared ranges), the decision math to the bit (`decision-math-v3`,

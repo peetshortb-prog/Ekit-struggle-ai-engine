@@ -386,17 +386,22 @@ brains of one chain together.
   and create a new one (`crates/ekit-core/tests/replay.rs`). The separate,
   commercial Ekit Workbench builds on these files: a decision viewer and
   designers' rules (`.checks`) run as pass/fail decision tests in CI.
-- **Replays of life (format 8).** A call on the life path records too, so a
+- **Replays of life (format 8; 11 with the planner).** A call on the life path records too, so a
   companion, a schedule or a Nemesis-style NPC re-decides from a bug report
   like any other. Right before `ekt_thinker_think_life`, copy the call's
   residents with `ekt_life_save_rows(life, residents, rows, words, len)`
   (`EKT_LIFE_ROW_WORDS` opaque words each: goal, plan, plan step, progress,
-  pulses on goal, deadline, the goal an interrupt saved, the event ring);
+  pulses on goal, deadline, the goal an interrupt saved, the event ring,
+  the planner's facts and plan state);
   after it, `ekt_replay_record_life(log, ..., modes_or_NULL, pulse,
   residents, words, life)` stores the call, its pulse, each row's resident
   and every resident's state before and after the call. Between calls, push
   events with `ekt_life_push_event_recorded(life, log, resident, event)` and
-  forget residents with `ekt_life_clear_recorded(life, log, resident)`.
+  forget residents with `ekt_life_clear_recorded(life, log, resident)`;
+  report planner facts with `ekt_life_set_facts_recorded(life, log,
+  resident, facts)`, and give the log the thinker's planner node budget
+  (`ekt_replay_set_planner_budget(log, nodes)`, the same number as
+  `ekt_thinker_set_planner_budget`) so the replay defers the same rows.
   `ekt_replay_check_file` re-decides each life call from the state it
   carries and checks the decisions, the modes and every resident's state
   after the call bit for bit; `EktReplayReport` says what differed first
@@ -417,9 +422,13 @@ brains of one chain together.
   viewer is slow; with the state in each record, any window of records
   re-decides on its own, with no keyframe to find and no table-sized
   snapshot. It is how format 7 already stores each perceived row's memory.
-  A row costs `1 + 2 * 34` words more (276 bytes, next to its 1,156-byte
-  candidates). Logs without life are still written as format 7 or 6;
-  formats 1 to 7 load and re-decide exactly as before.
+  A row costs `1 + 2 * 45` words more (364 bytes, next to its 1,156-byte
+  candidates). Since replay format 11 (the planner) each resident's state
+  is 45 words and a life record carries the planner node budget; a log
+  with life records is written as format 11, and format 8 to 10 life
+  records (34 words, no planner state) still load and re-decide. Logs
+  without life are still written as format 10, 9, 7 or 6; formats 1 to 7
+  load and re-decide exactly as before.
   *Trimming.* `ekt_replay_write_last(log, keep_calls, path)` writes only the
   last `keep_calls` calls (a crash dump's last seconds), and
   `ekt_replay_trim_file(path, keep_calls, out)` trims a saved file of any
@@ -540,10 +549,11 @@ these docs keep those numbers (for example "C ABI 10").
   error. Boolean outputs are `uint32_t` (the ticket and remote poll flags
   were `int32_t`).
 
-Format versions in brief: brain format 17 (older binary brains still load),
-replay format 10 (written only when a log holds routine records; 9 with
-squad records, 8 with life records or events, 7 with perception records,
-otherwise 6; older files are widened on read), training format 2,
+Format versions in brief: brain format 18 (older binary brains still load),
+replay format 11 (written only when a log holds life records or events; 10
+with routine records, 9 with squad records, 7 with perception records,
+otherwise 6; older files, format 8 life records among them, are widened on
+read), training format 2,
 helper protocol 7, decision-math version 3.
 
 ## 10. C examples

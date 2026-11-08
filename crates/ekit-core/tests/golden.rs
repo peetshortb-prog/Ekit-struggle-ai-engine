@@ -911,7 +911,7 @@ fn the_committed_perception_replay_re_decides_bit_for_bit_here() {
         .all(|r| r.perception[0].first_row == 0 && r.perception[0].inputs.len() == PROWS));
 }
 
-// ---- Life (replay format 8) ----------------------------------------------
+// ---- Life (replay format 8, and 11 with the planner words) --------------
 //
 // Six companions on the life path (tests/common/life_battle.rs): goals with
 // plans and deadlines, events the game pushed, an ambush interrupt, masked
@@ -946,7 +946,7 @@ fn life_digest(file: &ReplayFile) -> u64 {
             ] {
                 eat(w);
             }
-            for &w in l.row_after(k) {
+            for &w in common::life_battle::digest_words(l.row_after(k)) {
                 eat(w);
             }
         }
@@ -978,8 +978,20 @@ fn the_committed_life_replay_re_decides_bit_for_bit_here() {
     if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
         return;
     }
-    let bytes = std::fs::read(life_path()).expect("tests/golden/battle-life.ekreplay");
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 8);
+    for (name, format) in [
+        ("battle-life.ekreplay", 11),
+        ("battle-life-format8.ekreplay", 8),
+    ] {
+        committed_life_replay_re_decides(name, format);
+    }
+}
+
+/// The life battle as recorded in replay format `format`: format 8 (34
+/// resident words, before the planner) must keep loading and re-deciding
+/// to the same digest as format 11.
+fn committed_life_replay_re_decides(name: &str, format: u32) {
+    let bytes = std::fs::read(life_path().with_file_name(name)).expect(name);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), format);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.math_version, DECISION_MATH_VERSION);
     assert_eq!(file.records.len() as u64, common::life_battle::PULSES);

@@ -32,6 +32,9 @@ use std::path::Path;
 use crate::error::{CoreError, Result};
 use crate::gpu::RingConfig;
 use crate::graph::Graph;
+use crate::plan::{
+    CostTerm, PlanAction, PlanDef, PlanGoal, DEFAULT_PLAN_NODES, MAX_FACTS, MAX_PLAN_NODES,
+};
 use crate::tensor::Shape;
 
 /// Magic header of a binary brain file (`"UAEBRN01"`).
@@ -53,13 +56,17 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// `only_role`, `role_switch_cost` and the target hysteresis settings; see
 /// [`crate::coord`]). Version 17 added routines (`schedule` / `block`,
 /// `need`, `issue`, `when order` and `ignore_orders` lines, see
-/// [`crate::routine`]).
-pub const BRAIN_FORMAT_VERSION: u32 = 17;
+/// [`crate::routine`]). Version 18 added the planner (`facts = ...`,
+/// `plan_nodes`, `pre` / `eff` / `cost` / `cost_feature` action lines,
+/// `want` and `plan auto` goal lines, see [`crate::plan`]).
+pub const BRAIN_FORMAT_VERSION: u32 = 18;
 
 /// First brain format with the squad coordination section.
 const COORD_FORMAT: u32 = 16;
 /// First brain format with the routine section (schedule, needs, orders).
 const ROUTINE_FORMAT: u32 = 17;
+/// First brain format with the planner section.
+const PLAN_FORMAT: u32 = 18;
 
 /// Binary curve tag of a derived column without a curve (`times` only).
 const NO_CURVE_TAG: u32 = u32::MAX;
@@ -70,7 +77,7 @@ pub const MAX_STYLES: usize = 8;
 /// Highest brain `min_abi` level this build reads. It continues the
 /// pre-release C ABI numbering and is not `EKT_ABI_VERSION` (1 since 1.0):
 /// it only says which brain-file features a brain needs.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 17;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 18;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside
@@ -385,6 +392,14 @@ pub struct SourceLines {
     pub mode_blocks: Vec<usize>,
     /// Each `transition` line, in [`Modes::transitions`] order.
     pub transitions: Vec<usize>,
+    /// The `facts = ...` line.
+    pub facts: usize,
+    /// Each action's `pre` line (0 = none), in action id order (empty
+    /// without facts).
+    pub pre: Vec<usize>,
+    /// Each goal's `want` line (0 = none), in goal id order (empty without
+    /// facts).
+    pub wants: Vec<usize>,
 }
 
 /// One parsed `action` block: name, bias, and `(feature index, weight)` terms.
@@ -457,6 +472,10 @@ struct GoalBlock {
     plan_set: bool,
     complete_at: Option<f32>,
     deadline: u32,
+    /// `plan auto`.
+    auto: bool,
+    /// `want` facts (true, false) and its line.
+    want: Option<(u64, u64, usize)>,
 }
 
 impl Default for GoalBlock {
@@ -472,6 +491,8 @@ impl Default for GoalBlock {
             plan_set: false,
             complete_at: None,
             deadline: 0,
+            auto: false,
+            want: None,
         }
     }
 }
@@ -600,6 +621,9 @@ pub struct Brain {
     coord: Coordination,
     /// Modes and transitions (`modes = ...`); empty for a brain without.
     modes: Modes,
+    /// Planner facts, preconditions, effects, costs and wants (`facts =
+    /// ...`); empty for a brain without (see [`crate::plan`]).
+    planner: PlanDef,
     /// Declared ranges and source lines (text brains only; see
     /// [`Annotations`]).
     annotations: Annotations,
@@ -818,6 +842,7 @@ impl Brain {
             temperature: 0.0,
             coord: Coordination::empty(action_count as usize),
             modes: Modes::default(),
+            planner: PlanDef::default(),
             annotations: Annotations::default(),
             routine: crate::routine::Routine::default(),
         })
@@ -1308,6 +1333,44 @@ impl Brain {
     /// Does the brain declare modes?
     pub fn has_modes(&self) -> bool {
         !self.modes.is_empty()
+    }
+
+    /// The planner's lines (`facts = ...`, `pre`, `eff`, `cost`, `want`,
+    /// `plan auto`); empty for a brain without (see [`crate::plan`]).
+    pub fn planner(&self) -> &PlanDef {
+        &self.planner
+    }
+
+    /// Does the brain declare planner facts?
+    pub fn has_planner(&self) -> bool {
+        !self.planner.is_empty()
+    }
+
+    /// Fact id by name.
+    pub fn fact_id(&self, name: &str) -> Option<u32> {
+        self.planner
+            .facts
+            .iter()
+            .position(|n| n == name)
+            .map(|i| i as u32)
+    }
+
+    /// Give the brain a planner (see [`crate::plan`]). `def.actions` has one
+    /// entry per action and `def.goals` one per goal (both empty, like
+    /// everything else, for an empty `def`).
+    pub fn with_planner(mut self, def: PlanDef) -> Result<Self> {
+        def.validate(
+            self.action_count() as usize,
+            self.goals.len(),
+            self.input_count() as usize,
+        )?;
+        for (i, n) in def.facts.iter().enumerate() {
+            if !plain_name(n) || def.facts[..i].contains(n) {
+                return Err(CoreError::InvalidBrain("invalid or repeated fact name"));
+            }
+        }
+        self.planner = def;
+        Ok(self)
     }
 
     /// Mode id by name.
@@ -1850,6 +1913,13 @@ impl Brain {
             s.push_str(&format!("modes = {}\n", mode_names.join(", ")));
         }
         s.push_str(&self.routine.header_text(&self.action_names));
+        let pl = &self.planner;
+        if self.has_planner() {
+            s.push_str(&format!("facts = {}\n", pl.facts.join(", ")));
+            if pl.max_nodes != DEFAULT_PLAN_NODES {
+                s.push_str(&format!("plan_nodes = {}\n", pl.max_nodes));
+            }
+        }
         let a = self.action_count() as usize;
         let e = self.input_count() as usize;
         let w = self.layer_weights(0).unwrap();
@@ -1940,6 +2010,23 @@ impl Brain {
                 s.push_str(&format!("  only_role {}\n", names.join(" ")));
             }
             s.push_str(&self.routine.action_text(o as u32));
+            if let Some(pa) = pl.actions.get(o) {
+                if pa.pre_on | pa.pre_off != 0 {
+                    s.push_str(&format!("  pre {}\n", pl.facts_text(pa.pre_on, pa.pre_off)));
+                }
+                if pa.is_planner() {
+                    s.push_str(&format!("  eff {}\n", pl.facts_text(pa.eff_on, pa.eff_off)));
+                }
+                if pa.cost != 1.0 {
+                    s.push_str(&format!("  cost {:?}\n", pa.cost));
+                }
+                for t in pl.cost_terms.iter().filter(|t| t.action as usize == o) {
+                    s.push_str(&format!(
+                        "  cost_feature {}\n",
+                        self.input_text(t.input, t.weight)
+                    ));
+                }
+            }
         }
         for st in 1..self.style_count {
             let sw = self.layer_weights_styled(st, 0).unwrap();
@@ -1967,7 +2054,7 @@ impl Brain {
                 }
             }
         }
-        for g in &self.goals {
+        for (gi, g) in self.goals.iter().enumerate() {
             s.push_str(&format!("\ngoal {}\n", g.name));
             if g.bias != 0.0 {
                 s.push_str(&format!("  bias {:?}\n", g.bias));
@@ -1999,7 +2086,16 @@ impl Brain {
             if !plan.is_empty() {
                 s.push_str(&format!("  plan {}\n", plan.join(" ")));
             }
-            s.push_str(&format!("  complete_at {:?}\n", g.complete_at));
+            let auto = pl.goals.get(gi).copied().unwrap_or_default();
+            if auto.auto {
+                s.push_str(&format!(
+                    "  want {}\n  plan auto\n",
+                    pl.facts_text(auto.want_on, auto.want_off)
+                ));
+            }
+            if !(auto.auto && g.complete_at == MAX_UTILITY_WEIGHT) {
+                s.push_str(&format!("  complete_at {:?}\n", g.complete_at));
+            }
             if g.deadline != 0 {
                 s.push_str(&format!("  deadline {}\n", g.deadline));
             }
@@ -2263,6 +2359,63 @@ impl Brain {
         let mut mode_legal_seen: Vec<bool> = Vec::new();
         let mut mode_stay_seen: Vec<bool> = Vec::new();
         let mut transitions: Vec<Transition> = Vec::new();
+        // The planner (format 16): `facts = ...`, per action its pre / eff /
+        // cost lines (parallel to `actions`), `cost_feature` lines.
+        let mut fact_names: Vec<String> = Vec::new();
+        let mut plan_nodes: u32 = DEFAULT_PLAN_NODES;
+        let mut plan_acts: Vec<PlanAction> = Vec::new();
+        // Per action: (pre line, eff seen, cost seen).
+        let mut plan_seen: Vec<(usize, bool, bool)> = Vec::new();
+        let mut cost_terms: Vec<CostTerm> = Vec::new();
+        // `a, !b c` -> (true bits, false bits).
+        fn fact_bits<'a>(
+            ln: usize,
+            facts: &[String],
+            words: impl Iterator<Item = &'a str>,
+            what: &str,
+        ) -> Result<(u64, u64)> {
+            if facts.is_empty() {
+                return Err(err(
+                    ln,
+                    format!("'{what}' lines need 'facts = ...' in the header"),
+                ));
+            }
+            let (mut on, mut off) = (0u64, 0u64);
+            let mut any = false;
+            for w in words.flat_map(|w| w.split(',')) {
+                let w = w.trim();
+                if w.is_empty() {
+                    continue;
+                }
+                let (neg, name) = match w.strip_prefix('!') {
+                    Some(n) => (true, n),
+                    None => (false, w),
+                };
+                let k = facts.iter().position(|f| f == name).ok_or_else(|| {
+                    err(
+                        ln,
+                        format!("unknown fact '{name}' (list it in 'facts = ...')"),
+                    )
+                })?;
+                let bit = 1u64 << k;
+                if (on | off) & bit != 0 {
+                    return Err(err(ln, format!("fact '{name}' is named twice in '{what}'")));
+                }
+                if neg {
+                    off |= bit;
+                } else {
+                    on |= bit;
+                }
+                any = true;
+            }
+            if !any {
+                return Err(err(
+                    ln,
+                    format!("'{what}' lists one or more facts, e.g. '{what} door_open, !alarm'"),
+                ));
+            }
+            Ok((on, off))
+        }
         // Editors on Windows may save a UTF-8 byte-order mark.
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
@@ -2653,6 +2806,8 @@ impl Brain {
                         0.0
                     };
                     actions.push((name.to_owned(), start, Vec::new()));
+                    plan_acts.push(PlanAction::default());
+                    plan_seen.push((0, false, false));
                     src.actions.push(ln);
                     bias_seen = false;
                     continue;
@@ -2743,6 +2898,17 @@ impl Brain {
                                 ));
                             }
                             let steps: Vec<&str> = words.collect();
+                            if steps == ["auto"] && !actions.iter().any(|(n, _, _)| n == "auto") {
+                                if fact_names.is_empty() {
+                                    return Err(err(
+                                        ln,
+                                        "'plan auto' needs 'facts = ...' in the header (and 'want' / 'pre' / 'eff' lines)",
+                                    ));
+                                }
+                                g.auto = true;
+                                g.plan_set = true;
+                                continue;
+                            }
                             if steps.is_empty() || steps.len() > PLAN_LEN {
                                 return Err(err(
                                     ln,
@@ -2781,6 +2947,116 @@ impl Brain {
                         ln,
                         format!("'{head}' line must be inside a 'goal' block"),
                     ));
+                }
+                "want" => {
+                    let Some(g) = goals.last_mut().filter(|_| in_goal) else {
+                        return Err(err(ln, "'want' line must be inside a 'goal' block"));
+                    };
+                    if g.want.is_some() {
+                        return Err(err(ln, format!("goal '{}' has two want lines", g.name)));
+                    }
+                    let (on, off) = fact_bits(ln, &fact_names, words.by_ref(), "want")?;
+                    g.want = Some((on, off, ln));
+                    continue;
+                }
+                "pre" | "eff" | "cost" | "cost_feature" => {
+                    let Some(ai) = actions.len().checked_sub(1).filter(|_| !in_goal) else {
+                        return Err(err(
+                            ln,
+                            format!("'{head}' line must be inside an 'action' block"),
+                        ));
+                    };
+                    if fact_names.is_empty() {
+                        return Err(err(
+                            ln,
+                            format!("'{head}' lines need 'facts = ...' in the header"),
+                        ));
+                    }
+                    let aname = actions[ai].0.clone();
+                    match head {
+                        "pre" | "eff" => {
+                            let (on, off) = fact_bits(ln, &fact_names, words.by_ref(), head)?;
+                            let pa = &mut plan_acts[ai];
+                            let seen = &mut plan_seen[ai];
+                            if head == "pre" {
+                                if seen.0 != 0 {
+                                    return Err(err(
+                                        ln,
+                                        format!("action '{aname}' has two pre lines"),
+                                    ));
+                                }
+                                seen.0 = ln;
+                                pa.pre_on = on;
+                                pa.pre_off = off;
+                            } else {
+                                if seen.1 {
+                                    return Err(err(
+                                        ln,
+                                        format!("action '{aname}' has two eff lines"),
+                                    ));
+                                }
+                                seen.1 = true;
+                                pa.eff_on = on;
+                                pa.eff_off = off;
+                            }
+                        }
+                        "cost" => {
+                            let (Some(t), None) = (words.next(), words.next()) else {
+                                return Err(err(
+                                    ln,
+                                    "expected 'cost <number>' (and 'cost_feature <feature> <weight>' lines for costs that vary)",
+                                ));
+                            };
+                            let c = utility(ln, "cost", num(ln, "cost", t)?)?;
+                            if c < 0.0 {
+                                return Err(err(ln, "a cost must be 0 or more"));
+                            }
+                            if plan_seen[ai].2 {
+                                return Err(err(
+                                    ln,
+                                    format!("action '{aname}' has two cost lines"),
+                                ));
+                            }
+                            plan_seen[ai].2 = true;
+                            plan_acts[ai].cost = c;
+                        }
+                        _ => {
+                            let feats = feature_names.as_ref().ok_or_else(|| {
+                                err(ln, "put 'features = ...' before the first action")
+                            })?;
+                            let had = curves.len();
+                            let (col, wv) = feature_term(
+                                ln,
+                                feats,
+                                &mut curves,
+                                words.by_ref(),
+                                "cost_feature <feature> <weight>",
+                            )?;
+                            if curves.len() > had {
+                                src.curves.push(ln);
+                            }
+                            if cost_terms
+                                .iter()
+                                .any(|t| t.action as usize == ai && t.input as usize == col)
+                            {
+                                return Err(err(
+                                    ln,
+                                    format!(
+                                        "action '{aname}' weighs that column twice in its cost"
+                                    ),
+                                ));
+                            }
+                            if cost_terms.len() >= crate::plan::MAX_COST_TERMS {
+                                return Err(err(ln, "too many cost_feature lines"));
+                            }
+                            cost_terms.push(CostTerm {
+                                action: ai as u32,
+                                input: col as u32,
+                                weight: wv,
+                            });
+                        }
+                    }
+                    continue;
                 }
                 "feature" if !in_goal && scoring == Scoring::Considerations => {
                     return Err(err(ln, CONS_FEATURE));
@@ -3487,6 +3763,46 @@ impl Brain {
                     plan_len = n;
                 }
                 "survive_action" => survive_action_name = Some((ln, val.to_owned())),
+                "facts" => {
+                    let list: Vec<String> = val
+                        .split(',')
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if list.is_empty() || list.len() > MAX_FACTS {
+                        return Err(err(ln, format!("'facts =' lists 1 to {MAX_FACTS} names")));
+                    }
+                    if let Some(bad) = list.iter().find(|f| !plain_name(f)) {
+                        return Err(err(
+                            ln,
+                            format!(
+                                "fact name '{bad}' may only use letters, digits, '_', '-' and '.'"
+                            ),
+                        ));
+                    }
+                    for (i, f) in list.iter().enumerate() {
+                        if list[..i].contains(f) {
+                            return Err(err(ln, format!("fact '{f}' is listed twice")));
+                        }
+                    }
+                    fact_names = list;
+                    src.facts = ln;
+                }
+                "plan_nodes" => {
+                    let n: u32 = val.parse().map_err(|_| {
+                        err(
+                            ln,
+                            format!("plan_nodes must be a whole number from 1 to {MAX_PLAN_NODES}"),
+                        )
+                    })?;
+                    if n == 0 || n > MAX_PLAN_NODES {
+                        return Err(err(
+                            ln,
+                            format!("plan_nodes must be a whole number from 1 to {MAX_PLAN_NODES}"),
+                        ));
+                    }
+                    plan_nodes = n;
+                }
                 "events" => {
                     let list: Vec<String> = val
                         .split(',')
@@ -3680,13 +3996,59 @@ impl Brain {
             weights[f * a + o] = *bias;
         }
         let mut goal_defs = Vec::with_capacity(goals.len());
+        let mut plan_goals = Vec::with_capacity(goals.len());
+        let any_eff = plan_acts.iter().any(PlanAction::is_planner);
         for g in goals {
-            let complete_at = g.complete_at.ok_or_else(|| {
-                err(
-                    g.line,
-                    format!("goal '{}' needs a 'complete_at <progress>' line", g.name),
-                )
-            })?;
+            match (g.auto, g.want) {
+                (true, None) => {
+                    return Err(err(
+                        g.line,
+                        format!(
+                            "goal '{}' plans automatically: give it a 'want <facts>' line",
+                            g.name
+                        ),
+                    ))
+                }
+                (false, Some((_, _, ln))) => {
+                    return Err(err(
+                        ln,
+                        format!(
+                            "goal '{}' wants facts: add 'plan auto' so the planner reaches them",
+                            g.name
+                        ),
+                    ))
+                }
+                (true, Some(_)) if !any_eff => {
+                    return Err(err(
+                        g.line,
+                        format!(
+                            "goal '{}' plans automatically but no action has an 'eff' line",
+                            g.name
+                        ),
+                    ))
+                }
+                _ => {}
+            }
+            if !fact_names.is_empty() {
+                src.wants.push(g.want.map_or(0, |w| w.2));
+                plan_goals.push(PlanGoal {
+                    auto: g.auto,
+                    want_on: g.want.map_or(0, |w| w.0),
+                    want_off: g.want.map_or(0, |w| w.1),
+                });
+            }
+            // An auto goal is done when its wants hold; `complete_at` is
+            // optional there.
+            let complete_at = match (g.complete_at, g.auto) {
+                (Some(c), _) => c,
+                (None, true) => MAX_UTILITY_WEIGHT,
+                (None, false) => {
+                    return Err(err(
+                        g.line,
+                        format!("goal '{}' needs a 'complete_at <progress>' line", g.name),
+                    ))
+                }
+            };
             let mut weights = vec![0.0f32; f];
             for (k, w) in g.weights {
                 weights[k] = w;
@@ -3855,7 +4217,7 @@ impl Brain {
         let brain = brain
             .with_coordination(coord)
             .map_err(|e| err(last, format!("{e}")))?;
-        let mut brain = if mode_names.is_some() {
+        let brain = if mode_names.is_some() {
             brain
                 .with_modes(Modes {
                     modes: mode_defs,
@@ -3864,6 +4226,26 @@ impl Brain {
                 .map_err(|e| err(last, format!("{e}")))?
         } else {
             brain
+        };
+        let mut brain = if fact_names.is_empty() {
+            if plan_nodes != DEFAULT_PLAN_NODES {
+                return Err(err(last, "plan_nodes needs 'facts = ...'"));
+            }
+            brain
+        } else {
+            if plan_acts.iter().filter(|p| p.is_planner()).count() > crate::plan::MAX_PLAN_ACTIONS {
+                return Err(err(last, "more than 64 actions with an 'eff' line"));
+            }
+            src.pre = plan_seen.iter().map(|p| p.0).collect();
+            brain
+                .with_planner(PlanDef {
+                    facts: fact_names,
+                    actions: plan_acts,
+                    cost_terms,
+                    goals: plan_goals,
+                    max_nodes: plan_nodes,
+                })
+                .map_err(|e| err(last, format!("{e}")))?
         };
         let mut ranges = vec![None; brain.feature_names.len()];
         let mut target_ranges = vec![None; brain.target_feature_names.len()];
@@ -4078,6 +4460,34 @@ impl Brain {
         self.coord.encode(&mut out);
         // Format 17: schedule, needs and orders.
         self.routine.write(&mut out);
+        // Format 18: the planner.
+        let pl = &self.planner;
+        out.extend_from_slice(&(pl.facts.len() as u32).to_le_bytes());
+        for name in &pl.facts {
+            let b = name.as_bytes();
+            out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        out.extend_from_slice(&pl.max_nodes.to_le_bytes());
+        if !pl.facts.is_empty() {
+            for a in &pl.actions {
+                for w in [a.pre_on, a.pre_off, a.eff_on, a.eff_off] {
+                    out.extend_from_slice(&w.to_le_bytes());
+                }
+                out.extend_from_slice(&a.cost.to_bits().to_le_bytes());
+            }
+            out.extend_from_slice(&(pl.cost_terms.len() as u32).to_le_bytes());
+            for t in &pl.cost_terms {
+                out.extend_from_slice(&t.action.to_le_bytes());
+                out.extend_from_slice(&t.input.to_le_bytes());
+                out.extend_from_slice(&t.weight.to_bits().to_le_bytes());
+            }
+            for g in &pl.goals {
+                out.extend_from_slice(&u32::from(g.auto).to_le_bytes());
+                out.extend_from_slice(&g.want_on.to_le_bytes());
+                out.extend_from_slice(&g.want_off.to_le_bytes());
+            }
+        }
         for name in &self.style_names {
             let b = name.as_bytes();
             out.extend_from_slice(&(b.len() as u16).to_le_bytes());
@@ -4481,6 +4891,63 @@ impl Brain {
         } else {
             crate::routine::Routine::default()
         };
+        // Format 18: the planner (older: none).
+        let mut planner = PlanDef::default();
+        if fmt_ver >= PLAN_FORMAT {
+            let bad = CoreError::InvalidBrain;
+            let nf = r.read_u32()? as usize;
+            if nf > MAX_FACTS {
+                return Err(bad("too many facts"));
+            }
+            for _ in 0..nf {
+                planner.facts.push(r.read_name()?);
+            }
+            planner.max_nodes = r.read_u32()?;
+            if nf > 0 {
+                for _ in 0..n_actions {
+                    let pre_on = r.read_u64()?;
+                    let pre_off = r.read_u64()?;
+                    let eff_on = r.read_u64()?;
+                    let eff_off = r.read_u64()?;
+                    let cost = f32::from_bits(r.read_u32()?);
+                    planner.actions.push(PlanAction {
+                        pre_on,
+                        pre_off,
+                        eff_on,
+                        eff_off,
+                        cost,
+                    });
+                }
+                let nt = r.read_u32()? as usize;
+                if nt > crate::plan::MAX_COST_TERMS {
+                    return Err(bad("too many cost_feature lines"));
+                }
+                for _ in 0..nt {
+                    let action = r.read_u32()?;
+                    let input = r.read_u32()?;
+                    let weight = f32::from_bits(r.read_u32()?);
+                    planner.cost_terms.push(CostTerm {
+                        action,
+                        input,
+                        weight,
+                    });
+                }
+                for _ in 0..n_goals {
+                    let auto = match r.read_u32()? {
+                        0 => false,
+                        1 => true,
+                        _ => return Err(bad("bad plan auto flag")),
+                    };
+                    let want_on = r.read_u64()?;
+                    let want_off = r.read_u64()?;
+                    planner.goals.push(PlanGoal {
+                        auto,
+                        want_on,
+                        want_off,
+                    });
+                }
+            }
+        }
         if style_count == 0 || style_count as usize > MAX_STYLES {
             return Err(CoreError::InvalidBrain("style_count out of range"));
         }
@@ -4555,7 +5022,8 @@ impl Brain {
             .with_scoring(scoring, temperature)?
             .with_modes(modes)?
             .with_coordination(coord)?
-            .with_routine(routine)?;
+            .with_routine(routine)?
+            .with_planner(planner)?;
         Ok(brain)
     }
 
