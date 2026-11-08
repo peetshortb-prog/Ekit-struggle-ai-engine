@@ -369,7 +369,7 @@ EKT_LAYOUT(offsetof(EktWhyVerb, target_id) == 36);
 EKT_LAYOUT(offsetof(EktWhyVerb, candidate_index) == 40);
 EKT_LAYOUT(offsetof(EktWhyVerb, term_first) == 44);
 EKT_LAYOUT(offsetof(EktWhyVerb, term_count) == 48);
-EKT_LAYOUT(offsetof(EktWhyVerb, reserved) == 52);
+EKT_LAYOUT(offsetof(EktWhyVerb, rule_id) == 52);
 
 EKT_LAYOUT(sizeof(EktWhyTerm) == 40);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhyTerm) == 4);
@@ -381,7 +381,7 @@ EKT_LAYOUT(offsetof(EktWhyTerm, value) == 16);
 EKT_LAYOUT(offsetof(EktWhyTerm, weight) == 20);
 EKT_LAYOUT(offsetof(EktWhyTerm, contribution) == 24);
 EKT_LAYOUT(offsetof(EktWhyTerm, span) == 28);
-EKT_LAYOUT(offsetof(EktWhyTerm, reserved) == 36);
+EKT_LAYOUT(offsetof(EktWhyTerm, rule_id) == 36);
 
 EKT_LAYOUT(sizeof(EktWhyVeto) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhyVeto) == 4);
@@ -389,7 +389,8 @@ EKT_LAYOUT(offsetof(EktWhyVeto, action_id) == 0);
 EKT_LAYOUT(offsetof(EktWhyVeto, kind) == 4);
 EKT_LAYOUT(offsetof(EktWhyVeto, source) == 8);
 EKT_LAYOUT(offsetof(EktWhyVeto, span) == 12);
-EKT_LAYOUT(offsetof(EktWhyVeto, reserved) == 20);
+EKT_LAYOUT(offsetof(EktWhyVeto, rule_id) == 20);
+EKT_LAYOUT(offsetof(EktWhyVeto, reserved) == 24);
 
 EKT_LAYOUT(sizeof(EktWhy) == 1216);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhy) == 4);

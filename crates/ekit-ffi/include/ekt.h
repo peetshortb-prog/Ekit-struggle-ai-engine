@@ -262,6 +262,33 @@
 // a planner.
 #define EKT_NAME_FACT 12
 
+// `ekt_brain_name` kinds: the source files of the brain's source map, by
+// the file index `ekt_brain_rule_span` gives: 0 the brain file itself
+// (empty for a brain loaded from a buffer), then each `include`d file as
+// written. 0 names for a brain without a source map.
+#define EKT_NAME_SOURCE_FILE 13
+
+// `ekt_brain_rule_span` kinds (bits 28..31 of a rule id): an `action` line.
+#define EKT_RULE_ACTION 1
+
+// Rule kind: an action's `feature` line (a = action, b = input column).
+#define EKT_RULE_TERM 2
+
+// Rule kind: a `consider` line (a = its index).
+#define EKT_RULE_CONSIDER 3
+
+// Rule kind: an action's `target` line (a = action, b = target feature).
+#define EKT_RULE_TARGET 4
+
+// Rule kind: the line that made a curve column (a = the curve's index).
+#define EKT_RULE_CURVE 5
+
+// Rule kind: an action's `min_commit` line (a = action).
+#define EKT_RULE_MIN_COMMIT 6
+
+// Rule kind: an action's `cooldown` line (a = action).
+#define EKT_RULE_COOLDOWN 7
+
 // Most planner facts one brain may declare: one 64-bit word per resident.
 #define EKT_MAX_FACTS 64
 
@@ -1143,7 +1170,8 @@ typedef struct EktCandidateRun {
 
 #if !defined(EKT_CORE_H)
 // Where a brain line is in its source text. All zero = not known (the
-// brain carries no source map); line and column count from 1.
+// brain carries no source map); line and column count from 1. The file is
+// the rule's: `ekt_brain_rule_span` with the `rule_id` next to the span.
 typedef struct EktSourceSpan {
   // Line, from 1; 0 = unknown.
   uint32_t line;
@@ -1186,8 +1214,9 @@ typedef struct EktWhyVerb {
   // Number of its terms (the largest by magnitude, at most
   // `EKT_WHY_TERMS_PER_VERB`).
   uint32_t term_count;
-  // Always 0.
-  uint32_t reserved;
+  // The stable id of its `action` line (`ekt_brain_rule_span`), 0 when
+  // the brain has no source map.
+  uint32_t rule_id;
 } EktWhyVerb;
 #endif
 
@@ -1209,10 +1238,11 @@ typedef struct EktWhyTerm {
   // What it adds to the logit (feature terms) or multiplies the score by
   // (considerations).
   float contribution;
-  // The brain line it comes from (all zero until brains carry source maps).
+  // The brain line it comes from: the action's `feature` line or the
+  // `consider` line (all zero without a source map).
   struct EktSourceSpan span;
-  // Always 0.
-  uint32_t reserved;
+  // That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
+  uint32_t rule_id;
 } EktWhyTerm;
 #endif
 
@@ -1226,11 +1256,14 @@ typedef struct EktWhyVeto {
   // Kind-specific: the `consider` line, the verb `min_commit` holds, or
   // `EKT_NO_ID`.
   uint32_t source;
-  // The brain line that vetoed it (all zero until brains carry source
-  // maps).
+  // The brain line that vetoed it: the `consider` line, or the
+  // `min_commit` / `cooldown` line (all zero for other kinds or without a
+  // source map).
   struct EktSourceSpan span;
+  // That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
+  uint32_t rule_id;
   // Always 0.
-  uint32_t reserved[3];
+  uint32_t reserved[2];
 } EktWhyVeto;
 #endif
 
@@ -2713,6 +2746,34 @@ enum EktStatus ekt_brain_name(const struct EktBrain *brain,
                               char *buf,
                               size_t buf_len,
                               size_t *out_len);
+
+// The brain hash (EKIT-BRAINHASH v1, `spec/brain-v1.md`): SHA-256 of the
+// brain's canonical binary form, 32 bytes into `out_hash`. Comments, blank
+// lines, spacing and where lines are do not change it; anything that can
+// change a decision does (a weight, a curve, the order of `consider` lines
+// or of curve columns, a name). Compare it between machines or against
+// the hash a replay was recorded with. `out_hash` is zeroed on failure.
+//
+// # Safety
+// `brain` must be a live handle; `out_hash` valid for 32 writes.
+enum EktStatus ekt_brain_hash(const struct EktBrain *brain, uint8_t *out_hash);
+
+// Where rule `rule_id` is in the brain's source: `*out_file` (an index
+// for `ekt_brain_name` with `EKT_NAME_SOURCE_FILE`) and `*out_span` (line
+// and column, from 1). Rule ids come from `EktWhy` (`rule_id` of a verb,
+// term or veto) or are built as `kind << 28 | a << 14 | b` from
+// `EKT_RULE_*` (`spec/brain-v1.md`, "Source map"); an id depends only on
+// what the rule is, so it survives edits to comments and other blocks.
+// `EKT_STATUS_INVALID_ARGUMENT` when the brain has no such rule (or no
+// source map); outputs are zeroed on failure. Allocates nothing.
+//
+// # Safety
+// `brain` must be a live handle; `out_file` and `out_span` NULL or valid
+// for a write.
+enum EktStatus ekt_brain_rule_span(const struct EktBrain *brain,
+                                   uint32_t rule_id,
+                                   uint32_t *out_file,
+                                   struct EktSourceSpan *out_span);
 
 // Lint `brain`: lines that load fine but may not do what they look like
 // (`remember` and `goal` lines a plain think call ignores, features and
@@ -5757,7 +5818,7 @@ EKT_LAYOUT(offsetof(EktWhyVerb, target_id) == 36);
 EKT_LAYOUT(offsetof(EktWhyVerb, candidate_index) == 40);
 EKT_LAYOUT(offsetof(EktWhyVerb, term_first) == 44);
 EKT_LAYOUT(offsetof(EktWhyVerb, term_count) == 48);
-EKT_LAYOUT(offsetof(EktWhyVerb, reserved) == 52);
+EKT_LAYOUT(offsetof(EktWhyVerb, rule_id) == 52);
 
 EKT_LAYOUT(sizeof(EktWhyTerm) == 40);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhyTerm) == 4);
@@ -5769,7 +5830,7 @@ EKT_LAYOUT(offsetof(EktWhyTerm, value) == 16);
 EKT_LAYOUT(offsetof(EktWhyTerm, weight) == 20);
 EKT_LAYOUT(offsetof(EktWhyTerm, contribution) == 24);
 EKT_LAYOUT(offsetof(EktWhyTerm, span) == 28);
-EKT_LAYOUT(offsetof(EktWhyTerm, reserved) == 36);
+EKT_LAYOUT(offsetof(EktWhyTerm, rule_id) == 36);
 
 EKT_LAYOUT(sizeof(EktWhyVeto) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhyVeto) == 4);
@@ -5777,7 +5838,8 @@ EKT_LAYOUT(offsetof(EktWhyVeto, action_id) == 0);
 EKT_LAYOUT(offsetof(EktWhyVeto, kind) == 4);
 EKT_LAYOUT(offsetof(EktWhyVeto, source) == 8);
 EKT_LAYOUT(offsetof(EktWhyVeto, span) == 12);
-EKT_LAYOUT(offsetof(EktWhyVeto, reserved) == 20);
+EKT_LAYOUT(offsetof(EktWhyVeto, rule_id) == 20);
+EKT_LAYOUT(offsetof(EktWhyVeto, reserved) == 24);
 
 EKT_LAYOUT(sizeof(EktWhy) == 1216);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhy) == 4);

@@ -302,6 +302,25 @@ pub const EKT_NO_ORDER: u32 = 0;
 /// `k` of the word `ekt_life_set_facts` takes); 0 names for a brain without
 /// a planner.
 pub const EKT_NAME_FACT: u32 = 12;
+/// `ekt_brain_name` kinds: the source files of the brain's source map, by
+/// the file index `ekt_brain_rule_span` gives: 0 the brain file itself
+/// (empty for a brain loaded from a buffer), then each `include`d file as
+/// written. 0 names for a brain without a source map.
+pub const EKT_NAME_SOURCE_FILE: u32 = 13;
+/// `ekt_brain_rule_span` kinds (bits 28..31 of a rule id): an `action` line.
+pub const EKT_RULE_ACTION: u32 = 1;
+/// Rule kind: an action's `feature` line (a = action, b = input column).
+pub const EKT_RULE_TERM: u32 = 2;
+/// Rule kind: a `consider` line (a = its index).
+pub const EKT_RULE_CONSIDER: u32 = 3;
+/// Rule kind: an action's `target` line (a = action, b = target feature).
+pub const EKT_RULE_TARGET: u32 = 4;
+/// Rule kind: the line that made a curve column (a = the curve's index).
+pub const EKT_RULE_CURVE: u32 = 5;
+/// Rule kind: an action's `min_commit` line (a = action).
+pub const EKT_RULE_MIN_COMMIT: u32 = 6;
+/// Rule kind: an action's `cooldown` line (a = action).
+pub const EKT_RULE_COOLDOWN: u32 = 7;
 /// Most planner facts one brain may declare: one 64-bit word per resident.
 pub const EKT_MAX_FACTS: usize = 64;
 /// Largest `plan_nodes` (planner expansions per search) a brain may set.
@@ -1384,7 +1403,8 @@ pub struct EktCandidateRun {
 }
 
 /// Where a brain line is in its source text. All zero = not known (the
-/// brain carries no source map); line and column count from 1.
+/// brain carries no source map); line and column count from 1. The file is
+/// the rule's: `ekt_brain_rule_span` with the `rule_id` next to the span.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg(not(ekt_core_h))]
@@ -1431,8 +1451,9 @@ pub struct EktWhyVerb {
     /// Number of its terms (the largest by magnitude, at most
     /// `EKT_WHY_TERMS_PER_VERB`).
     pub term_count: u32,
-    /// Always 0.
-    pub reserved: u32,
+    /// The stable id of its `action` line (`ekt_brain_rule_span`), 0 when
+    /// the brain has no source map.
+    pub rule_id: u32,
 }
 
 /// One term of a verb of an `EktWhy`.
@@ -1455,10 +1476,11 @@ pub struct EktWhyTerm {
     /// What it adds to the logit (feature terms) or multiplies the score by
     /// (considerations).
     pub contribution: f32,
-    /// The brain line it comes from (all zero until brains carry source maps).
+    /// The brain line it comes from: the action's `feature` line or the
+    /// `consider` line (all zero without a source map).
     pub span: EktSourceSpan,
-    /// Always 0.
-    pub reserved: u32,
+    /// That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
+    pub rule_id: u32,
 }
 
 /// One verb of the row's legal list the brain took out this pulse.
@@ -1473,11 +1495,14 @@ pub struct EktWhyVeto {
     /// Kind-specific: the `consider` line, the verb `min_commit` holds, or
     /// `EKT_NO_ID`.
     pub source: u32,
-    /// The brain line that vetoed it (all zero until brains carry source
-    /// maps).
+    /// The brain line that vetoed it: the `consider` line, or the
+    /// `min_commit` / `cooldown` line (all zero for other kinds or without a
+    /// source map).
     pub span: EktSourceSpan,
+    /// That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
+    pub rule_id: u32,
     /// Always 0.
-    pub reserved: [u32; 3],
+    pub reserved: [u32; 2],
 }
 
 /// Why one row decided what it did (`EktThinkArgs::out_why`), version
@@ -3884,7 +3909,92 @@ fn brain_names(b: &Brain, kind: u32) -> Result<std::borrow::Cow<'_, [String]>, E
                 .collect(),
         ),
         EKT_NAME_FACT => Cow::Borrowed(&b.planner().facts),
+        EKT_NAME_SOURCE_FILE => Cow::Borrowed(&b.source_map().files),
         _ => return Err(fail(EktStatus::InvalidArgument, "unknown name kind")),
+    })
+}
+
+/// The brain hash (EKIT-BRAINHASH v1, `spec/brain-v1.md`): SHA-256 of the
+/// brain's canonical binary form, 32 bytes into `out_hash`. Comments, blank
+/// lines, spacing and where lines are do not change it; anything that can
+/// change a decision does (a weight, a curve, the order of `consider` lines
+/// or of curve columns, a name). Compare it between machines or against
+/// the hash a replay was recorded with. `out_hash` is zeroed on failure.
+///
+/// # Safety
+/// `brain` must be a live handle; `out_hash` valid for 32 writes.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_brain_hash(brain: *const EktBrain, out_hash: *mut u8) -> EktStatus {
+    guard(|| {
+        if out_hash.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_hash is NULL"));
+        }
+        // SAFETY: non-null, valid for 32 writes by contract.
+        let out = unsafe { std::slice::from_raw_parts_mut(out_hash, 32) };
+        out.fill(0);
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        out.copy_from_slice(&b.inner.brain_hash());
+        Ok(())
+    })
+}
+
+/// Where rule `rule_id` is in the brain's source: `*out_file` (an index
+/// for `ekt_brain_name` with `EKT_NAME_SOURCE_FILE`) and `*out_span` (line
+/// and column, from 1). Rule ids come from `EktWhy` (`rule_id` of a verb,
+/// term or veto) or are built as `kind << 28 | a << 14 | b` from
+/// `EKT_RULE_*` (`spec/brain-v1.md`, "Source map"); an id depends only on
+/// what the rule is, so it survives edits to comments and other blocks.
+/// `EKT_STATUS_INVALID_ARGUMENT` when the brain has no such rule (or no
+/// source map); outputs are zeroed on failure. Allocates nothing.
+///
+/// # Safety
+/// `brain` must be a live handle; `out_file` and `out_span` NULL or valid
+/// for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_brain_rule_span(
+    brain: *const EktBrain,
+    rule_id: u32,
+    out_file: *mut u32,
+    out_span: *mut EktSourceSpan,
+) -> EktStatus {
+    guard(|| {
+        if (!out_file.is_null() && !out_file.is_aligned())
+            || (!out_span.is_null() && !out_span.is_aligned())
+        {
+            return Err(fail(EktStatus::InvalidArgument, "an output is misaligned"));
+        }
+        // SAFETY: NULL or valid for a write by contract.
+        unsafe {
+            if !out_file.is_null() {
+                out_file.write(0);
+            }
+            if !out_span.is_null() {
+                out_span.write(EktSourceSpan::default());
+            }
+        }
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        let r = *b
+            .inner
+            .source_map()
+            .rule(rule_id)
+            .ok_or_else(|| fail(EktStatus::InvalidArgument, "the brain has no such rule"))?;
+        // SAFETY: as above.
+        unsafe {
+            if !out_file.is_null() {
+                out_file.write(r.file);
+            }
+            if !out_span.is_null() {
+                out_span.write(EktSourceSpan {
+                    line: r.line,
+                    column: r.column,
+                });
+            }
+        }
+        Ok(())
     })
 }
 
@@ -10186,6 +10296,13 @@ const _: () = assert!(
         && EKT_OUTCOME_SUCCEEDED == ekit_core::OUTCOME_SUCCEEDED
         && EKT_OUTCOME_FAILED == ekit_core::OUTCOME_FAILED
         && EKT_MAX_RUN_CANDIDATES == ekit_core::MAX_RUN_CANDIDATES
+        && EKT_RULE_ACTION == ekit_core::brain::RULE_ACTION
+        && EKT_RULE_TERM == ekit_core::brain::RULE_TERM
+        && EKT_RULE_CONSIDER == ekit_core::brain::RULE_CONSIDER
+        && EKT_RULE_TARGET == ekit_core::brain::RULE_TARGET
+        && EKT_RULE_CURVE == ekit_core::brain::RULE_CURVE
+        && EKT_RULE_MIN_COMMIT == ekit_core::brain::RULE_MIN_COMMIT
+        && EKT_RULE_COOLDOWN == ekit_core::brain::RULE_COOLDOWN
 );
 // Codes match the core enum.
 const _: () = assert!(

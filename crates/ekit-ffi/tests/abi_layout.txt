@@ -252,7 +252,7 @@ struct EktWhyVerb size=56 align=4
   EktWhyVerb.candidate_index @40
   EktWhyVerb.term_first @44
   EktWhyVerb.term_count @48
-  EktWhyVerb.reserved @52
+  EktWhyVerb.rule_id @52
 struct EktWhyTerm size=40 align=4
   EktWhyTerm.action_id @0
   EktWhyTerm.kind @4
@@ -262,13 +262,14 @@ struct EktWhyTerm size=40 align=4
   EktWhyTerm.weight @20
   EktWhyTerm.contribution @24
   EktWhyTerm.span @28
-  EktWhyTerm.reserved @36
+  EktWhyTerm.rule_id @36
 struct EktWhyVeto size=32 align=4
   EktWhyVeto.action_id @0
   EktWhyVeto.kind @4
   EktWhyVeto.source @8
   EktWhyVeto.span @12
-  EktWhyVeto.reserved @20
+  EktWhyVeto.rule_id @20
+  EktWhyVeto.reserved @24
 struct EktWhy size=1216 align=4
   EktWhy.struct_size @0
   EktWhy.version @4

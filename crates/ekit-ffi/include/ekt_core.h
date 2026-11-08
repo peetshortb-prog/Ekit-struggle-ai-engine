@@ -662,7 +662,8 @@ typedef struct EktCandidateRun {
 } EktCandidateRun;
 
 // Where a brain line is in its source text. All zero = not known (the
-// brain carries no source map); line and column count from 1.
+// brain carries no source map); line and column count from 1. The file is
+// the rule's: `ekt_brain_rule_span` with the `rule_id` next to the span.
 typedef struct EktSourceSpan {
   // Line, from 1; 0 = unknown.
   uint32_t line;
@@ -703,8 +704,9 @@ typedef struct EktWhyVerb {
   // Number of its terms (the largest by magnitude, at most
   // `EKT_WHY_TERMS_PER_VERB`).
   uint32_t term_count;
-  // Always 0.
-  uint32_t reserved;
+  // The stable id of its `action` line (`ekt_brain_rule_span`), 0 when
+  // the brain has no source map.
+  uint32_t rule_id;
 } EktWhyVerb;
 
 // One term of a verb of an `EktWhy`.
@@ -724,10 +726,11 @@ typedef struct EktWhyTerm {
   // What it adds to the logit (feature terms) or multiplies the score by
   // (considerations).
   float contribution;
-  // The brain line it comes from (all zero until brains carry source maps).
+  // The brain line it comes from: the action's `feature` line or the
+  // `consider` line (all zero without a source map).
   struct EktSourceSpan span;
-  // Always 0.
-  uint32_t reserved;
+  // That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
+  uint32_t rule_id;
 } EktWhyTerm;
 
 // One verb of the row's legal list the brain took out this pulse.
@@ -739,11 +742,14 @@ typedef struct EktWhyVeto {
   // Kind-specific: the `consider` line, the verb `min_commit` holds, or
   // `EKT_NO_ID`.
   uint32_t source;
-  // The brain line that vetoed it (all zero until brains carry source
-  // maps).
+  // The brain line that vetoed it: the `consider` line, or the
+  // `min_commit` / `cooldown` line (all zero for other kinds or without a
+  // source map).
   struct EktSourceSpan span;
+  // That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
+  uint32_t rule_id;
   // Always 0.
-  uint32_t reserved[3];
+  uint32_t reserved[2];
 } EktWhyVeto;
 
 // Why one row decided what it did (`EktThinkArgs::out_why`), version
@@ -1577,7 +1583,7 @@ EKT_LAYOUT(offsetof(EktWhyVerb, target_id) == 36);
 EKT_LAYOUT(offsetof(EktWhyVerb, candidate_index) == 40);
 EKT_LAYOUT(offsetof(EktWhyVerb, term_first) == 44);
 EKT_LAYOUT(offsetof(EktWhyVerb, term_count) == 48);
-EKT_LAYOUT(offsetof(EktWhyVerb, reserved) == 52);
+EKT_LAYOUT(offsetof(EktWhyVerb, rule_id) == 52);
 
 EKT_LAYOUT(sizeof(EktWhyTerm) == 40);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhyTerm) == 4);
@@ -1589,7 +1595,7 @@ EKT_LAYOUT(offsetof(EktWhyTerm, value) == 16);
 EKT_LAYOUT(offsetof(EktWhyTerm, weight) == 20);
 EKT_LAYOUT(offsetof(EktWhyTerm, contribution) == 24);
 EKT_LAYOUT(offsetof(EktWhyTerm, span) == 28);
-EKT_LAYOUT(offsetof(EktWhyTerm, reserved) == 36);
+EKT_LAYOUT(offsetof(EktWhyTerm, rule_id) == 36);
 
 EKT_LAYOUT(sizeof(EktWhyVeto) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhyVeto) == 4);
@@ -1597,7 +1603,8 @@ EKT_LAYOUT(offsetof(EktWhyVeto, action_id) == 0);
 EKT_LAYOUT(offsetof(EktWhyVeto, kind) == 4);
 EKT_LAYOUT(offsetof(EktWhyVeto, source) == 8);
 EKT_LAYOUT(offsetof(EktWhyVeto, span) == 12);
-EKT_LAYOUT(offsetof(EktWhyVeto, reserved) == 20);
+EKT_LAYOUT(offsetof(EktWhyVeto, rule_id) == 20);
+EKT_LAYOUT(offsetof(EktWhyVeto, reserved) == 24);
 
 EKT_LAYOUT(sizeof(EktWhy) == 1216);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhy) == 4);

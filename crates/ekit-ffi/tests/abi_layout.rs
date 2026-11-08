@@ -95,9 +95,9 @@ fn items() -> Vec<Item> {
         struct EktCandidate { id, action_id, score, features, reserved }
         struct EktCandidateRun { first, count }
         struct EktSourceSpan { line, column }
-        struct EktWhyVerb { action_id, probability, logit, bias, target_term, switch_term, mode_term, other_term, consider, target_id, candidate_index, term_first, term_count, reserved }
-        struct EktWhyTerm { action_id, kind, input, feature, value, weight, contribution, span, reserved }
-        struct EktWhyVeto { action_id, kind, source, span, reserved }
+        struct EktWhyVerb { action_id, probability, logit, bias, target_term, switch_term, mode_term, other_term, consider, target_id, candidate_index, term_first, term_count, rule_id }
+        struct EktWhyTerm { action_id, kind, input, feature, value, weight, contribution, span, rule_id }
+        struct EktWhyVeto { action_id, kind, source, span, rule_id, reserved }
         struct EktWhy { struct_size, version, npc_id, status, reason, mode_id, style_id, outcome, action_id, target_id, candidate_index, verb_count, term_count, veto_count, vetoes_total, reserved0, verbs, terms, vetoes, reserved_tail }
         struct EktThinkArgs { struct_size, batch_rows, brain, adapter, inputs, row_stride, npcs, out_decisions, out_traces, max_traces_out, out_report, state_version, life, residents, pulse, input_format, why_size, fixed_inputs, fixed_input_len, candidate_runs, candidate_list, candidate_count, out_candidate, outcomes, out_why, flags, reserved }
         struct EktExplainTerm { input, feature, value, weight, contribution, reserved }

@@ -5,7 +5,7 @@
 
 // EXPERIMENTAL: NOT COVERED BY THE ABI FREEZE.
 //
-// The 207 functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the
+// The 209 functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the
 // GPU engine and GPU thinker, the helper process, training logs, census,
 // director shares, squads, schedules, needs and orders, perception memory,
 // crowd budgets, hot-swap slots, graphs and the rest. They work and are
@@ -81,6 +81,33 @@
 // `k` of the word `ekt_life_set_facts` takes); 0 names for a brain without
 // a planner.
 #define EKT_NAME_FACT 12
+
+// `ekt_brain_name` kinds: the source files of the brain's source map, by
+// the file index `ekt_brain_rule_span` gives: 0 the brain file itself
+// (empty for a brain loaded from a buffer), then each `include`d file as
+// written. 0 names for a brain without a source map.
+#define EKT_NAME_SOURCE_FILE 13
+
+// `ekt_brain_rule_span` kinds (bits 28..31 of a rule id): an `action` line.
+#define EKT_RULE_ACTION 1
+
+// Rule kind: an action's `feature` line (a = action, b = input column).
+#define EKT_RULE_TERM 2
+
+// Rule kind: a `consider` line (a = its index).
+#define EKT_RULE_CONSIDER 3
+
+// Rule kind: an action's `target` line (a = action, b = target feature).
+#define EKT_RULE_TARGET 4
+
+// Rule kind: the line that made a curve column (a = the curve's index).
+#define EKT_RULE_CURVE 5
+
+// Rule kind: an action's `min_commit` line (a = action).
+#define EKT_RULE_MIN_COMMIT 6
+
+// Rule kind: an action's `cooldown` line (a = action).
+#define EKT_RULE_COOLDOWN 7
 
 // Most planner facts one brain may declare: one 64-bit word per resident.
 #define EKT_MAX_FACTS 64
@@ -1704,6 +1731,34 @@ enum EktStatus ekt_brain_feature_name(const struct EktBrain *brain,
                                       char *buf,
                                       size_t buf_len,
                                       size_t *out_len);
+
+// The brain hash (EKIT-BRAINHASH v1, `spec/brain-v1.md`): SHA-256 of the
+// brain's canonical binary form, 32 bytes into `out_hash`. Comments, blank
+// lines, spacing and where lines are do not change it; anything that can
+// change a decision does (a weight, a curve, the order of `consider` lines
+// or of curve columns, a name). Compare it between machines or against
+// the hash a replay was recorded with. `out_hash` is zeroed on failure.
+//
+// # Safety
+// `brain` must be a live handle; `out_hash` valid for 32 writes.
+enum EktStatus ekt_brain_hash(const struct EktBrain *brain, uint8_t *out_hash);
+
+// Where rule `rule_id` is in the brain's source: `*out_file` (an index
+// for `ekt_brain_name` with `EKT_NAME_SOURCE_FILE`) and `*out_span` (line
+// and column, from 1). Rule ids come from `EktWhy` (`rule_id` of a verb,
+// term or veto) or are built as `kind << 28 | a << 14 | b` from
+// `EKT_RULE_*` (`spec/brain-v1.md`, "Source map"); an id depends only on
+// what the rule is, so it survives edits to comments and other blocks.
+// `EKT_STATUS_INVALID_ARGUMENT` when the brain has no such rule (or no
+// source map); outputs are zeroed on failure. Allocates nothing.
+//
+// # Safety
+// `brain` must be a live handle; `out_file` and `out_span` NULL or valid
+// for a write.
+enum EktStatus ekt_brain_rule_span(const struct EktBrain *brain,
+                                   uint32_t rule_id,
+                                   uint32_t *out_file,
+                                   struct EktSourceSpan *out_span);
 
 // Lint `brain`: lines that load fine but may not do what they look like
 // (`remember` and `goal` lines a plain think call ignores, features and
