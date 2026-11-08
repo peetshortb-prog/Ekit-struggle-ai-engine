@@ -1,0 +1,30 @@
+# Ekit census - 2,000 soldiers for examples/census/soldier.brain.
+#
+#   cargo run -p ekit-core --example census -- examples/census/soldiers.census \
+#       --brain examples/census/soldier.brain --out soldiers.json
+#
+# See docs/census.md for every line and the exact sampling math.
+
+census soldiers
+population 2000 seed 7
+ids from 1
+names prefix soldier
+
+param bravery normal mean 0.6 sd 0.15 clamp 0 1
+param caution beta 2 4
+param aggression normal mean 0.5 sd 0.2 clamp 0 1
+param loyalty choice 0.25 0.5 0.75 1.0 weights 1 2 4 2
+
+correlate bravery caution -0.6
+correlate bravery aggression 0.4
+
+default_style regular
+style veteran 5% when archetype sergeant
+style coward 8% when bravery < 0.45 and caution > 0.3
+
+archetype sergeant 5%
+  param bravery normal mean 0.85 sd 0.08 clamp 0 1
+  param loyalty const 1
+archetype recruit 30%
+  param bravery normal mean 0.45 sd 0.15 clamp 0 1
+  param aggression normal mean 0.6 sd 0.2 clamp 0 1

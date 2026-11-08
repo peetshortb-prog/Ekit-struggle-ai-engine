@@ -55,6 +55,8 @@ macro_rules! layouts {
     }};
 }
 
+/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, then
+/// remote.rs, then census.rs).
 /// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, remote.rs,
 /// then console.rs).
 fn items() -> Vec<Item> {
@@ -103,6 +105,8 @@ fn items() -> Vec<Item> {
         struct EktRoutineRow { needs, group_id, lead_group_id, block_id, order_code, order_issuer, order_ignored, issued_code, reserved }
         struct EktOrderSlot { order_code, priority, issuer, reserved, issued_pulse, expires_pulse }
         struct EktRemoteOptions { ring, engine, data_bytes, tick_budget_ns, startup_timeout_ns, request_timeout_ns, heartbeat_timeout_ns, host_path, gpu_mode, reserved_tail }
+        struct EktCensusBuffers { npc_ids, style_ids, archetype_ids, params, param_feature_ids, names, names_capacity, row_capacity, param_stride, reserved_tail }
+        struct EktCensusInfo { population, param_count, style_count, archetype_count, seed, digest, names_bytes, unfilled_rules, unfilled_npcs, reserved_tail }
         struct EktAllocator { malloc_fn, realloc_fn, free_fn, user, reserved_tail }
         struct EktMemoryStats { bytes_live, bytes_peak, allocations, frees, custom_allocator, reserved, reserved_tail }
     }
@@ -115,6 +119,7 @@ fn declared() -> Vec<(String, Option<Vec<String>>)> {
     for src in [
         include_str!("../src/lib.rs"),
         include_str!("../src/remote.rs"),
+        include_str!("../src/census.rs"),
         include_str!("../src/console.rs"),
     ] {
         let lines: Vec<&str> = src.lines().collect();

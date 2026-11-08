@@ -69,6 +69,8 @@ mod remote;
 pub use buffers::*;
 pub use console::*;
 pub use remote::*;
+mod census;
+pub use census::*;
 
 /// Every heap allocation of the library goes through here: the game's
 /// allocator once `ekt_set_allocator` installed it, the system's otherwise

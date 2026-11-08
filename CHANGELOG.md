@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Census generator (`docs/census.md`): a `.census` spec (`population 500
+  seed 42`, `param bravery normal mean 0.5 sd 0.15 clamp 0 1`, `uniform`,
+  `beta`, `choice`, `const`, `round`, `correlate a b -0.6`, `style coward
+  10% when bravery < 0.25`, `archetype veteran 5%` blocks, ids and names)
+  generates a seeded NPC population whose per-NPC `times` parameters,
+  styles and archetypes are the same bits on every platform: splitmix64
+  streams per NPC, polar Box-Muller, a Gaussian copula through an f64
+  Cholesky factor, and libm-free `ekit_core::dmath::exp64` / `ln64` (new;
+  not on the decision path, decision math unchanged). Golden digests in
+  `tests/census.rs`. CSV and JSON output, a text report (quantiles,
+  histograms, realized correlations and exact mixes against the spec) and a
+  check against the brain (`unread-param`, `unset-param`, `unknown-style`,
+  `unused-style`). CLI: `cargo run -p ekit-core --example census -- spec.census
+  --out pop.csv`. Examples: `examples/census/villagers.census` and
+  `soldiers.census` with their brains. C ABI (new functions and structs, ABI
+  unchanged): `ekt_census_generate` writes into caller buffers,
+  `ekt_census_name`, `ekt_census_check`, `EktCensusBuffers`, `EktCensusInfo`,
+  `EKT_CENSUS_*`. No brain or replay format change.
 - Samples (`docs/samples.md`). A stealth guard
   (`examples/samples/stealth/`): alert levels as modes (unaware,
   suspicious, searching, alert, returning), every feature but three from

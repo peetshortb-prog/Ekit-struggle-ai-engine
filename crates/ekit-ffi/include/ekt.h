@@ -300,6 +300,19 @@
 // `EktStimulus::kind`: damage taken.
 #define EKT_STIMULUS_DAMAGE 3
 
+// `ekt_census_generate` flag: use the `seed` argument instead of the
+// spec's own seed (one spec, a different village per seed).
+#define EKT_CENSUS_SEED_OVERRIDE 1
+
+// `ekt_census_name` kinds: parameters, by column (`0..param_count`).
+#define EKT_CENSUS_NAME_PARAM 0
+
+// `ekt_census_name` kinds: census styles (`0..style_count`; 0 is the
+// default style).
+#define EKT_CENSUS_NAME_STYLE 1
+
+// `ekt_census_name` kinds: archetypes (`0..archetype_count`; 0 is `base`).
+#define EKT_CENSUS_NAME_ARCHETYPE 2
 // Log level: logging off (`ekt_set_log_level`).
 #define EKT_LOG_OFF 0
 
@@ -1541,6 +1554,64 @@ typedef struct EktRemoteOptions {
   // (`ekt_remote_options_default` gives 0).
   uint64_t reserved_tail[4];
 } EktRemoteOptions;
+
+// Caller buffers `ekt_census_generate` fills. Every pointer may be NULL
+// (that output is skipped). The call checks every capacity before it
+// writes anything: all or nothing.
+typedef struct EktCensusBuffers {
+  // `[row_capacity]`: each NPC's id (`ids from` + row).
+  uint32_t *npc_ids;
+  // `[row_capacity]`: each NPC's style: the brain's style id when a
+  // brain is given, else the census style index (`EKT_CENSUS_NAME_STYLE`).
+  uint32_t *style_ids;
+  // `[row_capacity]`: each NPC's archetype index (0 = `base`).
+  uint32_t *archetype_ids;
+  // `[row_capacity * param_stride]`: row `i`'s param `j` at
+  // `i * param_stride + j`, in census param order; floats past
+  // `param_count` in a row are left untouched.
+  float *params;
+  // `[param_count]`: the brain feature id of each param, or `EKT_NO_ID`
+  // (no brain given, or the brain has no such feature).
+  uint32_t *param_feature_ids;
+  // `[names_capacity]` bytes: every NPC's name, NUL-terminated, one
+  // after the other in row order (`EktCensusInfo::names_bytes` in all).
+  char *names;
+  // Bytes `names` holds.
+  size_t names_capacity;
+  // Rows `npc_ids`, `style_ids`, `archetype_ids` and `params` hold.
+  uint32_t row_capacity;
+  // Floats per row of `params` (`>= param_count`).
+  uint32_t param_stride;
+  // Reserved for fields added after the ABI freeze. Must be 0.
+  uint64_t reserved_tail[4];
+} EktCensusBuffers;
+
+// What `ekt_census_generate` generated (written even when a buffer is too
+// small, so one call with `buffers == NULL` sizes everything).
+typedef struct EktCensusInfo {
+  // NPCs.
+  uint32_t population;
+  // Parameters per NPC.
+  uint32_t param_count;
+  // Census styles (the default style included).
+  uint32_t style_count;
+  // Archetypes (`base` included).
+  uint32_t archetype_count;
+  // The seed used.
+  uint64_t seed;
+  // FNV-1a digest of the population (`docs/census.md`): equal digests,
+  // the same population bit for bit.
+  uint64_t digest;
+  // Bytes every name takes in `EktCensusBuffers::names`, NULs included.
+  uint64_t names_bytes;
+  // `style` lines that could not take their whole share (too few NPCs
+  // met their conditions).
+  uint32_t unfilled_rules;
+  // NPCs those lines are short by, in all.
+  uint32_t unfilled_npcs;
+  // Reserved for fields added after the ABI freeze; written as 0.
+  uint32_t reserved_tail[8];
+} EktCensusInfo;
 
 #ifdef __cplusplus
 extern "C" {
@@ -4300,6 +4371,73 @@ enum EktStatus ekt_remote_slots_flip(struct EktRemoteSlots *slots, uint32_t *out
 enum EktStatus ekt_remote_slots_live(const struct EktRemoteSlots *slots,
                                      uint32_t *out_brain,
                                      uint64_t *out_generation);
+
+// Generate the population of a `.census` spec (`spec_len` bytes of UTF-8
+// text; see docs/census.md): the same spec and seed give the same
+// population, bit for bit, on every platform. `flags` is 0 or
+// `EKT_CENSUS_SEED_OVERRIDE` (use `seed` instead of the spec's seed).
+//
+// `brain` may be NULL. With a brain, `style_ids` are the brain's style ids
+// (the spec's unnamed default style is the brain's style 0) and a census
+// style the brain lacks is `EKT_STATUS_INVALID_ARGUMENT`; `param_feature_ids`
+// name each param's feature column in the brain's rows.
+//
+// `*out_info` (may be NULL) is written first, so a call with `buffers ==
+// NULL` sizes the buffers. A buffer smaller than it needs is
+// `EKT_STATUS_CAPACITY_EXCEEDED` (`param_stride < param_count`:
+// `EKT_STATUS_SHAPE_MISMATCH`) and nothing is written to any buffer. A spec
+// error names its line (`census line 7: ...`). Allocates while it runs.
+//
+// # Safety
+// `spec` valid for `spec_len` bytes; `brain` NULL or a live handle;
+// `buffers` NULL or valid for a read, its non-NULL pointers valid for the
+// writes its capacities describe; `out_info` NULL or valid for a write.
+enum EktStatus ekt_census_generate(const char *spec,
+                                   size_t spec_len,
+                                   uint64_t seed,
+                                   uint32_t flags,
+                                   const struct EktBrain *brain,
+                                   const struct EktCensusBuffers *buffers,
+                                   struct EktCensusInfo *out_info);
+
+// Copy the NUL-terminated name at `index` of one `EKT_CENSUS_NAME_*` kind
+// of a `.census` spec into `buf` (up to `buf_len` bytes, always
+// NUL-terminated when `buf_len > 0`; `*out_len`, if non-NULL, is the full
+// length excluding NUL). The counts are in `EktCensusInfo`. An unknown kind
+// or an index past the count is `EKT_STATUS_INVALID_ARGUMENT`.
+//
+// # Safety
+// `spec` valid for `spec_len` bytes; `buf` valid for `buf_len` writes (NULL
+// allowed when `buf_len == 0`); `out_len` NULL or valid for a write.
+enum EktStatus ekt_census_name(const char *spec,
+                               size_t spec_len,
+                               uint32_t kind,
+                               uint32_t index,
+                               char *buf,
+                               size_t buf_len,
+                               size_t *out_len);
+
+// Check a `.census` spec against the brain that will play it: params the
+// brain never reads (`unread-param`), `times` params the census does not
+// set (`unset-param`), census styles the brain lacks (`unknown-style`) and
+// brain styles the census never assigns (`unused-style`). Writes one
+// `code: message` line per finding, each ending in `\n`, into `buf` (up to
+// `buf_len` bytes, always NUL-terminated when `buf_len > 0`). `*out_len`
+// (may be NULL) is the full text length in bytes (excluding NUL);
+// `*out_count` (may be NULL) the number of findings, 0 when they match.
+// Call with `buf_len == 0` to size the buffer.
+//
+// # Safety
+// `spec` valid for `spec_len` bytes; `brain` a live handle; `buf` valid for
+// `buf_len` writes (NULL allowed when `buf_len == 0`); `out_len` and
+// `out_count` NULL or valid for a write.
+enum EktStatus ekt_census_check(const char *spec,
+                                size_t spec_len,
+                                const struct EktBrain *brain,
+                                char *buf,
+                                size_t buf_len,
+                                size_t *out_len,
+                                uint32_t *out_count);
 
 #ifdef __cplusplus
 }  // extern "C"
