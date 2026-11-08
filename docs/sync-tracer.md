@@ -14,13 +14,31 @@ It does not need Ekit brains or thinkers. A studio can adopt it with its own
 AI; when it does use Ekit, the AI's decisions go on a channel of the same
 log, so AI and game state share one timeline.
 
+**What it finds.** The first tick where two machines differ, the channel,
+the record, the entity, the field and both values, and a plain verdict on
+whose fault it is:
+
+```text
+DESYNC at tick 43 on 'ball' (channel 2): value
+VERDICT: not the AI: game state channel 'ball' differs first, field 'vy' (A -0.21941446 (0xbe60ae2f), B -0.21941447 (0xbe60ae30))
+```
+
+or `not the AI: inputs differ first, channel 'inputs' ...`, or `the AI:
+decision channel 'ai' differs first, entity 7, field 'action'` followed by
+`everything recorded before it agrees`. The game says which of its channels
+are game state, inputs and AI ([below](#host-channels-and-the-verdict));
+traces from GGRS, Tickwise or Photon Quantum come in through a text
+interchange ([Imports](#imports)).
+
 - Rust: the `ekit-sync` crate (`crates/ekit-sync`), `no_std` + `alloc`, no
   dependencies.
 - C: `ekt_sync_*` in `ekt.h`, in the same `libekt` as the rest of the
   engine (one library and one header for the Unity, Godot and Unreal
   plugins; the CPU-only build `--no-default-features` is small).
-- Tools: `ekit-check --first-divergence a.ekitsync b.ekitsync` and
-  `ekit-view --sync a.ekitsync [b.ekitsync]` in the workbench.
+- Tools: `ekit-sync diff a.ekitsync b.ekitsync` (`import`, `text`) from
+  this crate, with nothing else; `ekit-check --first-divergence
+  a.ekitsync b.ekitsync` and `ekit-view --sync a.ekitsync [b.ekitsync]` in
+  the workbench.
 
 ## In a game loop
 
@@ -30,6 +48,9 @@ ekt_sync_open(8u << 20, 600, 0, &log);          /* 8 MiB, ring of the last 600 t
 ekt_sync_name_channel(log, 1, "positions");
 ekt_sync_name_channel(log, 2, "rng");
 ekt_sync_name_channel(log, 3, "ai");
+ekt_sync_describe_channel(log, 1, EKT_SYNC_ROLE_HOST, "x,y,z");  /* game state; element names */
+ekt_sync_describe_channel(log, 2, EKT_SYNC_ROLE_HOST, NULL);
+ekt_sync_describe_channel(log, 3, EKT_SYNC_ROLE_AI, NULL);
 
 /* every tick, after the simulation step */
 ekt_sync_begin_tick(log, tick);
@@ -47,8 +68,13 @@ ekt_sync_write_file(log, "desync-tick-1234.ekitsync");
 Then, with both peers' files:
 
 ```text
-ekit-check --first-divergence host.ekitsync client.ekitsync
+ekit-sync diff host.ekitsync client.ekitsync          # this repo, no engine needed
+ekit-check --first-divergence host.ekitsync client.ekitsync   # the workbench
 ```
+
+In C, `ekt_sync_first_divergence` fills `EktSyncDivergence` (its `culprit`
+is `EKT_SYNC_CULPRIT_HOST`, `_INPUT`, `_AI` or `_UNKNOWN`) and
+`ekt_sync_report` gives the same text report as `ekit-sync diff`.
 
 The demos do exactly this:
 
@@ -63,7 +89,53 @@ The demos do exactly this:
   tick 33; the per-channel hashes say `positions` and `ai`; the file
   comparison names record 2 (entity 2), byte 0 (x): `A 3.26714993
   (0x405118fc)`, `B 3.27955961 (0x4051e44e)`. The AI diverges because the
-  game state did, not before.
+  game state did, not before: its channels are described, so
+  `ekt_sync_report` opens with `VERDICT: not the AI: game state channel
+  'positions' differs first, field 'x'`.
+- `cargo run -p ekit-sync --example ggrs_adapter [out-dir]`: a GGRS-style
+  rollback session ([GGRS](#ggrs-and-bevy_ggrs)); GGRS reports the desync at
+  its next check (frame 50), the tracer names frame 43, `ball`, field `vy`.
+
+## Host channels and the verdict
+
+Every channel is the game's own: a channel id, a name, and from now on a
+role and field names. `ekt_sync_describe_channel(log, id, role, fields)`
+(Rust: `SyncLog::describe_channel`) says what a channel holds:
+
+| role | for | a first divergence here reads |
+|---|---|---|
+| `EKT_SYNC_ROLE_HOST` (1) | the game's simulation: physics, positions, RNG, entity counts, `players[2].pos` | `not the AI: game state channel 'physics' differs first` |
+| `EKT_SYNC_ROLE_INPUT` (2) | player commands, network input, what the AI is fed | `not the AI: inputs differ first, channel 'inputs'` |
+| `EKT_SYNC_ROLE_AI` (3) | the AI's decisions (`ekt_sync_record_decisions`) | `the AI: decision channel 'ai' differs first, entity 7` |
+| `EKT_SYNC_ROLE_AUTO` (0) | not described | inferred, and the report says it guessed |
+
+`fields` names the elements of the channel's records, joined by commas:
+with `"x,y,vx,vy"`, element 3 of a record is `vy`, and the report says
+`field 'vy'` with both values. Record small channels with the typed array
+functions (one record a state row) and name the fields; leave large ones
+unnamed. Decision rows always name their field (`verb`, `action`, `target`,
+`waypoint`, `score`). Up to 255 bytes, no empty name, no whitespace; NULL or
+`""` for none.
+
+Describing changes no hash: two peers that describe differently still agree
+tick for tick. It can be done at any time and allocates nothing.
+
+The verdict is about **order**: the report takes the channel whose first
+differing record the game recorded earliest (the game records in
+simulation order), so when game state and AI both differ in a tick, the one
+recorded first is blamed, and the other is listed with its role (`also
+differing this tick: 'ai' (channel 4, AI)`). Record inputs first, then the
+simulation, then the AI's decisions, or in whatever order your tick really
+runs. `the AI` is only said when everything recorded before the decision
+agrees. In hash-only files the order within a tick is not known: the lowest
+channel id is reported and a note says so.
+
+An undescribed channel is inferred: one that holds Ekit decision or AI-hash
+records is the AI's, any other channel with records is taken for game state
+(`(channel 'physics' is not described: it holds no AI decisions, so it is
+taken for game state; describe it with a role to be sure)`), and a channel
+without records in a hash-only file is `unknown`. Describe every channel and
+the verdict never guesses.
 
 ## Modes
 
@@ -96,6 +168,7 @@ hash, stats, and `ekt_sync_write` run in the memory allocated at open
 |---|---|
 | `ekt_sync_open(capacity_bytes, ring_ticks, flags, &log)` / `ekt_sync_close(log)` | open (all storage allocated here) / close |
 | `ekt_sync_name_channel(log, id, "positions")` | name a channel for reports (1 to 63 UTF-8 bytes; no hash changes) |
+| `ekt_sync_describe_channel(log, id, role, "x,y")` | the channel's role (`EKT_SYNC_ROLE_*`) and element names (no hash changes) |
 | `ekt_sync_begin_tick(log, tick)` | ticks must increase (rollback games record confirmed ticks) |
 | `ekt_sync_record(log, channel, entity, bytes, len)` | raw bytes, hashed as given |
 | `ekt_sync_record_u32 / _u64 / _f32 / _f64(log, channel, entity, value)` | one typed value |
@@ -105,7 +178,8 @@ hash, stats, and `ekt_sync_write` run in the memory allocated at open
 | `ekt_sync_channel_hash(log, channel, &hash, &count)` | a channel's hash in the last ended tick: narrow a mismatch without a file |
 | `ekt_sync_stats(log, &stats)` / `ekt_sync_clear(log)` | counters (`EktSyncStats`) / forget every tick |
 | `ekt_sync_write(log, buf, len, &out_len)` / `ekt_sync_write_file(log, path)` | the `.ekitsync` file (`buf` NULL asks the size) |
-| `ekt_sync_first_divergence(a, a_len, b, b_len, &d)` | compare two files in-process (`EktSyncDivergence`) |
+| `ekt_sync_first_divergence(a, a_len, b, b_len, &d)` | compare two files in-process (`EktSyncDivergence`, with `culprit`) |
+| `ekt_sync_report(a, a_len, b, b_len, buf, buf_len, &len)` | the text report with its verdict (`buf` NULL asks the length) |
 
 `entity_id` is the game's own 64-bit id; `EKT_SYNC_NO_ENTITY` for values
 that belong to no entity. Channel ids are the game's own (up to 256
@@ -156,10 +230,14 @@ a tick does not change the tick hash; the order of records within a channel
 does. `tests/sync.rs::tick_hash_is_the_documented_one_and_never_changes`
 recomputes the hash from this text and pins one value.
 
-## The `.ekitsync` file, version 1
+## The `.ekitsync` file, versions 1 and 2
 
 Its own container with its own magic, unrelated to the `.ekreplay` replay
-format (which this does not change). Every integer is little-endian; there
+format (which this does not change). Version 2 is version 1 with each
+channel's role and field names in the channel table; a log writes it only
+when a channel is described, so every other log still writes the same
+version 1 bytes as before. Readers read both; a version 1 file reads as
+every channel undescribed. Every integer is little-endian; there
 is no padding. A reader refuses another magic, another version, a bad
 checksum, and any tick or channel hash that does not match what the file
 holds.
@@ -167,7 +245,7 @@ holds.
 ```text
 file header, 48 bytes
   0  magic            8   "EKITSYNC"
-  8  version          u32 1
+  8  version          u32 1, or 2 when a channel is described
  12  flags            u32 EKT_SYNC_HASH_ONLY (1) | EKT_SYNC_CANONICAL_NAN (2)
  16  ring_ticks       u32 the log's ring (0: kept from the start)
  20  channel_count    u32
@@ -177,6 +255,8 @@ file header, 48 bytes
  40  ticks_truncated  u64 ticks whose records did not fit (session total)
 channel table, channel_count entries, by ascending id
   id u32, name_len u32 (0: unnamed), name (name_len UTF-8 bytes)
+  version 2 only: role u32 (0 auto, 1 host, 2 input, 3 ai),
+    fields_len u32, fields (fields_len UTF-8 bytes, names joined by commas)
 ticks, tick_count blocks, by ascending tick
   tick header, 32 bytes
     0  tick           u64
@@ -208,17 +288,133 @@ hash differs:
    whose first differing record came earliest in A's record order: the game
    records in simulation order, so that is the first thing that went wrong;
    without records, the lowest id);
-2. the first record that differs on it: another entity, kind, length, or
-   value, with the first differing byte, its element, both values decoded,
-   and both elements' bits;
-3. a session summary: every channel that ever differs, by the first tick it
-   differs at, and in how many common ticks.
+2. the verdict: that channel's role, described or inferred ([Host channels
+   and the verdict](#host-channels-and-the-verdict));
+3. the first record that differs on it: another entity, kind, length, or
+   value, with the first differing byte, its element and field name, both
+   values decoded, and both elements' bits;
+4. a session summary: every channel that ever differs, by the first tick it
+   differs at, its role, and in how many common ticks.
 
-`ekit-check` exits 0 when the files agree, 1 when they diverge (or share no
-tick), 2 for a bad file, like the replay comparison.
+`ekit-sync diff` and `ekit-check` exit 0 when the files agree, 1 when they
+diverge (or share no tick), 2 for a bad file, like the replay comparison.
+
+## Imports
+
+Fatelock compares traces from other tools through **EKIT-SYNC-TEXT 1**, a
+line-based text form of a `.ekitsync` file that any language can write
+(the spec is in `crates/ekit-sync/src/text.rs`; `SyncFile::from_text` /
+`to_text` in Rust):
+
+```text
+ekit-sync-text 1
+# comments and blank lines are ignored
+flags 1                                     optional: 1 hash-only, 2 canonical NaN
+channel 1 host physics x,y,vx,vy            channel <id|*> <auto|host|input|ai> <name|-> [fields]
+channel * input inputs                      `*`: the id is derived from the name
+tick 120                                    tick <n> [dropped], ascending
+r inputs - bytes 0a01                       r <channel> <entity|-> <kind> <values...>
+r physics 100 f32 1.5 2 0.5 -0.25
+sum physics 1 0x9e3779b97f4a7c15            a summary instead of records (checksums only)
+```
+
+Kinds and values: `u32 u64 i32 i64` (decimal or `0x` hex), `f32 f64`
+(decimal as Rust prints it, `inf`, or `0x` bits, which a NaN must use),
+`bytes` (hex), `decision` (verb action target waypoint score a row, `-` for
+none), `aihash` (one u64). Hashes are computed on import exactly as a log
+computes them, so an import is a real `.ekitsync` file:
+
+```text
+ekit-sync import peer_a.txt peer_a.ekitsync     # text -> file
+ekit-sync diff peer_a.txt peer_b.ekitsync       # either form, either side
+ekit-sync text capture.ekitsync                 # any trace as text, to read or edit
+```
+
+### Tickwise `.rec`
+
+Tickwise 0.2.0 documents its `.rec` container only in outline (magic
+`TKWS`, trailer magic `TKWE`, a 28-byte trailer of tick count, index offset
+and checksum, then skippable chunks, little-endian, "may break freely until
+1.0"), not the byte encoding of each chunk, so Fatelock does not read `.rec`
+bytes: guessing would break silently on their next release. Instead, a
+short exporter on the Tickwise side turns its decoded chunks into
+EKIT-SYNC-TEXT, through Tickwise's own reader (`RecReader` and its `Chunk`
+values):
+
+| Tickwise chunk | EKIT-SYNC-TEXT |
+|---|---|
+| `InputFrame { tick, data }` | `channel * input tickwise.input`; `r tickwise.input - bytes <hex>` every tick (a frame holds until the next one) |
+| `LightHashBatch { first_tick, hashes }`, `FullHash { tick, hash }` | `channel * host tickwise.light_hash` (or `.full_hash`); `r ... - u64 <hash>` |
+| `StateDump { tick, dump }` | one channel per dump path, `channel * host players[2].velocity.x`, one record a tick |
+| `Snapshot`, `Marker`, `Unknown` | skipped |
+
+Dump values: `Bool` → `u32` 0/1, `I64` → `i64`, `U64` and `Len` → `u64`,
+`F32` → `f32`, `F64` → `f64`, `Str` → `bytes` (UTF-8), `Bytes` → `bytes`,
+`Null` → `bytes` with no value. Declare the paths with `*` ids so both
+peers' exports line up, and write the ticks in order. The report then names
+the dump path as the channel: `not the AI: game state channel
+'players[2].velocity.x' differs first`, or `inputs differ first`
+(`tests/host_state.rs` has the shape). Where Tickwise stops at the field,
+the same trace can carry the game's Ekit decisions on an `ai` channel.
+
+### GGRS and bevy_ggrs
+
+GGRS checks a `u128` checksum per saved frame every `interval` frames and
+raises `GgrsEvent::DesyncDetected { frame, local_checksum, remote_checksum,
+addr }`; that says the peers split somewhere in the last interval.
+`crates/ekit-sync/examples/ggrs_adapter.rs` (no dependency: the GGRS types
+it needs are mirrored) shows the adapter:
+
+1. Open a ring (`ring_ticks` 600) and describe the channels: the checksum
+   (`ggrs.checksum`, host, fields `lo,hi`), the game's state channels, the
+   AI's decisions.
+2. Where the game handles `GgrsRequest::SaveGameState { cell, frame }`
+   (bevy_ggrs: in the rollback schedule, after the simulation systems),
+   stage that frame's records keyed by frame; a resimulated frame replaces
+   its staged copy.
+3. After each `advance_frame`, write staged frames up to
+   `session.confirmed_frame()` to the log, in order: the tracer then holds
+   each confirmed frame once.
+4. On `DesyncDetected` (`session.events()`), write the ring and send it to
+   the peer, or collect both from a test harness, and run `ekit-sync diff`.
+
+Record the checksum last in each frame: it only summarises the state, so
+the channels recorded before it name the cause. In the example GGRS
+reports frame 50; the tracer names frame 43, channel `ball`, field `vy`.
+
+### Photon Quantum
+
+Quantum detects checksum mismatches itself and can dump the frame on a
+mismatch (`ChecksumErrorFrameDump`, `CallbackChecksumError`), but the dump's
+text layout is not a published format, so Fatelock does not parse it.
+Export into the channel format instead:
+
+- per system, or per component type you suspect, compute a 64-bit checksum
+  (Quantum's own frame checksum, or a hash of the components in entity
+  order) every verified frame, and write one line per system:
+  `r physics.system - u64 <checksum>` after `channel * host
+  physics.system` (one channel a system, in the order the systems run);
+- for small state worth reading (a few components of a few entities),
+  write the values: `channel * host Transform2D[e12] x,y,rot` and `r
+  Transform2D[e12] 12 f32 <x> <y> <rot>` (FP values as their raw `i64`
+  with kind `i64`, or converted to `f64`);
+- inputs: `channel * input inputs` and the player inputs of the frame as
+  `bytes`;
+- keep the last few hundred verified frames in a ring of text lines and
+  write them when the checksum-error callback fires, on both clients.
+
+`ekit-sync diff` then names the first frame and the first system that
+differs, in the order the systems ran, and whether it was inputs.
 
 ## Tests
 
+- `crates/ekit-sync/tests/host_state.rs`: a host channel's divergence named
+  at its tick as not the AI, the AI's still attributed to the NPC, inputs,
+  mixed cases by order, inference, version 1 kept for undescribed logs,
+  text round trips (every kind, NaN payloads, hash-only), Tickwise-shaped
+  and hand-written imports, bad text named by line.
+- `crates/ekit-sync/tests/cli.rs`: `ekit-sync import`, `diff`, `text`, exit
+  codes.
 - `crates/ekit-sync/tests/sync.rs`: the hash against an independent
   implementation of the text above, the pinned value, round trips, the ring
   (with wraparound), a full log, a tick too big for storage, hash-only
@@ -226,7 +422,8 @@ tick), 2 for a bad file, like the replay comparison.
 - `crates/ekit-sync/tests/sync_alloc.rs`, `crates/ekit-ffi/tests/sync_alloc.rs`:
   zero allocations per tick (full, ring, hash-only; Rust and C ABI).
 - `crates/ekit-ffi/tests/sync.rs`: the C ABI hashes like the crate, files,
-  `ekt_sync_first_divergence`, decisions on a channel (per row and
+  `ekt_sync_first_divergence` (and its `culprit`), `ekt_sync_report`,
+  `ekt_sync_describe_channel`, decisions on a channel (per row and
   `ekt_decisions_hash`), error codes and messages.
 - `fuzz/fuzz_targets/sync_file.rs`: `SyncFile::parse` on untrusted bytes.
 - CI runs both demos on Linux x86_64, CPU-only and Linux ARM64, and the
