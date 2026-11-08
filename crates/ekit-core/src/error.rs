@@ -67,7 +67,7 @@ pub enum CoreError {
     /// `brain line 14: unknown feature 'mana'`).
     #[error("{file} line {line}: {msg}")]
     FileSyntax {
-        /// `"brain"`, `"adapter"` or `"shares"`.
+        /// `"brain"`, `"adapter"`, `"shares"` or `"census"`.
         file: &'static str,
         /// 1-based line number in the file.
         line: usize,
@@ -86,6 +86,15 @@ pub enum CoreError {
         result: u64,
         /// `state_version` the game reports now.
         current: u64,
+    },
+    /// A strict thinker ([`crate::CpuThinker::set_strict`]) refused a batch
+    /// at its first bad row; nothing was decided.
+    #[error("row {row}: {}", status.as_str())]
+    InvalidRow {
+        /// The first bad row, in batch order.
+        row: u32,
+        /// Why it is bad.
+        status: crate::thinker::RowStatus,
     },
 }
 

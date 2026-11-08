@@ -249,7 +249,7 @@ fn remote_results_match_in_process() {
     }
 }
 
-/// Row ops (ABI 6) through the helper process: relu, softmax and the four
+/// Row ops through the helper process: relu, softmax and the four
 /// reductions of one input.
 #[test]
 fn remote_row_ops_match_in_process() {

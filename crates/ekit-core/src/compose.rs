@@ -289,7 +289,7 @@ fn key(text: &str) -> Option<String> {
     let mut w = code(text).split_whitespace();
     let first = w.next()?;
     Some(match first {
-        "feature" | "target" | "consider" | "remember" => {
+        "feature" | "target" | "consider" | "remember" | "need" => {
             format!("{first} {}", w.next().unwrap_or(""))
         }
         _ => first.to_owned(),
@@ -363,7 +363,10 @@ fn apply_overrides(lines: Vec<SrcLine>) -> Result<Vec<SrcLine>> {
             }
             blocks.push(Vec::new());
         }
-        blocks.last_mut().expect("block 0 exists").push(l.clone());
+        // `blocks` starts with block 0, so there is always a last one.
+        if let Some(b) = blocks.last_mut() {
+            b.push(l.clone());
+        }
         i += 1;
     }
     Ok(blocks.into_iter().flatten().collect())

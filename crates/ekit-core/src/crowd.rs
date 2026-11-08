@@ -1,4 +1,4 @@
-//! Machine-max crowd on the CPU thinker (build-order step 6): a time-budget
+//! Machine-max crowd on the CPU thinker: a time-budget
 //! filler over a population of any size.
 //!
 //! A [`CrowdCursor`] walks the population round-robin. Each frame

@@ -1,6 +1,6 @@
 [package]
 name = "ekit-core"
-description = "Ekit core: SOA tensors, wgpu compute context, fixed GPU ring buffer, compute graph."
+description = "Ekit core: the deterministic NPC decision engine (text brains, CPU thinker, crowds, life, perception, replay), with an optional wgpu profile."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,12 +12,17 @@ publish.workspace = true
 # no GPU and no `wgpu`. `gpu` adds the headless wgpu context, the fixed ring,
 # the graph executor and the GPU thinker.
 default = []
+gpu = ["dep:wgpu", "dep:pollster"]
 gpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+# Never ask `std` for the time: the clock is the game's (`clock::set_clock_source`,
+# `ekt_set_clock`) or reads zero. For console ports of `std` without time.
+external-clock = []
 
 [dependencies]
 wgpu = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
-bytemuck = { workspace = true, optional = true }
+# Safe casts of the plain #[repr(C)] records (replay, perception).
+bytemuck.workspace = true
 thiserror.workspace = true
 
 # Plain `main`, no test harness: libtest's own thread allocates at random
@@ -53,6 +58,20 @@ required-features = ["gpu"]
 [[example]]
 name = "lockstep"
 path = "../../examples/lockstep/main.rs"
+
+# The samples (docs/samples.md): a scripted level each, beside its brain,
+# adapter, recorded replay and .checks file.
+[[example]]
+name = "stealth_sample"
+path = "../../examples/samples/stealth/main.rs"
+
+[[example]]
+name = "companion_sample"
+path = "../../examples/samples/companion/main.rs"
+# The AI director sample (docs/samples-director.md), beside its brain.
+[[example]]
+name = "director"
+path = "../../examples/samples/director/main.rs"
 
 [[example]]
 name = "matmul_bench"

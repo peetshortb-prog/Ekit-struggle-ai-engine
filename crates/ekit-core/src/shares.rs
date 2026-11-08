@@ -1,4 +1,4 @@
-//! Several brains share one tick budget (build-order step 6, rules item):
+//! Several brains share one tick budget:
 //! "Combat brains get a larger share than ambient brains. The split is data."
 //!
 //! A [`BudgetShares`] holds one weight per brain, set at init from the game's

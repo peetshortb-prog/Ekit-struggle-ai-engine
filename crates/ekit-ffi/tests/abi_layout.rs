@@ -5,13 +5,18 @@
 //! An accidental ABI change (a field added, moved, retyped or removed) fails
 //! here with a line diff. The table below must also list every `#[repr(C)]`
 //! item and field in `src/`, so a new struct or field cannot slip past it.
-//! The layouts are for 64-bit targets (the ones CI builds); the test is
-//! skipped elsewhere.
+//! The baseline is for 64-bit targets. On 32-bit targets the test checks
+//! the same sizes and offsets except for the `POINTER_SIZED` types (their
+//! pointer and `size_t` fields shrink), and no alignments (a struct with a
+//! `u64` field is 4-aligned on i686 Linux).
 //!
-//! After an intended ABI change, regenerate the baseline with
+//! The same table generates the `_Static_assert` layout checks at the end
+//! of `include/ekt.h` (the cbindgen `trailer`) and `include/ekt_core.h`.
+//!
+//! After an intended ABI change, regenerate the baseline and the header
+//! checks with
 //! `EKT_WRITE_ABI_LAYOUT=1 cargo test -p ekit-ffi --no-default-features --test abi_layout`
 //! and review the diff.
-#![cfg(target_pointer_width = "64")]
 
 use std::fmt::Write as _;
 use std::mem::{align_of, offset_of, size_of};
@@ -55,7 +60,11 @@ macro_rules! layouts {
     }};
 }
 
-/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, then remote.rs).
+/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, remote.rs, sync.rs).
+/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, then
+/// remote.rs, then census.rs).
+/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, remote.rs,
+/// then console.rs).
 fn items() -> Vec<Item> {
     layouts! {
         enum EktStatus;
@@ -74,9 +83,11 @@ fn items() -> Vec<Item> {
         struct EktCutoffReport { sizes_measured, cutoff_rows, gpu_max_batch, runs, wall_ns, rows, cpu_ns, gpu_ns, reserved_tail }
         struct EktSharesReport { budget_ns, spent_ns, remaining_ns, brains_done, overrun, frames, overruns, reserved_tail }
         struct EktFollowReport { followers, copied, kept, reserved, reserved_tail }
-        struct EktReplayReport { records, rows, mismatched_records, first_mismatch_record, first_mismatch_row, dropped_before, wall_ns, reserved_tail }
+        struct EktSquadRow { squad_id, role_id, role_age_pulses, token_id, target_id, target_age_pulses, reserved }
+        struct EktReplayReport { records, rows, mismatched_records, first_mismatch_record, first_mismatch_row, dropped_before, wall_ns, first_mismatch_kind, life_records, unrecorded_life_records, first_unrecorded_life_record, reserved_tail }
         struct EktTrainReport { rows, rows_used, rows_skipped, passes, weights_changed, dropped_before, mean_reward, max_abs_change, reserved_tail }
         enum EktTraceReason;
+        enum EktRowStatus;
         struct EktDecision { verb_id, action_id, target_id, waypoint_id, score }
         struct EktTraceEntry { npc_id, goal_id, plan_step, action_id, target_id, waypoint_id, score, top_feature_id, reason, goal_age_pulses, style_id, mode_id, mode_from_id, mode_transition, reserved_tail }
         struct EktNpcCandidates { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, target_ids, target_scores, target_mask, waypoint_ids, waypoint_costs, waypoint_mask, legal_count, legal_verbs, target_features, verb_age_pulses, prev_verb_id, variety_seed, mode_id, mode_age_pulses, reserved }
@@ -88,6 +99,8 @@ fn items() -> Vec<Item> {
         struct EktExplainVerb { action_id, legal, target_id, timing_veto, bias, target_term, goal_term, memory_term, switch_term, consider, logit, probability, first_term, term_count, mode_term, reserved_tail }
         struct EktExplainReport { decision, reason, style_id, verb_count, term_count, mode_id, mode_from_id, mode_transition, mode_age_pulses, reserved_tail }
         struct EktModeState { mode_id, mode_age_pulses, from_mode_id, transition, reserved_tail }
+        struct EktLifePlanInfo { facts, plan_facts, planned_pulse, status, why, cost, nodes_expanded, hit_node_cap, reserved }
+        struct EktPlannerReport { plans_made, plans_failed, plans_deferred, nodes_expanded, node_budget, reserved }
         struct EktMemoryConfig { vision_range, vision_near, vision_cos_fov, vision_cos_peripheral, peripheral_weight, light_floor, seen_threshold, hearing_weight, hearing_threshold, suspicion_rise, suspicion_decay, familiarity_rise, familiarity_decay, threat_sight, threat_damage, threat_decay, search_cell, search_decay, search_radius, search_full, search_skip, max_age, reserved }
         struct EktPerceiveTarget { target_id, hostile, occluded, pos, light, cover, reserved }
         struct EktNoiseEvent { pos, loudness, radius, source_id, reserved }
@@ -96,7 +109,13 @@ fn items() -> Vec<Item> {
         struct EktSearchWaypoint { id, pos, reserved }
         struct EktMemoryView { outputs, last_known, has_last_known, last_target_id, last_kind, pulses, stimulus_count, searched_count, known_count, reserved }
         struct EktStimulus { kind, source_id, pos, strength, age_pulses, reserved }
+        struct EktRoutineRow { needs, group_id, lead_group_id, block_id, order_code, order_issuer, order_ignored, issued_code, reserved }
+        struct EktOrderSlot { order_code, priority, issuer, reserved, issued_pulse, expires_pulse }
         struct EktRemoteOptions { ring, engine, data_bytes, tick_budget_ns, startup_timeout_ns, request_timeout_ns, heartbeat_timeout_ns, host_path, gpu_mode, reserved_tail }
+        struct EktCensusBuffers { npc_ids, style_ids, archetype_ids, params, param_feature_ids, names, names_capacity, row_capacity, param_stride, reserved_tail }
+        struct EktCensusInfo { population, param_count, style_count, archetype_count, seed, digest, names_bytes, unfilled_rules, unfilled_npcs, reserved_tail }
+        struct EktAllocator { malloc_fn, realloc_fn, free_fn, user, reserved_tail }
+        struct EktMemoryStats { bytes_live, bytes_peak, allocations, frees, custom_allocator, reserved, reserved_tail }
     }
 }
 
@@ -107,6 +126,9 @@ fn declared() -> Vec<(String, Option<Vec<String>>)> {
     for src in [
         include_str!("../src/lib.rs"),
         include_str!("../src/remote.rs"),
+        include_str!("../src/sync.rs"),
+        include_str!("../src/census.rs"),
+        include_str!("../src/console.rs"),
     ] {
         let lines: Vec<&str> = src.lines().collect();
         let mut i = 0;
@@ -163,6 +185,56 @@ fn render(items: &[Item]) -> String {
     s
 }
 
+/// Types with pointer or `size_t` fields: their size and offsets differ on
+/// 32-bit targets. Every other struct has the same size and offsets there.
+const POINTER_SIZED: &[&str] = &["EktTensorView", "EktTensorViewMut", "EktRemoteOptions"];
+
+/// The layout checks for the end of `ekt.h`: size and every field offset of
+/// each struct (64-bit only for `POINTER_SIZED`), alignment on 64-bit
+/// targets. Enums are left out: none is stored in a struct, and
+/// `-fshort-enums` may narrow them.
+fn header_checks(items: &[Item]) -> String {
+    let mut s = String::from(
+        "// Layout checks (C11 or C++11 and later): each struct's size and field\n\
+         // offsets, and on 64-bit targets its alignment, as the library was built.\n\
+         // Generated by tests/abi_layout.rs from the table of tests/abi_layout.txt.\n\
+         #if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L) || defined(__cplusplus)\n\
+         #ifdef __cplusplus\n\
+         #define EKT_LAYOUT(c) static_assert(c, #c)\n\
+         #define EKT_ALIGNOF(t) alignof(t)\n\
+         #else\n\
+         #define EKT_LAYOUT(c) _Static_assert(c, #c)\n\
+         #define EKT_ALIGNOF(t) _Alignof(t)\n\
+         #endif\n\
+         #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu\n\
+         #define EKT_LAYOUT64(c) EKT_LAYOUT(c)\n\
+         #else\n\
+         #define EKT_LAYOUT64(c)\n\
+         #endif\n",
+    );
+    for it in items {
+        let Some(fields) = &it.fields else {
+            continue;
+        };
+        let n = it.name;
+        let m = if POINTER_SIZED.contains(&n) {
+            "EKT_LAYOUT64"
+        } else {
+            "EKT_LAYOUT"
+        };
+        writeln!(s, "\n{m}(sizeof({n}) == {});", it.size).unwrap();
+        writeln!(s, "EKT_LAYOUT64(EKT_ALIGNOF({n}) == {});", it.align).unwrap();
+        for (f, off) in fields {
+            writeln!(s, "{m}(offsetof({n}, {f}) == {off});").unwrap();
+        }
+    }
+    s.push_str(
+        "\n#undef EKT_LAYOUT64\n#undef EKT_ALIGNOF\n#undef EKT_LAYOUT\n\
+         #endif  // layout checks",
+    );
+    s
+}
+
 fn baseline_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/abi_layout.txt")
 }
@@ -199,6 +271,11 @@ fn abi_layout_matches_baseline() {
     let want = std::fs::read_to_string(baseline_path())
         .expect("tests/abi_layout.txt (generate it with EKT_WRITE_ABI_LAYOUT=1)")
         .replace("\r\n", "\n");
+    let (got, want) = if cfg!(target_pointer_width = "64") {
+        (got, want)
+    } else {
+        (portable(&got), portable(&want))
+    };
     if got != want {
         let w: Vec<&str> = want.lines().collect();
         let g: Vec<&str> = got.lines().collect();
@@ -219,4 +296,116 @@ fn abi_layout_matches_baseline() {
              EKT_WRITE_ABI_LAYOUT=1 cargo test -p ekit-ffi --no-default-features --test abi_layout"
         );
     }
+}
+
+/// The baseline lines that hold on 32-bit targets too: no `POINTER_SIZED`
+/// type, no alignment.
+fn portable(layout: &str) -> String {
+    let mut out = String::new();
+    for line in layout.lines() {
+        let ty = line
+            .trim_start()
+            .trim_start_matches("struct ")
+            .trim_start_matches("enum ")
+            .split(['.', ' '])
+            .next()
+            .unwrap_or("");
+        if POINTER_SIZED.contains(&ty) {
+            continue;
+        }
+        let line = line.split(" align=").next().unwrap_or(line);
+        writeln!(out, "{line}").unwrap();
+    }
+    out
+}
+
+/// `POINTER_SIZED` names exactly the types with a pointer or `usize` field.
+#[test]
+fn pointer_sized_types_are_listed() {
+    let mut found = Vec::new();
+    for src in [
+        include_str!("../src/lib.rs"),
+        include_str!("../src/remote.rs"),
+    ] {
+        let mut current: Option<&str> = None;
+        let mut after_repr = false;
+        for line in src.lines() {
+            if line.trim() == "#[repr(C)]" {
+                after_repr = true;
+            } else if let Some(rest) = line.strip_prefix("pub struct ").filter(|_| after_repr) {
+                current = rest.split([' ', '{']).next();
+                after_repr = false;
+            } else if line == "}" {
+                current = None;
+            } else if let (Some(ty), Some(rest)) = (current, line.strip_prefix("    pub ")) {
+                let field_ty = rest.split_once(':').map_or("", |(_, t)| t);
+                if (field_ty.contains('*') || field_ty.contains("size")) && !found.contains(&ty) {
+                    found.push(ty);
+                }
+            }
+        }
+    }
+    assert_eq!(found, POINTER_SIZED);
+}
+
+/// The trailer of `cbindgen.toml`, and the end of `include/ekt.h`, hold
+/// exactly the checks this table generates.
+#[test]
+fn header_layout_checks_match_the_table() {
+    if cfg!(not(target_pointer_width = "64")) {
+        return; // the numbers are the 64-bit ones
+    }
+    let checks = header_checks(&items());
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let toml_path = dir.join("cbindgen.toml");
+    let h_path = dir.join("include/ekt.h");
+    let toml = std::fs::read_to_string(&toml_path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let h = std::fs::read_to_string(&h_path)
+        .unwrap()
+        .replace("\r\n", "\n");
+    let start = "// Layout checks";
+    let end = "#endif  // layout checks";
+    let span = |text: &str| -> Option<(usize, usize)> {
+        let a = text.find(start)?;
+        let b = text[a..].find(end)? + a + end.len();
+        Some((a, b))
+    };
+    if std::env::var_os("EKT_WRITE_ABI_LAYOUT").is_some() {
+        let toml = match span(&toml) {
+            Some((a, b)) => format!("{}{checks}{}", &toml[..a], &toml[b..]),
+            // A top-level key: before the first table.
+            None => {
+                let at = toml.find("\n[").expect("a table in cbindgen.toml");
+                format!(
+                    "{}\ntrailer = \"\"\"\n{checks}\"\"\"\n{}",
+                    &toml[..at],
+                    &toml[at..]
+                )
+            }
+        };
+        std::fs::write(&toml_path, toml).unwrap();
+        let h = match span(&h) {
+            Some((a, b)) => format!("{}{checks}{}", &h[..a], &h[b..]),
+            None => {
+                let guard = "\n#endif  /* EKT_H */";
+                let at = h.rfind(guard).expect("include guard end");
+                format!("{}\n{checks}\n{}", &h[..at], &h[at..])
+            }
+        };
+        std::fs::write(&h_path, h).unwrap();
+        return;
+    }
+    let got = |text: &str| span(text).map(|(a, b)| text[a..b].to_string());
+    assert_eq!(
+        got(&toml).as_deref(),
+        Some(checks.as_str()),
+        "cbindgen.toml trailer out of date: regenerate with EKT_WRITE_ABI_LAYOUT=1"
+    );
+    assert_eq!(
+        got(&h).as_deref(),
+        Some(checks.as_str()),
+        "include/ekt.h layout checks out of date: regenerate with EKT_WRITE_ABI_LAYOUT=1"
+    );
 }

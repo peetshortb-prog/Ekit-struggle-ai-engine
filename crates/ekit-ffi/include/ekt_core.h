@@ -48,6 +48,9 @@
 // * Determinism: the CPU thinker decides bit-identically on every platform
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
+// * Memory and output: every heap allocation goes through the callbacks
+//   given to ekt_set_allocator (set first, once) when there are any. The
+//   library never prints; messages go to ekt_set_log_callback.
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
 
 // Maximum candidate targets nominated per NPC row.
@@ -139,6 +142,9 @@ typedef enum EktStatus {
   // A result was computed for a `state_version` the game has moved past.
   // It was not applied; every NPC keeps its last decision.
   EKT_STATUS_STALE_STATE = 14,
+  // `ekt_set_allocator` came too late (the library had already allocated)
+  // or a second time. Nothing changed: the allocator in use stays.
+  EKT_STATUS_ALLOCATOR_LOCKED = 15,
   // Never returned. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit; treat any
   // code you do not know as an error.
@@ -255,12 +261,11 @@ typedef struct EktNpcCandidates {
   // The NPC's mode, for a brain with `modes = ...` (`0` = the initial
   // mode): send back the `mode_id` the last call returned for this NPC
   // (`ekt_thinker_modes`). Must be 0 for a brain without modes; a mode
-  // the brain lacks fails the row. (Was a reserved word: 0 keeps the old
-  // behaviour.)
+  // the brain lacks fails the row.
   uint32_t mode_id;
   // Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
   // send back the last call's `mode_age_pulses`. Must be 0 for a brain
-  // without modes. (Was a reserved word.)
+  // without modes.
   uint32_t mode_age_pulses;
   // Reserved for fields added after the ABI freeze. Must be 0: a row with
   // a non-zero word fails (it keeps its last decision), so a game built
@@ -320,13 +325,13 @@ typedef struct EktTraceEntry {
   // flag was up.
   uint32_t style_id;
   // The mode the row was decided in (after any transition); 0 for a
-  // brain without modes. (Was a reserved word.)
+  // brain without modes.
   uint32_t mode_id;
   // The mode the row was in before this pulse (`mode_id` when no
-  // transition fired). (Was a reserved word.)
+  // transition fired).
   uint32_t mode_from_id;
   // The transition that fired this pulse, counted from 1 in file order;
-  // 0 = none. (Was a reserved word.)
+  // 0 = none.
   uint32_t mode_transition;
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail[1];
@@ -406,8 +411,22 @@ typedef struct EktReplayReport {
   uint32_t dropped_before;
   // Wall-clock nanoseconds of the replay.
   uint64_t wall_ns;
+  // What differed first: `EKT_REPLAY_MISMATCH_*` (`_NONE` when nothing
+  // did).
+  uint32_t first_mismatch_kind;
+  // Records of calls on the life path (replay format 8 and later).
+  uint32_t life_records;
+  // Life records whose residents started from a state the previous
+  // records and the recorded life events do not explain: the table
+  // changed between calls without being recorded (`ekt_life_push_event`
+  // instead of `ekt_life_push_event_recorded`), or calls are missing in
+  // between (a live buffer with gaps). Not a mismatch: each call
+  // re-decides from the state it carries.
+  uint32_t unrecorded_life_records;
+  // The first such record (`UINT32_MAX` if none).
+  uint32_t first_unrecorded_life_record;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail[8];
+  uint32_t reserved_tail[4];
 } EktReplayReport;
 
 #ifdef __cplusplus
@@ -603,7 +622,7 @@ void ekt_crowd_destroy(struct EktCrowd *crowd);
 enum EktStatus ekt_crowd_set_fixed_rows(struct EktCrowd *crowd, uint32_t rows);
 
 // Decide as many of the crowd's NPCs as fit in `budget_ns`, starting where
-// the last frame stopped, and return (build-order step 6). `raw_or_features`,
+// the last frame stopped, and return. `raw_or_features`,
 // `candidates` and `decisions` hold the whole population (`population` rows,
 // laid out as for `ekt_thinker_think_cpu`); `decisions` is in/out, and NPCs
 // not reached this frame keep their entry. The walk wraps at the end of the
@@ -658,7 +677,7 @@ enum EktStatus ekt_budget_apply(const struct EktBudgetReport *report,
                                 struct EktDecision *live,
                                 uint32_t rows);
 
-// Create a replay log for `brain` + `adapter` (build-order step 8): a ring
+// Create a replay log for `brain` + `adapter`: a ring
 // of `capacity_bytes` (at most 1 GiB) that must fit one record of
 // `max_rows` rows. Recording copies plain data and allocates nothing; when
 // the ring is full the oldest records go, so the log holds the latest calls.
@@ -711,17 +730,141 @@ enum EktStatus ekt_replay_write(const struct EktReplay *replay, const char *path
 
 // Open a replay file, re-decide every record with the brain and adapter it
 // carries on the deterministic CPU thinker, and compare bit for bit
-// (decisions; the report's counts and `state_version`). The first mismatch
-// is named in `*out_report`. A file that cannot be read or decoded returns
+// (decisions; the report's counts and `state_version`; recorded modes and
+// perceived features; for a life record, every resident's state after the
+// call, and its state before the call against what the previous records
+// and the recorded life events left, counted in `unrecorded_life_records`).
+// The first mismatch is named in `*out_report`, with its kind
+// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 11 reads. A file that cannot be read or decoded returns
 // `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 //
 // # Safety
 // `path` a valid NUL-terminated string; `out_report` valid for a write.
-enum EktStatus ekt_replay_check_file(const char *path, struct EktReplayReport *out_report);
+enum EktStatus ekt_replay_check_file(const char *path,
+                                     struct EktReplayReport *out_report);
 
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus
+
+// Layout checks (C11 or C++11 and later): each struct's size and field
+// offsets, and on 64-bit targets its alignment, as the library was built.
+// Generated by tests/abi_layout.rs from the table of tests/abi_layout.txt.
+#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L) || defined(__cplusplus)
+#ifdef __cplusplus
+#define EKT_LAYOUT(c) static_assert(c, #c)
+#define EKT_ALIGNOF(t) alignof(t)
+#else
+#define EKT_LAYOUT(c) _Static_assert(c, #c)
+#define EKT_ALIGNOF(t) _Alignof(t)
+#endif
+#if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
+#define EKT_LAYOUT64(c) EKT_LAYOUT(c)
+#else
+#define EKT_LAYOUT64(c)
+#endif
+
+EKT_LAYOUT64(sizeof(EktTensorView) == 16);
+EKT_LAYOUT64(EKT_ALIGNOF(EktTensorView) == 8);
+EKT_LAYOUT64(offsetof(EktTensorView, data) == 0);
+EKT_LAYOUT64(offsetof(EktTensorView, len) == 8);
+
+EKT_LAYOUT(sizeof(EktBudgetReport) == 96);
+EKT_LAYOUT64(EKT_ALIGNOF(EktBudgetReport) == 8);
+EKT_LAYOUT(offsetof(EktBudgetReport, rows_decided) == 0);
+EKT_LAYOUT(offsetof(EktBudgetReport, rows_processed) == 4);
+EKT_LAYOUT(offsetof(EktBudgetReport, rows_failed) == 8);
+EKT_LAYOUT(offsetof(EktBudgetReport, rows_no_legal) == 12);
+EKT_LAYOUT(offsetof(EktBudgetReport, trace_count) == 16);
+EKT_LAYOUT(offsetof(EktBudgetReport, first_row) == 20);
+EKT_LAYOUT(offsetof(EktBudgetReport, next_row) == 24);
+EKT_LAYOUT(offsetof(EktBudgetReport, next_row_cap) == 28);
+EKT_LAYOUT(offsetof(EktBudgetReport, chunks) == 32);
+EKT_LAYOUT(offsetof(EktBudgetReport, overrun) == 36);
+EKT_LAYOUT(offsetof(EktBudgetReport, budget_ns) == 40);
+EKT_LAYOUT(offsetof(EktBudgetReport, spent_ns) == 48);
+EKT_LAYOUT(offsetof(EktBudgetReport, state_version) == 56);
+EKT_LAYOUT(offsetof(EktBudgetReport, reserved_tail) == 64);
+
+EKT_LAYOUT(sizeof(EktReplayReport) == 64);
+EKT_LAYOUT64(EKT_ALIGNOF(EktReplayReport) == 8);
+EKT_LAYOUT(offsetof(EktReplayReport, records) == 0);
+EKT_LAYOUT(offsetof(EktReplayReport, rows) == 4);
+EKT_LAYOUT(offsetof(EktReplayReport, mismatched_records) == 8);
+EKT_LAYOUT(offsetof(EktReplayReport, first_mismatch_record) == 12);
+EKT_LAYOUT(offsetof(EktReplayReport, first_mismatch_row) == 16);
+EKT_LAYOUT(offsetof(EktReplayReport, dropped_before) == 20);
+EKT_LAYOUT(offsetof(EktReplayReport, wall_ns) == 24);
+EKT_LAYOUT(offsetof(EktReplayReport, reserved_tail) == 32);
+
+EKT_LAYOUT(sizeof(EktDecision) == 20);
+EKT_LAYOUT64(EKT_ALIGNOF(EktDecision) == 4);
+EKT_LAYOUT(offsetof(EktDecision, verb_id) == 0);
+EKT_LAYOUT(offsetof(EktDecision, action_id) == 4);
+EKT_LAYOUT(offsetof(EktDecision, target_id) == 8);
+EKT_LAYOUT(offsetof(EktDecision, waypoint_id) == 12);
+EKT_LAYOUT(offsetof(EktDecision, score) == 16);
+
+EKT_LAYOUT(sizeof(EktTraceEntry) == 60);
+EKT_LAYOUT64(EKT_ALIGNOF(EktTraceEntry) == 4);
+EKT_LAYOUT(offsetof(EktTraceEntry, npc_id) == 0);
+EKT_LAYOUT(offsetof(EktTraceEntry, goal_id) == 4);
+EKT_LAYOUT(offsetof(EktTraceEntry, plan_step) == 8);
+EKT_LAYOUT(offsetof(EktTraceEntry, action_id) == 12);
+EKT_LAYOUT(offsetof(EktTraceEntry, target_id) == 16);
+EKT_LAYOUT(offsetof(EktTraceEntry, waypoint_id) == 20);
+EKT_LAYOUT(offsetof(EktTraceEntry, score) == 24);
+EKT_LAYOUT(offsetof(EktTraceEntry, top_feature_id) == 28);
+EKT_LAYOUT(offsetof(EktTraceEntry, reason) == 32);
+EKT_LAYOUT(offsetof(EktTraceEntry, goal_age_pulses) == 36);
+EKT_LAYOUT(offsetof(EktTraceEntry, style_id) == 40);
+EKT_LAYOUT(offsetof(EktTraceEntry, mode_id) == 44);
+EKT_LAYOUT(offsetof(EktTraceEntry, mode_from_id) == 48);
+EKT_LAYOUT(offsetof(EktTraceEntry, mode_transition) == 52);
+EKT_LAYOUT(offsetof(EktTraceEntry, reserved_tail) == 56);
+
+EKT_LAYOUT(sizeof(EktNpcCandidates) == 1156);
+EKT_LAYOUT64(EKT_ALIGNOF(EktNpcCandidates) == 4);
+EKT_LAYOUT(offsetof(EktNpcCandidates, npc_id) == 0);
+EKT_LAYOUT(offsetof(EktNpcCandidates, interrupt) == 4);
+EKT_LAYOUT(offsetof(EktNpcCandidates, trace_sample) == 8);
+EKT_LAYOUT(offsetof(EktNpcCandidates, goal_id) == 12);
+EKT_LAYOUT(offsetof(EktNpcCandidates, plan_step) == 16);
+EKT_LAYOUT(offsetof(EktNpcCandidates, goal_age_pulses) == 20);
+EKT_LAYOUT(offsetof(EktNpcCandidates, style_id) == 24);
+EKT_LAYOUT(offsetof(EktNpcCandidates, last_verb_id) == 28);
+EKT_LAYOUT(offsetof(EktNpcCandidates, target_ids) == 32);
+EKT_LAYOUT(offsetof(EktNpcCandidates, target_scores) == 160);
+EKT_LAYOUT(offsetof(EktNpcCandidates, target_mask) == 288);
+EKT_LAYOUT(offsetof(EktNpcCandidates, waypoint_ids) == 292);
+EKT_LAYOUT(offsetof(EktNpcCandidates, waypoint_costs) == 324);
+EKT_LAYOUT(offsetof(EktNpcCandidates, waypoint_mask) == 356);
+EKT_LAYOUT(offsetof(EktNpcCandidates, legal_count) == 360);
+EKT_LAYOUT(offsetof(EktNpcCandidates, legal_verbs) == 364);
+EKT_LAYOUT(offsetof(EktNpcCandidates, target_features) == 620);
+EKT_LAYOUT(offsetof(EktNpcCandidates, verb_age_pulses) == 1132);
+EKT_LAYOUT(offsetof(EktNpcCandidates, prev_verb_id) == 1136);
+EKT_LAYOUT(offsetof(EktNpcCandidates, variety_seed) == 1140);
+EKT_LAYOUT(offsetof(EktNpcCandidates, mode_id) == 1144);
+EKT_LAYOUT(offsetof(EktNpcCandidates, mode_age_pulses) == 1148);
+EKT_LAYOUT(offsetof(EktNpcCandidates, reserved) == 1152);
+
+EKT_LAYOUT(sizeof(EktThinkReport) == 72);
+EKT_LAYOUT64(EKT_ALIGNOF(EktThinkReport) == 8);
+EKT_LAYOUT(offsetof(EktThinkReport, rows_processed) == 0);
+EKT_LAYOUT(offsetof(EktThinkReport, rows_failed) == 4);
+EKT_LAYOUT(offsetof(EktThinkReport, rows_no_legal) == 8);
+EKT_LAYOUT(offsetof(EktThinkReport, trace_count) == 12);
+EKT_LAYOUT(offsetof(EktThinkReport, used_gpu) == 16);
+EKT_LAYOUT(offsetof(EktThinkReport, reserved) == 20);
+EKT_LAYOUT(offsetof(EktThinkReport, measured_cpu_ns) == 24);
+EKT_LAYOUT(offsetof(EktThinkReport, state_version) == 32);
+EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail) == 40);
+
+#undef EKT_LAYOUT64
+#undef EKT_ALIGNOF
+#undef EKT_LAYOUT
+#endif  // layout checks
 
 #endif  // EKT_H
 

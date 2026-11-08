@@ -1,0 +1,15 @@
+# Ekit sample - stealth guard adapter (examples/samples/stealth/guard.brain).
+#
+# Fields named perceive.<output> are written by ekt_memory_write_features
+# (the binding comes from ekt_memory_bind); the level fills the others.
+schema_version = 1
+map perceive.suspicion -> suspicion scale=1 bias=0 default=0
+map perceive.seen -> seen scale=1 bias=0 default=0
+map perceive.seen_player -> seen_player scale=1 bias=0 default=0
+map perceive.last_seen_age -> last_seen_age scale=1 bias=0 default=600
+map perceive.last_seen_dist -> last_seen_dist scale=1 bias=0 default=20
+map perceive.heard_noise -> heard_noise scale=1 bias=0 default=0
+map perceive.searched_nearby -> searched_nearby scale=1 bias=0 default=0
+map health -> hp_ratio scale=0.01 bias=0 default=1
+map alarm -> alarm scale=1 bias=0 default=0
+map post_m -> post_dist scale=0.05 bias=0 default=0

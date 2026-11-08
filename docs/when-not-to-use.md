@@ -22,6 +22,24 @@ the same on every machine. They do not cast rays, build paths or invent
 search spots: the game nominates up to 8 waypoints or search spots and Ekit
 picks among them. A scripted investigation sequence (walk to the noise,
 look left, look right, radio in) belongs in a tree.
+**Stealth and immersive-sim AI.** Perception (vision cones, hearing,
+light), suspicion meters, search patterns, investigation of a noise, and
+memory of where the player was last seen are the heart of these games.
+Basic perception helpers exist ([perception.md](perception.md)): vision
+(from the game's raycasts and light), hearing, a suspicion meter and the
+last-known position, plus how much of the area around it was searched,
+computed the same way on every machine as plain features, and modes give a
+guard alert levels. Full search behaviour and navigation stay in the game:
+Ekit does no raycasting or pathfinding and searches only among the spots the
+game nominates, and an authored investigation sequence still belongs in a
+tree.
+Ekit's optional perception helpers ([perception.md](perception.md)) turn
+the game's raycasts, light and noises into suspicion, last-known-position
+and searched-area features the same way on every machine, and modes give a
+guard alert levels ([genres/stealth.md](genres/stealth.md)). It does no
+raycasting or pathfinding and searches only among the spots the game
+nominates: the game still owns the world, and an authored investigation
+sequence still belongs in a tree.
 
 **Sub-pulse timing and animation.** Choreography (vault, land, turn, aim),
 synchronised takedowns, set pieces and anything driven by animation events
@@ -34,6 +52,14 @@ the brain file. There is no search, no preconditions or effects, no
 re-planning. For "to open the door I need the key in the other room", use a
 GOAP or HTN planner and feed its next step to Ekit as a feature or a legal
 verb.
+**Long or open-ended planning.** Ekit's goals carry a fixed plan, or with
+`plan auto` a plan its bounded planner finds over up to 64 boolean facts:
+at most 8 steps and a fixed node cap, so "open the door, fetch the medkit,
+come back, heal" works and stays bit-identical. It has no numeric state, no
+variables over objects ("any key that fits any door"), no hierarchy and no
+long horizons. If your NPCs plan dozens of steps, reason over many objects
+or need HTN-style methods, use a full GOAP or HTN planner in the game and
+feed its next step to Ekit as a legal verb or a feature.
 
 **Simulation state.** Needs, economies, relationships and world rules live
 in your simulation. Ekit reads them as features each pulse and keeps only a

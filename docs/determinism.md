@@ -128,6 +128,15 @@ re-record the golden battle (`EKT_WRITE_GOLDEN=1 cargo test -p ekit-core
 --test golden`) and its line in `tests/golden/digests.txt`; see
 `CONTRIBUTING.md`.
 
+## Census populations
+
+A population generated from a `.census` spec ([census.md](census.md)) is
+also bit-identical everywhere for the same spec text and seed: integer
+random streams (splitmix64), sampling from exactly specified operations and
+the libm-free `dmath::exp64` / `dmath::ln64`, under the same IEEE-default
+float modes. Golden digests in `crates/ekit-core/tests/census.rs` run on
+every tier-1 target with the golden battles.
+
 ## Platform tiers
 
 The determinism promise is tested per target, in tiers:
