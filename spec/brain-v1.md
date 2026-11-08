@@ -714,6 +714,69 @@ values that differ from the default), the goals, then the mode blocks and the
 transitions. Loading that text gives an equal brain. Multi-layer (trained)
 brains have no text form.
 
+## 18. Brain hash and source map (binary brain format 19)
+
+### 18.1 Brain hash (EKIT-BRAINHASH v1)
+
+The brain hash names a brain by what it decides. It is SHA-256 (FIPS
+180-4) of the 18 bytes `EKIT-BRAINHASH v1` followed by one zero byte, then
+the brain's binary form (`UAEBRN01`, format 19) **with an empty source
+map** (file count 0, rule count 0; 18.2). `ekt_brain_hash` returns the 32
+bytes. Consequences:
+
+* comments, blank lines, spacing and indentation, the order of an action's
+  `feature` lines (they fill one weight matrix), `range` / `target_range`
+  lines, `include` / `const` / `override action` structure, and the file a
+  line came from do **not** change the hash;
+* any change that can change a decision or a name does: a weight or bias, a
+  curve or its parameters, the order of the curve columns (first use), the
+  order of `consider` lines (their product is taken in file order), the
+  order or names of actions, features, styles, goals or modes, any setting.
+
+A later binary format MUST keep computing EKIT-BRAINHASH v1 over the
+format-19 bytes (or the hash gets a new version). The conformance suite
+pins the hash of every brain vector (`brain_hash`).
+
+### 18.2 Source map
+
+Format 19 adds, after the planner section and before the style names:
+
+```text
+u32 file_count            (<= 4096)
+file_count x { u32 len (<= 256), len bytes UTF-8, 0 to 3 zero bytes
+                          to a multiple of 4 }   file 0 = the brain file's
+                          own name (empty for a brain parsed from a buffer),
+                          then each included file's name as its include line
+                          wrote it, in first-use order
+u32 rule_count            (<= 2^20)
+rule_count x { u32 rule_id, u32 file, u32 line, u32 column }
+```
+
+Rules are sorted by strictly increasing `rule_id`; `file < file_count`;
+`line` and `column` count from 1 (`column` is that of the line's first
+character that is not white space, in characters). A reader MUST refuse a
+map that breaks these rules. Formats 9 to 18 have no source map and load
+with an empty one.
+
+A **rule id** is `kind << 28 | a << 14 | b` with `a, b < 16384`:
+
+| kind | `EKT_RULE_*` | the line | a | b |
+|---|---|---|---|---|
+| 1 | `ACTION` | `action <name>` | action id | 0 |
+| 2 | `TERM` | an action's `feature` line | action id | input column |
+| 3 | `CONSIDER` | a `consider` line | its index in file order | 0 |
+| 4 | `TARGET` | an action's `target` line | action id | target feature |
+| 5 | `CURVE` | the first line that made a curve / `times` column | curve index | 0 |
+| 6 | `MIN_COMMIT` | an action's `min_commit` line | action id | 0 |
+| 7 | `COOLDOWN` | an action's `cooldown` line | action id | 0 |
+
+An id depends only on what the rule is, so it stays the same when comments,
+blank lines or unrelated blocks are edited. The why snapshot (`EktWhy`)
+carries the rule id and span of each top verb's action line, each term's
+`feature` / `consider` line and each veto's `consider`, `min_commit` or
+`cooldown` line; `ekt_brain_rule_span` and `ekt_brain_name`
+(`EKT_NAME_SOURCE_FILE`) resolve them.
+
 ## Revision history
 
 | Revision | Suite | Changes |
@@ -721,3 +784,4 @@ brains have no text form.
 | 1 | 1.0.0 | Feature level 13. |
 | 2 | 2.0.0 | Feature level 15: `scoring = considerations`, `temperature`, `weight` (level 14); modes, transitions and mode blocks (level 15); declared ranges (`range`, `target_range`); the adapter's `perceive.` fields; the lint codes of the semantic lint. The pending-extensions appendix of the README is folded in. Section numbers changed (modes, perception fields and ranges are sections 9 to 11). |
 | 3 | 2.3.0 | Section 6.2: target lines also score `ekt_think` candidates. The language and feature level are unchanged. |
+| 4 | 2.4.0 | Section 18: the brain hash (EKIT-BRAINHASH v1) and the source map of binary brain format 19 (stable rule ids). The language and feature level are unchanged. |

@@ -1,12 +1,12 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "replay/format3-battle",
   "kind": "replay",
   "description": "The same calls written in replay format 3: older files are still read (narrower candidate rows are widened, missing fields read as their defaults).",
   "covers": ["replay format 3", "replay compatibility"],
   "file": "format3-battle.uaereplay",
-  "bytes": 12354,
+  "bytes": 12766,
   "expect": {
     "status": 0,
     "report": {

@@ -155,6 +155,13 @@ fn reference_only_vectors_hold_for_the_reference_engine() {
                 let brain = Brain::from_text(text.unwrap()).unwrap();
                 assert_eq!(brain.to_bytes(), want, "{id}: encoding");
                 assert_eq!(Brain::from_bytes(&want).unwrap(), brain, "{id}: decoding");
+                let hash = hex_bytes(v.get("brain_hash").and_then(Json::as_str).unwrap()).unwrap();
+                assert_eq!(brain.brain_hash().as_slice(), hash, "{id}: brain hash");
+                assert_eq!(
+                    Brain::from_bytes(&want).unwrap().brain_hash().as_slice(),
+                    hash,
+                    "{id}: brain hash after decoding"
+                );
             }
             "brain_reject" | "adapter_reject" => {
                 // The error names the line the vector says (text brains).

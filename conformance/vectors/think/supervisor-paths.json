@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "think/supervisor-paths",
   "kind": "think",
   "description": "Every supervisor path and its trace reason: chosen, supervisor_veto (weak pick replaced by safe_action), low_confidence (weak pick already safe), weak pick kept when safe_action is illegal, masked (the brain's favourite not legal), interrupt -> survive_action, interrupt with survive illegal -> safe_action, interrupt with both illegal -> best legal.",

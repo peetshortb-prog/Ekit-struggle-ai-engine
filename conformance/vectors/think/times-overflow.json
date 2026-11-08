@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "think/times-overflow",
   "kind": "think",
   "description": "A 'times' product can overflow although both features are finite: the derived column is +-inf, a zero weight times it is NaN in every other verb's logit, and the row decides with confidence 0 (the first legal verb, or safe_action under a threshold).",

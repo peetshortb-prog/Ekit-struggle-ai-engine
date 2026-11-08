@@ -4667,8 +4667,10 @@ impl Brain {
             while !f.is_char_boundary(n) {
                 n -= 1;
             }
-            out.extend_from_slice(&(n as u16).to_le_bytes());
+            out.extend_from_slice(&(n as u32).to_le_bytes());
             out.extend_from_slice(&f.as_bytes()[..n]);
+            // Padded to 4 bytes: the section keeps the file 4-byte aligned.
+            out.resize(out.len() + (4 - n % 4) % 4, 0);
         }
         out.extend_from_slice(&(map.rules.len() as u32).to_le_bytes());
         for r in &map.rules {
@@ -5144,7 +5146,7 @@ impl Brain {
                 return Err(bad("too many source files"));
             }
             for _ in 0..nf {
-                let len = r.read_u16()? as usize;
+                let len = r.read_u32()? as usize;
                 if len > MAX_NAME_BYTES {
                     return Err(bad("source file name too long"));
                 }
@@ -5152,6 +5154,9 @@ impl Brain {
                 let name =
                     std::str::from_utf8(b).map_err(|_| bad("invalid UTF-8 source file name"))?;
                 source_map.files.push(name.to_owned());
+                if r.take((4 - len % 4) % 4)?.iter().any(|&p| p != 0) {
+                    return Err(bad("source file name padding is not 0"));
+                }
             }
             let nr = r.read_u32()? as usize;
             if nr > MAX_SOURCE_RULES || nr > r.remaining() / 16 {

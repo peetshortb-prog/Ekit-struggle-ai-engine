@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "think/switch-cost-global",
   "kind": "think",
   "description": "switch_cost = N: every verb but the NPC's current one (last_verb_id) pays N; NO_ID or an id outside the brain pays nothing.",

@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "think/adapter-scale-bias-default",
   "kind": "think",
   "description": "map <field> -> <feature> scale= bias= default=: raw * scale + bias; NaN takes the default; an unmapped feature reads 0; +-inf, an overflowing scaled value and a row past the end of the buffer fail their row only.",

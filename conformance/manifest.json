@@ -1,9 +1,9 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/perception-v1.md", "spec/aihash-v1.md"],
   "decision_math_version": 3,
-  "brain_format_version": 18,
+  "brain_format_version": 19,
   "brain_max_min_format": 18,
   "replay_format_version": 11,
   "aihash_version": 1,
@@ -959,9 +959,9 @@
       "covers": ["binary brain", "error"]
     },
     {
-      "id": "brain_reject/binary-format-19",
+      "id": "brain_reject/binary-format-20",
       "kind": "brain_reject",
-      "file": "vectors/brain_reject/binary-format-19.json",
+      "file": "vectors/brain_reject/binary-format-20.json",
       "covers": ["binary brain", "error"]
     },
     {

@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.3.0",
+  "suite_version": "2.4.0",
   "id": "think/considerations-argmax",
   "kind": "think",
   "description": "scoring = considerations with temperature 0: each verb scores weight x the product of its consider factors (each clamped to 0..1 and compensated for the verb's consideration count) and its target factors (best legal target first, lowest slot on ties); a 0 score is a veto; the best score wins and is the decision's score; confidence_threshold reads the score itself.",
