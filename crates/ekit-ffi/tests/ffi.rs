@@ -4334,6 +4334,11 @@ fn row_status_and_strict_mode_through_c_abi() {
             ekt_thinker_set_strict(ptr::null_mut(), 1),
             EktStatus::NullPointer
         );
+        ekt_thinker_destroy(th);
+        ekt_brain_destroy(br);
+    }
+}
+
 #[test]
 fn census_generates_into_caller_buffers_and_checks_against_a_brain() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/census/");
