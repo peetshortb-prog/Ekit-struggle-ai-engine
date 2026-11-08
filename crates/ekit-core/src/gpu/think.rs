@@ -1,5 +1,5 @@
-//! The GPU profile that returns the same three ids (rules: "The GPU profile
-//! returns the same three ids").
+//! The GPU profile: the brain's layers on the GPU, returning the same three
+//! ids (verb, target, waypoint) as the CPU thinker.
 //!
 //! The brain's layers run on the GPU; everything that decides runs on the CPU
 //! with the CPU thinker's own code: the adapter, the masks, the life clocks,

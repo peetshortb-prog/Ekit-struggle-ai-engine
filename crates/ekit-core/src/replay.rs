@@ -26,7 +26,9 @@ use crate::perception::{
 };
 use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
 
-/// File magic: `UAEREPL1`.
+/// File magic: the eight bytes `UAEREPL1` (from the engine's first name,
+/// kept so every recorded file still opens). Replay files use the
+/// `.ekreplay` extension; older ones `.uaereplay`.
 pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// Format version of the replay file. Version 2 added the decision-math
 /// version ([`crate::dmath::DECISION_MATH_VERSION`]) after the format

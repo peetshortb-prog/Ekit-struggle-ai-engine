@@ -370,8 +370,8 @@ fn apply_overrides(lines: Vec<SrcLine>) -> Result<Vec<SrcLine>> {
     // The output as blocks: block 0 holds the lines before the first block,
     // every other block starts at a block line and runs to the next one.
     // Each action's first block is indexed by name and each override indexes
-    // its block's keys, so the work is linear in the lines (a long override
-    // or many of them used to rescan the whole text per line).
+    // its block's keys, so the work is linear in the lines, however long or
+    // many the overrides.
     let mut blocks: Vec<Vec<SrcLine>> = vec![Vec::new()];
     let mut actions: HashMap<String, usize> = HashMap::new();
     let mut i = 0;
@@ -566,9 +566,9 @@ mod tests {
         assert!(e.contains("larger than"), "{e}");
     }
 
-    /// One `override action` with many new keys rescanned its block for
-    /// every line (quadratic: a 1 MB file took minutes). It is linear now
-    /// and gives the same brain as before for ordinary overrides.
+    /// An `override action` with many new keys resolves in time linear in
+    /// its lines (a quadratic rescan would take minutes on a 1 MB file) and
+    /// gives the same brain as a plain rescan for ordinary overrides.
     #[test]
     fn a_long_override_block_is_linear() {
         let mut text = format!("{BASE}override action flee\n");
