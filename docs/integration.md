@@ -209,6 +209,12 @@ thread and used on another, but never from two threads at once: give each
 thread its own thinker. An `EktBrain` or `EktAdapter` is read-only once
 loaded and may be shared by thinkers on several threads.
 
+**With your own job system.** Create one thinker per worker with `threads =
+1`, split the rows into chunks, and let each worker think its chunk with
+its own thinker and its own slice of the candidates and decision arrays.
+Every row decides independently, so the decisions are the same bits as one
+batch; only the reports are per chunk.
+
 ## 5. Budgets and crowds
 
 - **Frame budget.** `ekt_crowd_create(population, &crowd)` makes a

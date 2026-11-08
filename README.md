@@ -125,6 +125,9 @@ weight.
 | deciding whether to use it | [docs/when-not-to-use.md](docs/when-not-to-use.md): where a behaviour tree or StateTree is the better tool |
 | curious about the GPU engine | [docs/gpu-engine.md](docs/gpu-engine.md): ring buffer, kernels, budgets and caps (experimental) |
 
+Words such as pulse, brain, adapter and thinker are defined in the
+[glossary](docs/glossary.md).
+
 Also: [MEASUREMENTS.md](MEASUREMENTS.md) (only numbers from real runs),
 [CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md),
 [SECURITY.md](SECURITY.md).
