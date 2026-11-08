@@ -18,6 +18,11 @@ Thank you for helping. A few rules keep the engine shippable:
 - **Determinism is a contract.** A change that alters decisions must bump
   `DECISION_MATH_VERSION` and re-record the golden battle (see
   `crates/ekit-core/tests/golden.rs`).
+- **Nothing allocates on the pulse.** Thinkers, rings and logs allocate when
+  they are created; a think, record or tick call must not allocate or free
+  (`crates/ekit-core/tests/thinker_alloc.rs` and `tick_alloc.rs` count).
+- **Every change is a pull request into `main`;** the owner approves each
+  merge.
 - **Before a pull request:** `cargo fmt --all`, `cargo clippy --workspace
   --all-targets -- -D warnings`, `cargo test --workspace`, and the C examples
   in `crates/ekit-ffi/examples/c`. The C header `include/ekt.h` is
