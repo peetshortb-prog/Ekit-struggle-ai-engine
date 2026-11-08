@@ -149,11 +149,9 @@
   (`include /dev/zero` ran out of memory, a FIFO hung); `override action` is
   linear (a long override block was quadratic).
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-11-01)
 
-What the first public release will contain, together with the list above.
-No version has been tagged yet.
-
+First public release (tag `v0.1.0`).
 
 - C ABI 1, frozen: every struct ends in reserved words; one function per job;
   every call that can fail returns a status. See docs/integration.md
