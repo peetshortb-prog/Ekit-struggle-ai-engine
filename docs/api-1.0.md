@@ -113,11 +113,12 @@ call touches only its range's entries). A life batch is decided by one
 option set (`EktThinkReport::used_threads` says when they did); split any
 other call with `ekt_think_range`.
 
-Replays don't yet record the `ekt_think` options: recording a call that
-used candidates, outcomes or fixed-point rows is refused
-(`EKT_STATUS_INVALID_ARGUMENT`; the call's report flags it in
-`think_options`). Life and why calls record as before. Both are
-allocation-free with every option on (`tests/think_alloc.rs`,
+Replays record `ekt_think` calls with every option through
+`ekt_replay_record_think` (experimental: the core is full; replay format
+12); `ekt_replay_record` and `ekt_replay_record_life` refuse a call whose
+report has `think_options` set (`EKT_STATUS_INVALID_ARGUMENT`).
+`ekt_think`, `ekt_think_range` and the recording are allocation-free with
+every option on (`tests/think_alloc.rs`,
 `ekit-core/tests/thinker_alloc.rs`).
 
 The earlier think calls stay declared (they are in v0.1.0) as

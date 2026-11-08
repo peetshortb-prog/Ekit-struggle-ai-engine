@@ -1,6 +1,7 @@
 //! Heap allocations of `ekt_think` and `ekt_think_range` with every option
 //! on (life, candidate scoring, outcomes, fixed-point rows, why snapshots,
-//! candidate indices, traces, report), counted by the library's allocator.
+//! candidate indices, traces, report), and of recording them with
+//! `ekt_replay_record_think`, counted by the library's allocator.
 //! Own binary without the test harness (its threads allocate).
 
 use std::ptr;
@@ -100,9 +101,50 @@ fn main() {
         }
         let n = allocs() - before;
         assert_eq!(n, 0, "ekt_think with every option allocated {n} times");
+
+        // Recording those calls (replay format 12, the ring wrapping).
+        let adapter_text = include_str!("../../../examples/sample_role.adapter");
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_text(
+                adapter_text.as_ptr().cast(),
+                adapter_text.len(),
+                br,
+                &mut ad
+            ),
+            EktStatus::Ok
+        );
+        let mut log: *mut EktReplay = ptr::null_mut();
+        assert_eq!(
+            ekt_replay_create(br, ad, 4 << 20, N as u32, &mut log),
+            EktStatus::Ok
+        );
+        let fresh = d.clone();
+        let life_before = vec![0u32; N * EKT_LIFE_ROW_WORDS];
+        a.adapter = ad;
+        a.row_stride = 5;
+        a.life = life;
+        a.residents = residents.as_ptr();
+        let before = allocs();
+        for _ in 0..40 {
+            assert_eq!(
+                ekt_replay_record_think(log, &a, fresh.as_ptr(), ptr::null(), life_before.as_ptr()),
+                EktStatus::Ok
+            );
+        }
+        let n = allocs() - before;
+        let mut dropped = 0u64;
+        assert_eq!(
+            ekt_replay_state(log, ptr::null_mut(), &mut dropped),
+            EktStatus::Ok
+        );
+        assert!(dropped > 0, "the ring wrapped");
+        assert_eq!(n, 0, "ekt_replay_record_think allocated {n} times");
+        ekt_replay_destroy(log);
+        ekt_adapter_destroy(ad);
         ekt_life_destroy(life);
         ekt_thinker_destroy(th);
         ekt_brain_destroy(br);
     }
-    println!("think_alloc: ekt_think and ekt_think_range with every option allocate nothing");
+    println!("think_alloc: ekt_think, ekt_think_range and ekt_replay_record_think with every option allocate nothing");
 }

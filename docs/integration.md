@@ -205,12 +205,17 @@ long walk-through run in CI on all three platforms, still uses them.
   `used_threads = 1`). A call with candidates, outcomes, fixed-point rows,
   why or life runs on the calling thread today: to spread it, split it with
   `ekt_think_range`, one thinker per worker.
-- **Replays:** replays don't yet record the `ekt_think` options. The
-  report of a call that used candidates, outcomes or fixed-point rows has
-  `think_options` set, and `ekt_replay_record` / `ekt_replay_record_life`
-  refuse it with `EKT_STATUS_INVALID_ARGUMENT` (nothing is recorded)
-  instead of recording a call that would not re-decide. Plain, life and why
-  calls record as before.
+- **Replays:** after `ekt_think` returns, record the call from the same
+  args with `ekt_replay_record_think(log, &args, before, modes_or_NULL,
+  life_before_or_NULL)` (`before`: a copy of `out_decisions` taken before
+  the call; `life_before`: `ekt_life_save_rows` before a life call). It
+  stores every option (candidates, outcomes, the chosen candidates,
+  fixed-point rows as their integers, the checks flag) in replay format 12,
+  and `ekt_replay_check_file` re-decides it bit for bit, the chosen
+  candidates too. A call without options is stored as before and keeps
+  the older format. `ekt_replay_record` / `ekt_replay_record_life` refuse
+  a call whose report has `think_options` set (they have no room for
+  them). The why snapshot is not recorded (it changes no decision).
 
 **At load** (off the frame): `ekt_brain_load_file`, `ekt_adapter_load_file`,
 `ekt_brain_lint` (log what it says; section 13 of the designer guide), and
@@ -668,7 +673,8 @@ it at 1; only a breaking change would make it 2.
   error. Boolean outputs are `uint32_t`.
 
 Format versions in brief: brain format 18 (older binary brains still load),
-replay format 11 (written only when a log holds life records or events; 10
+replay format 12 (written only when a log holds `ekt_think` records with
+options; 11 when it holds life records or events; 10
 with routine records, 9 with squad records, 7 with perception records,
 otherwise 6; older files, format 8 life records among them, are widened on
 read), training format 2,

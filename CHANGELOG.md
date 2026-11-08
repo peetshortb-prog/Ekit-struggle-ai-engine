@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Replays record `ekt_think` with every option** (replay format 12):
+  `ekt_replay_record_think(log, &args, before, modes_or_NULL,
+  life_before_or_NULL)` (experimental; Rust `ReplayLog::record_think` with
+  a `ThinkCall`) stores the call from the same args after it ran, in a new
+  `RECT` record: the rows as given (floats, or the Q16.16 / Q48.16
+  integers), the NPC rows, candidate runs and list, outcomes, the chosen
+  candidates, the checks flag, and each row's mode and the life call
+  (resident states before and after, pulse, node budget) when it had
+  them. `ekt_replay_check_file` re-decides it through `ekt_think` and
+  checks decisions, report, modes, resident states and the chosen
+  candidates (new `EKT_REPLAY_MISMATCH_CANDIDATE`). A recorded game that
+  uses candidates, outcome feedback or fixed-point rows now re-decides and
+  can be checked. A call without those options keeps the older record and
+  file format; formats 1 to 11 read unchanged. Recording allocates
+  nothing (tested). A why snapshot changes no decision and is not stored.
+  Spec `spec/replay-v12.md`; conformance suite 2.5.0 adds format-12
+  vectors.
 - **Determinism checks in `ekt_think`** (on by default; the new
   `EktThinkArgs::flags`, formerly `reserved[0]`, with `EKT_THINK_UNCHECKED`
   turns them off): rows whose `npc_id`s are not strictly increasing are
@@ -82,9 +99,10 @@
     decided the call; only option-free calls are split) and
     `think_options` (`EKT_THINK_OPTION_*`) from its reserved words; the
     tail is renamed `reserved_tail2`. Layout unchanged.
-  - Replays don't yet record the options: `ekt_replay_record` and
-    `ekt_replay_record_life` refuse (`EKT_STATUS_INVALID_ARGUMENT`) a call
-    whose report has `think_options` set.
+  - `ekt_replay_record` and `ekt_replay_record_life` have no room for the
+    options and refuse (`EKT_STATUS_INVALID_ARGUMENT`) a call whose report
+    has `think_options` set; `ekt_replay_record_think` records it (replay
+    format 12, below).
   - Candidate ties go to the first candidate in run order: sort runs by a
     stable id.
 - `ekt_think` and `ekt_think_range` take the core slot reserved for them

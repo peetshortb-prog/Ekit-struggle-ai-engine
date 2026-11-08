@@ -5,7 +5,7 @@
 
 // EXPERIMENTAL: NOT COVERED BY THE ABI FREEZE.
 //
-// The 211 functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the
+// The 212 functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the
 // GPU engine and GPU thinker, the helper process, training logs, census,
 // director shares, squads, schedules, needs and orders, perception memory,
 // crowd budgets, hot-swap slots, graphs and the rest. They work and are
@@ -2876,6 +2876,42 @@ enum EktStatus ekt_replay_record_squad(struct EktReplay *replay,
                                        const struct EktSquadRow *squad_before,
                                        const struct EktSquadRow *squad_after,
                                        const struct EktThinkReport *report);
+
+// Record one `ekt_think` call after it returned `EKT_STATUS_OK`, from the
+// same `args` (replay format 12 when it used an option): the rows as given
+// (floats, or the Q16.16 / Q48.16 integers), `npcs`, the candidate runs
+// and list, the outcomes, the chosen candidates (`out_candidate`, when
+// set), the determinism-checks flag, the decisions it wrote
+// (`out_decisions`) and its report (`out_report`, required), plus what the
+// args do not hold: `before`, the decisions the call started from
+// (`batch_rows`, copied before the call: `out_decisions` is in/out);
+// `modes`, each row's mode after the call (`ekt_thinker_modes`), or NULL;
+// and for a life call (`args->life` set) `life_before`, each row's resident
+// state before the call (`batch_rows * EKT_LIFE_ROW_WORDS` words from
+// `ekt_life_save_rows`), the states after are read from `args->life` now.
+// `ekt_replay_check_file` re-decides the call with every option and
+// checks the decisions, the report, the modes, the chosen candidates
+// (`EKT_REPLAY_MISMATCH_CANDIDATE`) and the resident states bit for bit.
+// The why snapshot (`out_why`) and traces are not recorded. A call with
+// none of candidates, outcomes, chosen candidates or fixed-point rows is
+// stored as `ekt_replay_record`, `_modes` or `_life` would store it, so
+// the file keeps its older format. The args must name the replay's
+// adapter (`adapter` not NULL). A batch decided with `ekt_think_range`
+// is recorded once, whole, with a report holding the ranges' summed
+// counts. Drops the oldest records to make room; a call larger than the
+// whole ring is refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates
+// nothing.
+//
+// # Safety
+// `replay` a live handle; `args` as for `ekt_think` (after the call);
+// `before` valid for `batch_rows` reads; `modes` NULL or valid for
+// `batch_rows` reads; `life_before` valid for `batch_rows *
+// EKT_LIFE_ROW_WORDS` reads when `args->life` is set (ignored otherwise).
+enum EktStatus ekt_replay_record_think(struct EktReplay *replay,
+                                       const struct EktThinkArgs *args,
+                                       const struct EktDecision *before,
+                                       const struct EktModeState *modes,
+                                       const uint32_t *life_before);
 
 // The planner node budget the life calls recorded from now on ran with:
 // pass the thinker's (`ekt_thinker_set_planner_budget`) so the replay

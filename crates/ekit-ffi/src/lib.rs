@@ -103,8 +103,9 @@ use ekit_core::gpu::{
 };
 use ekit_core::{
     Brain, BrainSlots, BudgetShares, CoreError, CpuThinker, CrowdCursor, Decision, Graph, Inputs,
-    LifeTable, NpcCandidates, ObservationAdapter, OrderBoard, OrderSlot, ReplayLog, RoutineRow,
-    Shape, Squads, StageReport, ThinkArgs, ThinkOut, TrainLog, TrainOptions, ValueId, MAX_RANK,
+    LifeAfter, LifeTable, NpcCandidates, ObservationAdapter, OrderBoard, OrderSlot, ReplayLog,
+    RoutineRow, Shape, Squads, StageReport, ThinkArgs, ThinkCall, ThinkCallLife, ThinkOut,
+    TrainLog, TrainOptions, ValueId, MAX_RANK,
 };
 
 /// Maximum number of inputs or outputs `ekt_plan_run` accepts per call
@@ -275,6 +276,10 @@ pub const EKT_REPLAY_MISMATCH_SQUAD: u32 = 6;
 /// `EktReplayReport::first_mismatch_kind`: a row's routine state after the
 /// call (needs, schedule block or order fields).
 pub const EKT_REPLAY_MISMATCH_ROUTINE: u32 = 7;
+/// `EktReplayReport::first_mismatch_kind`: a row's chosen candidate index
+/// (a call recorded with `ekt_replay_record_think` and candidates, replay
+/// format 12).
+pub const EKT_REPLAY_MISMATCH_CANDIDATE: u32 = 8;
 
 /// `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
 pub const EKT_NAME_FEATURE: u32 = 0;
@@ -1385,9 +1390,9 @@ pub struct EktThinkReport {
     /// other call in parallel, split it with `ekt_think_range`.
     pub used_threads: u32,
     /// The `ekt_think` options the call used that change decisions
-    /// (`EKT_THINK_OPTION_*` bits; 0 for every other call). The replay
-    /// record calls refuse a report with any bit set: replays do not record
-    /// these options yet.
+    /// (`EKT_THINK_OPTION_*` bits; 0 for every other call). Record such a
+    /// call with `ekt_replay_record_think`; the older record calls refuse a
+    /// report with any bit set (they have no room for the options).
     pub think_options: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
     pub reserved_tail2: [u32; 6],
@@ -4848,11 +4853,12 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 /// `ekt_think_range`, one thinker per worker. Allocates nothing and reads
 /// no clock (the report's `measured_cpu_ns` is 0).
 ///
-/// Replays do not record the candidate, outcome or fixed-point options
-/// yet: the report of a call that used one says so (`think_options`), and
-/// `ekt_replay_record` / `ekt_replay_record_life` refuse it
-/// (`EKT_STATUS_INVALID_ARGUMENT`) instead of recording a call that would
-/// not re-decide. Life and why snapshots record as before.
+/// Replays: `ekt_replay_record_think` records a call with every option
+/// (replay format 12). The report says which options a call used
+/// (`think_options`); `ekt_replay_record` and `ekt_replay_record_life`
+/// have no room for them and refuse such a call
+/// (`EKT_STATUS_INVALID_ARGUMENT`). A why snapshot changes no decision and
+/// is not recorded.
 ///
 /// # Safety
 /// `thinker` a live handle used by one thread; `args` valid for
@@ -4994,11 +5000,10 @@ impl EktThinkArgs {
 
 /// Shared body of `ekt_think` and `ekt_think_range` (`range` = first row
 /// and row count).
-unsafe fn think_with_args(
-    thinker: *mut EktThinker,
-    args: *const EktThinkArgs,
-    range: Option<(u32, u32)>,
-) -> Result<(), EktStatus> {
+/// Read a caller's `EktThinkArgs` as its `struct_size` says (see its
+/// Versioning note): fields past a shorter struct read as 0; a longer one
+/// must be 0 past this library's struct; `reserved` 0, `flags` known.
+unsafe fn read_think_args(args: *const EktThinkArgs) -> Result<EktThinkArgs, EktStatus> {
     if args.is_null() {
         return Err(fail(EktStatus::NullPointer, "args is NULL"));
     }
@@ -5049,6 +5054,16 @@ unsafe fn think_with_args(
             "args->flags has an unknown bit",
         ));
     }
+    Ok(a)
+}
+
+unsafe fn think_with_args(
+    thinker: *mut EktThinker,
+    args: *const EktThinkArgs,
+    range: Option<(u32, u32)>,
+) -> Result<(), EktStatus> {
+    // SAFETY: caller contract on `args`.
+    let a = unsafe { read_think_args(args) }?;
     if !a.out_report.is_null() {
         if !a.out_report.is_aligned() {
             return Err(fail(EktStatus::InvalidArgument, "out_report is misaligned"));
@@ -8398,10 +8413,10 @@ pub unsafe extern "C" fn ekt_replay_destroy(replay: *mut EktReplay) {
 /// the oldest records to make room; a call larger than the whole ring is
 /// refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 ///
-/// Records an `ekt_think` call too, but replays do not yet record its
-/// candidate, outcome or fixed-point options: a call that used one
-/// (`report->think_options` not 0) is refused with
-/// `EKT_STATUS_INVALID_ARGUMENT` and nothing is recorded. The why snapshot
+/// Records an `ekt_think` call too, but not its candidate, outcome or
+/// fixed-point options: a call that used one (`report->think_options` not
+/// 0) is refused with `EKT_STATUS_INVALID_ARGUMENT` and nothing is
+/// recorded; record it with `ekt_replay_record_think`. The why snapshot
 /// changes no decision and records fine.
 ///
 /// # Safety
@@ -8636,8 +8651,8 @@ pub unsafe extern "C" fn ekt_replay_record_squad(
 /// forget residents with `ekt_life_clear_recorded` so the replay also sees
 /// them between calls. Allocates nothing. As `ekt_replay_record`, an
 /// `ekt_think` call that used candidates, outcomes or fixed-point rows is
-/// refused (`EKT_STATUS_INVALID_ARGUMENT`): replays do not record those
-/// options yet.
+/// refused (`EKT_STATUS_INVALID_ARGUMENT`): record it with
+/// `ekt_replay_record_think`.
 ///
 /// # Safety
 /// As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
@@ -8730,6 +8745,165 @@ pub unsafe extern "C" fn ekt_replay_record_life(
                 &l.inner,
             )
             .map_err(map_err)
+    })
+}
+
+/// Record one `ekt_think` call after it returned `EKT_STATUS_OK`, from the
+/// same `args` (replay format 12 when it used an option): the rows as given
+/// (floats, or the Q16.16 / Q48.16 integers), `npcs`, the candidate runs
+/// and list, the outcomes, the chosen candidates (`out_candidate`, when
+/// set), the determinism-checks flag, the decisions it wrote
+/// (`out_decisions`) and its report (`out_report`, required), plus what the
+/// args do not hold: `before`, the decisions the call started from
+/// (`batch_rows`, copied before the call: `out_decisions` is in/out);
+/// `modes`, each row's mode after the call (`ekt_thinker_modes`), or NULL;
+/// and for a life call (`args->life` set) `life_before`, each row's resident
+/// state before the call (`batch_rows * EKT_LIFE_ROW_WORDS` words from
+/// `ekt_life_save_rows`), the states after are read from `args->life` now.
+/// `ekt_replay_check_file` re-decides the call with every option and
+/// checks the decisions, the report, the modes, the chosen candidates
+/// (`EKT_REPLAY_MISMATCH_CANDIDATE`) and the resident states bit for bit.
+/// The why snapshot (`out_why`) and traces are not recorded. A call with
+/// none of candidates, outcomes, chosen candidates or fixed-point rows is
+/// stored as `ekt_replay_record`, `_modes` or `_life` would store it, so
+/// the file keeps its older format. The args must name the replay's
+/// adapter (`adapter` not NULL). A batch decided with `ekt_think_range`
+/// is recorded once, whole, with a report holding the ranges' summed
+/// counts. Drops the oldest records to make room; a call larger than the
+/// whole ring is refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates
+/// nothing.
+///
+/// # Safety
+/// `replay` a live handle; `args` as for `ekt_think` (after the call);
+/// `before` valid for `batch_rows` reads; `modes` NULL or valid for
+/// `batch_rows` reads; `life_before` valid for `batch_rows *
+/// EKT_LIFE_ROW_WORDS` reads when `args->life` is set (ignored otherwise).
+#[no_mangle]
+pub unsafe extern "C" fn ekt_replay_record_think(
+    replay: *mut EktReplay,
+    args: *const EktThinkArgs,
+    before: *const EktDecision,
+    modes: *const EktModeState,
+    life_before: *const u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        // SAFETY: caller contract on `args`.
+        let a = unsafe { read_think_args(args) }?;
+        if a.adapter.is_null() {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "args->adapter is NULL: replays record calls through the replay's adapter",
+            ));
+        }
+        if a.out_report.is_null() || a.npcs.is_null() || a.out_decisions.is_null() {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "args->out_report, npcs or out_decisions is NULL",
+            ));
+        }
+        let b = a.batch_rows as usize;
+        if b == 0 {
+            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        // SAFETY (all slices below): non-null where a count is non-zero,
+        // aligned (checked), valid for their counts by contract; the Ekt*
+        // types share their `#[repr(C)]` layout with the core types.
+        let rep = unsafe {
+            aligned_slice(
+                a.out_report.cast::<ekit_core::ThinkReport>(),
+                1,
+                "out_report",
+            )?[0]
+        };
+        let one = [a.inputs];
+        // SAFETY: valid 1-element stack array; caller contract on the view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let inputs = unsafe {
+            match a.input_format {
+                EKT_INPUT_F32 => Inputs::F32(ins[0]),
+                EKT_INPUT_Q16_16 => Inputs::Q16_16(opt_slice(
+                    a.fixed_inputs.cast::<i32>(),
+                    a.fixed_input_len,
+                    "fixed_inputs is NULL or misaligned",
+                )?),
+                EKT_INPUT_Q48_16 => Inputs::Q48_16(opt_slice(
+                    a.fixed_inputs.cast::<i64>(),
+                    a.fixed_input_len,
+                    "fixed_inputs is NULL or misaligned",
+                )?),
+                _ => return Err(fail(EktStatus::InvalidArgument, "unknown input_format")),
+            }
+        };
+        let npcs: &[NpcCandidates] =
+            unsafe { aligned_slice(a.npcs.cast::<NpcCandidates>(), b, "npcs")? };
+        let after: &[Decision] =
+            unsafe { aligned_slice(a.out_decisions.cast::<Decision>(), b, "out_decisions")? };
+        let bef: &[Decision] =
+            unsafe { ffi_slice::<EktDecision, Decision>(before, b, "before is NULL")? };
+        let mut call = ThinkCall::new(
+            a.state_version,
+            inputs,
+            a.row_stride,
+            npcs,
+            bef,
+            after,
+            &rep,
+        )
+        .checked(a.flags & EKT_THINK_UNCHECKED == 0);
+        if !a.candidate_runs.is_null() {
+            let runs = unsafe {
+                aligned_slice(
+                    a.candidate_runs.cast::<ekit_core::CandidateRun>(),
+                    b,
+                    "candidate_runs",
+                )?
+            };
+            let list = unsafe {
+                opt_slice(
+                    a.candidate_list.cast::<ekit_core::Candidate>(),
+                    a.candidate_count,
+                    "candidate_list is NULL or misaligned",
+                )?
+            };
+            call = call.candidates(runs, list);
+        } else if a.candidate_count != 0 {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "candidate_list set without candidate_runs",
+            ));
+        }
+        if !a.outcomes.is_null() {
+            call = call.outcomes(unsafe { aligned_slice(a.outcomes, b, "outcomes")? });
+        }
+        if !a.out_candidate.is_null() {
+            call = call.out_candidate(unsafe {
+                aligned_slice(a.out_candidate.cast_const(), b, "out_candidate")?
+            });
+        }
+        if !modes.is_null() {
+            call = call
+                .modes(unsafe { aligned_slice(modes.cast::<ekit_core::ModeState>(), b, "modes")? });
+        }
+        // SAFETY: NULL or live by contract.
+        if let Some(l) = unsafe { a.life.as_ref() } {
+            if a.residents.is_null() {
+                return Err(fail(EktStatus::NullPointer, "args->residents is NULL"));
+            }
+            let residents = unsafe { aligned_slice(a.residents, b, "residents")? };
+            let lb = unsafe {
+                ffi_slice::<u32, u32>(life_before, b * EKT_LIFE_ROW_WORDS, "life_before is NULL")?
+            };
+            call = call.life(ThinkCallLife {
+                pulse: a.pulse,
+                residents,
+                before: lb,
+                after: LifeAfter::Table(&l.inner),
+            });
+        }
+        r.inner.record_think(&call).map_err(map_err)
     })
 }
 
@@ -10635,6 +10809,7 @@ const _: () = assert!(
         && EKT_REPLAY_MISMATCH_RESIDENT == ekit_core::replay::mismatch::RESIDENT
         && EKT_REPLAY_MISMATCH_SQUAD == ekit_core::replay::mismatch::SQUAD
         && EKT_REPLAY_MISMATCH_ROUTINE == ekit_core::replay::mismatch::ROUTINE
+        && EKT_REPLAY_MISMATCH_CANDIDATE == ekit_core::replay::mismatch::CANDIDATE
         && std::mem::offset_of!(EktReplayReport, first_unrecorded_life_record)
             == std::mem::offset_of!(ekit_core::ReplayReport, first_unrecorded_life_record)
 );

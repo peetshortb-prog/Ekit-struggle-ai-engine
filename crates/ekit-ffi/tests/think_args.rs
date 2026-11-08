@@ -725,8 +725,24 @@ fn the_report_says_when_worker_threads_decided_the_call() {
     unsafe { ekt_thinker_destroy(th) };
 }
 
+/// A temporary file path for this test process.
+fn temp_path(name: &str) -> std::ffi::CString {
+    let p = std::env::temp_dir().join(format!("ekt-{}-{name}", std::process::id()));
+    std::ffi::CString::new(p.to_str().unwrap()).unwrap()
+}
+
+fn check_file(path: &std::ffi::CStr) -> EktReplayReport {
+    let mut rep = EktReplayReport::default();
+    // SAFETY: valid C string and out-pointer.
+    assert_eq!(
+        unsafe { ekt_replay_check_file(path.as_ptr(), &mut rep) },
+        EktStatus::Ok
+    );
+    rep
+}
+
 #[test]
-fn replays_refuse_calls_that_used_think_options() {
+fn replays_record_every_think_option_and_re_decide_it() {
     let h = load();
     let (raw, cands) = batch(51, 12);
     let n = cands.len();
@@ -737,9 +753,67 @@ fn replays_refuse_calls_that_used_think_options() {
         unsafe { ekt_replay_create(h.brain, h.adapter, 1 << 20, 64, &mut replay) },
         EktStatus::Ok
     );
-    let record = |before: &[EktDecision], after: &[EktDecision], rep: &EktThinkReport| {
+    // SAFETY: plain integers and floats.
+    let mut why = vec![unsafe { std::mem::zeroed::<EktWhy>() }; n];
+    let (runs, list) = candidate_list(n);
+    let outcomes: Vec<u32> = (0..n as u32).map(|i| i % 4).collect();
+    let q16: Vec<i32> = raw.iter().map(|x| (x * 65536.0) as i32).collect();
+    let q48: Vec<i64> = raw.iter().map(|x| (x * 65536.0) as i64 * 3).collect();
+    let mut d = vec![EktDecision::default(); n];
+    let mut chosen = vec![0u32; n];
+    let mut chosen_at = None;
+    for (tick, what) in [
+        "plain",
+        "why",
+        "candidates",
+        "outcomes",
+        "q16",
+        "q48",
+        "everything",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let before = d.clone();
+        let mut rep = EktThinkReport::default();
+        let mut a = args(&h, &raw, &cands, &mut d);
+        a.out_report = &mut rep;
+        a.state_version = tick as u64 + 1;
+        let all = what == "everything";
+        if what == "why" || all {
+            a.out_why = why.as_mut_ptr();
+            a.why_size = std::mem::size_of::<EktWhy>() as u32;
+        }
+        if what == "candidates" || all {
+            a.candidate_runs = runs.as_ptr().cast();
+            a.candidate_list = list.as_ptr().cast();
+            a.candidate_count = list.len();
+            a.out_candidate = chosen.as_mut_ptr();
+        }
+        if what == "outcomes" || all {
+            a.outcomes = outcomes.as_ptr();
+        }
+        if what == "q16" || what == "q48" || all {
+            a.inputs = EktTensorView {
+                data: ptr::null(),
+                len: 0,
+            };
+            if what == "q48" {
+                a.input_format = EKT_INPUT_Q48_16;
+                a.fixed_inputs = q48.as_ptr().cast();
+                a.fixed_input_len = q48.len();
+            } else {
+                a.input_format = EKT_INPUT_Q16_16;
+                a.fixed_inputs = q16.as_ptr().cast();
+                a.fixed_input_len = q16.len();
+            }
+        }
+        assert_eq!(status(th, &a), EktStatus::Ok, "{what}");
+        let plain = rep.think_options == 0;
+        assert_eq!(plain, what == "plain" || what == "why", "{what}");
+        // The older record call has no room for the options.
         // SAFETY: live replay; every array `n` long.
-        unsafe {
+        let old = unsafe {
             ekt_replay_record(
                 replay,
                 rep.state_version,
@@ -751,65 +825,177 @@ fn replays_refuse_calls_that_used_think_options() {
                 cands.as_ptr().cast(),
                 n as u32,
                 before.as_ptr(),
-                after.as_ptr(),
-                rep,
+                d.as_ptr(),
+                &rep,
             )
+        };
+        if plain {
+            assert_eq!(old, EktStatus::Ok, "{what}");
+        } else {
+            assert_eq!(old, EktStatus::InvalidArgument, "{what}");
+            // SAFETY: `a` as passed to `ekt_think`; `before` `n` long.
+            let s = unsafe {
+                ekt_replay_record_think(replay, &a, before.as_ptr(), ptr::null(), ptr::null())
+            };
+            assert_eq!(s, EktStatus::Ok, "{what}");
         }
-    };
-    let before = vec![EktDecision::default(); n];
-    // SAFETY: plain integers and floats.
-    let mut why = vec![unsafe { std::mem::zeroed::<EktWhy>() }; n];
+        if all {
+            let row = chosen.iter().position(|&c| c != NO_ID).unwrap();
+            chosen_at = Some((tick, row, list[(runs[row].first + chosen[row]) as usize]));
+        }
+    }
+    let path = temp_path("think-options.ekreplay");
+    // SAFETY: live replay, valid C string.
+    assert_eq!(
+        unsafe { ekt_replay_write(replay, path.as_ptr()) },
+        EktStatus::Ok
+    );
+    let bytes = std::fs::read(path.to_str().unwrap()).unwrap();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 12);
+    let rep = check_file(&path);
+    assert_eq!((rep.records, rep.mismatched_records), (7, 0), "{rep:?}");
+
+    // A tampered candidate in the file is caught: the row that chose it
+    // re-decides another target.
+    let (tick, row, cand) = chosen_at.unwrap();
+    let mut want = Vec::new();
+    for w in [cand.id, cand.action_id, cand.score.to_bits()] {
+        want.extend(w.to_le_bytes());
+    }
+    let at: Vec<usize> = bytes
+        .windows(12)
+        .enumerate()
+        .filter(|(_, w)| **w == want[..])
+        .map(|(k, _)| k)
+        .collect();
+    // In the "candidates" record and the "everything" record.
+    assert_eq!(at.len(), 2, "{at:?}");
+    let mut bad = bytes.clone();
+    bad[at[1]..at[1] + 4].copy_from_slice(&(cand.id + 1).to_le_bytes());
+    let bad_path = temp_path("think-options-tampered.ekreplay");
+    std::fs::write(bad_path.to_str().unwrap(), &bad).unwrap();
+    let rep = check_file(&bad_path);
+    assert_eq!(
+        (
+            rep.mismatched_records,
+            rep.first_mismatch_record,
+            rep.first_mismatch_row,
+            rep.first_mismatch_kind
+        ),
+        (1, tick as u32, row as u32, EKT_REPLAY_MISMATCH_DECISION),
+        "{rep:?}"
+    );
+    let _ = std::fs::remove_file(path.to_str().unwrap());
+    let _ = std::fs::remove_file(bad_path.to_str().unwrap());
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        ekt_replay_destroy(replay);
+        ekt_thinker_destroy(th);
+    }
+}
+
+#[test]
+fn a_life_call_with_options_records_with_its_resident_states() {
+    let h = load();
+    let (raw, cands) = batch(61, 10);
+    let n = cands.len();
+    let th = thinker(&h, 64);
+    let mut replay = ptr::null_mut();
+    let mut life = ptr::null_mut();
+    // SAFETY: live handles, valid out-pointers.
+    unsafe {
+        assert_eq!(
+            ekt_replay_create(h.brain, h.adapter, 1 << 21, 64, &mut replay),
+            EktStatus::Ok
+        );
+        assert_eq!(ekt_life_create(32, &mut life), EktStatus::Ok);
+    }
+    let residents: Vec<u32> = (0..n as u32).map(|r| 3 * r % 32).collect();
     let (runs, list) = candidate_list(n);
-    let outcomes = vec![EKT_OUTCOME_SUCCEEDED; n];
-    let q16: Vec<i32> = raw.iter().map(|x| (x * 65536.0) as i32).collect();
-    for (tick, (what, option)) in [
-        ("plain", 0),
-        ("why", 0),
-        ("candidates", EKT_THINK_OPTION_CANDIDATES),
-        ("outcomes", EKT_THINK_OPTION_OUTCOMES),
-        ("fixed-point rows", EKT_THINK_OPTION_FIXED_POINT),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let mut d = before.clone();
+    let outcomes: Vec<u32> = (0..n as u32).map(|i| (i + 1) % 4).collect();
+    let mut d = vec![EktDecision::default(); n];
+    let mut chosen = vec![0u32; n];
+    let mut modes = vec![EktModeState::default(); n];
+    let mut life_before = vec![0u32; n * EKT_LIFE_ROW_WORDS];
+    for pulse in 1..5u64 {
+        // SAFETY: live table; buffers sized for `n` rows.
+        assert_eq!(
+            unsafe {
+                ekt_life_save_rows(
+                    life,
+                    residents.as_ptr(),
+                    n as u32,
+                    life_before.as_mut_ptr(),
+                    life_before.len(),
+                )
+            },
+            EktStatus::Ok
+        );
+        let before = d.clone();
         let mut rep = EktThinkReport::default();
         let mut a = args(&h, &raw, &cands, &mut d);
         a.out_report = &mut rep;
-        a.state_version = tick as u64 + 1;
-        match what {
-            "why" => {
-                a.out_why = why.as_mut_ptr();
-                a.why_size = std::mem::size_of::<EktWhy>() as u32;
-            }
-            "candidates" => {
-                a.candidate_runs = runs.as_ptr().cast();
-                a.candidate_list = list.as_ptr().cast();
-                a.candidate_count = list.len();
-            }
-            "outcomes" => a.outcomes = outcomes.as_ptr(),
-            "fixed-point rows" => {
-                a.inputs = EktTensorView {
-                    data: ptr::null(),
-                    len: 0,
-                };
-                a.input_format = EKT_INPUT_Q16_16;
-                a.fixed_inputs = q16.as_ptr().cast();
-                a.fixed_input_len = q16.len();
-            }
-            _ => {}
+        a.life = life;
+        a.residents = residents.as_ptr();
+        a.pulse = pulse;
+        a.candidate_runs = runs.as_ptr().cast();
+        a.candidate_list = list.as_ptr().cast();
+        a.candidate_count = list.len();
+        a.out_candidate = chosen.as_mut_ptr();
+        a.outcomes = outcomes.as_ptr();
+        assert_eq!(status(th, &a), EktStatus::Ok);
+        // SAFETY: live thinker; `modes` `n` long; then the recorded call.
+        unsafe {
+            assert_eq!(
+                ekt_thinker_modes(th, modes.as_mut_ptr(), n as u32, ptr::null_mut()),
+                EktStatus::Ok
+            );
+            assert_eq!(
+                ekt_replay_record_think(
+                    replay,
+                    &a,
+                    before.as_ptr(),
+                    modes.as_ptr(),
+                    life_before.as_ptr()
+                ),
+                EktStatus::Ok
+            );
         }
-        assert_eq!(status(th, &a), EktStatus::Ok, "{what}");
-        assert_eq!(rep.think_options, option, "{what}");
-        let want = if option == 0 {
-            EktStatus::Ok
-        } else {
-            EktStatus::InvalidArgument
-        };
-        assert_eq!(record(&before, &d, &rep), want, "{what}");
     }
+    let path = temp_path("think-life.ekreplay");
+    // SAFETY: live replay, valid C string.
+    assert_eq!(
+        unsafe { ekt_replay_write(replay, path.as_ptr()) },
+        EktStatus::Ok
+    );
+    let rep = check_file(&path);
+    assert_eq!(
+        (
+            rep.records,
+            rep.life_records,
+            rep.unrecorded_life_records,
+            rep.mismatched_records
+        ),
+        (4, 4, 0, 0),
+        "{rep:?}"
+    );
+    let _ = std::fs::remove_file(path.to_str().unwrap());
+    // A life call without its resident states is refused.
+    let mut rep = EktThinkReport::default();
+    let mut a = args(&h, &raw, &cands, &mut d);
+    a.out_report = &mut rep;
+    a.life = life;
+    a.residents = residents.as_ptr();
+    a.outcomes = outcomes.as_ptr();
+    let before = d.clone();
+    // SAFETY: as above, `life_before` NULL.
+    assert_eq!(
+        unsafe { ekt_replay_record_think(replay, &a, before.as_ptr(), ptr::null(), ptr::null()) },
+        EktStatus::NullPointer
+    );
     // SAFETY: live handles, destroyed once.
     unsafe {
+        ekt_life_destroy(life);
         ekt_replay_destroy(replay);
         ekt_thinker_destroy(th);
     }

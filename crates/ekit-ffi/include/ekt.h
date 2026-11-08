@@ -248,6 +248,11 @@
 // call (needs, schedule block or order fields).
 #define EKT_REPLAY_MISMATCH_ROUTINE 7
 
+// `EktReplayReport::first_mismatch_kind`: a row's chosen candidate index
+// (a call recorded with `ekt_replay_record_think` and candidates, replay
+// format 12).
+#define EKT_REPLAY_MISMATCH_CANDIDATE 8
+
 // `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
 #define EKT_NAME_FEATURE 0
 
@@ -1179,9 +1184,9 @@ typedef struct EktThinkReport {
   // other call in parallel, split it with `ekt_think_range`.
   uint32_t used_threads;
   // The `ekt_think` options the call used that change decisions
-  // (`EKT_THINK_OPTION_*` bits; 0 for every other call). The replay
-  // record calls refuse a report with any bit set: replays do not record
-  // these options yet.
+  // (`EKT_THINK_OPTION_*` bits; 0 for every other call). Record such a
+  // call with `ekt_replay_record_think`; the older record calls refuse a
+  // report with any bit set (they have no room for the options).
   uint32_t think_options;
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint32_t reserved_tail2[6];
@@ -3146,11 +3151,12 @@ void ekt_thinker_destroy(struct EktThinker *thinker);
 // `ekt_think_range`, one thinker per worker. Allocates nothing and reads
 // no clock (the report's `measured_cpu_ns` is 0).
 //
-// Replays do not record the candidate, outcome or fixed-point options
-// yet: the report of a call that used one says so (`think_options`), and
-// `ekt_replay_record` / `ekt_replay_record_life` refuse it
-// (`EKT_STATUS_INVALID_ARGUMENT`) instead of recording a call that would
-// not re-decide. Life and why snapshots record as before.
+// Replays: `ekt_replay_record_think` records a call with every option
+// (replay format 12). The report says which options a call used
+// (`think_options`); `ekt_replay_record` and `ekt_replay_record_life`
+// have no room for them and refuse such a call
+// (`EKT_STATUS_INVALID_ARGUMENT`). A why snapshot changes no decision and
+// is not recorded.
 //
 // # Safety
 // `thinker` a live handle used by one thread; `args` valid for
@@ -4160,10 +4166,10 @@ void ekt_replay_destroy(struct EktReplay *replay);
 // the oldest records to make room; a call larger than the whole ring is
 // refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 //
-// Records an `ekt_think` call too, but replays do not yet record its
-// candidate, outcome or fixed-point options: a call that used one
-// (`report->think_options` not 0) is refused with
-// `EKT_STATUS_INVALID_ARGUMENT` and nothing is recorded. The why snapshot
+// Records an `ekt_think` call too, but not its candidate, outcome or
+// fixed-point options: a call that used one (`report->think_options` not
+// 0) is refused with `EKT_STATUS_INVALID_ARGUMENT` and nothing is
+// recorded; record it with `ekt_replay_record_think`. The why snapshot
 // changes no decision and records fine.
 //
 // # Safety
@@ -4233,8 +4239,8 @@ enum EktStatus ekt_replay_record_squad(struct EktReplay *replay,
 // forget residents with `ekt_life_clear_recorded` so the replay also sees
 // them between calls. Allocates nothing. As `ekt_replay_record`, an
 // `ekt_think` call that used candidates, outcomes or fixed-point rows is
-// refused (`EKT_STATUS_INVALID_ARGUMENT`): replays do not record those
-// options yet.
+// refused (`EKT_STATUS_INVALID_ARGUMENT`): record it with
+// `ekt_replay_record_think`.
 //
 // # Safety
 // As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
@@ -4254,6 +4260,42 @@ enum EktStatus ekt_replay_record_life(struct EktReplay *replay,
                                       const uint32_t *residents,
                                       const uint32_t *life_before,
                                       const struct EktLife *life);
+
+// Record one `ekt_think` call after it returned `EKT_STATUS_OK`, from the
+// same `args` (replay format 12 when it used an option): the rows as given
+// (floats, or the Q16.16 / Q48.16 integers), `npcs`, the candidate runs
+// and list, the outcomes, the chosen candidates (`out_candidate`, when
+// set), the determinism-checks flag, the decisions it wrote
+// (`out_decisions`) and its report (`out_report`, required), plus what the
+// args do not hold: `before`, the decisions the call started from
+// (`batch_rows`, copied before the call: `out_decisions` is in/out);
+// `modes`, each row's mode after the call (`ekt_thinker_modes`), or NULL;
+// and for a life call (`args->life` set) `life_before`, each row's resident
+// state before the call (`batch_rows * EKT_LIFE_ROW_WORDS` words from
+// `ekt_life_save_rows`), the states after are read from `args->life` now.
+// `ekt_replay_check_file` re-decides the call with every option and
+// checks the decisions, the report, the modes, the chosen candidates
+// (`EKT_REPLAY_MISMATCH_CANDIDATE`) and the resident states bit for bit.
+// The why snapshot (`out_why`) and traces are not recorded. A call with
+// none of candidates, outcomes, chosen candidates or fixed-point rows is
+// stored as `ekt_replay_record`, `_modes` or `_life` would store it, so
+// the file keeps its older format. The args must name the replay's
+// adapter (`adapter` not NULL). A batch decided with `ekt_think_range`
+// is recorded once, whole, with a report holding the ranges' summed
+// counts. Drops the oldest records to make room; a call larger than the
+// whole ring is refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates
+// nothing.
+//
+// # Safety
+// `replay` a live handle; `args` as for `ekt_think` (after the call);
+// `before` valid for `batch_rows` reads; `modes` NULL or valid for
+// `batch_rows` reads; `life_before` valid for `batch_rows *
+// EKT_LIFE_ROW_WORDS` reads when `args->life` is set (ignored otherwise).
+enum EktStatus ekt_replay_record_think(struct EktReplay *replay,
+                                       const struct EktThinkArgs *args,
+                                       const struct EktDecision *before,
+                                       const struct EktModeState *modes,
+                                       const uint32_t *life_before);
 
 // The planner node budget the life calls recorded from now on ran with:
 // pass the thinker's (`ekt_thinker_set_planner_budget`) so the replay
