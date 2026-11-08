@@ -1,0 +1,42 @@
+# Designer rules for the stealth sample (examples/samples/stealth/):
+# three guards with alert levels, 90 seconds of one intruder's path.
+# The Workbench re-perceives and re-decides the recorded session, then
+# judges every rule:
+#
+#   ekit-check --checks stealth.checks stealth.ekreplay
+#
+# Each alert level has its own verbs (guard.brain), so a rule reads the
+# level from the verb: unaware = patrol, idle_look; suspicious =
+# investigate, look_toward; searching = search; alert = raise_alarm,
+# chase, shoot, flee; returning = return_post. The engine's test
+# (crates/ekit-core/tests/samples.rs) judges the same rules on the
+# guards' modes in Rust.
+
+# A clear sighting raises the alarm within 6 pulses (1.2 s): the guard
+# raises it itself, or it already rings.
+check alarm_after_clear_sighting
+  within 6 pulses after seen >= 0.6 expect raise_alarm or alarm >= 1
+
+# Hysteresis: a guard does not flicker between unaware and suspicious.
+# At most one change between the two levels in any 20 pulses (4 s).
+check no_unaware_suspicious_flicker
+  at most 1 times in 20 pulses: verb in patrol, idle_look <-> verb in investigate, look_toward
+
+# A guard that starts searching gets to the last-known spot (2 m) within
+# 40 pulses (8 s), unless it spots the intruder on the way.
+check searchers_reach_last_known
+  within 40 pulses after search expect last_seen_dist <= 2 or verb in raise_alarm, chase, shoot
+
+# When the intruder vanishes (hides in the locker), an alert guard is
+# searching again within 20 pulses: unseen for 8 pulses ends the alert.
+check alert_decays_to_searching
+  within 20 pulses after last_seen_age >= 1 and verb in chase, shoot expect search
+
+# Searching ends: a search that comes up empty gives way to the walk back
+# to the post, and every guard is back on its patrol by the end.
+check searches_end
+  never search for more than 120 pulses
+
+# The recorded brain re-decides every recorded decision unchanged.
+check nothing_moved
+  expect changed == 0

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Samples (`docs/samples.md`). A stealth guard
+  (`examples/samples/stealth/`): alert levels as modes (unaware,
+  suspicious, searching, alert, returning), every feature but three from
+  the perception helpers, a scripted level (walls as the game's raycast,
+  a lit courtyard, a bottle, a locker) that plays 90 s and records a
+  format-7 replay, and a `.checks` file (alarm after a clear sighting, no
+  unaware/suspicious flicker, searchers reach the last-known spot, alert
+  decays to searching). A companion (`examples/samples/companion/`): goals
+  with fixed plans, `remember`ed events and perception familiarity, a
+  scripted journey with two ambushes, a fall, a sprint and a stranger, a
+  replay and a `.checks` file (stays close, heals in time, leaves the
+  kills to the player). `cargo run -p ekit-core --example stealth_sample`
+  / `companion_sample`; `tests/samples.rs` judges every rule in Rust, pins
+  each session's digest and re-reads the committed replays.
+- Personalities showcase (`gallery/personalities/`): one soldier brain
+  played as a coward, a hothead, a veteran, a loyal bodyguard, a glory
+  hound and a cautious medic, through five per-NPC parameters and four
+  styles only. `tests/personalities.rs` fights the same seeded battle with
+  each, asserts the documented differences and bit-identical re-runs, and
+  writes the README's table of what it measured.
 - AI director sample (`examples/samples/director/`, `docs/samples-director.md`):
   Left 4 Dead-style pacing from one brain row decided once per pulse over
   level-wide aggregates (intensity, damage taken, enemies near, low ammo,

@@ -1,0 +1,53 @@
+# Designer rules for the companion sample (examples/samples/companion/):
+# 90 seconds of travel, two ambushes, a fall, a sprint, a stranger.
+#
+#   ekit-check --checks companion.checks companion.ekreplay
+#
+# The companion decides through the life path (goals, plans, memory of
+# events). A replay (format 7) carries every perceive call and every
+# decision but not the resident table, so the Workbench re-decides it
+# through the plain path, without the goal and memory terms. These rules
+# therefore read `recorded`, the verb the companion actually chose in the
+# session, not the re-decided `verb`. The engine's test
+# (crates/ekit-core/tests/samples.rs) judges the same rules in Rust, on
+# the live session.
+
+# Never farther than 8 m from the player (player_dist = metres / 20) for
+# more than 20 pulses (4 s), even when the player sprints off.
+check stays_with_the_player
+  never player_dist > 0.4 for more than 20 pulses
+
+# The player drops under half health while a medkit is left
+# (medkits = count / 3): the companion starts bandaging within 10 pulses.
+check heals_the_hurt_player
+  within 10 pulses after player_hp < 0.5 and medkits > 0.1 expect recorded = heal_player
+
+# No kill stealing: while the player is finishing an enemy off (and the
+# companion could fire), the companion holds its fire. The test also
+# counts last hits: the companion lands at most a quarter of them.
+check leaves_the_kills_to_the_player
+  where player_finishing > 0.5
+  where legal = attack
+  where recorded = attack
+  expect rows == 0
+  min_rows 0
+
+# ... and that situation does come up in the session, so the rule above
+# proves something.
+check the_player_finishes_enemies_off
+  where player_finishing > 0.5
+  where legal = attack
+  expect rows >= 3
+
+# The companion does fight: with a threat about and nobody to leave the
+# kill to, it attacks.
+check fights_back
+  where max_threat > 0.3
+  where player_finishing < 0.5
+  where legal = attack
+  where recorded = attack
+  expect rows >= 5
+
+# An ambush (the game's interrupt) sends it to cover on that very pulse.
+check takes_cover_in_an_ambush
+  within 0 pulses after interrupt expect recorded = take_cover

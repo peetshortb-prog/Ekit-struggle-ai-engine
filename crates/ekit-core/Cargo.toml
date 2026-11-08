@@ -57,6 +57,15 @@ required-features = ["gpu"]
 name = "lockstep"
 path = "../../examples/lockstep/main.rs"
 
+# The samples (docs/samples.md): a scripted level each, beside its brain,
+# adapter, recorded replay and .checks file.
+[[example]]
+name = "stealth_sample"
+path = "../../examples/samples/stealth/main.rs"
+
+[[example]]
+name = "companion_sample"
+path = "../../examples/samples/companion/main.rs"
 # The AI director sample (docs/samples-director.md), beside its brain.
 [[example]]
 name = "director"
