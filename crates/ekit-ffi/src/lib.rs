@@ -142,6 +142,27 @@ pub const EKT_PLAN_LEN: usize = 8;
 /// Fixed number of remembered events per resident.
 pub const EKT_MEMORY_LEN: usize = 8;
 
+/// `u32` words of one resident's whole state as `ekt_life_save_rows` copies
+/// it (goal, plan, clocks, the goal an interrupt saved, the event ring). The
+/// words are opaque: a replay record carries them (replay format 8) and only
+/// the engine reads them.
+pub const EKT_LIFE_ROW_WORDS: usize = 34;
+
+/// `EktReplayReport::first_mismatch_kind`: nothing differed.
+pub const EKT_REPLAY_MISMATCH_NONE: u32 = 0;
+/// `EktReplayReport::first_mismatch_kind`: a decision differed.
+pub const EKT_REPLAY_MISMATCH_DECISION: u32 = 1;
+/// `EktReplayReport::first_mismatch_kind`: the call's report differed.
+pub const EKT_REPLAY_MISMATCH_REPORT: u32 = 2;
+/// `EktReplayReport::first_mismatch_kind`: a row's mode after the call.
+pub const EKT_REPLAY_MISMATCH_MODE: u32 = 3;
+/// `EktReplayReport::first_mismatch_kind`: a recorded perceive call wrote
+/// other features.
+pub const EKT_REPLAY_MISMATCH_PERCEPTION: u32 = 4;
+/// `EktReplayReport::first_mismatch_kind`: a resident's state after the call
+/// (goal, plan step, progress, memory ...): life re-ran differently.
+pub const EKT_REPLAY_MISMATCH_RESIDENT: u32 = 5;
+
 /// `ekt_brain_name` kinds: the brain's features (`0..feature_count`).
 pub const EKT_NAME_FEATURE: u32 = 0;
 /// `ekt_brain_name` kinds: verbs (actions), by brain action id.
@@ -749,8 +770,22 @@ pub struct EktReplayReport {
     pub dropped_before: u32,
     /// Wall-clock nanoseconds of the replay.
     pub wall_ns: u64,
+    /// What differed first: `EKT_REPLAY_MISMATCH_*` (`_NONE` when nothing
+    /// did).
+    pub first_mismatch_kind: u32,
+    /// Records of calls on the life path (replay format 8).
+    pub life_records: u32,
+    /// Life records whose residents started from a state the previous
+    /// records and the recorded life events do not explain: the table
+    /// changed between calls without being recorded (`ekt_life_push_event`
+    /// instead of `ekt_life_push_event_recorded`), or calls are missing in
+    /// between (a live buffer with gaps). Not a mismatch: each call
+    /// re-decides from the state it carries.
+    pub unrecorded_life_records: u32,
+    /// The first such record (`UINT32_MAX` if none).
+    pub first_unrecorded_life_record: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 8],
+    pub reserved_tail: [u32; 4],
 }
 
 /// What `ekt_train_file` did.
@@ -4536,6 +4571,117 @@ pub unsafe extern "C" fn ekt_life_clear(life: *mut EktLife, resident: u32) -> Ek
     })
 }
 
+/// `ekt_life_push_event`, recorded: the event goes into `replay` first (a
+/// life event; the file becomes replay format 8), then into the table, so
+/// the replay runs life forward through it. A game that records life calls
+/// (`ekt_replay_record_life`) should push every event this way: the next
+/// life record of the resident carries its state with the event anyway, but
+/// an event pushed unrecorded shows up in the replay report's
+/// `unrecorded_life_records`. On error nothing is recorded or changed.
+/// Allocates nothing.
+///
+/// # Safety
+/// `life` and `replay` must be live handles.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_push_event_recorded(
+    life: *mut EktLife,
+    replay: *mut EktReplay,
+    resident: u32,
+    event_id: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let l =
+            unsafe { life.as_mut() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        // SAFETY: as above.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        l.inner
+            .push_event_recorded(&mut r.inner, resident, event_id)
+            .map_err(map_err)
+    })
+}
+
+/// `ekt_life_clear`, recorded (see `ekt_life_push_event_recorded`).
+///
+/// # Safety
+/// `life` and `replay` must be live handles.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_clear_recorded(
+    life: *mut EktLife,
+    replay: *mut EktReplay,
+    resident: u32,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let l =
+            unsafe { life.as_mut() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        // SAFETY: as above.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        l.inner
+            .clear_recorded(&mut r.inner, resident)
+            .map_err(map_err)
+    })
+}
+
+/// Copy the whole state of the `count` residents in `residents` into
+/// `out_words`, `EKT_LIFE_ROW_WORDS` opaque words each, in order
+/// (`out_len` words in all, at least `count * EKT_LIFE_ROW_WORDS`). Call it
+/// right before `ekt_thinker_think_life` with the call's residents: that is
+/// the `life_before` of `ekt_replay_record_life` (and of a live-stream life
+/// record). Allocates nothing.
+///
+/// # Safety
+/// `life` must be a live handle; `residents` valid for `count` reads;
+/// `out_words` valid for `out_len` writes.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_life_save_rows(
+    life: *const EktLife,
+    residents: *const u32,
+    count: u32,
+    out_words: *mut u32,
+    out_len: usize,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        // SAFETY: valid for `count` reads by contract.
+        let rs = unsafe { ffi_slice::<u32, u32>(residents, count as usize, "residents is NULL") }?;
+        let need = rs.len() * EKT_LIFE_ROW_WORDS;
+        if out_len < need {
+            return Err(fail(
+                EktStatus::CapacityExceeded,
+                "out_words holds fewer than count * EKT_LIFE_ROW_WORDS words",
+            ));
+        }
+        if need == 0 {
+            return Ok(());
+        }
+        if out_words.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_words is NULL"));
+        }
+        if !out_words.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out_words is misaligned"));
+        }
+        // Check every resident before writing anything.
+        if rs.iter().any(|&r| r >= l.inner.max_residents()) {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "resident index out of range",
+            ));
+        }
+        // SAFETY: non-null, aligned, valid for `out_len >= need` writes.
+        let out = unsafe { std::slice::from_raw_parts_mut(out_words, need) };
+        for (k, &r) in rs.iter().enumerate() {
+            let w = l.inner.row_words(r).map_err(map_err)?;
+            out[k * EKT_LIFE_ROW_WORDS..(k + 1) * EKT_LIFE_ROW_WORDS].copy_from_slice(&w);
+        }
+        Ok(())
+    })
+}
+
 /// Read one resident's goal, plan, progress and memory.
 ///
 /// # Safety
@@ -6347,6 +6493,114 @@ pub unsafe extern "C" fn ekt_replay_record_modes(
     })
 }
 
+/// Record one `ekt_thinker_think_life` call (replay format 8): what
+/// `ekt_replay_record` stores, each row's mode after the call (`modes`,
+/// `batch_rows` long from `ekt_thinker_modes`, or NULL for a brain without
+/// modes), the call's `pulse` and `residents`, each row's resident state
+/// before the call (`life_before`, `batch_rows * EKT_LIFE_ROW_WORDS` words
+/// that `ekt_life_save_rows` copied right before the think call) and after
+/// it (read from `life` now). `ekt_replay_check_file` re-decides the call
+/// from `life_before` and checks the decisions, the modes and every
+/// resident's state after the call bit for bit; it needs nothing recorded
+/// before the call, so a trimmed window or a stream that dropped calls
+/// re-decides too. Push events with `ekt_life_push_event_recorded` and
+/// forget residents with `ekt_life_clear_recorded` so the replay also sees
+/// them between calls. Allocates nothing.
+///
+/// # Safety
+/// As `ekt_replay_record`; `modes` NULL or valid for `batch_rows` reads;
+/// `residents` valid for `batch_rows` reads; `life_before` valid for
+/// `batch_rows * EKT_LIFE_ROW_WORDS` reads; `life` a live handle.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn ekt_replay_record_life(
+    replay: *mut EktReplay,
+    state_version: u64,
+    raw_or_features: EktTensorView,
+    row_stride: usize,
+    candidates: *const EktNpcCandidates,
+    batch_rows: u32,
+    before: *const EktDecision,
+    after: *const EktDecision,
+    report: *const EktThinkReport,
+    modes: *const EktModeState,
+    pulse: u64,
+    residents: *const u32,
+    life_before: *const u32,
+    life: *const EktLife,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
+        let r = unsafe { replay.as_mut() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        // SAFETY: as above.
+        let l =
+            unsafe { life.as_ref() }.ok_or_else(|| fail(EktStatus::NullPointer, "life is NULL"))?;
+        if candidates.is_null() || before.is_null() || after.is_null() || report.is_null() {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "candidates, before, after or report is NULL",
+            ));
+        }
+        if !candidates.is_aligned()
+            || !before.is_aligned()
+            || !after.is_aligned()
+            || !report.is_aligned()
+            || !modes.is_aligned()
+        {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "a row array is misaligned",
+            ));
+        }
+        if batch_rows == 0 {
+            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+        }
+        let one = [raw_or_features];
+        // SAFETY: valid 1-element stack array; caller contract on the input view.
+        let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
+        let n = batch_rows as usize;
+        // SAFETY: valid by contract.
+        let rs = unsafe { ffi_slice::<u32, u32>(residents, n, "residents is NULL") }?;
+        // SAFETY: as above.
+        let lb = unsafe {
+            ffi_slice::<u32, u32>(life_before, n * EKT_LIFE_ROW_WORDS, "life_before is NULL")
+        }?;
+        // SAFETY: non-null, aligned, valid for `n` reads by contract; the C and
+        // core structs share their `#[repr(C)]` layout.
+        let (cands, bef, aft, rep) = unsafe {
+            (
+                std::slice::from_raw_parts(candidates.cast::<NpcCandidates>(), n),
+                std::slice::from_raw_parts(before.cast::<Decision>(), n),
+                std::slice::from_raw_parts(after.cast::<Decision>(), n),
+                ptr::read(report.cast::<ekit_core::ThinkReport>()),
+            )
+        };
+        let ms = if modes.is_null() {
+            None
+        } else {
+            // SAFETY: non-null, aligned, valid for `n` reads by contract.
+            Some(unsafe { std::slice::from_raw_parts(modes.cast::<ekit_core::ModeState>(), n) })
+        };
+        r.inner
+            .record_life(
+                state_version,
+                ins[0],
+                row_stride,
+                cands,
+                bef,
+                aft,
+                &rep,
+                ms,
+                pulse,
+                rs,
+                lb,
+                &l.inner,
+            )
+            .map_err(map_err)
+    })
+}
+
 /// Records held, and records dropped because the ring was full. Either
 /// output may be NULL.
 ///
@@ -6402,10 +6656,87 @@ pub unsafe extern "C" fn ekt_replay_write(
     })
 }
 
+/// `ekt_replay_write` of the last `keep_calls` recorded calls only, with
+/// the perception and life events recorded before each of them: what a
+/// crash dump that keeps the last seconds writes (count the calls in the
+/// window, pass that). The calls left out count as dropped before the file
+/// was written. Every record re-decides without the ones before it (a life
+/// record carries its residents' state), so the window re-decides exactly
+/// as the whole recording would. Off the pulse: it allocates the file image.
+///
+/// # Safety
+/// `replay` must be a live handle; `path` a valid NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_replay_write_last(
+    replay: *const EktReplay,
+    keep_calls: u64,
+    path: *const c_char,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let r = unsafe { replay.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
+        // SAFETY: NUL-terminated by contract.
+        let s = unsafe { path_arg(path) }?;
+        r.inner
+            .write_last(Path::new(s), keep_calls)
+            .map_err(map_err)
+    })
+}
+
+/// Trim a replay file: write `path`'s last `keep_calls` calls to
+/// `out_path` (they may be the same file), as `ekt_replay_write_last`
+/// does for a live log. Any replay format reads; the window keeps the
+/// file's format. A file that does not decode is refused
+/// (`EKT_STATUS_INVALID_ARGUMENT`) and nothing is written.
+///
+/// # Safety
+/// `path` and `out_path` valid NUL-terminated strings.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_replay_trim_file(
+    path: *const c_char,
+    keep_calls: u64,
+    out_path: *const c_char,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NUL-terminated by contract.
+        let i = unsafe { path_arg(path) }?;
+        // SAFETY: as above.
+        let o = unsafe { path_arg(out_path) }?;
+        let bytes = std::fs::read(i)
+            .map_err(|e| fail(EktStatus::InvalidArgument, &format!("replay read {i}: {e}")))?;
+        let out = ekit_core::trim_replay(&bytes, keep_calls).map_err(map_err)?;
+        std::fs::write(o, out).map_err(|e| {
+            fail(
+                EktStatus::InvalidArgument,
+                &format!("replay write {o}: {e}"),
+            )
+        })
+    })
+}
+
+/// A path argument as UTF-8.
+///
+/// # Safety
+/// `p` NULL or a valid NUL-terminated string.
+unsafe fn path_arg<'a>(p: *const c_char) -> Result<&'a str, EktStatus> {
+    if p.is_null() {
+        return Err(fail(EktStatus::NullPointer, "path is NULL"));
+    }
+    // SAFETY: non-null NUL-terminated string by contract.
+    unsafe { CStr::from_ptr(p) }
+        .to_str()
+        .map_err(|_| fail(EktStatus::InvalidArgument, "path is not valid UTF-8"))
+}
+
 /// Open a replay file, re-decide every record with the brain and adapter it
 /// carries on the deterministic CPU thinker, and compare bit for bit
-/// (decisions; the report's counts and `state_version`). The first mismatch
-/// is named in `*out_report`. A file that cannot be read or decoded returns
+/// (decisions; the report's counts and `state_version`; recorded modes and
+/// perceived features; for a life record, every resident's state after the
+/// call, and its state before the call against what the previous records
+/// and the recorded life events left, counted in `unrecorded_life_records`).
+/// The first mismatch is named in `*out_report`, with its kind
+/// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 8 reads. A file that cannot be read or decoded returns
 /// `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 ///
 /// # Safety
@@ -6441,8 +6772,12 @@ pub unsafe extern "C" fn ekt_replay_check_file(
 /// `ekt_replay_check_file`, and the digest of every decision it re-decided:
 /// FNV-1a 64 over each decision's `verb_id`, `action_id`, `target_id`,
 /// `waypoint_id` and the score's bits (4 little-endian bytes each), oldest
-/// record first. Two machines that re-decide a replay to the same digest
-/// decided every row to the same bits; the desync-check kit
+/// record first; after a life record's decisions (replay format 8) also the
+/// `ekt_life_hash` (seed 0) of its residents after the call, as 8
+/// little-endian bytes, so a goal, plan step or memory that diverged changes
+/// it (files without life digest as before). Two machines that re-decide a
+/// replay to the same digest decided every row to the same bits; the
+/// desync-check kit
 /// (`examples/c/desync_check.c`) compares it with the committed golden
 /// digests. `*out_digest` is written 0 on failure.
 ///
@@ -7616,6 +7951,20 @@ const _: () = assert!(
 );
 const _: () =
     assert!(EKT_PLAN_LEN == ekit_core::PLAN_LEN && EKT_MEMORY_LEN == ekit_core::MEMORY_LEN);
+const _: () = assert!(
+    EKT_LIFE_ROW_WORDS == ekit_core::LIFE_ROW_WORDS
+        && std::mem::offset_of!(EktReplayReport, first_mismatch_kind)
+            == std::mem::offset_of!(ekit_core::ReplayReport, first_mismatch_kind)
+        && std::mem::offset_of!(EktReplayReport, life_records)
+            == std::mem::offset_of!(ekit_core::ReplayReport, life_records)
+        && EKT_REPLAY_MISMATCH_DECISION == ekit_core::replay::mismatch::DECISION
+        && EKT_REPLAY_MISMATCH_REPORT == ekit_core::replay::mismatch::REPORT
+        && EKT_REPLAY_MISMATCH_MODE == ekit_core::replay::mismatch::MODE
+        && EKT_REPLAY_MISMATCH_PERCEPTION == ekit_core::replay::mismatch::PERCEPTION
+        && EKT_REPLAY_MISMATCH_RESIDENT == ekit_core::replay::mismatch::RESIDENT
+        && std::mem::offset_of!(EktReplayReport, first_unrecorded_life_record)
+            == std::mem::offset_of!(ekit_core::ReplayReport, first_unrecorded_life_record)
+);
 const _: () =
     assert!(std::mem::size_of::<EktNpcCandidates>() == std::mem::size_of::<NpcCandidates>());
 const _: () =

@@ -116,7 +116,11 @@ struct EktReplayReport size=64 align=8
   EktReplayReport.first_mismatch_row @16
   EktReplayReport.dropped_before @20
   EktReplayReport.wall_ns @24
-  EktReplayReport.reserved_tail @32
+  EktReplayReport.first_mismatch_kind @32
+  EktReplayReport.life_records @36
+  EktReplayReport.unrecorded_life_records @40
+  EktReplayReport.first_unrecorded_life_record @44
+  EktReplayReport.reserved_tail @48
 struct EktTrainReport size=64 align=4
   EktTrainReport.rows @0
   EktTrainReport.rows_used @4
