@@ -419,7 +419,7 @@ struct EktSyncDivergence size=152 align=8
   EktSyncDivergence.only_a @96
   EktSyncDivergence.only_b @104
   EktSyncDivergence.channels_differing @112
-  EktSyncDivergence.reserved @116
+  EktSyncDivergence.culprit @116
   EktSyncDivergence.reserved_tail @120
 struct EktCensusBuffers size=96 align=8
   EktCensusBuffers.npc_ids @0

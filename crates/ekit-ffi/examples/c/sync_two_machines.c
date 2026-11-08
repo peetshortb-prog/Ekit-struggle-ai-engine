@@ -12,7 +12,9 @@
  * They compare one tick hash per tick, as a lockstep game would; on the first
  * mismatch the per-channel hashes say which channel split, and at the end
  * ekt_sync_first_divergence names the tick, channel, entity, byte and both
- * values. The game state diverges first; the AI follows.
+ * values. The game state diverges first; the AI follows: the channels are
+ * described (ekt_sync_describe_channel), so ekt_sync_report opens with
+ * "VERDICT: not the AI: game state channel 'positions' differs first".
  *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
@@ -89,6 +91,12 @@ static void machine_init(Machine *m, uint32_t seed, int iterate_buckets,
     CHECK(ekt_thinker_create(brain, N, N, 1, &m->thinker));
     CHECK(ekt_sync_open(1u << 20, 0, 0, &m->log));
     for (i = 1; i <= 4; ++i) CHECK(ekt_sync_name_channel(m->log, i, CHANNEL_NAMES[i]));
+    /* Which channels are the game's and which the AI's: the report then
+       says plainly whether the AI is to blame, and names the field. */
+    CHECK(ekt_sync_describe_channel(m->log, CH_POSITIONS, EKT_SYNC_ROLE_HOST, "x,y"));
+    CHECK(ekt_sync_describe_channel(m->log, CH_RNG, EKT_SYNC_ROLE_HOST, NULL));
+    CHECK(ekt_sync_describe_channel(m->log, CH_COUNT, EKT_SYNC_ROLE_HOST, NULL));
+    CHECK(ekt_sync_describe_channel(m->log, CH_AI, EKT_SYNC_ROLE_AI, NULL));
 }
 
 /* Push soldier i out of anyone closer than 2 m, reading current positions. */
@@ -267,6 +275,20 @@ int main(int argc, char **argv) {
            (unsigned long long)d.ticks_agreeing, (unsigned)d.channels_differing);
     printf("AI decisions first differ at tick %lld (game state at tick %lld)\n",
            (long long)first_ai, (long long)first_tick);
+    {
+        size_t len = 0;
+        char *report;
+        CHECK(ekt_sync_report(fa, la, fb, lb, NULL, 0, &len));
+        report = (char *)malloc(len + 1);
+        if (report == NULL) return 1;
+        CHECK(ekt_sync_report(fa, la, fb, lb, report, len + 1, NULL));
+        printf("%s", report);
+        if (strstr(report, "VERDICT: not the AI: game state channel 'positions'") == NULL) {
+            fprintf(stderr, "expected a 'not the AI' verdict\n");
+            return 1;
+        }
+        free(report);
+    }
 
     if (out_dir != NULL) {
         char path[1024];
@@ -282,7 +304,7 @@ int main(int argc, char **argv) {
        AI diverges no earlier than the game state it reads. */
     if ((int64_t)d.tick != first_tick || d.channel_id != CH_POSITIONS ||
         first_channel != CH_POSITIONS || d.what != EKT_SYNC_WHAT_VALUE ||
-        d.entity_a >= N || first_ai < first_tick) {
+        d.entity_a >= N || first_ai < first_tick || d.culprit != EKT_SYNC_CULPRIT_HOST) {
         fprintf(stderr, "unexpected divergence report\n");
         return 1;
     }

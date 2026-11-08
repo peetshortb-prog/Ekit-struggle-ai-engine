@@ -59,6 +59,12 @@ fn main() {
             // SAFETY: live handle; locals of the lengths passed.
             unsafe {
                 ok(ekt_sync_begin_tick(log, t));
+                ok(ekt_sync_describe_channel(
+                    log,
+                    1,
+                    EKT_SYNC_ROLE_HOST,
+                    c"x,y,z".as_ptr(),
+                ));
                 for e in 0..64u64 {
                     ok(ekt_sync_record_f32s(log, 1, e, pos.as_ptr(), 3));
                     ok(ekt_sync_record_u32(log, 2, e, (t + e) as u32));

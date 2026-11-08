@@ -107,7 +107,7 @@ unsafe fn read_spec(spec: *const c_char, spec_len: usize) -> Result<CensusSpec, 
 /// # Safety
 /// `buf` valid for `buf_len` writes (NULL allowed when `buf_len == 0`);
 /// `out_len` NULL or valid for a write.
-unsafe fn write_text(
+pub(crate) unsafe fn write_text(
     text: &str,
     buf: *mut c_char,
     buf_len: usize,

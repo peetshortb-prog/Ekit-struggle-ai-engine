@@ -565,7 +565,7 @@ EKT_LAYOUT(offsetof(EktSyncDivergence, ticks_agreeing) == 88);
 EKT_LAYOUT(offsetof(EktSyncDivergence, only_a) == 96);
 EKT_LAYOUT(offsetof(EktSyncDivergence, only_b) == 104);
 EKT_LAYOUT(offsetof(EktSyncDivergence, channels_differing) == 112);
-EKT_LAYOUT(offsetof(EktSyncDivergence, reserved) == 116);
+EKT_LAYOUT(offsetof(EktSyncDivergence, culprit) == 116);
 EKT_LAYOUT(offsetof(EktSyncDivergence, reserved_tail) == 120);
 
 EKT_LAYOUT(sizeof(EktCensusBuffers) == 96);
