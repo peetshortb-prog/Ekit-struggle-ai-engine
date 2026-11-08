@@ -21,16 +21,26 @@ pub const OUTCOME_RUNNING: u32 = 1;
 /// it and it gets no `keep_bonus`; its `cooldown` starts now.
 pub const OUTCOME_SUCCEEDED: u32 = 2;
 /// The current action failed. As [`OUTCOME_SUCCEEDED`], and the failed verb
-/// is not legal this pulse unless it is the only legal verb, so an NPC does
-/// not retry a failing action in a loop (not under interrupt).
+/// is not legal for this one pulse unless it is the only legal verb (not
+/// under interrupt). The next pulse it is legal again: give the verb a
+/// `cooldown` so a failing action is not retried every other pulse.
 pub const OUTCOME_FAILED: u32 = 3;
+
+/// [`ThinkReport::think_options`]: the call scored candidate runs.
+pub const THINK_OPTION_CANDIDATES: u32 = 1;
+/// [`ThinkReport::think_options`]: the call was given action outcomes.
+pub const THINK_OPTION_OUTCOMES: u32 = 2;
+/// [`ThinkReport::think_options`]: the call read fixed-point rows.
+pub const THINK_OPTION_FIXED_POINT: u32 = 4;
 
 /// Most candidates one row's run may hold.
 pub const MAX_RUN_CANDIDATES: u32 = 1024;
 
 /// One game-supplied candidate (a point, a cover spot, an entity) a row's
-/// verbs are scored against, like a target slot of [`NpcCandidates`] but
-/// in a list of any length.
+/// verbs are scored against with the terms of a target slot of
+/// [`NpcCandidates`], but in a list of any length and without the squad
+/// target hysteresis. Ties go to the first candidate in run order: build
+/// runs in a deterministic order (by a stable id).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Candidate {
@@ -305,6 +315,21 @@ impl<'a> ThinkArgs<'a> {
         self
     }
 
+    /// The `THINK_OPTION_*` bits of the options set.
+    fn options(&self) -> u32 {
+        let mut o = 0;
+        if self.candidates.is_some() {
+            o |= THINK_OPTION_CANDIDATES;
+        }
+        if self.outcomes.is_some() {
+            o |= THINK_OPTION_OUTCOMES;
+        }
+        if !matches!(self.inputs, Inputs::F32(_)) {
+            o |= THINK_OPTION_FIXED_POINT;
+        }
+        o
+    }
+
     /// Whether only the inputs of the older calls are used (so the call
     /// may run on the thinker's worker threads).
     fn plain(&self) -> bool {
@@ -366,9 +391,12 @@ impl CpuThinker {
     /// plain, life, candidate scoring, outcomes, fixed-point rows, why).
     ///
     /// With only the plain inputs (`f32` rows, no life, no option) a thinker
-    /// with worker threads splits the batch as [`Self::think_batch`] does;
-    /// any other call runs on the caller's thread (split it yourself with
-    /// [`Self::think_range`]). Allocates nothing.
+    /// with worker threads splits the batch as [`Self::think_batch`] does
+    /// (the report says `used_threads = 1`); any other call runs on the
+    /// caller's thread (split it yourself with [`Self::think_range`]). The
+    /// report's `think_options` lists the options used that change
+    /// decisions (the replay log refuses those calls for now). Allocates
+    /// nothing.
     pub fn think(
         &mut self,
         brain: &Brain,
@@ -419,6 +447,7 @@ impl CpuThinker {
                 ));
             }
         }
+        let options = args.options();
         let mut life = args.life;
         if let Some((table, residents, _)) = life.as_ref() {
             if residents.len() != b {
@@ -437,7 +466,7 @@ impl CpuThinker {
             out_candidate: out.candidate,
             why: out.why,
         };
-        self.think_impl(
+        let mut rep = self.think_impl(
             brain,
             args.state_version,
             args.adapter,
@@ -451,15 +480,20 @@ impl CpuThinker {
             None,
             None,
             ext,
-        )
+        )?;
+        rep.think_options = options;
+        Ok(rep)
     }
 
     /// [`Self::think`] on rows `first_row..first_row + row_count` of `args`
-    /// only. Every array of `args` and `out` covers the whole batch; only
-    /// the range's entries are read and written. Rows are independent, so
-    /// any split of a batch into ranges, decided in any order on any
-    /// thinkers created for the same brain, writes the same bits as one
-    /// call. The report counts the range's rows; traces are the range's.
+    /// only. Every array of `args` covers the whole batch (only the range's
+    /// entries are read); every array of `out` covers the range alone
+    /// (`row_count` entries), so workers can each hold a disjoint
+    /// `&mut` piece of the batch's outputs (`split_at_mut`, `chunks_mut`).
+    /// Rows are independent, so any split of a batch into ranges, decided
+    /// in any order on any thinkers created for the same brain, writes the
+    /// same bits as one call. The report counts the range's rows; traces
+    /// are the range's.
     ///
     /// Refuses `args.life` (`InvalidShape`): residents share one table, and
     /// a planner node budget is spent across a call's rows, so a life batch
@@ -484,15 +518,23 @@ impl CpuThinker {
             .filter(|&hi| hi <= b)
             .ok_or(CoreError::InvalidShape("row range outside the batch"))?;
         let full = [
-            Some(out.decisions.len()),
-            out.candidate.as_ref().map(|x| x.len()),
-            out.why.as_ref().map(|x| x.len()),
             args.outcomes.map(<[u32]>::len),
             args.candidates.map(|c| c.runs.len()),
         ];
         for got in full.into_iter().flatten() {
             if got != b {
                 return Err(CoreError::LengthMismatch { expected: b, got });
+            }
+        }
+        let n = hi - lo;
+        let range_outs = [
+            Some(out.decisions.len()),
+            out.candidate.as_ref().map(|x| x.len()),
+            out.why.as_ref().map(|x| x.len()),
+        ];
+        for got in range_outs.into_iter().flatten() {
+            if got != n {
+                return Err(CoreError::LengthMismatch { expected: n, got });
             }
         }
         let w = match args.adapter {
@@ -514,11 +556,6 @@ impl CpuThinker {
             }),
             outcomes: args.outcomes.map(|o| &o[lo..hi]),
         };
-        let sub_out = ThinkOut {
-            decisions: &mut out.decisions[lo..hi],
-            candidate: out.candidate.map(|x| &mut x[lo..hi]),
-            why: out.why.map(|x| &mut x[lo..hi]),
-        };
-        self.think(brain, sub, sub_out)
+        self.think(brain, sub, out)
     }
 }

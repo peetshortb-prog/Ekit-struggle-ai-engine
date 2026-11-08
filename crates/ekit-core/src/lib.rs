@@ -152,6 +152,7 @@ pub use thinker::{
     RowStatus, SourceSpan, ThinkArgs, ThinkOut, ThinkReport, TraceEntry, TraceReason, Why, WhyTerm,
     WhyVerb, WhyVeto, MAX_RUN_CANDIDATES, MAX_THINKER_BATCH, MAX_THINKER_THREADS,
     MIN_ROWS_PER_THREAD, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
-    TARGET_FEATURE_SLOTS, WHY_VERSION,
+    TARGET_FEATURE_SLOTS, THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES,
+    WHY_VERSION,
 };
 pub use train::{train, train_file, TrainFile, TrainLog, TrainOptions, TrainReport, TrainRow};
