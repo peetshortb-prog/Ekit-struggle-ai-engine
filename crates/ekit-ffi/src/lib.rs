@@ -73,8 +73,6 @@ pub use console::*;
 pub use remote::*;
 mod sync;
 pub use sync::*;
-
-use std::cell::RefCell;
 mod census;
 pub use census::*;
 

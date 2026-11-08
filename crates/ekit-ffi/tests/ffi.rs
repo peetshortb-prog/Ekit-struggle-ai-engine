@@ -4583,6 +4583,11 @@ fn census_generates_into_caller_buffers_and_checks_against_a_brain() {
             ),
             EktStatus::NullPointer
         );
+        ekt_brain_destroy(br);
+    }
+}
+
+#[test]
 fn squad_tokens_and_roles_through_c_abi() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let brain_path =

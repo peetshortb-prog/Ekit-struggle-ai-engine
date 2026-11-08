@@ -189,7 +189,7 @@ gallery/       ten ready-to-use role brains with adapters and READMEs
 docs/          the guides above
 ```
 
-Pinned: `wgpu = 30.0.1`. MSRV: Rust 1.88. C ABI 1, frozen (see
+Pinned: `wgpu = 30.0.1`. MSRV: Rust 1.88 for the CPU library (`--no-default-features`); the GPU feature needs Rust 1.90. C ABI 1, frozen (see
 [integration.md](docs/integration.md#9-stability-c-abi-1)).
 
 ## Build and test

@@ -2994,6 +2994,8 @@ fn check_row(
         return RowStatus::UnknownVerb;
     }
     RowStatus::Ok
+}
+
 /// The supervisor's settings for one call (see [`CpuThinker::pick_row`]).
 struct Select {
     cons: bool,

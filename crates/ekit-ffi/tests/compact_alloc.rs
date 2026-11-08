@@ -1,38 +1,21 @@
-//! Heap allocations of `ekt_thinker_think_compact`, counted with a global
-//! allocator. Own binary without the test harness (its threads allocate).
+//! Heap allocations of `ekt_thinker_think_compact`, counted by the
+//! library's allocator. Own binary without the test harness (its threads
+//! allocate).
 //! The expansion buffer is sized at create, so the first compact call
 //! allocates nothing; `ekt_thinker_reserve_compact` covers bigger batches.
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use ekt::*;
 
-struct Counting;
-
-static ALLOCS: AtomicU64 = AtomicU64::new(0);
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        unsafe { System.alloc(l) }
-    }
-    unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        unsafe { System.alloc_zeroed(l) }
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        unsafe { System.dealloc(p, l) }
-    }
-    unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
-        ALLOCS.fetch_add(1, Ordering::Relaxed);
-        unsafe { System.realloc(p, l, new) }
-    }
+/// Allocations so far, from the library's own counting allocator
+/// (`alloc-hooks`, on by default for the C library).
+fn allocs() -> u64 {
+    let mut st = EktMemoryStats::default();
+    // SAFETY: live local.
+    assert_eq!(unsafe { ekt_memory_stats(&mut st) }, EktStatus::Ok);
+    st.allocations
 }
-
-#[global_allocator]
-static A: Counting = Counting;
 
 fn main() {
     let text = include_str!("../../../examples/sample_role.brain");
@@ -57,7 +40,7 @@ fn main() {
         let mut th: *mut EktThinker = ptr::null_mut();
         assert_eq!(ekt_thinker_create(br, 4096, 0, 1, &mut th), EktStatus::Ok);
         let think = |b: usize, d: &mut [EktDecision]| {
-            let before = ALLOCS.load(Ordering::Relaxed);
+            let before = allocs();
             let s = ekt_thinker_think_compact(
                 th,
                 br,
@@ -85,7 +68,7 @@ fn main() {
                 ptr::null_mut(),
             );
             assert_eq!(s, EktStatus::Ok);
-            ALLOCS.load(Ordering::Relaxed) - before
+            allocs() - before
         };
         assert_eq!(think(1000, &mut d), 0, "first compact call allocated");
         assert_eq!(ekt_thinker_reserve_compact(th, n as u32), EktStatus::Ok);

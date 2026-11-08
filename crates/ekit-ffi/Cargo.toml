@@ -42,19 +42,21 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ekt_core_h)"] }
 ekit-core = { path = "../ekit-core" }
 ekit-sync = { path = "../ekit-sync" }
 ekit-remote = { path = "../ekit-remote", optional = true }
+# wgpu logs through `log`; a GPU build forwards it to `ekt_set_log_callback`.
+log = { version = "0.4.22", optional = true }
 
-# Counts heap allocations with a global allocator: no test harness (its
-# threads allocate at random moments).
+# Plain `main`, no test harness: the library's process-wide allocation
+# count would charge libtest's own threads to the code under test.
 [[test]]
 name = "compact_alloc"
 harness = false
-# Plain `main`, no test harness: a process-wide counting allocator would
-# charge libtest's own threads to the sync tracer.
+required-features = ["alloc-hooks"]
+
+# Same, for the sync tracer.
 [[test]]
 name = "sync_alloc"
 harness = false
-# wgpu logs through `log`; a GPU build forwards it to `ekt_set_log_callback`.
-log = { version = "0.4.22", optional = true }
+required-features = ["alloc-hooks"]
 
 # Plain `main`, no test harness: it counts the process's allocations, and
 # libtest's own threads would allocate at random moments.
