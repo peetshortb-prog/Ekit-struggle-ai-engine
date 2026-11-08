@@ -17,8 +17,12 @@
   can be checked. A call without those options keeps the older record and
   file format; formats 1 to 11 read unchanged. Recording allocates
   nothing (tested). A why snapshot changes no decision and is not stored.
-  Spec `spec/replay-v12.md`; conformance suite 2.5.0 adds format-12
-  vectors.
+  `args->adapter` must be the replay's adapter, and the inputs exactly
+  `batch_rows * row_stride` values (a reader refuses any other `in_len`);
+  a batch split with `ekt_think_range` is recorded once with the ranges'
+  summed report (docs/integration.md). The checks flag is stored only in
+  `RECT` records. Spec `spec/replay-v12.md`; conformance suite 2.5.0 adds
+  format-12 vectors.
 - **Determinism checks in `ekt_think`** (on by default; the new
   `EktThinkArgs::flags`, formerly `reserved[0]`, with `EKT_THINK_UNCHECKED`
   turns them off; the remaining words are now `reserved2[7]`): rows whose

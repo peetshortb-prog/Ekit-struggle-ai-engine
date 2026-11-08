@@ -218,6 +218,28 @@ long walk-through run in CI on all three platforms, still uses them.
   the older format. `ekt_replay_record` / `ekt_replay_record_life` refuse
   a call whose report has `think_options` set (they have no room for
   them). The why snapshot is not recorded (it changes no decision).
+  `args->adapter` must be the replay's adapter (`EKT_STATUS_INVALID_ARGUMENT`
+  otherwise). A batch split with `ekt_think_range` is recorded once,
+  whole, after the last range returned:
+
+  ```c
+  EktDecision before[N];  /* copy of out_decisions before the first range */
+  EktThinkReport parts[W], sum = {0};
+  /* ... each worker w: its copy of `a` with out_report = &parts[w],
+     ekt_think_range(thinker[w], &copy, first[w], count[w]) ... */
+  for (int w = 0; w < W; w++) {
+      sum.rows_processed += parts[w].rows_processed;
+      sum.rows_failed    += parts[w].rows_failed;
+      sum.rows_no_legal  += parts[w].rows_no_legal;
+  }
+  sum.state_version = parts[0].state_version;
+  sum.think_options = parts[0].think_options;
+  a.out_report = &sum;  /* the whole batch's args, as the ranges read them */
+  ekt_replay_record_think(log, &a, before, NULL, NULL);
+  ```
+
+  For `modes`, gather each worker's `ekt_thinker_modes` (its range's rows,
+  from index 0) into the batch's slots `first[w]..`.
 
 **At load** (off the frame): `ekt_brain_load_file`, `ekt_adapter_load_file`,
 `ekt_brain_lint` (log what it says; section 13 of the designer guide), and
