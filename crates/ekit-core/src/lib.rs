@@ -97,6 +97,7 @@ mod pool;
 pub mod replay;
 pub mod routine;
 pub mod shares;
+pub mod snapshot;
 pub mod squad;
 pub mod statehash;
 pub mod swap;

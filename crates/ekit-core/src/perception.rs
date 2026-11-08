@@ -1086,6 +1086,16 @@ impl MemoryTable {
         Ok(t)
     }
 
+    /// Row `i`'s state as [`ROW_WORDS`] words (a snapshot).
+    pub(crate) fn row_state(&self, i: usize) -> &[u32] {
+        words_of(&self.rows[i])
+    }
+
+    /// Set row `i` from words [`check_row_words`] accepted (a restore).
+    pub(crate) fn set_row_state(&mut self, i: usize, r: MemoryRow) {
+        self.rows[i] = r;
+    }
+
     /// The table's tuning.
     pub fn config(&self) -> &MemoryConfig {
         &self.cfg

@@ -649,6 +649,12 @@ pub struct CpuThinker {
     status_rows: u32,
     /// Refuse a batch with a bad row instead of failing just that row.
     strict: bool,
+    /// The tick of the last checked think call ([`ThinkArgs::checked`]),
+    /// `None` before the first. Part of [`crate::snapshot`].
+    last_tick: Option<u64>,
+    /// Set while a [`Self::think`] call runs: the report's
+    /// `measured_cpu_ns` is 0 and no clock is read.
+    no_clock: bool,
     /// Worker threads (none for a single-threaded thinker).
     pool: Option<crate::pool::ThinkPool>,
     /// Per row of the current call: the supervisor's pick before it is
@@ -838,6 +844,8 @@ impl CpuThinker {
             row_status: try_filled(b, RowStatus::Ok)?,
             status_rows: 0,
             strict: false,
+            last_tick: None,
+            no_clock: false,
             pool: None,
             pick_verb: try_filled(b, NO_ID)?,
             pick_score: try_filled(b, 0.0f32)?,
@@ -1707,7 +1715,7 @@ impl CpuThinker {
         out_decisions: &mut [Decision],
         batch_rows: u32,
     ) -> Result<ThinkReport> {
-        let t0 = Instant::now();
+        let t0 = (!self.no_clock).then(Instant::now);
         let b = batch_rows as usize;
         // think_batch only comes here with a pool.
         let Some(pool) = self.pool.take() else {
@@ -1815,7 +1823,7 @@ impl CpuThinker {
         }
         self.status_rows = batch_rows;
         rep.trace_count = self.traces.len() as u32;
-        rep.measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        rep.measured_cpu_ns = t0.map_or(0, |t| t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         rep.state_version = state_version;
         self.mode_rows = batch_rows;
         Ok(rep)
@@ -2041,7 +2049,7 @@ impl CpuThinker {
         mut routine: Option<RoutineIo<'_>>,
         mut ext: Extras<'_>,
     ) -> Result<ThinkReport> {
-        let t0 = Instant::now();
+        let t0 = (!self.no_clock).then(Instant::now);
         self.scored_rows = 0;
         self.mode_rows = 0;
         self.status_rows = 0;
@@ -3046,7 +3054,7 @@ impl CpuThinker {
                 }
             }
         }
-        let measured_cpu_ns = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let measured_cpu_ns = t0.map_or(0, |t| t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         self.mode_rows = batch_rows;
         Ok(ThinkReport {
             reserved_tail: Default::default(),

@@ -418,11 +418,9 @@ impl LifeTable {
         Ok(w)
     }
 
-    /// Set one resident's whole state from [`Self::row_words`]. Words that
-    /// cannot come from `row_words` (a memory count above [`MEMORY_LEN`], an
-    /// unknown goal change) are refused and nothing changes.
-    pub fn set_row_words(&mut self, resident: u32, w: &[u32]) -> Result<()> {
-        let i = self.check(resident)?;
+    /// Words [`Self::set_row_words`] accepts (checked, not applied): the
+    /// first [`LIFE_ROW_WORDS`] and the goal change they hold.
+    pub(crate) fn check_row_words(w: &[u32]) -> Result<(&[u32], GoalChange)> {
         let w = w.get(..LIFE_ROW_WORDS).ok_or(CoreError::InvalidShape(
             "resident state is LIFE_ROW_WORDS words",
         ))?;
@@ -450,6 +448,18 @@ impl LifeTable {
         {
             return Err(CoreError::InvalidShape("resident state: bad planner state"));
         }
+        Ok((w, change))
+    }
+
+    /// Set one resident's whole state from [`Self::row_words`]. Words that
+    /// cannot come from `row_words` (a memory count above [`MEMORY_LEN`], an
+    /// unknown goal change) are refused and nothing changes.
+    pub fn set_row_words(&mut self, resident: u32, w: &[u32]) -> Result<()> {
+        let i = self.check(resident)?;
+        let (w, change) = Self::check_row_words(w)?;
+        let m = 2 + PLAN_LEN + 13;
+        let (len, head) = (w[m + MEMORY_LEN], w[m + MEMORY_LEN + 1]);
+        let p = LIFE_ROW_WORDS_V8;
         let u64_at = |k: usize| u64::from(w[k]) | (u64::from(w[k + 1]) << 32);
         let b = 2 + PLAN_LEN;
         self.goal[i] = w[0];
