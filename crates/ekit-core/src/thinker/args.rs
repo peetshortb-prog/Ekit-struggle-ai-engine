@@ -477,7 +477,8 @@ impl CpuThinker {
     /// (the report says `used_threads = 1`); any other call runs on the
     /// caller's thread (split it yourself with [`Self::think_range`]). The
     /// report's `think_options` lists the options used that change
-    /// decisions (the replay log refuses those calls for now). Allocates
+    /// decisions (record such a call with
+    /// [`crate::ReplayLog::record_think`]). Allocates
     /// nothing and reads no clock unless [`ThinkArgs::timed`] (else the
     /// report's `measured_cpu_ns` is 0). With [`ThinkArgs::checked`] it
     /// first runs the determinism checks.

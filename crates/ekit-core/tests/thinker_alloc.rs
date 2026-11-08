@@ -41,7 +41,7 @@ static A: Counting = Counting;
 fn main() {
     think_batch_allocates_nothing();
     perception_allocates_nothing();
-    println!("thinker_alloc: think_batch, think (every option) and think_range, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record (life too), training record and the perception helpers allocate nothing");
+    println!("thinker_alloc: think_batch, think (every option) and think_range, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record (life and think records too), training record and the perception helpers allocate nothing");
 }
 
 /// Perceive (plain and recorded, rings wrapping), writing features and
@@ -270,6 +270,48 @@ fn think_batch_allocates_nothing() {
             after - before,
             0,
             "think with every option allocated {} times",
+            after - before
+        );
+
+        // Recording those calls (format 12 think records, every option and
+        // life, the ring wrapping) allocates nothing.
+        let mut log = ekit_core::ReplayLog::new(&brain, &adapter, 1_500_000, ROWS as u32).unwrap();
+        let life_before = vec![0u32; ROWS * ekit_core::life::LIFE_ROW_WORDS];
+        let rep = ekit_core::ThinkReport {
+            rows_processed: ROWS as u32,
+            ..Default::default()
+        };
+        let modes = vec![ekit_core::ModeState::default(); ROWS];
+        let before = ALLOCS.load(Ordering::Relaxed);
+        for pulse in 0..60u64 {
+            let call = ekit_core::ThinkCall::new(
+                pulse,
+                Inputs::Q48_16(&q48),
+                fields,
+                &cands,
+                &fresh,
+                &fresh,
+                &rep,
+            )
+            .candidates(&runs, &list)
+            .outcomes(&outcomes)
+            .out_candidate(&idx)
+            .modes(&modes)
+            .checked(true)
+            .life(ekit_core::ThinkCallLife {
+                pulse,
+                residents: &residents,
+                before: &life_before,
+                after: ekit_core::LifeAfter::Table(&life),
+            });
+            log.record_think(&call).unwrap();
+        }
+        let after = ALLOCS.load(Ordering::Relaxed);
+        assert!(log.dropped() > 0, "the ring wrapped");
+        assert_eq!(
+            after - before,
+            0,
+            "replay record_think allocated {} times",
             after - before
         );
     }

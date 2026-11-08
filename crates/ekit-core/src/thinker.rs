@@ -546,8 +546,9 @@ pub struct ThinkReport {
     /// [`CpuThinker::think_range`].
     pub used_threads: u32,
     /// The options of [`CpuThinker::think`] that change decisions and were
-    /// used (`THINK_OPTION_*` bits; 0 for every other call). The replay
-    /// log does not record them yet and refuses a report with any set.
+    /// used (`THINK_OPTION_*` bits; 0 for every other call). Only a think
+    /// record ([`crate::ReplayLog::record_think`]) holds them: the older
+    /// record calls refuse a report with any set.
     pub think_options: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
     pub reserved_tail2: [u32; 6],

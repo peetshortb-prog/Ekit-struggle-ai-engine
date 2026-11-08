@@ -136,9 +136,9 @@ pub use plan::{
     SearchResult, DEFAULT_PLAN_NODES, MAX_FACTS, MAX_PLAN_NODES,
 };
 pub use replay::{
-    decisions_digest, replay_file, replay_file_with_digest, resident_info, trim_replay, LifeCall,
-    LifeOp, LifeRun, PerceptionRecord, ReplayFile, ReplayLog, ReplayRecord, ReplayReport,
-    RoutineRecord,
+    decisions_digest, replay_file, replay_file_with_digest, resident_info, trim_replay, FixedRows,
+    LifeAfter, LifeCall, LifeOp, LifeRun, PerceptionRecord, ReplayFile, ReplayLog, ReplayRecord,
+    ReplayReport, RoutineRecord, ThinkCall, ThinkCallLife, ThinkRecord,
 };
 pub use routine::{
     order_code, OrderBoard, OrderSlot, Routine, RoutineRow, MAX_BLOCKS, MAX_NEEDS, NO_ORDER,
