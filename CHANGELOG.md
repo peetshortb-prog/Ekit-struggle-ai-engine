@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- The handles `ekt_slots_live` returns are documented as borrowed (owned by
+  the slots, never destroyed). A debug build of the library refuses
+  `ekt_brain_destroy` / `ekt_adapter_destroy` on them and sets the last
+  error, where it used to free memory it does not own.
+- `ekt_last_error_message`, the name getters and the text exports truncate
+  at a character boundary, so a short buffer no longer ends in half a UTF-8
+  character.
+- Every array the C ABI reads or writes is checked for alignment: a
+  misaligned pointer returns `EKT_STATUS_INVALID_ARGUMENT` ("<arg> is
+  misaligned") instead of undefined behaviour. The header's conventions say
+  so.
+- New status `EKT_STATUS_UNSUPPORTED` (15): a CPU-only library (built without
+  the `gpu` or `remote` feature) now answers its compiled-out entry points
+  with it, instead of `EKT_STATUS_NO_ADAPTER` / `EKT_STATUS_HOST_SPAWN_FAILED`,
+  which suggested a missing device or file. A game that tested for those two
+  on the CPU-only library tests for 15 as well.
+- `ekt.h` and `ekt_core.h` can be included together in either order: in
+  `ekt.h` the core types are wrapped in `#if !defined(EKT_CORE_H)`. Before,
+  `ekt.h` after `ekt_core.h` redefined every core type. Checked in CI as
+  C99, C11 and C++11 (`examples/c/mixed_headers.c`).
+- `ekt-host` no longer follows `$EKT_HOST_PATH` in release builds (only in
+  debug builds or with the `host-path-env` feature), and obeys
+  `$EKT_HOST_FAULT` only when built with the `test-fault` feature.
 - `ThinkReport` no longer implements `PartialEq`/`Eq`: it carries
   `measured_cpu_ns`, so two reports of the same decisions were never equal.
   Compare the fields you mean (replays already compare the counts and the

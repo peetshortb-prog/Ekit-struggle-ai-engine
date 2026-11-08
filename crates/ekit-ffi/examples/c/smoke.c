@@ -19,7 +19,9 @@
             ekt_last_error_message(msg_, sizeof msg_);                     \
             fprintf(stderr, "%s failed: %s (%s)\n", #expr,                 \
                     ekt_status_str((int32_t)s_), msg_);                    \
-            return s_ == EKT_STATUS_NO_ADAPTER ? 0 : 1;                    \
+            /* No device here, or a CPU-only library: nothing to test. */ \
+            return (s_ == EKT_STATUS_NO_ADAPTER ||                         \
+                    s_ == EKT_STATUS_UNSUPPORTED) ? 0 : 1;                 \
         }                                                                  \
     } while (0)
 

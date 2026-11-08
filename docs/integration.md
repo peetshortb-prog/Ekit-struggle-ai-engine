@@ -48,6 +48,11 @@ and the trainer need no GPU and no `wgpu`. The features:
 - `ekit-ffi`: features `gpu` and `remote`, both on by default so the
   workspace build and the C examples are unchanged. `cargo build -p ekit-ffi
   --no-default-features` is the CPU-only library: the **same header and the
+  same 145 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
+  with `ekt_last_error_message` saying "built without GPU support", and a
+  `ekt_remote_*` entry point returns `EKT_STATUS_UNSUPPORTED` too. A C
+  program links against either library without changing a line. The release
+  `.so` is about 1 MB; the debug static library 38 MB instead of 280 MB.
   same 186 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
   with `ekt_last_error_message` saying "built without GPU support", and a
   `ekt_remote_*` entry point returns `EKT_STATUS_HOST_SPAWN_FAILED`. A C
@@ -515,7 +520,9 @@ has the same size and offsets (i686 Linux aligns `uint64_t` to 4).
 
 **Start with the core tier.** `include/ekt_core.h` declares the 24
 functions (and only the types they use) an integration needs; most games
-never need more:
+never need more. It mixes with `ekt.h` in either order (one file of a game
+can include the core tier while another, or a later include, uses the full
+API):
 
 | Need | Functions |
 | --- | --- |
@@ -615,8 +622,7 @@ Each file's header comment has its build line. `smoke.c`,
 > may still change between releases, and none of it is covered by the
 > determinism promise (see [determinism.md](determinism.md)). The CPU
 > thinker is the default and the CPU-only library contains none of it (the
-> entry points answer `EKT_STATUS_NO_ADAPTER` or
-> `EKT_STATUS_HOST_SPAWN_FAILED`). The GPU wins only above roughly 4,000
+> entry points answer `EKT_STATUS_UNSUPPORTED`). The GPU wins only above roughly 4,000
 > rows per frame on real GPUs and never on software adapters (see
 > `MEASUREMENTS.md`).
 
@@ -708,8 +714,9 @@ down. Rust: `ekit_remote::RemoteEngine`; C: `ekt_remote_*` (example
   bounded counts, and no Rust reference points into the payload/data regions (raw copies only).
   Malformed input yields a protocol error, never UB (`tests/remote.rs`, fuzz tests in `proto`).
 - *Lifecycle.* `RemoteEngine::spawn` / `ekt_remote_create` creates the mapping, starts
-  `ekt-host` with `std::process::Command` (path: option, `$EKT_HOST_PATH`, or next to the
-  executable) and waits (bounded) for its engine. `prepare`, `destroy_plan` and `respawn` are
+  `ekt-host` with `std::process::Command` (path: the option, else next to the executable;
+  `$EKT_HOST_PATH` is honoured only in debug builds or with the `host-path-env` feature, so a
+  shipped game's environment cannot choose the executable it starts) and waits (bounded) for its engine. `prepare`, `destroy_plan` and `respawn` are
   init-time calls bounded by timeouts. `submit` / `poll` / `read` / `check` never wait for the
   host, allocate nothing on success (`tests/remote_alloc.rs`) and handle one job at a time. The
   host runs the job with `submit_budgeted` + `tick(tick_budget)`, so the dispatch cap applies as

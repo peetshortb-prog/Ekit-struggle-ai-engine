@@ -1,5 +1,14 @@
 name: Release
 
+# Tag `vX.Y.Z` and every platform uploads two archives to the GitHub release:
+#   ekit-<tag>-<os>.zip      the full ekt library (GPU + helper process),
+#                           the ekt-host helper and include/ekt.h
+#   ekit-<tag>-<os>-cpu.zip  the CPU-only ekt library (no wgpu) and ekt.h
+# The header is the same file in both; a CPU-only library answers every GPU
+# entry point with EKT_STATUS_UNSUPPORTED. Every archive carries LICENSE-MIT,
+# LICENSE-APACHE and NOTICE.
+# Cross targets (Android, iOS, WebAssembly) get the CPU-only archive only:
+#   ekit-<tag>-<target>-cpu.zip
 # Builds, packages and (for a tag) drafts the GitHub release of the ekt C
 # library. See docs/releasing.md for the checklist and the secrets.
 #

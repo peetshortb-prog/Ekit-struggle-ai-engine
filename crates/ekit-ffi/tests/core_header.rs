@@ -9,6 +9,12 @@
 //! cbindgen generates and CI keeps in sync. This test rebuilds `ekt_core.h`
 //! from `ekt.h` and fails if the committed file differs.
 //!
+//! The two headers mix in either order: after `ekt.h`, `ekt_core.h` adds
+//! nothing (`#ifndef EKT_H`), and in `ekt.h` each core type is wrapped in
+//! `#if !defined(EKT_CORE_H)` (cbindgen, from `#[cfg(not(ekt_core_h))]`), so
+//! after `ekt_core.h` it is not defined twice. Declarations, constants and
+//! layout checks may repeat; C and C++ allow identical repeats.
+//!
 //! After changing `CORE` or regenerating `ekt.h`, rewrite it with
 //! `EKT_WRITE_CORE_HEADER=1 cargo test -p ekit-ffi --no-default-features --test core_header`.
 
@@ -83,10 +89,21 @@ fn include_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("include")
 }
 
+/// The `#if` cbindgen wraps a core type in (see the module docs).
+const CORE_GUARD: &str = "#if !defined(EKT_CORE_H)\n";
+
+/// `chunk` without the core-type guard, if it has one.
+fn unguard(chunk: &str) -> &str {
+    chunk
+        .strip_prefix(CORE_GUARD)
+        .and_then(|c| c.strip_suffix("\n#endif"))
+        .unwrap_or(chunk)
+}
+
 /// What one blank-line-separated chunk of `ekt.h` declares, or `None` for
 /// the guards, includes and prose.
 fn declared_name(chunk: &str) -> Option<String> {
-    let code = chunk.lines().find(|l| !l.starts_with("//"))?;
+    let code = unguard(chunk).lines().find(|l| !l.starts_with("//"))?;
     let ident = |s: &str| -> String {
         s.chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -133,7 +150,7 @@ fn generate(ekt_h: &str) -> String {
         if name.starts_with("ekt_") {
             functions.push(*chunk);
         } else {
-            types.push(*chunk);
+            types.push(unguard(chunk));
         }
     }
     let missing: Vec<_> = core.iter().filter(|n| !seen.contains(**n)).collect();
@@ -153,9 +170,9 @@ fn generate(ekt_h: &str) -> String {
 // both headers describe the same library: link libekt as usual.\n\
 //\n\
 // ekt.h is the full API (life tables, squads, shares, hot-swap slots,\n\
-// training logs, explain, the GPU engine and the helper process). Include\n\
-// one or the other: after ekt.h this header adds nothing, but ekt.h after\n\
-// this header redefines its types.\n\n\
+// training logs, explain, the GPU engine and the helper process). The two\n\
+// mix in either order: after ekt.h this header adds nothing, and ekt.h\n\
+// after this header skips the types defined here.\n\n\
 #ifndef EKT_H\n\n\
 #include <stddef.h>\n#include <stdint.h>\n\n",
         n = functions.len()
@@ -229,7 +246,7 @@ fn core_header_is_generated_from_ekt_h() {
     let got = read("ekt_core.h");
     if got != want {
         let full = read("ekt.h");
-        let ekt: BTreeSet<&str> = chunks(&full).into_iter().collect();
+        let ekt: BTreeSet<&str> = chunks(&full).into_iter().map(unguard).collect();
         let drifted: Vec<String> = chunks(&got)
             .into_iter()
             .filter(|c| declared_name(c).is_some() && !ekt.contains(c))
@@ -263,7 +280,10 @@ fn core_tier_is_closed() {
         if !core.contains(name.as_str()) {
             continue;
         }
-        for line in chunk.lines().filter(|l| !l.trim_start().starts_with("//")) {
+        for line in unguard(chunk)
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+        {
             let trimmed = line.trim_start();
             if trimmed.starts_with("EKT_") && line.starts_with("  ") {
                 variants.insert(trimmed.split([' ', ',']).next().unwrap().to_string());
@@ -284,4 +304,25 @@ fn core_tier_is_closed() {
         open.is_empty(),
         "core declarations use names outside CORE: {open:?}"
     );
+}
+
+/// Exactly the core types are guarded in `ekt.h`: a core type without the
+/// guard would be defined twice when `ekt.h` follows `ekt_core.h`, and a
+/// guarded non-core type would be missing.
+#[test]
+fn ekt_h_skips_exactly_the_core_types_after_ekt_core_h() {
+    let ekt_h = read("ekt.h");
+    let core: BTreeSet<&str> = CORE.iter().copied().collect();
+    for chunk in chunks(&ekt_h) {
+        let Some(name) = declared_name(chunk) else {
+            continue;
+        };
+        let is_type = !name.starts_with("ekt_") && !name.starts_with("EKT_");
+        let guarded = chunk.starts_with(CORE_GUARD);
+        assert_eq!(
+            guarded,
+            is_type && core.contains(name.as_str()),
+            "{name}: core types (and only they) need #[cfg(not(ekt_core_h))]"
+        );
+    }
 }

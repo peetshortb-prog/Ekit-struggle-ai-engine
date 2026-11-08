@@ -10,9 +10,9 @@
 // both headers describe the same library: link libekt as usual.
 //
 // ekt.h is the full API (life tables, squads, shares, hot-swap slots,
-// training logs, explain, the GPU engine and the helper process). Include
-// one or the other: after ekt.h this header adds nothing, but ekt.h after
-// this header redefines its types.
+// training logs, explain, the GPU engine and the helper process). The two
+// mix in either order: after ekt.h this header adds nothing, and ekt.h
+// after this header skips the types defined here.
 
 #ifndef EKT_H
 
@@ -35,7 +35,11 @@
 //   read-only once loaded and may be shared by thinkers on several threads.
 // * Ownership: the library never keeps a pointer the caller passed after
 //   the call returns, and never frees caller memory. Pointers it returns
-//   (ekt_status_str) are static.
+//   are static (ekt_status_str) or borrowed (the handles of ekt_slots_live,
+//   owned by the slots: never destroy them).
+// * Alignment: every pointer must be aligned for its type (a float array
+//   to 4 bytes, an EktDecision array to 4, and so on). A misaligned
+//   pointer is refused with EKT_STATUS_INVALID_ARGUMENT.
 // * Growth: structs end in reserved words that must be 0 (inputs) or are
 //   written as 0 (outputs). Later versions give them meaning with 0 as the
 //   old behaviour, so a struct never changes size. Check
@@ -142,6 +146,11 @@ typedef enum EktStatus {
   // A result was computed for a `state_version` the game has moved past.
   // It was not applied; every NPC keeps its last decision.
   EKT_STATUS_STALE_STATE = 14,
+  // The function's feature was compiled out of this library (a CPU-only
+  // build without the GPU engine or the helper process). Unlike
+  // `EKT_STATUS_NO_ADAPTER` (built in, but no device on this machine),
+  // retrying elsewhere does not help: link a library built with it.
+  EKT_STATUS_UNSUPPORTED = 15,
   // `ekt_set_allocator` came too late (the library had already allocated)
   // or a second time. Nothing changed: the allocator in use stays.
   EKT_STATUS_ALLOCATOR_LOCKED = 15,
@@ -446,9 +455,10 @@ uint32_t ekt_abi_version(void);
 const char *ekt_status_str(int32_t status);
 
 // Copy the calling thread's last error message into `buf` (NUL-terminated,
-// truncated to `buf_len - 1` bytes). Returns the full message length in bytes
-// excluding the NUL, so a caller can retry with a larger buffer. `buf` may be
-// NULL when `buf_len == 0`. The message is UTF-8. Every ekt call that returns
+// truncated to at most `buf_len - 1` bytes, never inside a character).
+// Returns the full message length in bytes excluding the NUL, so a caller
+// can retry with a larger buffer. `buf` may be NULL when `buf_len == 0`.
+// The message is UTF-8. Every ekt call that returns
 // a `EktStatus` replaces it (a successful call clears it to ""), so read it
 // right after the failing call, on the same thread. 0 means no message.
 //
@@ -467,7 +477,9 @@ size_t ekt_last_error_message(char *buf, size_t buf_len);
 // valid for a pointer write.
 enum EktStatus ekt_brain_load(const uint8_t *bytes, size_t len, struct EktBrain **out);
 
-// Destroy a brain handle. NULL is a no-op.
+// Destroy a brain handle. NULL is a no-op. Never pass a handle from
+// `ekt_slots_live`: it is borrowed (a debug build refuses it and sets the
+// last error).
 //
 // # Safety
 // `brain` must be NULL or a live handle from `ekt_brain_load` that is not
@@ -530,7 +542,9 @@ enum EktStatus ekt_adapter_load_file(const char *path,
                                      const struct EktBrain *brain,
                                      struct EktAdapter **out);
 
-// Destroy an observation adapter handle. NULL is a no-op.
+// Destroy an observation adapter handle. NULL is a no-op. Never pass a
+// handle from `ekt_slots_live`: it is borrowed (a debug build refuses it
+// and sets the last error).
 //
 // # Safety
 // `adapter` must be NULL or a live handle from `ekt_adapter_load_*`.
