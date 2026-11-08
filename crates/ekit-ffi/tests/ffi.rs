@@ -198,7 +198,7 @@ fn end_to_end_through_c_abi() {
         let mut eng = ptr::null_mut();
         match ekt_engine_create(&cfg, ptr::null(), &mut eng) {
             EktStatus::Ok => {}
-            EktStatus::NoAdapter => {
+            EktStatus::NoAdapter | EktStatus::Unsupported => {
                 if std::env::var("EKT_REQUIRE_GPU").as_deref() == Ok("1") {
                     panic!("EKT_REQUIRE_GPU=1 but no adapter: {}", last_error());
                 }
@@ -310,7 +310,7 @@ unsafe fn setup() -> Option<(*mut EktEngine, *mut EktPlan)> {
         let mut eng = ptr::null_mut();
         match ekt_engine_create(ptr::null(), ptr::null(), &mut eng) {
             EktStatus::Ok => {}
-            EktStatus::NoAdapter => {
+            EktStatus::NoAdapter | EktStatus::Unsupported => {
                 if std::env::var("EKT_REQUIRE_GPU").as_deref() == Ok("1") {
                     panic!("EKT_REQUIRE_GPU=1 but no adapter: {}", last_error());
                 }
@@ -642,7 +642,7 @@ fn budgeted_tick_loop_through_c_abi() {
         };
         match ekt_engine_create(ptr::null(), &opts, &mut eng) {
             EktStatus::Ok => {}
-            EktStatus::NoAdapter => {
+            EktStatus::NoAdapter | EktStatus::Unsupported => {
                 if std::env::var("EKT_REQUIRE_GPU").as_deref() == Ok("1") {
                     panic!("EKT_REQUIRE_GPU=1 but no adapter: {}", last_error());
                 }
@@ -799,7 +799,7 @@ fn capped_plan_through_c_abi() {
         };
         match ekt_engine_create(ptr::null(), &opts, &mut eng) {
             EktStatus::Ok => {}
-            EktStatus::NoAdapter => {
+            EktStatus::NoAdapter | EktStatus::Unsupported => {
                 if std::env::var("EKT_REQUIRE_GPU").as_deref() == Ok("1") {
                     panic!("EKT_REQUIRE_GPU=1 but no adapter: {}", last_error());
                 }
@@ -1025,7 +1025,7 @@ fn brain_through_c_abi() {
         let mut eng = ptr::null_mut();
         match ekt_engine_create(&ring, ptr::null(), &mut eng) {
             EktStatus::Ok => {}
-            EktStatus::NoAdapter => {
+            EktStatus::NoAdapter | EktStatus::Unsupported => {
                 if std::env::var("EKT_REQUIRE_GPU").as_deref() == Ok("1") {
                     panic!("EKT_REQUIRE_GPU=1 but no adapter: {}", last_error());
                 }
@@ -1754,7 +1754,7 @@ fn warmup_through_c_abi() {
         let mut eng = ptr::null_mut();
         match ekt_engine_create(ptr::null(), ptr::null(), &mut eng) {
             EktStatus::Ok => {}
-            EktStatus::NoAdapter => {
+            EktStatus::NoAdapter | EktStatus::Unsupported => {
                 if std::env::var("EKT_REQUIRE_GPU").as_deref() == Ok("1") {
                     panic!("EKT_REQUIRE_GPU=1 but no adapter: {}", last_error());
                 }
@@ -2138,7 +2138,7 @@ fn measured_cutoff_through_c_abi() {
         let mut eng = ptr::null_mut();
         match ekt_engine_create(ptr::null(), ptr::null(), &mut eng) {
             EktStatus::Ok => {}
-            EktStatus::NoAdapter => {
+            EktStatus::NoAdapter | EktStatus::Unsupported => {
                 if std::env::var("EKT_REQUIRE_GPU").as_deref() == Ok("1") {
                     panic!("EKT_REQUIRE_GPU=1 but no adapter: {}", last_error());
                 }
@@ -3031,23 +3031,36 @@ fn training_log_through_c_abi() {
 }
 
 /// A build without the `gpu` feature keeps every entry point: the GPU ones
-/// answer `NoAdapter` with a plain message, and the CPU thinker is whole.
+/// answer `Unsupported` (compiled out, as opposed to `NoAdapter`: built in
+/// but no device here) with a plain message, and the CPU thinker is whole.
 #[test]
 #[cfg(not(feature = "gpu"))]
-fn a_cpu_only_build_answers_gpu_calls_with_no_adapter() {
+fn a_cpu_only_build_answers_gpu_calls_with_unsupported() {
     let mut engine: *mut EktEngine = std::ptr::NonNull::dangling().as_ptr();
     let st = unsafe { ekt_engine_create(std::ptr::null(), ptr::null(), &mut engine) };
-    assert_eq!(st, EktStatus::NoAdapter);
+    assert_eq!(st, EktStatus::Unsupported);
+    assert_eq!(st as u32, 15);
     assert!(engine.is_null(), "the out handle is nulled");
     let msg = last_error();
     assert!(msg.contains("without GPU support"), "{msg}");
     let mut graph: *mut EktGraph = std::ptr::null_mut();
     assert_eq!(
         unsafe { ekt_graph_create(&mut graph) },
-        EktStatus::NoAdapter
+        EktStatus::Unsupported
     );
     // Destroying a NULL handle is still a no-op.
     unsafe { ekt_engine_destroy(std::ptr::null_mut()) };
+}
+
+/// A build without the `remote` feature answers every `ekt_remote_*` call
+/// with `Unsupported`, not a spawn failure that suggests a missing file.
+#[test]
+#[cfg(not(feature = "remote"))]
+fn a_build_without_remote_answers_unsupported() {
+    let mut r: *mut EktRemote = std::ptr::NonNull::dangling().as_ptr();
+    let st = unsafe { ekt_remote_create(ptr::null(), &mut r) };
+    assert_eq!(st, EktStatus::Unsupported);
+    assert!(last_error().contains("without the helper process"));
 }
 
 /// `ekt_explain_row`: the numbers a decision debugger draws, through C.

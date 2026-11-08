@@ -62,7 +62,7 @@ use super::{
 #[cfg(not(feature = "remote"))]
 fn not_built_remote() -> EktStatus {
     fail(
-        EktStatus::HostSpawnFailed,
+        EktStatus::Unsupported,
         "this ekt was built without the helper process (cargo feature `remote`)",
     )
 }

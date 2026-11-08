@@ -17,7 +17,7 @@ cargo build -p ekit-ffi --release --no-default-features
 
 This builds `libekt` without the GPU engine or the helper process: the same
 header and the same functions as the full build (a GPU call answers
-`EKT_STATUS_NO_ADAPTER`, "built without GPU support"). You get
+`EKT_STATUS_UNSUPPORTED`, "built without GPU support"). You get
 `target/release/libekt.a` (static) and `target/release/libekt.so`
 (`libekt.dylib` on macOS, `ekt.dll` + `ekt.lib` on Windows).
 

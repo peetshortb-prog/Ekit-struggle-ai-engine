@@ -48,9 +48,9 @@ and the trainer need no GPU and no `wgpu`. The features:
 - `ekit-ffi`: features `gpu` and `remote`, both on by default so the
   workspace build and the C examples are unchanged. `cargo build -p ekit-ffi
   --no-default-features` is the CPU-only library: the **same header and the
-  same 145 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
+  same 145 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
   with `ekt_last_error_message` saying "built without GPU support", and a
-  `ekt_remote_*` entry point returns `EKT_STATUS_HOST_SPAWN_FAILED`. A C
+  `ekt_remote_*` entry point returns `EKT_STATUS_UNSUPPORTED` too. A C
   program links against either library without changing a line. The release
   `.so` is about 1 MB; the debug static library 38 MB instead of 280 MB.
 - `ekit-remote`: feature `gpu` (on by default); the helper is still built
@@ -480,8 +480,7 @@ Each file's header comment has its build line. `smoke.c`,
 > may still change between releases, and none of it is covered by the
 > determinism promise (see [determinism.md](determinism.md)). The CPU
 > thinker is the default and the CPU-only library contains none of it (the
-> entry points answer `EKT_STATUS_NO_ADAPTER` or
-> `EKT_STATUS_HOST_SPAWN_FAILED`). The GPU wins only above roughly 4,000
+> entry points answer `EKT_STATUS_UNSUPPORTED`). The GPU wins only above roughly 4,000
 > rows per frame on real GPUs and never on software adapters (see
 > `MEASUREMENTS.md`).
 

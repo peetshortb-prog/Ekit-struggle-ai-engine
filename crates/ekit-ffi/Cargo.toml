@@ -14,9 +14,9 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
 # One header, one set of symbols, whatever the build. Without `gpu` every
-# GPU entry point returns EKT_STATUS_NO_ADAPTER ("built without GPU
+# GPU entry point returns EKT_STATUS_UNSUPPORTED ("built without GPU
 # support"); without `remote` every ekt_remote_* entry point returns
-# EKT_STATUS_HOST_SPAWN_FAILED. `--no-default-features` is the CPU-only
+# EKT_STATUS_UNSUPPORTED too. `--no-default-features` is the CPU-only
 # library: no wgpu, no shader compiler, no helper process.
 default = ["gpu", "remote"]
 gpu = ["ekit-core/gpu", "ekit-remote?/gpu"]

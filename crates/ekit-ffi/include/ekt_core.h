@@ -139,6 +139,11 @@ typedef enum EktStatus {
   // A result was computed for a `state_version` the game has moved past.
   // It was not applied; every NPC keeps its last decision.
   EKT_STATUS_STALE_STATE = 14,
+  // The function's feature was compiled out of this library (a CPU-only
+  // build without the GPU engine or the helper process). Unlike
+  // `EKT_STATUS_NO_ADAPTER` (built in, but no device on this machine),
+  // retrying elsewhere does not help: link a library built with it.
+  EKT_STATUS_UNSUPPORTED = 15,
   // Never returned. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit; treat any
   // code you do not know as an error.

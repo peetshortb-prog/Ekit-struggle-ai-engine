@@ -258,6 +258,11 @@ pub enum EktStatus {
     /// A result was computed for a `state_version` the game has moved past.
     /// It was not applied; every NPC keeps its last decision.
     StaleState = 14,
+    /// The function's feature was compiled out of this library (a CPU-only
+    /// build without the GPU engine or the helper process). Unlike
+    /// `EKT_STATUS_NO_ADAPTER` (built in, but no device on this machine),
+    /// retrying elsewhere does not help: link a library built with it.
+    Unsupported = 15,
     /// Never returned. It fixes the enum at 32 bits on every compiler (even
     /// with `-fshort-enums`), so codes added after the freeze fit; treat any
     /// code you do not know as an error.
@@ -1253,7 +1258,7 @@ fn map_err(e: CoreError) -> EktStatus {
 #[cfg(not(feature = "gpu"))]
 fn not_built_gpu() -> EktStatus {
     fail(
-        EktStatus::NoAdapter,
+        EktStatus::Unsupported,
         "this ekt was built without GPU support (cargo feature `gpu`)",
     )
 }
@@ -1323,6 +1328,7 @@ pub extern "C" fn ekt_status_str(status: i32) -> *const c_char {
         12 => b"helper process could not be started\0",
         13 => b"helper process protocol error\0",
         14 => b"stale state_version: result not applied\0",
+        15 => b"not supported by this build\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()

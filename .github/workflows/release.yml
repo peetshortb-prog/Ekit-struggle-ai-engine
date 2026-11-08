@@ -5,7 +5,7 @@ name: Release
 #                           the ekt-host helper and include/ekt.h
 #   ekit-<tag>-<os>-cpu.zip  the CPU-only ekt library (no wgpu) and ekt.h
 # The header is the same file in both; a CPU-only library answers every GPU
-# entry point with EKT_STATUS_NO_ADAPTER. Every archive carries LICENSE-MIT,
+# entry point with EKT_STATUS_UNSUPPORTED. Every archive carries LICENSE-MIT,
 # LICENSE-APACHE and NOTICE.
 # Cross targets (Android, iOS, WebAssembly) get the CPU-only archive only:
 #   ekit-<tag>-<target>-cpu.zip
