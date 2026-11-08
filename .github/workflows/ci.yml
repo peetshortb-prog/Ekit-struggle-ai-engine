@@ -172,6 +172,13 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_core_smoke
           ./target/ekt_core_smoke 2>&1 | tee core_smoke.log
           grep -q '^ok: ' core_smoke.log
+      - name: Build and run C ekt_think example (args struct, every 1.0 option)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/think_args.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_think_args
+          ./target/ekt_think_args 2>&1 | tee think_args.log
+          grep -q '^ok: ' think_args.log
       - name: Build and run C console smoke (game allocator, log sink, clock, memory I/O)
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -248,6 +255,13 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_core_smoke_cpu_only
           ./target/ekt_core_smoke_cpu_only 2>&1 | tee core_smoke_cpu_only.log
           grep -q '^ok: ' core_smoke_cpu_only.log
+      - name: Build and run the C ekt_think example against it
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/think_args.c target/release/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_think_args_cpu_only
+          ./target/ekt_think_args_cpu_only 2>&1 | tee think_args_cpu_only.log
+          grep -q '^ok: ' think_args_cpu_only.log
       - name: Build and run the C sync-tracer demo against it
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -633,7 +647,7 @@ jobs:
           EKT_HOST_PATH: target/debug/ekt-host
         run: |
           read -r -a libs <<< "$EKT_NATIVE_LIBS"
-          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke console_smoke; do
+          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke think_args console_smoke; do
             clang -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
               "crates/ekit-ffi/examples/c/$ex.c" target/debug/libekt.a "${libs[@]}" \
               -o "target/ekt_$ex"

@@ -53,6 +53,7 @@ int main(int argc, char **argv) {
     EktNpcCandidates cand[ROWS];
     EktDecision before[ROWS], fresh[ROWS];
     EktThinkReport rep;
+    EktThinkArgs args;
     EktExplainVerb why[4];
     EktExplainTerm terms[64];
     EktExplainReport erep;
@@ -96,10 +97,20 @@ int main(int argc, char **argv) {
     fv.data = fields;
     fv.len = ROWS * FIELDS;
 
-    /* One batch. */
+    /* One batch: zeroed args are every option off. */
     memcpy(fresh, before, sizeof fresh);
-    CHECK(ekt_thinker_think_cpu(thinker, brain, state_version, adapter, fv, FIELDS,
-                                cand, ROWS, fresh, NULL, 0, &rep));
+    memset(&args, 0, sizeof args);
+    args.struct_size = (uint32_t)sizeof args;
+    args.batch_rows = ROWS;
+    args.brain = brain;
+    args.adapter = adapter;
+    args.inputs = fv;
+    args.row_stride = FIELDS;
+    args.npcs = cand;
+    args.out_decisions = fresh;
+    args.out_report = &rep;
+    args.state_version = state_version;
+    CHECK(ekt_think(thinker, &args));
     if (rep.rows_processed != ROWS) {
         fprintf(stderr, "expected %u decided rows, got %u\n", ROWS,
                 (unsigned)rep.rows_processed);
