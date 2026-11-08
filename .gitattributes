@@ -10,3 +10,6 @@
 
 # Fuzz seeds are exact bytes (some are binary, most have no extension).
 fuzz/corpus/** -text
+
+# Conformance vectors are compared with what the reference engine generates.
+conformance/**/*.json text eol=lf

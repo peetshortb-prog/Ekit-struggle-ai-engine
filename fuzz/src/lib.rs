@@ -283,3 +283,24 @@ pub fn remote_proto(data: &[u8]) {
         }
     }
 }
+
+/// Budget-share table: `BudgetShares::from_text`, then one frame in which
+/// every brain spends exactly its slice; the slices must fit the budget.
+pub fn shares_text(data: &[u8]) {
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    let Ok(mut shares) = ekit_core::BudgetShares::from_text(text) else {
+        return;
+    };
+    for i in 0..shares.count() {
+        let name = shares.name(i).expect("parsed brain has a name");
+        assert_eq!(shares.id(name), Some(i), "names must be unique");
+    }
+    shares.begin(16_000_000).expect("non-zero budget");
+    for i in 0..shares.count() {
+        let ns = shares.slice(i).expect("slices in order");
+        let over = shares.spent(i, ns).expect("reports in order");
+        assert!(!over, "spending exactly the slices overran the frame");
+    }
+}

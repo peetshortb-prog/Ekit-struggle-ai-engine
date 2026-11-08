@@ -1,0 +1,36 @@
+# Ekit census - 500 villagers for examples/census/villager.brain.
+#
+#   cargo run -p ekit-core --example census -- examples/census/villagers.census \
+#       --brain examples/census/villager.brain --out villagers.csv
+#
+# Same file, same seed: the same 500 villagers, bit for bit, on every machine.
+# See docs/census.md for every line and the exact sampling math.
+
+census villagers
+population 500 seed 42
+ids from 1000
+names syllables 2 3 al bri cor dun el fen gar hal im jo ka lin mo nor os pe ri sa tor ul ve wyn
+
+# Per-NPC parameters (the brain's 'times <param>' features), in column order.
+param curiosity normal mean 0.5 sd 0.15 clamp 0 1
+param caution beta 2 3
+param sociability uniform 0.2 1.0
+
+# Curious villagers are less cautious, and a little more sociable.
+correlate curiosity caution -0.6
+correlate curiosity sociability 0.3
+
+# Styles: shares of the whole village, picked among the NPCs that qualify.
+# Everyone else is a homebody.
+default_style homebody
+style wanderer 15% when curiosity > 0.6
+style gossip 20% when sociability >= 0.6
+
+# Archetypes: sub-populations with their own distributions (the rest are
+# 'base', the lines above).
+archetype elder 15%
+  param caution beta 5 2
+  param curiosity normal mean 0.35 sd 0.1 clamp 0 1
+archetype child 20%
+  param curiosity normal mean 0.8 sd 0.1 clamp 0 1
+  param caution beta 1.5 4

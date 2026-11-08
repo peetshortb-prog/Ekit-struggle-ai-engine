@@ -48,6 +48,13 @@ fn an_unused_event_is_named() {
     assert!(f[0].message.contains("'door_opened'"), "{f:?}");
 }
 
+#[test]
+fn the_squad_example_is_clean_apart_from_the_squad_note() {
+    for f in findings("../../examples/squad_tokens.brain") {
+        assert!(f.starts_with("squad-only: "), "{f}");
+    }
+}
+
 /// A clean utility brain with declared ranges. Lines: 9 `action hold`,
 /// 12 `action go`.
 const RANGED: &str = "brain_version = 1

@@ -166,6 +166,7 @@ dependencies = [
  "ekit-core",
  "ekit-remote",
  "ekit-sync",
+ "log",
 ]
 
 [[package]]

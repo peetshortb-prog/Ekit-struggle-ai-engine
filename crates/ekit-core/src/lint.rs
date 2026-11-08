@@ -13,6 +13,20 @@
 //! * `unread-target-feature`: the same for a target feature.
 //! * `unused-event`: an event no `remember` line uses; `ekt_life_event`
 //!   calls for it change nothing.
+//! * `squad-only`: `token`, `role` and target hysteresis lines are read only
+//!   by the squad path (`CpuThinker::think_squad`, C
+//!   `ekt_thinker_think_squad`). A plain think call ignores them.
+//! * `unused-token`: a token pool no action's `needs_token` names.
+//! * `token-on-supervisor`: `safe_action` or `survive_action` needs a token,
+//!   so the supervisor's fallback can itself be refused.
+//! * `no-default-role`: every role has a `max`, so members past the sum of
+//!   the maxes get no role (and no `only_role` verb); end with a role
+//!   without `max`.
+//! * `unreachable-role`: a role after one without `max`, which never gets a
+//!   member.
+//! * `unused-role`: a role no `role_bias` or `only_role` line names.
+//! * `role-limited-supervisor`: `safe_action` or `survive_action` is
+//!   limited by `only_role`, so NPCs without those roles can not fall back.
 //! * `never-legal`: a verb that is vetoed in every situation: a `consider`
 //!   line whose curve is 0 over the feature's whole range (or, under
 //!   `scoring = considerations`, `weight 0` in every style). Not even the
@@ -52,6 +66,32 @@
 //!   over the feature's declared range.
 //! * `idle-mode-bias`: a mode's `bias` line for a verb its `legal` line
 //!   leaves out.
+//! * `routine-only`: needs and orders are read only by routine calls
+//!   (`CpuThinker::think_batch_routine`, C `ekt_thinker_think_routine`); a
+//!   plain call reads every need as 0 and no order.
+//! * `schedule-overlap`: a schedule block whose hours an earlier block
+//!   (for the same styles) already holds in part: the first block wins
+//!   there, so the later one never applies in the overlap.
+//! * `schedule-gap`: hours of the schedule's period no block holds (for
+//!   some style): a row then has no block and nothing of the schedule
+//!   applies.
+//! * `need-unsatisfied`: a need no verb satisfies (no `satisfied_by`): it
+//!   only rises and sits at 1.
+//! * `need-unread`: a need no action reads (no `need <name>` term).
+//!
+//! [`lint_orders`] checks the brains of a chain of command together:
+//! `order-unread` (an order one brain issues and no brain reads with a
+//! `when order` line) and `order-never-issued` (a `when order` line for an
+//! order no brain issues).
+//! * `unreachable-want`: a `plan auto` goal wants a fact value (`x` or
+//!   `!x`) that no action's `eff` makes: the planner can only find a plan
+//!   while the game already reports it.
+//! * `impossible-pre`: an action's `pre` needs a fact value no `eff` makes,
+//!   so the planner can use the action only while the game reports that
+//!   value (never after a step that changed it); or a `pre` on an action
+//!   with no `eff`, which the planner never uses.
+//! * `fact-never-set`: a declared fact no `eff` line sets or clears: only
+//!   the game changes it (and, when nothing reads it either, it is unused).
 //!
 //! The score checks use the declared ranges (`range <feature> <lo> <hi>`,
 //! `target_range <name> <lo> <hi>` in the header); a feature without one may
@@ -281,10 +321,13 @@ impl Ctx<'_> {
         }
         iv = iv.add(sw);
         let mut goal = Iv::pt(0.0);
-        for g in b.goals() {
+        for (gi, g) in b.goals().iter().enumerate() {
             let mut t = f64::from(b.goal_weight()) * f64::from(g.advance[v]);
             goal = goal.hull(Iv::pt(t));
-            if g.plan.contains(&(v as u32)) {
+            // A planner action may be any `plan auto` goal's next step.
+            let planned = b.planner().auto(gi as u32)
+                && b.planner().actions.get(v).is_some_and(|a| a.is_planner());
+            if g.plan.contains(&(v as u32)) || planned {
                 t += f64::from(b.plan_bonus());
                 goal = goal.hull(Iv::pt(t));
             }
@@ -304,7 +347,40 @@ impl Ctx<'_> {
                 }
             }
         }
-        iv.add(mem).add(mode)
+        // Routine terms: a block's or an order's bias (or the cost of an
+        // ignored order) in whichever block or order applies, and each need
+        // term over the need's whole range.
+        let rt = b.routine();
+        let mut block = Iv::pt(0.0);
+        for bl in rt.schedule.iter().flat_map(|s| &s.blocks) {
+            for &(u, w) in &bl.effect.bias {
+                if u as usize == v {
+                    block = block.hull(Iv::pt(f64::from(w)));
+                }
+            }
+        }
+        let mut order = Iv::pt(0.0);
+        for r in &rt.order_rules {
+            let mut t = 0.0;
+            for &(u, w) in &r.effect.bias {
+                if u as usize == v {
+                    t += f64::from(w);
+                }
+            }
+            order = order.hull(Iv::pt(t));
+            if let (Some(l), Some(o)) = (&r.effect.legal, &rt.ignore) {
+                if !l[v] {
+                    order = order.hull(Iv::pt(t - f64::from(o.cost)));
+                }
+            }
+        }
+        let mut need = Iv::pt(0.0);
+        for t in rt.need_terms.iter().filter(|t| t.action as usize == v) {
+            let x = Iv::new(0.0, 1.0);
+            let y = t.curve.as_ref().map_or(x, |c| curve_iv(c, x));
+            need = need.add(y.scale(f64::from(t.weight)));
+        }
+        iv.add(mem).add(mode).add(block).add(order).add(need)
     }
 
     /// Utility: verb `v`'s feature terms (bias + weighted columns) in
@@ -473,6 +549,21 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
                 read[c.feature as usize] = true;
             }
         }
+        let co = brain.coordination();
+        for &fi in co
+            .token_priority
+            .iter()
+            .chain(co.roles.iter().map(|r| &r.prefer))
+        {
+            if (fi as usize) < fc {
+                read[fi as usize] = true;
+            }
+        }
+        for t in &brain.planner().cost_terms {
+            if t.weight != 0.0 {
+                mark_col(&mut read, t.input as usize);
+            }
+        }
         for t in &brain.modes().transitions {
             for c in &t.when {
                 if let Condition::Feature { feature, .. } = *c {
@@ -482,12 +573,24 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
                 }
             }
         }
+        let rt = brain.routine();
+        if let Some(sc) = &rt.schedule {
+            read[sc.clock as usize] = true;
+            if sc.offset != crate::NO_ID {
+                read[sc.offset as usize] = true;
+            }
+        }
+        for c in rt.ignore.iter().flat_map(|o| &o.when) {
+            if let Condition::Feature { feature, .. } = *c {
+                read[feature as usize] = true;
+            }
+        }
         for (f, name) in brain.feature_names().iter().enumerate() {
             if !read[f] {
                 warn(
                     "unread-feature",
                     format!(
-                        "{}feature '{name}' is never read (no action, style, goal, consider, times or transition line reads it); the game still has to send it",
+                        "{}feature '{name}' is never read (no action, style, goal, consider, times, cost_feature, transition, schedule or ignore_orders line reads it); the game still has to send it",
                         cx.at(lines.features)
                     ),
                 );
@@ -527,8 +630,90 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
         semantic(&cx, &mut warn);
     }
 
+    let co = brain.coordination();
+    if co.is_active() {
+        warn(
+            "squad-only",
+            "token, role and target hysteresis lines are read only by the squad path (think_squad, ekt_thinker_think_squad); a plain think call ignores them".to_owned(),
+        );
+    }
+    for (p, t) in co.tokens.iter().enumerate() {
+        if !co.needs_token.contains(&(p as u32)) {
+            warn(
+                "unused-token",
+                format!(
+                    "token pool '{}' is declared but no action has 'needs_token {}'",
+                    t.name, t.name
+                ),
+            );
+        }
+    }
+    let names = brain.action_names();
+    let supervisor = [brain.safe_action_id(), brain.survive_action_id()];
+    for (i, &v) in supervisor.iter().enumerate() {
+        if i == 1 && v == supervisor[0] {
+            continue;
+        }
+        let which = if i == 0 {
+            "safe_action"
+        } else {
+            "survive_action"
+        };
+        let v = v as usize;
+        if co
+            .needs_token
+            .get(v)
+            .is_some_and(|&p| p != crate::brain::NO_ID)
+        {
+            warn(
+                "token-on-supervisor",
+                format!("{which} '{}' needs a token: an NPC refused one falls back to its next verb, not to {which}", names[v]),
+            );
+        }
+        if co.only_roles.get(v).is_some_and(|&m| m != 0) {
+            warn(
+                "role-limited-supervisor",
+                format!("{which} '{}' is limited by only_role: NPCs without those roles can not fall back to it", names[v]),
+            );
+        }
+    }
+    if !co.roles.is_empty() {
+        match co.roles.iter().position(|r| r.max == crate::brain::NO_ID) {
+            None => {
+                let seats: u64 = co.roles.iter().map(|r| u64::from(r.max)).sum();
+                warn(
+                    "no-default-role",
+                    format!("every role has a max ({seats} seats in all): squad members past {seats} get no role; end with a role without max (e.g. 'role support')"),
+                );
+            }
+            Some(open) => {
+                for r in &co.roles[open + 1..] {
+                    warn(
+                        "unreachable-role",
+                        format!("role '{}' comes after role '{}', which has no max and takes every member left: '{}' is never assigned", r.name, co.roles[open].name, r.name),
+                    );
+                }
+            }
+        }
+        for (ri, r) in co.roles.iter().enumerate() {
+            let used = co.role_biases.iter().any(|b| b.role as usize == ri)
+                || co.only_roles.iter().any(|&m| (m >> ri) & 1 == 1);
+            if !used {
+                warn(
+                    "unused-role",
+                    format!("role '{}' is assigned but no role_bias or only_role line names it; holding it changes nothing", r.name),
+                );
+            }
+        }
+    }
     if brain.has_modes() {
         mode_checks(&cx, &mut warn);
+    }
+    if !brain.routine().is_empty() {
+        routine_checks(&cx, &mut warn);
+    }
+    if brain.has_planner() {
+        plan_checks(&cx, &mut warn);
     }
 
     for (e, name) in brain.event_names().iter().enumerate() {
@@ -891,6 +1076,205 @@ fn curve_ranges(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
     }
 }
 
+/// Hours of `[0, period)` held by the blocks `blocks` (each `(lo, hi)`,
+/// wrapping when `lo > hi`), as sorted, merged intervals.
+fn covered(blocks: &[(f32, f32)], period: f32) -> Vec<(f32, f32)> {
+    let mut iv: Vec<(f32, f32)> = Vec::new();
+    for &(lo, hi) in blocks {
+        if lo < hi {
+            iv.push((lo, hi));
+        } else {
+            iv.push((lo, period));
+            iv.push((0.0, hi));
+        }
+    }
+    iv.retain(|&(a, b)| a < b);
+    iv.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for (a, b) in iv {
+        match out.last_mut() {
+            Some(l) if a <= l.1 => l.1 = l.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
+/// The routine checks (`routine-only`, `schedule-overlap`,
+/// `schedule-gap`, `need-unsatisfied`, `need-unread`).
+fn routine_checks(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
+    let b = cx.brain;
+    let rt = b.routine();
+    let rl = &rt.lines;
+    if rt.uses_rows() {
+        let what = match (
+            rt.needs.is_empty(),
+            rt.issues.is_empty() && rt.order_rules.is_empty() && rt.ignore.is_none(),
+        ) {
+            (false, false) => "needs and orders are",
+            (false, true) => "needs are",
+            _ => "orders are",
+        };
+        let first = rl
+            .needs
+            .first()
+            .or(rl.issues.first())
+            .or(rl.order_rules.first())
+            .copied()
+            .unwrap_or(rl.ignore);
+        warn(
+            "routine-only",
+            format!(
+                "{}{what} read only by routine calls (think_batch_routine, ekt_thinker_think_routine); a plain think call reads every need as 0 and no order",
+                cx.at(first)
+            ),
+        );
+    }
+    if let Some(sc) = &rt.schedule {
+        let at = |i: usize| cx.at(rl.blocks.get(i).copied().unwrap_or(rl.schedule));
+        let styles_of = |m: u32| {
+            if m == 0 {
+                (1u32 << b.style_count()) - 1
+            } else {
+                m
+            }
+        };
+        for (j, bj) in sc.blocks.iter().enumerate() {
+            for bi in &sc.blocks[..j] {
+                // Only when the earlier block applies to every style the
+                // later one does.
+                let (si, sj) = (styles_of(bi.styles), styles_of(bj.styles));
+                if si & sj != sj {
+                    continue;
+                }
+                let a = covered(&[(bi.lo, bi.hi)], sc.period);
+                let c = covered(&[(bj.lo, bj.hi)], sc.period);
+                let overlap = a.iter().any(|x| c.iter().any(|y| x.0 < y.1 && y.0 < x.1));
+                if overlap {
+                    warn(
+                        "schedule-overlap",
+                        format!(
+                            "{}block '{}' ({:?}..{:?}) overlaps block '{}' ({:?}..{:?}) above it, which wins where both hold",
+                            at(j), bj.name, bj.lo, bj.hi, bi.name, bi.lo, bi.hi
+                        ),
+                    );
+                    break;
+                }
+            }
+        }
+        for st in 0..b.style_count() {
+            let mine: Vec<(f32, f32)> = sc
+                .blocks
+                .iter()
+                .filter(|x| x.for_style(st))
+                .map(|x| (x.lo, x.hi))
+                .collect();
+            let cov = covered(&mine, sc.period);
+            let mut gaps = Vec::new();
+            let mut t = 0.0f32;
+            for &(a, c) in &cov {
+                if a > t {
+                    gaps.push((t, a));
+                }
+                t = t.max(c);
+            }
+            if t < sc.period {
+                gaps.push((t, sc.period));
+            }
+            if !gaps.is_empty() {
+                let list: Vec<String> = gaps.iter().map(|(a, c)| format!("{a:?}..{c:?}")).collect();
+                let who = if b.style_count() > 1 {
+                    format!(" for style '{}'", b.style_names()[st as usize])
+                } else {
+                    String::new()
+                };
+                warn(
+                    "schedule-gap",
+                    format!(
+                        "{}no block holds {}{who}: a row then has no block and the schedule changes nothing",
+                        cx.at(rl.schedule),
+                        list.join(", ")
+                    ),
+                );
+            }
+        }
+    }
+    for (i, n) in rt.needs.iter().enumerate() {
+        let at = cx.at(rl.needs.get(i).copied().unwrap_or(0));
+        if n.satisfied_by.is_empty() && n.decay > 0.0 {
+            warn(
+                "need-unsatisfied",
+                format!(
+                    "{at}need '{}' has no satisfied_by verb: it only rises and stays at 1",
+                    n.name
+                ),
+            );
+        }
+        if !rt.need_terms.iter().any(|t| t.need as usize == i) {
+            warn(
+                "need-unread",
+                format!(
+                    "{at}need '{}' is read by no action (no 'need {}' line): it changes no decision",
+                    n.name, n.name
+                ),
+            );
+        }
+    }
+}
+
+/// The brains of one chain of command, checked together: an order some
+/// brain issues that no brain reads (`order-unread`), and a `when order`
+/// line for an order no brain issues (`order-never-issued`).
+pub fn lint_orders(brains: &[&Brain]) -> Vec<Warning> {
+    let mut out = Vec::new();
+    let mut issued: Vec<&str> = Vec::new();
+    for b in brains {
+        for (i, is) in b.routine().issues.iter().enumerate() {
+            if issued.contains(&is.order.as_str()) {
+                continue;
+            }
+            issued.push(&is.order);
+            let read = brains
+                .iter()
+                .any(|o| o.routine().order_rules.iter().any(|r| r.code == is.code));
+            if !read {
+                let at = b
+                    .annotations()
+                    .label(b.routine().lines.issues.get(i).copied().unwrap_or(0))
+                    .map_or(String::new(), |l| format!("{l}: "));
+                out.push(Warning {
+                    code: "order-unread",
+                    message: format!(
+                        "{at}order '{}' is issued but no brain reads it (no 'when order = {}' line): it changes no decision",
+                        is.order, is.order
+                    ),
+                });
+            }
+        }
+    }
+    for b in brains {
+        for (i, r) in b.routine().order_rules.iter().enumerate() {
+            let Some(name) = &r.order else { continue };
+            let sent = brains
+                .iter()
+                .any(|o| o.routine().issues.iter().any(|x| x.code == r.code));
+            if !sent {
+                let at = b
+                    .annotations()
+                    .label(b.routine().lines.order_rules.get(i).copied().unwrap_or(0))
+                    .map_or(String::new(), |l| format!("{l}: "));
+                out.push(Warning {
+                    code: "order-never-issued",
+                    message: format!(
+                        "{at}'when order = {name}' reads an order no brain issues (no 'issue {name}' line): it never applies"
+                    ),
+                });
+            }
+        }
+    }
+    out
+}
+
 /// The mode checks (`unreachable-mode`, `mode-no-legal`, `mode-no-exit`,
 /// `min-stay-exit`, `mode-condition-range`, `idle-mode-bias`).
 fn mode_checks(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
@@ -1045,6 +1429,101 @@ fn mode_checks(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
     }
 }
 
+/// The planner checks (`unreachable-want`, `impossible-pre`,
+/// `fact-never-set`).
+fn plan_checks(cx: &Ctx, warn: &mut impl FnMut(&'static str, String)) {
+    let b = cx.brain;
+    let pl = b.planner();
+    let lines = &b.annotations().lines;
+    let (mut makes_on, mut makes_off, mut reads) = (0u64, 0u64, 0u64);
+    for a in &pl.actions {
+        if a.is_planner() {
+            makes_on |= a.eff_on;
+            makes_off |= a.eff_off;
+        }
+        reads |= a.pre_on | a.pre_off;
+    }
+    for g in &pl.goals {
+        reads |= g.want_on | g.want_off;
+    }
+    let value = |k: usize, on: bool| {
+        if on {
+            pl.facts[k].clone()
+        } else {
+            format!("!{}", pl.facts[k])
+        }
+    };
+    for (gi, g) in pl.goals.iter().enumerate() {
+        if !g.auto {
+            continue;
+        }
+        let at = cx.at(lines.wants.get(gi).copied().unwrap_or(0));
+        for k in 0..pl.facts.len() {
+            let bit = 1u64 << k;
+            for (want, makes, on) in [(g.want_on, makes_on, true), (g.want_off, makes_off, false)] {
+                if want & bit != 0 && makes & bit == 0 {
+                    warn(
+                        "unreachable-want",
+                        format!(
+                            "{at}goal '{}' wants '{}' but no action's eff makes it: the planner finds a plan only while the game already reports it",
+                            b.goals()[gi].name,
+                            value(k, on)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    for (v, a) in pl.actions.iter().enumerate() {
+        if a.pre_on | a.pre_off == 0 {
+            continue;
+        }
+        let at = cx.at(lines.pre.get(v).copied().unwrap_or(0));
+        if !a.is_planner() {
+            warn(
+                "impossible-pre",
+                format!(
+                    "{at}action '{}' has a pre line but no eff line: the planner never uses it, and the pre changes nothing",
+                    cx.name(v)
+                ),
+            );
+            continue;
+        }
+        for k in 0..pl.facts.len() {
+            let bit = 1u64 << k;
+            for (pre, makes, on) in [(a.pre_on, makes_on, true), (a.pre_off, makes_off, false)] {
+                if pre & bit != 0 && makes & bit == 0 {
+                    warn(
+                        "impossible-pre",
+                        format!(
+                            "{at}action '{}' needs '{}' but no action's eff makes it: the planner can use it only while the game reports it",
+                            cx.name(v),
+                            value(k, on)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    for (k, name) in pl.facts.iter().enumerate() {
+        let bit = 1u64 << k;
+        if (makes_on | makes_off) & bit == 0 {
+            let tail = if reads & bit == 0 {
+                "and no pre or want reads it: it is unused"
+            } else {
+                "only the game changes it (ekt_life_set_facts)"
+            };
+            warn(
+                "fact-never-set",
+                format!(
+                    "{}fact '{name}' is never set or cleared by an eff line; {tail}",
+                    cx.at(lines.facts)
+                ),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1071,6 +1550,33 @@ mod tests {
         assert_eq!(w[0].0, "unread-feature");
         assert!(w[0].1.contains("'b'"), "{w:?}");
         assert!(w[0].1.starts_with("line 7: "), "{w:?}");
+    }
+
+    #[test]
+    fn squad_misuse_is_named() {
+        let text = BASE
+            .replace("features = a, b\n", "features = a, b\ntoken shots max 2\ntoken spare max 1\nrole lead max 1 prefer b\nrole wing max 2\n")
+            .replace("  bias 1.0\n", "  bias 1.0\n  needs_token shots\n")
+            .replace("  feature a 1.0\n", "  feature a 1.0\n  only_role lead\n");
+        let w = codes(&text);
+        let c: Vec<&str> = w.iter().map(|x| x.0).collect();
+        for want in [
+            "squad-only",
+            "unused-token",
+            "token-on-supervisor",
+            "no-default-role",
+            "unused-role",
+        ] {
+            assert!(c.contains(&want), "{want} missing: {w:?}");
+        }
+        // `prefer b` reads b.
+        assert!(!c.contains(&"unread-feature"), "{w:?}");
+        let open = text.replace("role wing max 2\n", "role rest\nrole late max 1\n");
+        let c: Vec<&str> = codes(&open).iter().map(|x| x.0).collect();
+        assert!(
+            c.contains(&"unreachable-role") && !c.contains(&"no-default-role"),
+            "{c:?}"
+        );
     }
 
     #[test]

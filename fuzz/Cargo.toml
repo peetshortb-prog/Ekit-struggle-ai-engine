@@ -81,6 +81,8 @@ bench = false
 [[bin]]
 name = "sync_file"
 path = "fuzz_targets/sync_file.rs"
+name = "shares_text"
+path = "fuzz_targets/shares_text.rs"
 test = false
 doc = false
 bench = false
