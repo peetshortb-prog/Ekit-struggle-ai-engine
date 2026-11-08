@@ -1,0 +1,12 @@
+# Ekit Observation Adapter v1 - for examples/genres/open-world-crowds.brain.
+# curiosity and nerve come from the NPC's archetype table; an NPC without
+# one plays the file's plain weights (default 1).
+schema_version = 1
+map evening -> evening scale=1 bias=0 default=0
+map rain -> rain scale=1 bias=0 default=0
+map spectacle -> spectacle scale=1 bias=0 default=0
+map danger -> danger scale=1 bias=0 default=0
+map crowd -> crowd scale=1 bias=0 default=0
+map errand -> errand scale=1 bias=0 default=0
+map curiosity -> curiosity scale=1 bias=0 default=1
+map nerve -> nerve scale=1 bias=0 default=1

@@ -1,0 +1,18 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "brain_reject/considerations-style-line",
+  "kind": "brain_reject",
+  "description": "A text brain the loader must refuse with a plain, line-numbered error.",
+  "covers": ["style", "error"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 13\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\nscoring = considerations\nstyles = calm, angry\naction hold\n  weight 0.5\naction attack\n  consider a curve clamp lo=0 hi=1\naction flee\n  consider c curve step at=0.5\nstyle angry\n  attack bias 1.0\n"
+  },
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "line": 17,
+    "message": "brain line 17: under 'scoring = considerations' a style line is '<action> weight <number>'"
+  }
+}

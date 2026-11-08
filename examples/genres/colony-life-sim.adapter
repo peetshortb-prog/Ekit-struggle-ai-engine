@@ -1,0 +1,13 @@
+# Ekit Observation Adapter v1 - for examples/genres/colony-life-sim.brain.
+# industry and sociability come from the colonist's character sheet; a
+# colonist without one plays the file's plain weights (default 1).
+schema_version = 1
+map hunger -> hunger scale=1 bias=0 default=0
+map fatigue -> fatigue scale=1 bias=0 default=0
+map boredom -> boredom scale=1 bias=0 default=0
+map night -> night scale=1 bias=0 default=0
+map work_waiting -> work_waiting scale=1 bias=0 default=0
+map friends_near -> friends_near scale=1 bias=0 default=0
+map danger -> danger scale=1 bias=0 default=0
+map trait_industry -> industry scale=1 bias=0 default=1
+map trait_sociability -> sociability scale=1 bias=0 default=1

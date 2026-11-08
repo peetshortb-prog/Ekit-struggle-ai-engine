@@ -1,0 +1,8 @@
+# Ekit Observation Adapter v1 - for examples/genres/squad-shooter.brain.
+schema_version = 1
+map health -> hp_ratio scale=0.01 bias=0 default=1
+map rounds -> ammo_ratio scale=0.0333333 bias=0 default=1
+map cover_quality -> cover_near scale=1 bias=0 default=0
+map exposed -> exposed scale=1 bias=0 default=0
+map incoming_fire -> threat scale=1 bias=0 default=0
+map cohesion -> cohesion scale=1 bias=0 default=1

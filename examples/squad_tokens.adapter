@@ -1,0 +1,7 @@
+# Ekit Observation Adapter v1 - the squad_tokens.brain example's game fields.
+schema_version = 1
+map health     -> hp_ratio     scale=0.01 bias=0.0 default=1.0
+map temper     -> aggression   scale=1.0  bias=0.0 default=0.5
+map rank       -> leadership   scale=1.0  bias=0.0 default=0.0
+map speed      -> agility      scale=1.0  bias=0.0 default=0.5
+map danger     -> threat_level scale=1.0  bias=0.0 default=0.0
