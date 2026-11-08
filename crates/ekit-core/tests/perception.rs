@@ -264,6 +264,7 @@ fn ten_thousand_pulses_give_the_same_bits_on_every_platform() {
     let mut again = MemoryTable::new(&MemoryConfig::default(), 8).unwrap();
     assert_eq!(scenario(&mut again, 10_000), got);
     assert_eq!(m.digest(), again.digest());
+    assert_eq!(m.state_hash(got), again.state_hash(got));
     for r in 0..8 {
         let o = m.outputs(r).unwrap();
         for (k, v) in o.iter().enumerate() {
@@ -274,6 +275,12 @@ fn ten_thousand_pulses_give_the_same_bits_on_every_platform() {
     assert_eq!(
         got, 0x0b4f_9b24_4c12_cb05,
         "this machine evolves the memory differently ({got:#018x})"
+    );
+    // The lockstep hash of the same memory, pinned like the outputs.
+    let h = m.state_hash(7);
+    assert_eq!(
+        h, 0x1183_5c30_aaad_1f0e,
+        "this machine hashes the memory differently ({h:#018x})"
     );
 }
 
@@ -704,5 +711,94 @@ fn a_recorded_stealth_pulse_replays_bit_for_bit_and_catches_tampering() {
     assert_eq!(
         u32::from_le_bytes(plain.to_bytes()[8..12].try_into().unwrap()),
         6
+    );
+}
+
+/// A real three-pulse stealth replay (perception records, format 7).
+fn recorded_stealth_file() -> Vec<u8> {
+    let brain = Brain::from_text(GUARD).unwrap();
+    let ad = ObservationAdapter::from_text(GUARD_ADAPTER, &brain).unwrap();
+    let b = PerceptionBinding::from_adapter(&brain, &ad);
+    let stride = ad.num_fields() as usize;
+    let mut m = MemoryTable::new(&MemoryConfig::default(), 3).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 20, 3).unwrap();
+    for p in 0..3 {
+        guard_pulse(&mut m, &mut log, &b, p);
+        let raw = vec![0.0f32; 3 * stride];
+        let cands = vec![NpcCandidates::default(); 3];
+        let d = vec![Decision::default(); 3];
+        let rep = ekit_core::ThinkReport::default();
+        log.record(p as u64, &raw, stride, &cands, &d, &d, &rep)
+            .unwrap();
+    }
+    log.to_bytes()
+}
+
+/// Byte offsets in `bytes` of the last perception record's input 0: its
+/// stored memory row and its `PerceiveInput`.
+fn last_perception_input(bytes: &[u8]) -> (usize, usize) {
+    let u32_at = |o: usize| u32::from_le_bytes(bytes[o..o + 4].try_into().unwrap());
+    // Header: magic (8), format, math version, brain_len, adapter_len,
+    // records, dropped, words; then the brain, the adapter and the words.
+    let body = 36 + u32_at(16) as usize + u32_at(20) as usize;
+    let words: Vec<u32> = (body..bytes.len()).step_by(4).map(u32_at).collect();
+    let recp = words.iter().rposition(|&w| w == 0x5245_4350).unwrap();
+    let recd = recp
+        + words[recp..]
+            .iter()
+            .position(|&w| w == 0x5245_4344)
+            .unwrap();
+    let (inputs, noises) = (words[recp + 1] as usize, words[recp + 2] as usize);
+    // marker, inputs, noises, first_row (4) + config (32) + binding (16),
+    // then per input its memory row and its input (56 words), then noises
+    // (8 words each).
+    let row_words = (recd - recp - 52 - noises * 8) / inputs - 56;
+    let row = body + (recp + 52) * 4;
+    (row, row + row_words * 4)
+}
+
+#[test]
+fn a_replay_with_a_crafted_memory_row_is_refused_not_a_panic() {
+    let bytes = recorded_stealth_file();
+    ReplayFile::from_bytes(&bytes).unwrap().replay().unwrap();
+    let (row, _) = last_perception_input(&bytes);
+    // Word 22 of a memory row is the stimulus ring's length (8 slots): a
+    // stored 1000 used to be accepted and then panic the re-run.
+    let stim_len = row + 22 * 4;
+    assert!(u32::from_le_bytes(bytes[stim_len..stim_len + 4].try_into().unwrap()) <= 8);
+    for bad in [9u32, 1000, u32::MAX] {
+        let mut crafted = bytes.clone();
+        crafted[stim_len..stim_len + 4].copy_from_slice(&bad.to_le_bytes());
+        let err = ReplayFile::from_bytes(&crafted).unwrap_err();
+        assert!(err.to_string().contains("memory row"), "{err}");
+    }
+}
+
+#[test]
+fn a_replay_naming_a_huge_memory_row_re_runs_in_a_table_its_own_size() {
+    let bytes = recorded_stealth_file();
+    let base = ReplayFile::from_bytes(&bytes).unwrap().replay().unwrap();
+    let (_, input) = last_perception_input(&bytes);
+    // `PerceiveInput::row` is its first word. The re-run used to allocate
+    // `row + 1` memory rows (and overflow at u32::MAX).
+    let mut crafted = bytes.clone();
+    crafted[input..input + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    let file = ReplayFile::from_bytes(&crafted).unwrap();
+    let rec = file.records.last().unwrap().perception.last().unwrap();
+    assert_eq!(rec.inputs[0].row, u32::MAX);
+    assert_eq!(rec.rerun().unwrap().rows(), 3);
+    // The row id does not change what the inputs perceive.
+    let rep = file.replay().unwrap();
+    assert_eq!(
+        (
+            rep.mismatched_records,
+            rep.first_mismatch_record,
+            rep.first_mismatch_row
+        ),
+        (
+            base.mismatched_records,
+            base.first_mismatch_record,
+            base.first_mismatch_row
+        )
     );
 }

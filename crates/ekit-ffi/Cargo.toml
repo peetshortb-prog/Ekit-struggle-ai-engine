@@ -41,7 +41,13 @@ ekit-remote = { path = "../ekit-remote", optional = true }
 log = { version = "0.4.22", optional = true }
 
 # Plain `main`, no test harness: the library's process-wide allocation
-# count would charge libtest's own threads to the sync tracer.
+# count would charge libtest's own threads to the code under test.
+[[test]]
+name = "compact_alloc"
+harness = false
+required-features = ["alloc-hooks"]
+
+# Same, for the sync tracer.
 [[test]]
 name = "sync_alloc"
 harness = false

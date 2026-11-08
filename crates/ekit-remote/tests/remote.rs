@@ -249,7 +249,7 @@ fn remote_results_match_in_process() {
     }
 }
 
-/// Row ops (ABI 6) through the helper process: relu, softmax and the four
+/// Row ops through the helper process: relu, softmax and the four
 /// reductions of one input.
 #[test]
 fn remote_row_ops_match_in_process() {
@@ -1583,7 +1583,7 @@ fn pulse_through_the_host_matches_in_process() {
     ));
 
     // Budgeted mode over the wire: the game's clock, the round trip included.
-    let mut cur_b = CrowdCursor::new(POP as u32).unwrap();
+    let mut cur_b = CrowdCursor::with_wall_clock_budget(POP as u32).unwrap();
     let raw = raw_at(30);
     let cands = cands_at(30);
     let mut fresh = live_r.clone();

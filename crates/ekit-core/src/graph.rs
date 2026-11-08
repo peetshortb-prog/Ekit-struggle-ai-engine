@@ -199,7 +199,7 @@ impl Graph {
     }
 
     /// MLP hidden layer `relu(a @ b + bias)`. Appends [`Op::MatMul`],
-    /// [`Self::add_bias`] and [`Op::Relu`]; [`crate::gpu::GpuEngine::prepare`]
+    /// [`Self::add_bias`] and [`Op::Relu`]; `GpuEngine::prepare`
     /// fuses the three into one matmul dispatch when the intermediates are not
     /// used elsewhere.
     pub fn matmul_bias_relu(&mut self, a: ValueId, b: ValueId, bias: ValueId) -> Result<ValueId> {

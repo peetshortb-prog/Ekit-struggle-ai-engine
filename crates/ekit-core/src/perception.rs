@@ -31,7 +31,7 @@
 //! is a multiplication by a constant per pulse; a value that decays below a
 //! fixed floor becomes exactly 0, so no subnormal is ever stored. The same
 //! inputs give the same memory on every platform, and the memory's state is
-//! plain words, so a replay can store it ([`crate::ReplayLog::record_perception`]).
+//! plain words, so a replay can store it (`ReplayLog::record_perception`).
 //!
 //! **Fixed size, no allocation.** A table is allocated once for `rows` NPCs
 //! ([`MemoryTable::new`]); each row holds a fixed ring of
@@ -137,7 +137,7 @@ const SPOT_FORGET: f32 = 1.0 / 64.0;
 /// 90-degree cone has `cos 45deg`). Every field must be finite.
 /// [`MemoryConfig::default`] is a human-sized guard in metres.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct MemoryConfig {
     /// Farthest a target can be seen (`> 0`).
     pub vision_range: f32,
@@ -325,7 +325,7 @@ pub fn half_life_decay(pulses: u32) -> f32 {
 
 /// One character an NPC may perceive this pulse.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PerceiveTarget {
     /// The game's id of the character ([`NO_ID`] = empty slot). The same id
     /// as in the candidates' `target_ids`, for target features.
@@ -364,7 +364,7 @@ impl Default for PerceiveTarget {
 
 /// What one NPC perceives this pulse: the raw world facts the game knows.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PerceiveInput {
     /// The NPC's memory row (`0..rows`), at most once per call.
     pub row: u32,
@@ -410,7 +410,7 @@ impl Default for PerceiveInput {
 
 /// A noise made this pulse; every NPC in the call may hear it.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct NoiseEvent {
     /// Where it was made.
     pub pos: [f32; 3],
@@ -426,7 +426,7 @@ pub struct NoiseEvent {
 
 /// One remembered stimulus ([`MemoryTable::stimulus`]).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Stimulus {
     /// [`STIMULUS_SIGHT`], [`STIMULUS_SOUND`] or [`STIMULUS_DAMAGE`].
     pub kind: u32,
@@ -446,7 +446,7 @@ pub struct Stimulus {
 /// One searched spot: a grid cell (`floor(pos / search_cell)` per axis)
 /// and how recently it was searched (1 = this pulse, decaying).
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct SearchedSpot {
     /// The cell.
     pub cell: [i32; 3],
@@ -456,7 +456,7 @@ pub struct SearchedSpot {
 
 /// What a row knows of one character.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct KnownTarget {
     /// The character's id.
     pub target_id: u32,
@@ -524,7 +524,7 @@ pub struct MemoryView {
 /// once ([`PerceptionBinding::from_adapter`]). Plain data: a game may also
 /// fill it by hand.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PerceptionBinding {
     /// Per output (`OUT_*`): the raw column it is written to, or [`NO_ID`].
     pub columns: [u32; PERCEPTION_OUTPUTS],
@@ -602,7 +602,7 @@ impl PerceptionBinding {
 /// One row's whole memory: plain words (`#[repr(C)]`, every field 4 bytes),
 /// so a replay can store it. Zeroed = a fresh NPC.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct MemoryRow {
     pulses: u32,
     suspicion: f32,
@@ -648,42 +648,17 @@ const _: () = assert!(
 
 /// Words of a plain `#[repr(C)]` value whose fields are all 4-byte `u32`,
 /// `i32` or `f32` (or arrays of them), with no padding.
-pub(crate) fn words_of<T: PlainWords>(v: &T) -> &[u32] {
-    // SAFETY: `T: PlainWords` is `#[repr(C)]` of 4-byte integer and float
-    // fields only (no padding, alignment 4), so its bytes are valid `u32`s.
-    unsafe {
-        std::slice::from_raw_parts((v as *const T).cast::<u32>(), std::mem::size_of::<T>() / 4)
-    }
+pub(crate) fn words_of<T: bytemuck::Pod>(v: &T) -> &[u32] {
+    bytemuck::cast_slice(std::slice::from_ref(v))
 }
 
 /// Rebuild a plain value from its words (`w.len() >= size / 4`).
-pub(crate) fn from_words<T: PlainWords + Default>(w: &[u32]) -> T {
-    let mut v = T::default();
+pub(crate) fn from_words<T: bytemuck::Pod>(w: &[u32]) -> T {
+    let mut v = T::zeroed();
     let n = std::mem::size_of::<T>() / 4;
-    // SAFETY: `T: PlainWords` accepts any bit pattern in every field (all
-    // `u32`/`i32`/`f32`); `w` has at least `n` words (callers slice it).
-    unsafe {
-        std::ptr::copy_nonoverlapping(w[..n].as_ptr(), (&mut v as *mut T).cast::<u32>(), n);
-    }
+    bytemuck::cast_slice_mut::<_, u32>(std::slice::from_mut(&mut v)).copy_from_slice(&w[..n]);
     v
 }
-
-/// Marker for the `#[repr(C)]` types above that are plain 4-byte words.
-///
-/// # Safety
-/// Implement only for `#[repr(C)]` types whose fields are all `u32`, `i32`
-/// or `f32` (or arrays or such structs of them).
-pub(crate) unsafe trait PlainWords {}
-// SAFETY: each is `#[repr(C)]` of `u32`/`i32`/`f32` fields and arrays only.
-unsafe impl PlainWords for MemoryRow {}
-// SAFETY: as above.
-unsafe impl PlainWords for PerceiveInput {}
-// SAFETY: as above.
-unsafe impl PlainWords for NoiseEvent {}
-// SAFETY: as above.
-unsafe impl PlainWords for MemoryConfig {}
-// SAFETY: as above.
-unsafe impl PlainWords for PerceptionBinding {}
 
 /// Per-NPC perception memory for `rows` NPCs, allocated once.
 #[derive(Clone, Debug)]
@@ -1484,21 +1459,63 @@ impl MemoryTable {
         Ok(words_of(self.row_ref(row)?))
     }
 
-    /// Overwrite `row` with stored words ([`ROW_WORDS`] long).
+    /// Overwrite `row` with stored words ([`ROW_WORDS`] long). Words that
+    /// do not form a valid row ([`check_row_words`]) are refused and change
+    /// nothing.
     pub(crate) fn set_row_words(&mut self, row: u32, w: &[u32]) -> Result<()> {
-        if w.len() < ROW_WORDS {
-            return Err(CoreError::InvalidShape("memory row words cut short"));
-        }
+        let stored = check_row_words(w)?;
         let r = self
             .rows
             .get_mut(row as usize)
             .ok_or(CoreError::InvalidId("memory row out of range"))?;
-        *r = from_words(w);
+        *r = stored;
         Ok(())
     }
 
+    /// EKIT-AIHASH v1 of every row's perception memory from `seed`, for a
+    /// lockstep or rollback checksum next to [`crate::decisions_hash`] and
+    /// [`crate::LifeTable::state_hash`] (pass the previous hash as `seed` to
+    /// chain them): everything in the table that later perceive calls and
+    /// decisions depend on. The lanes of [`crate::statehash`] are fed, row
+    /// by row in index order, the row's 186 32-bit values packed two to a
+    /// word (`a | b << 32`, floats by their bits, signed cells as two's
+    /// complement), 93 words a row, and `rows` is the number of rows. A
+    /// row's values, in order:
+    ///
+    /// ```text
+    /// pulses, suspicion, has_last_known, last_target_id, last_kind,
+    /// last_known x y z, last_age, pos x y z, the 10 outputs (OUT_* order),
+    /// stimulus cursor, stimulus count,
+    /// 8 stimuli: kind, source_id, pos x y z, strength, age_pulses, 0,
+    /// searched count, 16 searched spots: cell x y z, weight,
+    /// known count, 8 known targets: target_id, familiarity, threat, age_pulses
+    /// ```
+    ///
+    /// Ring slots past their count hold their cleared value (0, and
+    /// `NO_ID` for a known target's id), so equal memories hash equal. The
+    /// duplicate-row check's scratch is not part of it. Allocates nothing.
+    pub fn state_hash(&self, seed: u64) -> u64 {
+        const _: () = assert!(
+            ROW_WORDS == 186
+                && MAX_STIMULI == 8
+                && MAX_SEARCHED == 16
+                && MAX_KNOWN_TARGETS == 8
+                && PERCEPTION_OUTPUTS == 10,
+            "EKIT-AIHASH v1 memory rows"
+        );
+        let mut h = crate::statehash::Lanes::new(seed);
+        for r in &self.rows {
+            for p in words_of(r).as_chunks::<2>().0 {
+                h.word(u64::from(p[0]) | u64::from(p[1]) << 32);
+            }
+        }
+        h.finish(self.rows.len() as u64)
+    }
+
     /// FNV-1a over every row's state words, in row order: two tables with
-    /// the same digest hold the same bits.
+    /// the same digest hold the same bits. [`Self::state_hash`] is the
+    /// lockstep checksum (the same family as the decision and life
+    /// hashes); this digest is kept for existing callers.
     pub fn digest(&self) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
         for r in &self.rows {
@@ -1513,7 +1530,34 @@ impl MemoryTable {
     }
 }
 
+/// Decode one stored memory row ([`ROW_WORDS`] words), refusing words that
+/// no perceive call can produce: a ring length over its capacity or a ring
+/// cursor out of range. Every slice and index of a row relies on these, so
+/// stored words (a replay file) pass through here before they are used.
+pub(crate) fn check_row_words(w: &[u32]) -> Result<MemoryRow> {
+    if w.len() < ROW_WORDS {
+        return Err(CoreError::InvalidShape("memory row words cut short"));
+    }
+    let r: MemoryRow = from_words(w);
+    r.validate()?;
+    Ok(r)
+}
+
 impl MemoryRow {
+    /// Ring lengths within capacity and the stimulus cursor in range.
+    fn validate(&self) -> Result<()> {
+        if self.stim_next as usize >= MAX_STIMULI
+            || self.stim_len as usize > MAX_STIMULI
+            || self.searched_len as usize > MAX_SEARCHED
+            || self.known_len as usize > MAX_KNOWN_TARGETS
+        {
+            return Err(CoreError::InvalidInput(
+                "memory row: a ring length or cursor is out of range",
+            ));
+        }
+        Ok(())
+    }
+
     fn reset(&mut self, cfg: &MemoryConfig) {
         *self = MemoryRow {
             last_target_id: NO_ID,
@@ -1635,5 +1679,110 @@ mod tests {
         let mut c = MemoryConfig::default();
         c.reserved[3] = 1;
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn stored_rows_with_out_of_range_rings_are_refused() {
+        let mut m = MemoryTable::new(&MemoryConfig::default(), 2).unwrap();
+        let good = m.row_words(0).unwrap().to_vec();
+        assert!(m.set_row_words(1, &good).is_ok());
+        let fresh = m.row_words(1).unwrap().to_vec();
+        let mut bad = |f: fn(&mut MemoryRow)| {
+            let mut r: MemoryRow = from_words(&good);
+            f(&mut r);
+            assert!(m.set_row_words(1, words_of(&r)).is_err());
+            // Refused words change nothing.
+            assert_eq!(m.row_words(1).unwrap(), &fresh[..]);
+        };
+        bad(|r| r.stim_len = 1000);
+        bad(|r| r.stim_len = MAX_STIMULI as u32 + 1);
+        bad(|r| r.stim_next = MAX_STIMULI as u32);
+        bad(|r| r.stim_next = u32::MAX);
+        bad(|r| r.searched_len = MAX_SEARCHED as u32 + 1);
+        bad(|r| r.known_len = u32::MAX);
+        // Full rings are valid.
+        let mut r: MemoryRow = from_words(&good);
+        r.stim_len = MAX_STIMULI as u32;
+        r.stim_next = MAX_STIMULI as u32 - 1;
+        r.searched_len = MAX_SEARCHED as u32;
+        r.known_len = MAX_KNOWN_TARGETS as u32;
+        assert!(m.set_row_words(1, words_of(&r)).is_ok());
+    }
+
+    /// The written-out EKIT-AIHASH v1 (statehash module docs) over the
+    /// documented row values, independent of `Lanes`.
+    fn spec_hash(m: &MemoryTable, seed: u64) -> u64 {
+        const M: u64 = 0x9e37_79b9_7f4a_7c15;
+        const K: [u64; 4] = [
+            0x243f_6a88_85a3_08d3,
+            0x1319_8a2e_0370_7344,
+            0xa409_3822_299f_31d0,
+            0x082e_fa98_ec4e_6c89,
+        ];
+        let mut lane = K.map(|k| seed ^ k);
+        let mut j = 0usize;
+        for row in 0..m.rows() {
+            let u = m.row_words(row).unwrap();
+            assert_eq!(u.len(), 186);
+            for p in u.chunks(2) {
+                let w = u64::from(p[0]) | u64::from(p[1]) << 32;
+                lane[j % 4] = (lane[j % 4] ^ w).rotate_left(29).wrapping_mul(M);
+                j += 1;
+            }
+        }
+        let mut h = lane[0]
+            ^ lane[1].rotate_left(16)
+            ^ lane[2].rotate_left(32)
+            ^ lane[3].rotate_left(48)
+            ^ u64::from(m.rows());
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        h ^ (h >> 33)
+    }
+
+    #[test]
+    fn the_memory_hash_is_the_documented_aihash_and_sees_every_word() {
+        let mut m = MemoryTable::new(&MemoryConfig::default(), 3).unwrap();
+        let inp = PerceiveInput {
+            row: 1,
+            pos: [1.0, 0.0, 0.0],
+            facing: [1.0, 0.0, 0.0],
+            target_count: 1,
+            targets: [
+                target(7, [4.0, 0.0, 0.0]),
+                PerceiveTarget::default(),
+                PerceiveTarget::default(),
+                PerceiveTarget::default(),
+            ],
+            damage: 0.5,
+            ..PerceiveInput::default()
+        };
+        m.perceive(&[inp], &[]).unwrap();
+        for seed in [0, 1, 0xdead_beef] {
+            assert_eq!(m.state_hash(seed), spec_hash(&m, seed));
+        }
+        let h = m.state_hash(5);
+        assert_ne!(h, m.state_hash(6), "the seed counts");
+        // The test vector in docs/lockstep.md (default config).
+        let fresh = MemoryTable::new(&MemoryConfig::default(), 3).unwrap();
+        let v = fresh.state_hash(0);
+        assert_eq!(
+            v, 0xb580_4fb9_a3c5_457b,
+            "fresh 3-row memory, seed 0: {v:#018x}"
+        );
+        // Any one word of any row changes it.
+        let base: Vec<u32> = m.row_words(2).unwrap().to_vec();
+        for i in [0, 1, 21, 185] {
+            let mut w = base.clone();
+            w[i] ^= 1;
+            if check_row_words(&w).is_err() {
+                continue;
+            }
+            let mut t = m.clone();
+            t.set_row_words(2, &w).unwrap();
+            assert_ne!(t.state_hash(5), h, "word {i}");
+        }
     }
 }

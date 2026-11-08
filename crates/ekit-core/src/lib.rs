@@ -1,21 +1,76 @@
 //! # ekit-core
 //!
-//! Core of the Ekit:
+//! The Ekit decision engine: deterministic NPC decisions, bit-identical on
+//! every machine.
 //!
-//! * [`tensor`] – structure-of-arrays tensor storage over one contiguous `f32` arena.
-//! * [`cpu`] – CPU reference kernels (ground truth for tests).
-//! * [`graph`] – a minimal static compute graph (`add`, `mul`, `matmul`, `relu`,
-//!   `softmax`, `sum_last`, `max_last`, `sum_all`, `max_all`) with a CPU executor.
-//! * [`gpu`] – headless `wgpu` context, the fixed GPU ring buffer, WGSL kernels and
-//!   the GPU executor.
+//! * [`brain`] – one readable text brain per role (verbs, features, styles,
+//!   goals, modes); [`thinker::ObservationAdapter`] maps game fields onto it.
+//! * [`thinker`] – the CPU thinker: a batch of NPC rows in, one decision
+//!   (verb, target, waypoint, score) per row out, with no allocation per call.
+//! * [`crowd`], [`shares`], [`squad`], [`life`], [`perception`] – crowds
+//!   decided a slice per frame, budget splits, followers, long-term goals and
+//!   perception memory.
+//! * [`replay`], [`train`](mod@train), [`swap`] – bug-report replays, the offline
+//!   training log and hot-swap of brains.
+//! * [`gpu`] (cargo feature `gpu`) – an optional wgpu profile: the GPU
+//!   thinker and a small compute graph over a fixed ring buffer.
 //!
-//! ## Ring-buffer rule
-//! Every GPU buffer is created once in [`gpu::GpuEngine::new`]. Per-frame work only
-//! sub-allocates ranges inside fixed ring segments and recycles them; no buffer is
-//! created or destroyed afterwards. [`gpu::GpuEngine::buffer_creations`] exposes a
-//! counter that tests use to prove this.
+//! A brain from text, then one batch of two NPCs (one row of features each,
+//! no adapter):
+//!
+//! ```
+//! use ekit_core::{Brain, CpuThinker, Decision, NpcCandidates};
+//!
+//! let brain = Brain::from_text(
+//!     "brain_version = 1
+//! schema_version = 1
+//! confidence_threshold = 0.0
+//! safe_action = rest
+//! features = tired, task
+//!
+//! action rest
+//!   feature tired 4.0
+//!
+//! action work
+//!   feature task 4.0
+//!   feature tired -4.0
+//! ",
+//! )?;
+//! let (rest, work) = (brain.verb_id("rest").unwrap(), brain.verb_id("work").unwrap());
+//!
+//! // Allocated once; a call allocates nothing.
+//! let mut thinker = CpuThinker::new(&brain, 64, 0)?;
+//! // `tired, task` per NPC: the first is exhausted, the second fresh.
+//! let features = [1.0, 0.2, 0.0, 1.0];
+//! let candidates: Vec<NpcCandidates> = (0..2)
+//!     .map(|npc_id| {
+//!         let mut c = NpcCandidates { npc_id, ..NpcCandidates::default() };
+//!         c.legal_count = 2;
+//!         c.legal_verbs[..2].copy_from_slice(&[rest, work]);
+//!         c
+//!     })
+//!     .collect();
+//! let mut decisions = [Decision::default(); 2];
+//! let state_version = 1;
+//! let report = thinker.think_batch(
+//!     &brain,
+//!     state_version,
+//!     None,
+//!     &features,
+//!     2, // floats per row: the brain's feature count
+//!     &candidates,
+//!     &mut decisions,
+//!     2,
+//! )?;
+//! assert_eq!(report.rows_processed, 2);
+//! assert_eq!(decisions[0].verb_id, rest);
+//! assert_eq!(decisions[1].verb_id, work);
+//! # Ok::<(), ekit_core::CoreError>(())
+//! ```
 
 #![deny(unsafe_op_in_unsafe_fn)]
+// Library code reports errors instead of panicking; tests may unwrap.
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![warn(missing_docs)]
 
 pub mod brain;
@@ -93,7 +148,7 @@ pub use swap::{BrainSlots, StageReport};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
     apply_decisions, legal_slot, CpuThinker, Decision, FieldMapping, NpcCandidates,
-    ObservationAdapter, ThinkReport, TraceEntry, TraceReason, MAX_THINKER_BATCH,
+    ObservationAdapter, RowStatus, ThinkReport, TraceEntry, TraceReason, MAX_THINKER_BATCH,
     MAX_THINKER_THREADS, MIN_ROWS_PER_THREAD, TARGET_FEATURE_SLOTS,
 };
 pub use train::{train, train_file, TrainFile, TrainLog, TrainOptions, TrainReport, TrainRow};

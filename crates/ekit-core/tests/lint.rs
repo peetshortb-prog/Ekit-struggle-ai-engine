@@ -24,7 +24,7 @@ fn the_example_brains_are_clean_apart_from_life_lines() {
         "../../examples/diplomat.brain",
         "../../examples/showcase_soldier.brain",
         "../../examples/roles/guard_params.brain",
-        "../../examples/roles/sniper.brain",
+        "../../examples/sniper.brain",
         "../../examples/considerations_soldier.brain",
         "../../examples/stealth_guard_perception.brain",
         "../../examples/companion_perception.brain",

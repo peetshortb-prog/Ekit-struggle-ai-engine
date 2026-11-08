@@ -27,7 +27,7 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn a_sniper_is_the_rifleman_with_three_actions_changed() {
     let base = Brain::load_path(&examples().join("sample_role.brain")).unwrap();
-    let sniper = Brain::load_path(&examples().join("roles/sniper.brain")).unwrap();
+    let sniper = Brain::load_path(&examples().join("sniper.brain")).unwrap();
     assert_eq!(sniper.action_names(), base.action_names());
     assert_eq!(sniper.goals().len(), base.goals().len());
     let flank = sniper.verb_id("flank").unwrap() as usize;
@@ -106,4 +106,35 @@ fn an_error_in_an_included_file_names_that_file_and_line() {
     let (_, msg) = line_msg(Brain::load_path(&d.join("a.brain")).unwrap_err());
     assert!(msg.contains("includes itself"), "{msg}");
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_file_error_keeps_the_path_and_the_io_error_kind() {
+    let d = scratch("file_errors");
+    let missing = d.join("missing.brain");
+    match Brain::load_path(&missing).unwrap_err() {
+        CoreError::File {
+            path, kind, what, ..
+        } => {
+            assert_eq!(path, missing);
+            assert_eq!(kind, std::io::ErrorKind::NotFound);
+            assert_eq!(what, "brain file");
+        }
+        other => panic!("expected a file error, got {other:?}"),
+    }
+    // A folder (InvalidInput where it opens, PermissionDenied on Windows).
+    let e = Brain::load_path(&d).unwrap_err();
+    assert!(matches!(&e, CoreError::File { .. }), "{e:?}");
+    assert!(e.to_string().contains("file_errors"), "{e}");
+    let e = ekit_core::replay_file(&d.join("missing.ekreplay")).unwrap_err();
+    assert!(
+        matches!(
+            &e,
+            CoreError::File {
+                kind: std::io::ErrorKind::NotFound,
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }

@@ -53,11 +53,13 @@ Why it holds:
 
 ## What is not
 
-- **The time-budgeted crowd filler.** Which NPCs a budgeted frame
-  (`ekt_thinker_think_budget` with a `budget_ns`) reaches depends on the
-  machine's speed. Each decision it makes is deterministic, but the set of
-  rows decided in a frame is not. For lockstep or replays, use
-  `ekt_crowd_set_fixed_rows`, not a time budget.
+- **The wall-clock crowd budget (opt-in).** A crowd is fixed-rows by
+  default (256 NPCs per frame, or `ekt_crowd_set_fixed_rows(crowd, n)`).
+  Opting in to the wall-clock budget (`ekt_crowd_set_fixed_rows(crowd, 0)`;
+  Rust `CrowdCursor::with_wall_clock_budget`) makes which NPCs a frame
+  reaches depend on the machine's speed. Each decision it makes is
+  deterministic, but the set of rows decided in a frame is not; such frames
+  report `wall_clock = 1`. Keep the fixed default for lockstep or replays.
 - **The GPU paths** (experimental): the GPU tensor engine, the GPU thinker
   and GPU jobs through the helper. GPU float sums may differ by driver and
   are tree-ordered in f32, so they are not bit-identical to the CPU nor
@@ -76,13 +78,14 @@ Why it holds:
 The promise is tested, not assumed.
 
 - **Golden replays.** `crates/ekit-core/tests/golden.rs` holds a battle
-  recorded once on Linux x86_64 (`tests/golden/battle.ekreplay`: every verb,
+  recorded once on Linux x86_64 (`tests/golden/battle.uaereplay`: every verb,
   every curve kind, two styles, interrupts, rows with nothing legal). CI
   re-decides it on Linux x86_64 and ARM64, macOS ARM, Windows x86_64 and
-  WebAssembly (wasmtime) against one digest (the tiers are below) (an FNV-1a hash over every decision's bits). If any of them decides
+  WebAssembly (wasmtime) against one digest, an FNV-1a hash over every
+  decision's bits (the tiers are below). If any of them decides
   a single bit differently, the test fails and says where. CI also
-  re-decides the older golden battles (`battle-format2.ekreplay`,
-  `battle-format3.ekreplay`), so older replay formats keep working.
+  re-decides the older golden battles (`battle-format2.uaereplay`,
+  `battle-format3.uaereplay`), so older replay formats keep working.
 - **Decision-math version.** Every replay file carries the decision-math
   version it was decided with (`DECISION_MATH_VERSION`, replay format 2 and
   later); a file from other math says so instead of silently failing to
@@ -199,8 +202,8 @@ Notes:
 The engine controls its own math; it cannot control what the host gives it
 or how the host's process is set up.
 
-- **Do not use a time budget where you need repeatability.** Lockstep
-  multiplayer and replays need `ekt_crowd_set_fixed_rows`.
+- **Do not opt in to the wall-clock budget where you need repeatability.**
+  Lockstep multiplayer and replays keep the fixed-rows default.
 - **Do not use the GPU paths where you need repeatability.** Route
   lockstep and replayed decisions to the CPU thinker.
 - **Send the same inputs.** The engine's result is a function of the rows,

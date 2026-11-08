@@ -1,7 +1,6 @@
-/* C game loop using the optional helper process (ekt_remote_*, ABI 5;
- * the text-brain CPU thinker through the helper is ABI 7; the whole pulse
- * through the helper - threads, life, budget filler, hot-swap - is ABI 8; the
- * GPU thinker in the helper is ABI 9).
+/* C game loop using the optional helper process (ekt_remote_*): the
+ * text-brain CPU thinker, the whole pulse (threads, life, budget filler,
+ * hot-swap) and the GPU thinker, all through the helper.
  * The GPU engine runs in a separate ekt-host process; the loop submits a
  * job, polls it once per frame (never blocking) and reads it when done.
  * Midway the host is hard-killed (ekt_remote_kill_host, as a driver crash

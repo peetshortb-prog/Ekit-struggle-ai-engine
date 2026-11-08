@@ -1,0 +1,125 @@
+name: Hardening
+
+# Extra checks of the engine core and the C ABI: Miri, sanitizers, a
+# panic = "abort" build, a 32-bit build with the golden battles, and the
+# headers as C11 and C++. Linux only, and only when the crates or this file
+# change, to keep them cheap.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "crates/**"
+      - "examples/**"
+      - ".github/workflows/hardening.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: hardening-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  miri:
+    name: Miri (CPU-only core subset)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo miri test (unit tests of the plain-data modules)
+        # The FP-mode guard skips its inline assembly under Miri (see fpenv).
+        run: |
+          cargo miri setup
+          cargo miri test -p ekit-core --no-default-features --lib -- \
+            dmath:: cpu:: compact:: curve:: statehash::
+
+  sanitizers:
+    name: ASan (FFI tests) + ASan/UBSan (C examples)
+    runs-on: ubuntu-latest
+    env:
+      # Leak checks stay off: the test binaries keep per-thread state alive.
+      ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo test ekit-ffi under AddressSanitizer
+        # An explicit --target keeps the flag off build scripts and proc macros.
+        env:
+          RUSTFLAGS: -Zsanitizer=address
+          RUSTDOCFLAGS: -Zsanitizer=address
+        run: cargo test -p ekit-ffi --no-default-features --target x86_64-unknown-linux-gnu --tests
+      - name: Build the CPU-only library
+        run: cargo build -p ekit-ffi --no-default-features
+      - name: C examples with -fsanitize=address,undefined
+        run: |
+          for ex in think_cpu core_smoke; do
+            cc -std=c11 -g -fno-omit-frame-pointer -fsanitize=address,undefined \
+              -fno-sanitize-recover=undefined -Wall -Wextra -Werror \
+              -I crates/ekit-ffi/include crates/ekit-ffi/examples/c/$ex.c \
+              target/debug/libekt.a -lpthread -ldl -lm -o target/asan_$ex
+            ./target/asan_$ex 2>&1 | tee asan_$ex.log
+            grep -q '^ok: ' asan_$ex.log
+          done
+
+  panic_abort:
+    name: panic = "abort" build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the CPU-only library with panic = "abort"
+        # The shipped profile unwinds (every entry point catches panics);
+        # this only proves a game that builds with abort can still link it.
+        run: cargo build -p ekit-ffi --no-default-features --release --config 'profile.release.panic="abort"'
+
+  i686:
+    name: i686 Linux (golden battles, ABI layout)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the 32-bit C toolchain
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-multilib
+      - name: Golden battles (i686)
+        run: cargo test -p ekit-core --target i686-unknown-linux-gnu --test golden
+      - name: CPU-only library and the ABI layout test (i686)
+        run: |
+          cargo build -p ekit-ffi --no-default-features --target i686-unknown-linux-gnu
+          cargo test -p ekit-ffi --no-default-features --target i686-unknown-linux-gnu --test abi_layout
+
+  headers:
+    name: Headers as C11, C++17 and 32-bit C
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile ekt.h and ekt_core.h
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q gcc-multilib g++
+          for h in ekt.h ekt_core.h; do
+            echo "#include \"$h\"" > hdr.c
+            g++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -x c++ -I crates/ekit-ffi/include hdr.c
+            gcc -std=c11 -Wall -Wextra -Werror -pedantic -fsyntax-only -I crates/ekit-ffi/include hdr.c
+            gcc -m32 -std=c11 -Wall -Wextra -Werror -fsyntax-only -I crates/ekit-ffi/include hdr.c
+            echo "$h: ok"
+          done

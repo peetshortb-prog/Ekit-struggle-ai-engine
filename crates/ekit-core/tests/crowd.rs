@@ -136,7 +136,7 @@ fn a_budgeted_frame_stops_in_time_and_the_cap_adapts() {
     const POP: usize = 200_000;
     let (raw, cands) = population(POP, f, verbs);
     let mut th = CpuThinker::new(&brain, 4096, 256).unwrap();
-    let mut cur = CrowdCursor::new(POP as u32).unwrap();
+    let mut cur = CrowdCursor::with_wall_clock_budget(POP as u32).unwrap();
     let mut dec = vec![Decision::default(); POP];
     let untouched = Decision::default();
 
@@ -155,6 +155,7 @@ fn a_budgeted_frame_stops_in_time_and_the_cap_adapts() {
         )
         .unwrap();
     assert_eq!(r.rows_decided, FIRST_FRAME_ROWS);
+    assert_eq!(r.wall_clock, 1, "time chose this frame");
     assert_eq!(r.first_row, 0);
     assert_eq!(r.next_row, FIRST_FRAME_ROWS);
     assert!(
@@ -246,8 +247,8 @@ fn several_brains_share_one_frame_budget() {
     let (raw_a, cands_a) = population(50_000, f, verbs);
     let (raw_b, cands_b) = population(30_000, f, verbs);
     let mut th = CpuThinker::new(&brain, 2048, 16).unwrap();
-    let mut ca = CrowdCursor::new(50_000).unwrap();
-    let mut cb = CrowdCursor::new(30_000).unwrap();
+    let mut ca = CrowdCursor::with_wall_clock_budget(50_000).unwrap();
+    let mut cb = CrowdCursor::with_wall_clock_budget(30_000).unwrap();
     let mut da = vec![Decision::default(); 50_000];
     let mut db = vec![Decision::default(); 30_000];
     let mut total_b = 0u32;
@@ -293,8 +294,8 @@ fn several_brains_share_one_frame_budget() {
     // frame (3 of 4 shares); what it leaves flows to ambient; the frame's total is bounded.
     let mut shares = BudgetShares::from_text("combat 3\nambient 1").unwrap();
     let (combat, ambient) = (shares.id("combat").unwrap(), shares.id("ambient").unwrap());
-    let mut ca = CrowdCursor::new(50_000).unwrap();
-    let mut cb = CrowdCursor::new(30_000).unwrap();
+    let mut ca = CrowdCursor::with_wall_clock_budget(50_000).unwrap();
+    let mut cb = CrowdCursor::with_wall_clock_budget(30_000).unwrap();
     let mut sum_a = 0u64;
     let mut sum_b = 0u64;
     let (mut offered_a, mut offered_b) = (0u64, 0u64);

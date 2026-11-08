@@ -1,4 +1,4 @@
-//! Hot-swap of a role's brain and observation adapter (build-order step 4).
+//! Hot-swap of a role's brain and observation adapter.
 //!
 //! [`BrainSlots`] owns two brain + adapter pairs from creation: the live pair
 //! the game thinks with, and an inactive slot. A new pair is swapped in two

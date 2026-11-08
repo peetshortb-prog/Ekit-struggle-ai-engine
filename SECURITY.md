@@ -60,6 +60,8 @@ pinned by such a test.
 
 Limits that keep parsing bounded: a brain text is at most
 `MAX_BRAIN_TEXT_BYTES` (1 MiB) after `include` and `const` are resolved, a
-`const` value at most 64 bytes, `include` reads only regular files, and every
+`const` value at most 64 bytes, `include` reads only regular files inside
+the folder of the brain being loaded (absolute paths and paths leading above
+it are refused), and every
 count read from a binary file is checked against a fixed maximum before
 anything is allocated.
