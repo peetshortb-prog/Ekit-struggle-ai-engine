@@ -1372,10 +1372,27 @@ pub extern "C" fn ekt_status_str(status: i32) -> *const c_char {
     s.as_ptr().cast()
 }
 
+/// The longest prefix of the UTF-8 `bytes` that has at most `max` bytes and
+/// ends on a character boundary: a truncated copy never ends in half a
+/// character.
+fn utf8_fit(bytes: &[u8], max: usize) -> usize {
+    if bytes.len() <= max {
+        return bytes.len();
+    }
+    let mut n = max;
+    // `bytes[n]` is the first byte left out; a continuation byte there means
+    // the character it belongs to started inside the copy.
+    while n > 0 && bytes[n] & 0xC0 == 0x80 {
+        n -= 1;
+    }
+    n
+}
+
 /// Copy the calling thread's last error message into `buf` (NUL-terminated,
-/// truncated to `buf_len - 1` bytes). Returns the full message length in bytes
-/// excluding the NUL, so a caller can retry with a larger buffer. `buf` may be
-/// NULL when `buf_len == 0`. The message is UTF-8. Every ekt call that returns
+/// truncated to at most `buf_len - 1` bytes, never inside a character).
+/// Returns the full message length in bytes excluding the NUL, so a caller
+/// can retry with a larger buffer. `buf` may be NULL when `buf_len == 0`.
+/// The message is UTF-8. Every ekt call that returns
 /// a `EktStatus` replaces it (a successful call clears it to ""), so read it
 /// right after the failing call, on the same thread. 0 means no message.
 ///
@@ -1388,7 +1405,7 @@ pub unsafe extern "C" fn ekt_last_error_message(buf: *mut c_char, buf_len: usize
             let e = e.borrow();
             let bytes = e.as_bytes();
             if !buf.is_null() && buf_len > 0 {
-                let n = bytes.len().min(buf_len - 1);
+                let n = utf8_fit(bytes, buf_len - 1);
                 // SAFETY: `buf` is non-null and valid for `buf_len` bytes by
                 // contract; we write `n + 1 <= buf_len` bytes, and `bytes` is a
                 // separate Rust allocation so the ranges cannot overlap.
@@ -3120,7 +3137,7 @@ pub unsafe extern "C" fn ekt_brain_feature_name(
             if buf.is_null() {
                 return Err(fail(EktStatus::NullPointer, "buf is NULL"));
             }
-            let n = bytes.len().min(buf_len - 1);
+            let n = utf8_fit(bytes, buf_len - 1);
             // SAFETY: `buf` is non-null and valid for `buf_len` writes.
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
@@ -3193,7 +3210,7 @@ pub unsafe extern "C" fn ekt_brain_name(
             if buf.is_null() {
                 return Err(fail(EktStatus::NullPointer, "buf is NULL"));
             }
-            let n = bytes.len().min(buf_len - 1);
+            let n = utf8_fit(bytes, buf_len - 1);
             // SAFETY: `buf` is non-null and valid for `buf_len` writes.
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
@@ -3269,7 +3286,7 @@ pub unsafe extern "C" fn ekt_brain_lint(
             if buf.is_null() {
                 return Err(fail(EktStatus::NullPointer, "buf is NULL"));
             }
-            let n = bytes.len().min(buf_len - 1);
+            let n = utf8_fit(bytes, buf_len - 1);
             // SAFETY: `buf` is non-null and valid for `buf_len` writes.
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
@@ -3765,7 +3782,7 @@ pub unsafe extern "C" fn ekt_explain_mode(
             if buf.is_null() {
                 return Err(fail(EktStatus::NullPointer, "buf is NULL"));
             }
-            let n = bytes.len().min(buf_len - 1);
+            let n = utf8_fit(bytes, buf_len - 1);
             // SAFETY: `buf` is non-null and valid for `buf_len` writes.
             unsafe {
                 ptr::copy_nonoverlapping(bytes.as_ptr().cast::<c_char>(), buf, n);
@@ -8147,6 +8164,23 @@ const _: () = assert!(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_truncated_message_never_splits_a_character() {
+        // "é" is 2 bytes, "€" 3.
+        let s = "ab\u{e9}\u{20ac}";
+        let b = s.as_bytes();
+        let fits: Vec<usize> = (0..=b.len()).map(|m| utf8_fit(b, m)).collect();
+        assert_eq!(fits, [0, 1, 2, 2, 4, 4, 4, 7]);
+        set_last_error("caf\u{e9}");
+        let mut buf = [0x7f as c_char; 5];
+        // SAFETY: `buf` is valid for its length.
+        let full = unsafe { ekt_last_error_message(buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(full, 5);
+        // SAFETY: NUL-terminated by the call.
+        let got = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+        assert_eq!(got.to_str().unwrap(), "caf", "the half 'é' is dropped");
+    }
+
     use super::*;
 
     #[test]

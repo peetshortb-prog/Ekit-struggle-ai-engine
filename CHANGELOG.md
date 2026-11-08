@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `ekt_last_error_message`, the name getters and the text exports truncate
+  at a character boundary, so a short buffer no longer ends in half a UTF-8
+  character.
 - Every array the C ABI reads or writes is checked for alignment: a
   misaligned pointer returns `EKT_STATUS_INVALID_ARGUMENT` ("<arg> is
   misaligned") instead of undefined behaviour. The header's conventions say

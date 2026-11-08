@@ -1287,9 +1287,10 @@ uint32_t ekt_abi_version(void);
 const char *ekt_status_str(int32_t status);
 
 // Copy the calling thread's last error message into `buf` (NUL-terminated,
-// truncated to `buf_len - 1` bytes). Returns the full message length in bytes
-// excluding the NUL, so a caller can retry with a larger buffer. `buf` may be
-// NULL when `buf_len == 0`. The message is UTF-8. Every ekt call that returns
+// truncated to at most `buf_len - 1` bytes, never inside a character).
+// Returns the full message length in bytes excluding the NUL, so a caller
+// can retry with a larger buffer. `buf` may be NULL when `buf_len == 0`.
+// The message is UTF-8. Every ekt call that returns
 // a `EktStatus` replaces it (a successful call clears it to ""), so read it
 // right after the failing call, on the same thread. 0 means no message.
 //
