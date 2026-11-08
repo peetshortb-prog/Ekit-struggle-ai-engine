@@ -7,12 +7,66 @@
 //!   goals, modes); [`thinker::ObservationAdapter`] maps game fields onto it.
 //! * [`thinker`] – the CPU thinker: a batch of NPC rows in, one decision
 //!   (verb, target, waypoint, score) per row out, with no allocation per call.
-//! * [`crowd`], [`shares`], [`squad`], [`life`], [`perception`] – time-budgeted
-//!   crowds, budget splits, followers, long-term goals and perception memory.
+//! * [`crowd`], [`shares`], [`squad`], [`life`], [`perception`] – crowds
+//!   decided a slice per frame, budget splits, followers, long-term goals and
+//!   perception memory.
 //! * [`replay`], [`train`](mod@train), [`swap`] – bug-report replays, the offline
 //!   training log and hot-swap of brains.
 //! * [`gpu`] (cargo feature `gpu`) – an optional wgpu profile: the GPU
 //!   thinker and a small compute graph over a fixed ring buffer.
+//!
+//! A brain from text, then one batch of two NPCs (one row of features each,
+//! no adapter):
+//!
+//! ```
+//! use ekit_core::{Brain, CpuThinker, Decision, NpcCandidates};
+//!
+//! let brain = Brain::from_text(
+//!     "brain_version = 1
+//! schema_version = 1
+//! confidence_threshold = 0.0
+//! safe_action = rest
+//! features = tired, task
+//!
+//! action rest
+//!   feature tired 4.0
+//!
+//! action work
+//!   feature task 4.0
+//!   feature tired -4.0
+//! ",
+//! )?;
+//! let (rest, work) = (brain.verb_id("rest").unwrap(), brain.verb_id("work").unwrap());
+//!
+//! // Allocated once; a call allocates nothing.
+//! let mut thinker = CpuThinker::new(&brain, 64, 0)?;
+//! // `tired, task` per NPC: the first is exhausted, the second fresh.
+//! let features = [1.0, 0.2, 0.0, 1.0];
+//! let candidates: Vec<NpcCandidates> = (0..2)
+//!     .map(|npc_id| {
+//!         let mut c = NpcCandidates { npc_id, ..NpcCandidates::default() };
+//!         c.legal_count = 2;
+//!         c.legal_verbs[..2].copy_from_slice(&[rest, work]);
+//!         c
+//!     })
+//!     .collect();
+//! let mut decisions = [Decision::default(); 2];
+//! let state_version = 1;
+//! let report = thinker.think_batch(
+//!     &brain,
+//!     state_version,
+//!     None,
+//!     &features,
+//!     2, // floats per row: the brain's feature count
+//!     &candidates,
+//!     &mut decisions,
+//!     2,
+//! )?;
+//! assert_eq!(report.rows_processed, 2);
+//! assert_eq!(decisions[0].verb_id, rest);
+//! assert_eq!(decisions[1].verb_id, work);
+//! # Ok::<(), ekit_core::CoreError>(())
+//! ```
 
 #![deny(unsafe_op_in_unsafe_fn)]
 // Library code reports errors instead of panicking; tests may unwrap.
