@@ -6,7 +6,7 @@
 #                             the same key (bias, feature <f>, target <t>, ...)
 #                             replaces the old one, a new key is added
 
-include ../sample_role.brain
+include sample_role.brain
 
 const PATIENCE = 4
 

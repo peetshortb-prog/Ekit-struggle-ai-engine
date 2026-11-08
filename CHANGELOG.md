@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `include` is confined to the folder of the brain being loaded and the
+  folders below it: an absolute path, or one that leads above that folder
+  (`..`, or a link pointing outside), is refused with a line error instead
+  of reading any file on the machine. `examples/roles/sniper.brain` moved to
+  `examples/sniper.brain` (next to the base it includes).
 - Perception memory joins the lockstep checksum: `MemoryTable::state_hash`
   / `ekt_memory_hash` is EKIT-AIHASH v1 over every memory row, the same
   family as `ekt_decisions_hash` and `ekt_life_hash` (chain them by passing

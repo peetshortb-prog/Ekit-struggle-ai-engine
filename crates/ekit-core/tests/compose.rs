@@ -27,7 +27,7 @@ fn scratch(name: &str) -> PathBuf {
 #[test]
 fn a_sniper_is_the_rifleman_with_three_actions_changed() {
     let base = Brain::load_path(&examples().join("sample_role.brain")).unwrap();
-    let sniper = Brain::load_path(&examples().join("roles/sniper.brain")).unwrap();
+    let sniper = Brain::load_path(&examples().join("sniper.brain")).unwrap();
     assert_eq!(sniper.action_names(), base.action_names());
     assert_eq!(sniper.goals().len(), base.goals().len());
     let flank = sniper.verb_id("flank").unwrap() as usize;

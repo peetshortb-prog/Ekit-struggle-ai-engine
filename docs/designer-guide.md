@@ -16,7 +16,7 @@ Every line in this guide appears in a real, tested file:
   styles. Start here.
 - `examples/showcase_soldier.brain`: the same rifleman with every designer
   line (curves, vetoes, commitment, timing, memory).
-- `examples/roles/sniper.brain`: composition (`include`, `const`,
+- `examples/sniper.brain`: composition (`include`, `const`,
   `override`).
 - `examples/roles/guard_params.brain`: one brain, many personalities
   (`times`).
@@ -584,7 +584,7 @@ load error with its line, not a lint.
 ## 10. Composition: 30 roles, not 30 copies
 
 ```text
-include ../sample_role.brain
+include sample_role.brain
 const PATIENCE = 4
 
 override action hold_cover
@@ -600,10 +600,15 @@ override action flank
 including file), `const AGGRO = 1.5` names a number used as `$AGGRO`, and
 `override action flank` changes an action declared earlier: a line with the
 same key (`bias`, `feature cover_dist`, `target threat`, `min_commit`, ...)
-replaces the old one, a new key is added. `examples/roles/sniper.brain` is
+replaces the old one, a new key is added. `examples/sniper.brain` is
 the sample rifleman with three actions changed. Errors inside an included
 file name that file and line. Includes need a file on disk (loading by
-path); `const` and `override` also work on text.
+path); `const` and `override` also work on text. An include must name a
+file in the folder of the brain being loaded or below it (`include
+shared/base.brain` works): absolute paths and paths that lead above that
+folder (`../`, or a link pointing outside) are refused with a line error, so
+a brain shipped by a mod cannot read other files on the player's machine.
+Put a family's base brain next to its roles.
 
 ## 11. Errors, lint and "why did it do that?"
 

@@ -18,6 +18,12 @@
 //! the file and line that caused them, even inside an included file.
 //! `include` needs a file on disk ([`crate::Brain::load_path`]);
 //! [`crate::Brain::from_text`] resolves `const` and `override` only.
+//!
+//! Includes are confined to the folder of the brain being loaded (the
+//! include root) and the folders below it: an absolute path, or a path
+//! that leads above the root (with `..` or through a link), is refused, so
+//! a brain file from a mod or a download cannot read other files on the
+//! machine.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -128,15 +134,39 @@ fn code(text: &str) -> &str {
 
 /// Resolve `include`, `const` and `override action` in `text`.
 /// `dir` is the folder of the file (`None`: `include` is refused).
+/// `dir` is also the include root: no include may leave it.
 pub(crate) fn compose(text: &str, dir: Option<&Path>) -> Result<Vec<SrcLine>> {
     let mut stack = Vec::new();
     let mut budget = MAX_BRAIN_TEXT_BYTES;
-    let lines = expand(text, dir, None, 0, 0, &mut stack, &mut budget)?;
+    let root = dir.and_then(canonical);
+    let lines = expand(
+        root.as_deref(),
+        text,
+        dir,
+        None,
+        0,
+        0,
+        &mut stack,
+        &mut budget,
+    )?;
     let lines = substitute_consts(lines)?;
     apply_overrides(lines)
 }
 
+/// Whether `canon` (from [`canonical`]) lies inside the canonical include
+/// `root`. A lexical path (no `canonicalize`) that still holds a `..`
+/// reaches above where it started and is refused too.
+fn inside(root: Option<&Path>, canon: &Path) -> bool {
+    let up = canon
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir));
+    !up && root.is_some_and(|r| canon.starts_with(r))
+}
+
+/// `root`: the canonical include root (see [`compose`]).
+#[allow(clippy::too_many_arguments)]
 fn expand(
+    root: Option<&Path>,
     text: &str,
     dir: Option<&Path>,
     file: Option<&str>,
@@ -169,8 +199,24 @@ fn expand(
                     "includes nest deeper than {MAX_INCLUDE_DEPTH}"
                 )));
             }
+            let outside = || {
+                place(format!(
+                    "'{name}' is outside the brain's folder: an include must name a file in the \
+                     folder of the brain being loaded or below it (no absolute path, no '..' above it)"
+                ))
+            };
+            if Path::new(name).has_root()
+                || Path::new(name)
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::Prefix(_)))
+            {
+                return Err(outside());
+            }
             let path = dir.join(name);
             let canon = canonical(&path).ok_or_else(|| place(format!("cannot open '{name}'")))?;
+            if !inside(root, &canon) {
+                return Err(outside());
+            }
             if stack.contains(&canon) {
                 return Err(place(format!("'{name}' includes itself")));
             }
@@ -184,6 +230,7 @@ fn expand(
                 Some(f) => format!("{f} > {name}"),
             };
             let inner = expand(
+                root,
                 &body,
                 sub_dir.as_deref(),
                 Some(&shown),
@@ -415,16 +462,74 @@ mod tests {
     }
 
     /// `include /dev/zero` read until memory ran out, and `include` of a
-    /// FIFO (or `/dev/stdin`) blocked forever: only a regular file is read.
+    /// FIFO (or `/dev/stdin`) blocked forever: only a regular file is read,
+    /// and only inside the include root.
     #[cfg(unix)]
     #[test]
     fn include_of_a_device_is_refused_without_reading_it() {
         let d = scratch("device");
         std::fs::write(d.join("a.brain"), "include /dev/zero\n").unwrap();
         let e = msg(Brain::load_path(&d.join("a.brain")).unwrap_err());
+        assert!(e.contains("outside the brain's folder"), "{e}");
+        // Inside the root, a folder (or any non-file) is not read either.
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("b.brain"), "include sub\n").unwrap();
+        let e = msg(Brain::load_path(&d.join("b.brain")).unwrap_err());
         assert!(e.contains("not a regular file"), "{e}");
         // The top file itself too.
         assert!(Brain::load_path(Path::new("/dev/zero")).is_err());
+    }
+
+    /// Includes cannot leave the folder of the brain being loaded: no
+    /// absolute path, no `..` above it, no link out of it.
+    #[test]
+    fn includes_are_confined_to_the_root_brains_folder() {
+        let d = scratch("confine");
+        let root = d.join("mod");
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(d.join("secret.brain"), BASE).unwrap();
+        std::fs::write(root.join("shared/base.brain"), BASE).unwrap();
+        let load = |body: &str| {
+            std::fs::write(root.join("role.brain"), body).unwrap();
+            Brain::load_path(&root.join("role.brain"))
+        };
+        // Below the root, and `..` that stays inside it, are fine.
+        assert!(load("include shared/base.brain\n").is_ok());
+        assert!(load("include shared/../shared/base.brain\n").is_ok());
+        // A nested include may go up again, as long as it stays inside.
+        std::fs::write(
+            root.join("shared/up.brain"),
+            "include ../shared/base.brain\n",
+        )
+        .unwrap();
+        assert!(load("include shared/up.brain\n").is_ok());
+        let mut bodies = vec![
+            "include ../secret.brain\n".to_owned(),
+            "include shared/../../secret.brain\n".to_owned(),
+        ];
+        // An absolute path (when the temp folder's has no space to split on).
+        let abs = d.join("secret.brain").display().to_string();
+        if !abs.contains(char::is_whitespace) {
+            bodies.push(format!("include {abs}\n"));
+        }
+        for body in bodies {
+            let e = msg(load(&body).unwrap_err());
+            assert!(e.contains("outside the brain's folder"), "{body}: {e}");
+        }
+        // A nested file cannot escape either.
+        std::fs::write(
+            root.join("shared/out.brain"),
+            "include ../../secret.brain\n",
+        )
+        .unwrap();
+        let e = msg(load("include shared/out.brain\n").unwrap_err());
+        assert!(e.contains("outside the brain's folder"), "{e}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(d.join("secret.brain"), root.join("link.brain")).unwrap();
+            let e = msg(load("include link.brain\n").unwrap_err());
+            assert!(e.contains("outside the brain's folder"), "{e}");
+        }
     }
 
     /// A file that includes another many times, nested, grew exponentially
