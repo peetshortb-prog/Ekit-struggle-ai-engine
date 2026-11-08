@@ -25,8 +25,9 @@ past the parser is found too.
 | `train_log`    | `TrainFile::from_bytes` (`UAETRN01`), then `train`            | small recorded logs                      |
 | `compose`      | `Brain::load_path` with `include` (up to four files)          | the sniper role over its base, nesting   |
 | `remote_proto` | `ekit-remote` wire messages (first byte picks the message)    | one encoded message of each kind         |
+| `shares_text`  | `BudgetShares::from_text`, then one frame of slices           | two small share tables                   |
 
-**In CI** (`.github/workflows/fuzz.yml`, every push and pull request, Ubuntu,
+**In CI** (`.github/workflows/fuzz.yml`, every pull request and nightly, Ubuntu,
 nightly Rust): all targets are built with AddressSanitizer and debug
 assertions, then each runs 60 s from its seeds with `-timeout=10`
 (a hang), `-malloc_limit_mb=512` (an oversized allocation) and
