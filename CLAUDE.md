@@ -22,6 +22,7 @@ The cloud build machine has ~7 GB RAM: use `-j 1` or `-j 2` and delete `target/`
 ## Rules that are easy to break
 - **Determinism is a contract.** Any change to decisions bumps `DECISION_MATH_VERSION` and re-records goldens (`crates/ekit-core/tests/golden.rs`). Goldens must stay bit-exact otherwise.
 - **The C ABI is frozen.** No struct changes size, no signature changes; add new functions or use reserved words (0 = old behaviour).
+- **The 1.0 core is small.** `ekt_core.h` = `docs/api-1.0-core.txt` (at most 40, `scripts/check-core-api.py`); a new function goes to `ekt_experimental.h` unless the owner decides otherwise (`docs/api-1.0.md`). `ekit-ffi` is CPU-only by default; GPU/remote need `--features gpu,remote`.
 - **Feature freeze (master plan step 4):** no new `ekt_` function or format bump without a spec, vectors, an upgrader and a customer request.
 - No `HashMap` iteration, wall clock (`Instant`), or allocation in the per-tick decision path (`tests/thinker_alloc.rs` enforces allocation-free ticks). `think_budget` still reads the clock — known issue, do not copy it.
 - Format numbers stack across open PRs; check the newest open PR before picking a brain/replay format version.

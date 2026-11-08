@@ -98,7 +98,7 @@ examples and the sample brains), and CPU-only ones for Android, iOS and
 WebAssembly. From source (Rust 1.88 or later):
 
 ```sh
-cargo build -p ekit-ffi --release --no-default-features   # CPU-only libekt
+cargo build -p ekit-ffi --release                         # CPU-only libekt (default)
 cc -std=c99 -I crates/ekit-ffi/include game.c target/release/libekt.a \
    -lpthread -ldl -lm                                     # Linux
 ```
@@ -173,7 +173,8 @@ crates/
   ekit-core/   brains, CPU thinker, crowd, goals, replay, hot-swap; with the
                `gpu` feature also the wgpu context, ring buffer and executor
   ekit-ffi/    C ABI over ekit-core (libekt: cdylib + staticlib), headers include/ekt.h
-               (full) and include/ekt_core.h (the core tier)
+               (full), include/ekt_core.h (the frozen 1.0 core, docs/api-1.0.md) and
+               include/ekt_experimental.h (the rest, not covered by the ABI freeze)
   ekit-remote/ optional helper process: ekt-host binary + client over shared memory
   ekit-sync/   sync tracer: per-tick hashes of any game state, .ekitsync files, first divergence
 examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/),
@@ -197,7 +198,8 @@ cargo test --workspace
 cargo fmt --check
 ```
 
-GPU tests skip (print `SKIP`) when no adapter exists. Set `EKT_REQUIRE_GPU=1`
+The `ekit-ffi` GPU and helper paths are opt-in features; CI tests them with
+`cargo test --workspace --features ekit-ffi/gpu,ekit-ffi/remote`. GPU tests skip (print `SKIP`) when no adapter exists. Set `EKT_REQUIRE_GPU=1`
 to make a missing adapter fail instead. On headless Linux, Mesa's lavapipe
 works: `apt install mesa-vulkan-drivers`. CPU-only:
 `cargo test -p ekit-core` and `cargo test -p ekit-ffi --no-default-features`.
@@ -206,7 +208,7 @@ works: `apt install mesa-vulkan-drivers`. CPU-only:
 which builds Linux (x86_64, aarch64), Windows x86_64 and a macOS universal
 binary, full and CPU-only, plus CPU-only Android, iOS and WebAssembly, and
 drafts a GitHub release with `ekit-<version>-<target>.tar.gz` (`.zip` on
-Windows: the library, `include/ekt.h` and `ekt_core.h`, the `ekt-host` helper
+Windows: the library, `include/ekt.h`, `ekt_core.h` and `ekt_experimental.h`, the `ekt-host` helper
 in full builds, the C examples, the sample brains, these docs and
 `BUILD-INFO.txt`), `SHA256SUMS`, a CycloneDX SBOM and build-provenance
 attestations. Versioning, the release checklist and the signing secrets:
