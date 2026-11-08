@@ -6,7 +6,7 @@
   "description": "A replay file with bytes after the last record is refused with a plain error, never a crash.",
   "covers": ["replay error"],
   "file": "malformed-trailing-bytes.uaereplay",
-  "bytes": 31586,
+  "bytes": 31650,
   "expect": {
     "status": 2
   },

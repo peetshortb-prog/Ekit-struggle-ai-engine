@@ -798,8 +798,10 @@ typedef struct EktWhyTerm {
   // What it adds to the logit (feature terms) or multiplies the score by
   // (considerations).
   float contribution;
-  // The brain line it comes from: the action's `feature` line or the
-  // `consider` line (all zero without a source map).
+  // The brain line it comes from: the action's `feature` line, the
+  // row's style's `<action> feature` line when that style set the weight
+  // (`EKT_RULE_STYLE`), or the `consider` line (all zero without a source
+  // map).
   struct EktSourceSpan span;
   // That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
   uint32_t rule_id;
@@ -821,7 +823,7 @@ typedef struct EktWhyVeto {
   // That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
   uint32_t rule_id;
   // Always 0.
-  uint32_t reserved[2];
+  uint32_t reserved2[2];
 } EktWhyVeto;
 
 // Why one row decided what it did (`EktThinkArgs::out_why`), version
@@ -953,7 +955,7 @@ typedef struct EktThinkArgs {
   // `EKT_THINK_*` flags; 0 = the determinism checks on.
   uint64_t flags;
   // Must be 0.
-  uint64_t reserved[7];
+  uint64_t reserved2[7];
 } EktThinkArgs;
 
 // What `ekt_replay_check_file` found.
@@ -1229,6 +1231,16 @@ enum EktStatus ekt_think(struct EktThinker *thinker, const struct EktThinkArgs *
 //
 // `EKT_STATUS_INVALID_ARGUMENT` for a range outside the batch or with
 // `life` set (a life batch is decided by one `ekt_think` call).
+//
+// Determinism checks (as `ekt_think`, unless `EKT_THINK_UNCHECKED`): the
+// `npc_id` order check covers the range's rows and the boundary with the
+// row before `first_row`, so the ranges of a split batch check each
+// adjacent pair once (O(batch_rows) in all). The tick check accepts the
+// thinker's current tick as well as a newer one (the ranges of one batch
+// may share a thinker); only a later `ekt_think`, or a range call with a
+// newer tick, advances it. A batch repeated through range calls with the
+// same tick is therefore not detected: a game that decides each tick in
+// one call should use `ekt_think`.
 //
 // # Safety
 // As `ekt_think`. Ranges decided at the same time must not overlap.
@@ -1708,7 +1720,7 @@ EKT_LAYOUT(offsetof(EktWhyVeto, kind) == 4);
 EKT_LAYOUT(offsetof(EktWhyVeto, source) == 8);
 EKT_LAYOUT(offsetof(EktWhyVeto, span) == 12);
 EKT_LAYOUT(offsetof(EktWhyVeto, rule_id) == 20);
-EKT_LAYOUT(offsetof(EktWhyVeto, reserved) == 24);
+EKT_LAYOUT(offsetof(EktWhyVeto, reserved2) == 24);
 
 EKT_LAYOUT(sizeof(EktWhy) == 1216);
 EKT_LAYOUT64(EKT_ALIGNOF(EktWhy) == 4);
@@ -1761,7 +1773,7 @@ EKT_LAYOUT64(offsetof(EktThinkArgs, out_candidate) == 168);
 EKT_LAYOUT64(offsetof(EktThinkArgs, outcomes) == 176);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_why) == 184);
 EKT_LAYOUT64(offsetof(EktThinkArgs, flags) == 192);
-EKT_LAYOUT64(offsetof(EktThinkArgs, reserved) == 200);
+EKT_LAYOUT64(offsetof(EktThinkArgs, reserved2) == 200);
 
 EKT_LAYOUT(sizeof(EktExplainTerm) == 24);
 EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTerm) == 4);

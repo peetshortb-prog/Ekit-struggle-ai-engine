@@ -4,8 +4,8 @@
 //! form, under a stable rule id, and reaches the why snapshot.
 
 use ekit_core::brain::{
-    rule_id, rule_parts, RULE_ACTION, RULE_CONSIDER, RULE_COOLDOWN, RULE_CURVE, RULE_MIN_COMMIT,
-    RULE_TARGET, RULE_TERM,
+    rule_id, rule_parts, style_rule_id, RULE_ACTION, RULE_CONSIDER, RULE_COOLDOWN, RULE_CURVE,
+    RULE_MIN_COMMIT, RULE_STYLE, RULE_TARGET, RULE_TERM, STYLE_SLOT_BIAS, STYLE_SLOT_TARGET,
 };
 use ekit_core::{Brain, CpuThinker, Decision, NpcCandidates, ThinkArgs, ThinkOut, Why, NO_ID};
 
@@ -34,8 +34,67 @@ fn rule_ids_are_packed_and_round_trip() {
     assert_eq!(id, 2 << 28 | 3 << 14 | 17);
     assert_eq!(rule_parts(id), (RULE_TERM, 3, 17));
     assert_eq!(rule_id(0, 0, 0), None);
-    assert_eq!(rule_id(8, 0, 0), None);
+    assert_eq!(rule_id(9, 0, 0), None);
     assert_eq!(rule_id(RULE_ACTION, 1 << 14, 0), None);
+    // Style lines: style 1 to 7, `action << 13 | slot`.
+    let id = style_rule_id(2, 5, 17).unwrap();
+    assert_eq!(id, 8 << 28 | 2 << 25 | 5 << 13 | 17);
+    assert_eq!(rule_parts(id), (RULE_STYLE, 2, 5 << 13 | 17));
+    assert_eq!(rule_id(RULE_STYLE, 2, 5 << 13 | 17), Some(id));
+    assert_eq!(style_rule_id(0, 0, 0), None);
+    assert_eq!(style_rule_id(8, 0, 0), None);
+    assert_eq!(style_rule_id(1, 1 << 12, 0), None);
+    assert_eq!(style_rule_id(1, 0, 1 << 13), None);
+}
+
+#[test]
+fn style_block_lines_have_their_own_rule_ids() {
+    let brain = Brain::from_text(BRAIN).unwrap();
+    let lines: Vec<&str> = BRAIN.lines().collect();
+    let st = brain.style_id("aggressive").unwrap();
+    let advance = brain.verb_id("advance").unwrap();
+    let flank = brain.verb_id("flank").unwrap();
+    let hold = brain.verb_id("hold_cover").unwrap();
+    let threat = brain.feature_id("threat_level").unwrap();
+    let k = brain.target_feature_id("threat").unwrap();
+    let (style_line, _) = find(BRAIN, |l| l == "style aggressive");
+    for (a, slot, want) in [
+        (advance, threat, "advance feature threat_level 0.5"),
+        (advance, STYLE_SLOT_BIAS, "advance bias 1.0"),
+        (flank, STYLE_SLOT_TARGET + k, "flank target threat -0.2"),
+        (hold, STYLE_SLOT_BIAS, "hold_cover bias -0.5"),
+    ] {
+        let id = style_rule_id(st, a, slot).unwrap();
+        let r = brain.source_map().rule(id).unwrap();
+        assert_eq!(lines[r.line as usize - 1].trim(), want);
+        assert!(r.line > style_line);
+        assert_eq!(r.column, 3);
+    }
+    // The default style has no style lines; the binary form keeps them.
+    assert_eq!(brain.source_map().style_span(0, advance, threat), (0, 0, 0));
+    let back = Brain::from_bytes(&brain.to_bytes()).unwrap();
+    assert_eq!(back.source_map(), brain.source_map());
+}
+
+#[test]
+fn a_rule_id_resolves_only_against_the_brain_hash_it_came_from() {
+    let brain = Brain::from_text(BRAIN).unwrap();
+    let id = rule_id(RULE_ACTION, 1, 0).unwrap();
+    let h = brain.brain_hash();
+    assert_eq!(
+        brain.rule_for_hash(&h, id),
+        brain.source_map().rule(id).copied()
+    );
+    assert!(brain.rule_for_hash(&h, id).is_some());
+    // Another brain (an action inserted first): the same id names another
+    // action, so a tool holding the old hash gets nothing.
+    let other = Brain::from_text(&BRAIN.replace(
+        "action hold_cover\n",
+        "action wait\n  bias 0.1\n\naction hold_cover\n",
+    ))
+    .unwrap();
+    assert!(other.source_map().rule(id).is_some());
+    assert_eq!(other.rule_for_hash(&h, id), None);
 }
 
 #[test]
@@ -114,6 +173,10 @@ fn every_action_term_target_and_veto_has_its_line() {
             RULE_CONSIDER => "consider",
             RULE_MIN_COMMIT => "min_commit",
             RULE_COOLDOWN => "cooldown",
+            RULE_STYLE => {
+                let (_, _, b) = rule_parts(r.id);
+                brain.action_names()[(b >> 13) as usize].as_str()
+            }
             _ => unreachable!(),
         };
         assert!(text.starts_with(head), "{text}");
@@ -222,4 +285,49 @@ fn why_terms_and_vetoes_carry_their_lines() {
         "consider hp_ratio curve step at=0.9"
     );
     assert_eq!(v[0].rule_id, rule_id(RULE_CONSIDER, 0, 0).unwrap());
+}
+
+#[test]
+fn a_row_in_a_style_gets_the_style_line_of_the_weight_it_set() {
+    let brain = Brain::from_text(BRAIN).unwrap();
+    let lines: Vec<&str> = BRAIN.lines().collect();
+    let advance = brain.verb_id("advance").unwrap();
+    let threat = brain.feature_id("threat_level").unwrap();
+    // hp, ammo, cover, threat, goal_progress: threat dominates advance.
+    let feats = [0.1f32, 0.1, 0.5, 4.0, 0.0];
+    let term_line = |style: u32| {
+        let mut th = CpuThinker::new(&brain, 4, 0).unwrap();
+        let mut c = NpcCandidates {
+            npc_id: 1,
+            last_verb_id: NO_ID,
+            style_id: style,
+            ..NpcCandidates::default()
+        };
+        c.legal_count = 1;
+        c.legal_verbs[0] = advance;
+        let npcs = [c];
+        let mut d = [Decision::default()];
+        let mut why = [Why::default()];
+        th.think(
+            &brain,
+            ThinkArgs::new(&npcs, &feats),
+            ThinkOut::new(&mut d).why(&mut why),
+        )
+        .unwrap();
+        let w = why[0];
+        assert_eq!(w.style_id, style);
+        let t = w.terms[..w.term_count as usize]
+            .iter()
+            .find(|t| t.action_id == advance && t.input == threat)
+            .copied()
+            .unwrap();
+        (t.rule_id, lines[t.span.line as usize - 1].trim())
+    };
+    let st = brain.style_id("aggressive").unwrap();
+    let (id, line) = term_line(st);
+    assert_eq!(line, "advance feature threat_level 0.5");
+    assert_eq!(id, style_rule_id(st, advance, threat).unwrap());
+    let (id, line) = term_line(0);
+    assert_eq!(line, "feature threat_level -1.0");
+    assert_eq!(id, rule_id(RULE_TERM, advance, threat).unwrap());
 }

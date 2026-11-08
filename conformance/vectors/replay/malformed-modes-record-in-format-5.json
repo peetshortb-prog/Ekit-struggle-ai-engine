@@ -6,7 +6,7 @@
   "description": "A replay file with a RECM record in a format-5 file (mode records start at format 6) is refused with a plain error, never a crash.",
   "covers": ["replay error"],
   "file": "malformed-modes-record-in-format-5.uaereplay",
-  "bytes": 60403,
+  "bytes": 60451,
   "expect": {
     "status": 2
   },

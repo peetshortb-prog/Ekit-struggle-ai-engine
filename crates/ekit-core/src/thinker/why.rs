@@ -125,8 +125,9 @@ pub struct WhyTerm {
     /// What it adds to the logit (feature terms) or multiplies the score by
     /// (considerations).
     pub contribution: f32,
-    /// The line it comes from: the action's `feature` line or the
-    /// `consider` line (all zero without a source map).
+    /// The line it comes from: the action's `feature` line, the row's
+    /// style's `<action> feature` line when that style set the weight, or
+    /// the `consider` line (all zero without a source map).
     pub span: SourceSpan,
     /// That line's stable id ([`crate::brain::rule_id`]), 0 when unknown.
     pub rule_id: u32,
@@ -149,7 +150,7 @@ pub struct WhyVeto {
     /// That line's stable id ([`crate::brain::rule_id`]), 0 when unknown.
     pub rule_id: u32,
     /// Always 0.
-    pub reserved: [u32; 2],
+    pub reserved2: [u32; 2],
 }
 
 /// Why one row decided what it did (version [`WHY_VERSION`]).
@@ -411,7 +412,12 @@ impl CpuThinker {
                     let Some((k, _)) = best else { break };
                     used[t] = k;
                     let wk = w[k * a + v];
-                    let (rule_id, line, column) = map.span(RULE_TERM, v as u32, k as u32);
+                    // The row's style's `feature` line when it set this
+                    // weight, else the action's own line.
+                    let (rule_id, line, column) = match map.style_span(style, v as u32, k as u32) {
+                        (0, _, _) => map.span(RULE_TERM, v as u32, k as u32),
+                        s => s,
+                    };
                     out.terms[nt] = WhyTerm {
                         action_id: v as u32,
                         kind: WHY_TERM_FEATURE,

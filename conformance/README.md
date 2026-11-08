@@ -26,7 +26,8 @@ routine and planner lines, life records).
 | `curve` | 1 (12 curves x 24 inputs) | Every curve kind on edge inputs | no (reference-only) |
 | `brain_binary` | 5 | A text brain's binary form (format 19, with its source map), byte for byte, and its brain hash (EKIT-BRAINHASH v1, `ekt_brain_hash`) | no (reference-only) |
 
-2.4.0 re-recorded every vector at brain format 19 (the source map;
+2.4.0 re-recorded every vector at brain format 19 (the source map,
+style-block lines included as `EKT_RULE_STYLE` rules;
 `brain_reject/binary-format-20` is now the too-new format) and added
 `brain_hash` to each `brain_binary` vector; no expected decision changed.
 

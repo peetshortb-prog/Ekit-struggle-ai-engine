@@ -69,6 +69,10 @@ const ROUTINE_FORMAT: u32 = 17;
 const PLAN_FORMAT: u32 = 18;
 /// First format with a source map ([`SourceMap`]).
 const SOURCE_MAP_FORMAT: u32 = 19;
+/// The format number EKIT-BRAINHASH v1 hashes ([`Brain::brain_hash`]):
+/// fixed at 19 by `spec/brain-v1.md` section 18.1, whatever
+/// [`BRAIN_FORMAT_VERSION`] becomes.
+pub const BRAIN_HASH_FORMAT: u32 = 19;
 
 /// Binary curve tag of a derived column without a curve (`times` only).
 const NO_CURVE_TAG: u32 = u32::MAX;
@@ -433,21 +437,59 @@ pub const RULE_CURVE: u32 = 5;
 pub const RULE_MIN_COMMIT: u32 = 6;
 /// Rule kind ([`rule_id`]): an action's `cooldown` line (`a` = action).
 pub const RULE_COOLDOWN: u32 = 7;
+/// Rule kind ([`rule_id`]): a line of a `style` block (`a` = the style id,
+/// 1 to 7; `b` = `action << 13 | slot`, see [`style_rule_id`]). Its id is
+/// packed as `8 << 28 | a << 25 | b`.
+pub const RULE_STYLE: u32 = 8;
+/// [`style_rule_id`] slot of a style's `<action> bias` (or, under
+/// `scoring = considerations`, `<action> weight`) line.
+pub const STYLE_SLOT_BIAS: u32 = 0x1fff;
+/// [`style_rule_id`] slot of a style's `<action> target <k>` line:
+/// `STYLE_SLOT_TARGET + k`. Slots below it are input columns
+/// (`<action> feature` lines).
+pub const STYLE_SLOT_TARGET: u32 = 0x1ff0;
 /// Largest `a` or `b` a rule id holds.
 const RULE_FIELD_MAX: u32 = (1 << 14) - 1;
+/// Largest `b` of a [`RULE_STYLE`] id.
+const STYLE_FIELD_MAX: u32 = (1 << 25) - 1;
 
-/// The stable id of rule `(kind, a, b)`: `kind << 28 | a << 14 | b`
-/// (`a`, `b` < 16384), never 0. It depends only on what the rule is, not
-/// on where its line is, so editing comments, blank lines or other blocks
-/// leaves it alone. `None` for an unknown kind or a field out of range.
+/// The id of rule `(kind, a, b)` (never 0): `kind << 28 | a << 14 | b`
+/// with `a`, `b` < 16384, or for [`RULE_STYLE`] `8 << 28 | a << 25 | b`
+/// with `a` in 1..=7 and `b` < 2^25. `None` for an unknown kind or a field
+/// out of range.
+///
+/// An id is **positional**: it names a rule by the action, column, curve
+/// or `consider` index it has in one brain, so editing comments, blank
+/// lines or unrelated blocks leaves it alone, but inserting an action,
+/// feature, curve or `consider` line can give the same id to another rule.
+/// An id is only meaningful together with the [`Brain::brain_hash`] of the
+/// brain that produced it; resolving it against another brain is
+/// unsupported (use [`Brain::rule_for_hash`] to check).
 pub fn rule_id(kind: u32, a: u32, b: u32) -> Option<u32> {
+    if kind == RULE_STYLE {
+        return ((1..MAX_STYLES as u32).contains(&a) && b <= STYLE_FIELD_MAX)
+            .then_some(kind << 28 | a << 25 | b);
+    }
     ((RULE_ACTION..=RULE_COOLDOWN).contains(&kind) && a <= RULE_FIELD_MAX && b <= RULE_FIELD_MAX)
         .then_some(kind << 28 | a << 14 | b)
 }
 
 /// `(kind, a, b)` of a rule id ([`rule_id`]'s inverse).
 pub fn rule_parts(id: u32) -> (u32, u32, u32) {
+    if id >> 28 == RULE_STYLE {
+        return (RULE_STYLE, (id >> 25) & 7, id & STYLE_FIELD_MAX);
+    }
     (id >> 28, (id >> 14) & RULE_FIELD_MAX, id & RULE_FIELD_MAX)
+}
+
+/// The [`RULE_STYLE`] id of style `style`'s line for `action` at `slot`
+/// (an input column, [`STYLE_SLOT_BIAS`] or [`STYLE_SLOT_TARGET`]` + k`).
+/// `None` for style 0 (the default style has no style block), an action
+/// of 4096 or more, or a slot of 8192 or more.
+pub fn style_rule_id(style: u32, action: u32, slot: u32) -> Option<u32> {
+    (action < 1 << 12 && slot < 1 << 13)
+        .then(|| rule_id(RULE_STYLE, style, action << 13 | slot))
+        .flatten()
 }
 
 /// Where one rule of a brain is in its source.
@@ -495,6 +537,15 @@ impl SourceMap {
     /// `(rule id, line, column)` of `(kind, a, b)`, all 0 when unknown.
     pub fn span(&self, kind: u32, a: u32, b: u32) -> (u32, u32, u32) {
         rule_id(kind, a, b)
+            .and_then(|id| self.rule(id))
+            .map_or((0, 0, 0), |r| (r.id, r.line, r.column))
+    }
+
+    /// `(rule id, line, column)` of style `style`'s line for `action` at
+    /// `slot` ([`style_rule_id`]), all 0 when that style has no such line
+    /// (the value is then the default style's).
+    pub fn style_span(&self, style: u32, action: u32, slot: u32) -> (u32, u32, u32) {
+        style_rule_id(style, action, slot)
             .and_then(|id| self.rule(id))
             .map_or((0, 0, 0), |r| (r.id, r.line, r.column))
     }
@@ -4448,7 +4499,7 @@ impl Brain {
 
     /// Serialize this [`Brain`] to the self-contained binary brain file format.
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.encode(Some(&self.annotations.source_map))
+        self.encode(BRAIN_FORMAT_VERSION, Some(&self.annotations.source_map))
     }
 
     /// The source map: where each action, term, veto and curve is in the
@@ -4468,18 +4519,36 @@ impl Brain {
     /// the order of `consider` lines or of the curve columns, a name) gives
     /// another hash. Two machines with the same brain hash run the same
     /// brain. See `spec/brain-v1.md`.
+    ///
+    /// The format number in the hashed bytes is always 19
+    /// ([`BRAIN_HASH_FORMAT`]), whatever [`BRAIN_FORMAT_VERSION`] is: a
+    /// format bump alone does not change any brain's hash.
     pub fn brain_hash(&self) -> [u8; 32] {
         let mut h = crate::sha256::Sha256::new();
         h.update(b"EKIT-BRAINHASH v1\0");
-        h.update(&self.encode(None));
+        h.update(&self.encode(BRAIN_HASH_FORMAT, None));
         h.finish()
     }
 
-    /// The binary form with `map` (or an empty source map).
-    fn encode(&self, map: Option<&SourceMap>) -> Vec<u8> {
+    /// Rule `rule_id` of this brain's source map, only if this brain's
+    /// [`Brain::brain_hash`] is `expected_hash`: the safe way for a tool to
+    /// resolve a rule id it got from somewhere else (a replay, a desync
+    /// report, another process). Rule ids are positional ([`rule_id`]):
+    /// against another brain the same id can name another rule. `None` when
+    /// the hash differs or the brain has no such rule. Computes the hash
+    /// (allocates); not for the tick path.
+    pub fn rule_for_hash(&self, expected_hash: &[u8; 32], rule_id: u32) -> Option<Rule> {
+        (self.brain_hash() == *expected_hash)
+            .then(|| self.source_map().rule(rule_id).copied())
+            .flatten()
+    }
+
+    /// The binary form with `map` (or an empty source map), with format
+    /// number `format` in its header.
+    fn encode(&self, format: u32, map: Option<&SourceMap>) -> Vec<u8> {
         let mut out = Vec::with_capacity(128 + self.weights.len() * 4);
         out.extend_from_slice(&BRAIN_MAGIC.to_le_bytes());
-        out.extend_from_slice(&BRAIN_FORMAT_VERSION.to_le_bytes());
+        out.extend_from_slice(&format.to_le_bytes());
         out.extend_from_slice(&self.brain_version.to_le_bytes());
         out.extend_from_slice(&self.schema_version.to_le_bytes());
         out.extend_from_slice(&self.min_abi.to_le_bytes());
@@ -5841,6 +5910,18 @@ fn source_map(src: &SourceLines, lines: &[crate::compose::SrcLine], top: &str) -
     for &(a, ln) in &src.cooldown {
         add(RULE_COOLDOWN, a, 0, ln);
     }
+    for &(st, a, kind, idx, ln) in &src.style_lines {
+        let slot = match kind {
+            0 if idx < STYLE_SLOT_TARGET => idx,
+            0 => continue,
+            1 => STYLE_SLOT_BIAS,
+            _ => STYLE_SLOT_TARGET + idx,
+        };
+        if let Some(id) = style_rule_id(st, a, slot) {
+            let (kind, a, b) = rule_parts(id);
+            add(kind, a, b, ln);
+        }
+    }
     rules.sort_by_key(|r| r.id);
     rules.dedup_by_key(|r| r.id);
     rules.truncate(MAX_SOURCE_RULES);
@@ -5931,6 +6012,21 @@ impl<'a> ByteReader<'a> {
 mod tests {
     use super::*;
     use crate::graph::CpuExecutor;
+
+    /// EKIT-BRAINHASH v1 hashes the format-19 bytes (spec/brain-v1.md
+    /// 18.1): the hash must not move when `BRAIN_FORMAT_VERSION` does.
+    #[test]
+    fn brain_hash_hashes_format_19_whatever_the_current_format() {
+        const _: () = assert!(BRAIN_HASH_FORMAT == 19);
+        let b = Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();
+        let mut bytes = b.encode(BRAIN_FORMAT_VERSION, None);
+        let at = std::mem::size_of_val(&BRAIN_MAGIC);
+        bytes[at..at + 4].copy_from_slice(&19u32.to_le_bytes());
+        let mut h = crate::sha256::Sha256::new();
+        h.update(b"EKIT-BRAINHASH v1\0");
+        h.update(&bytes);
+        assert_eq!(b.brain_hash(), h.finish());
+    }
 
     fn sample_brain() -> Brain {
         let features = vec![

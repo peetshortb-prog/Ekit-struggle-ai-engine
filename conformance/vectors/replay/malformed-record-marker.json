@@ -6,7 +6,7 @@
   "description": "A replay file with a record without its RECD marker is refused with a plain error, never a crash.",
   "covers": ["replay error"],
   "file": "malformed-record-marker.uaereplay",
-  "bytes": 31582,
+  "bytes": 31646,
   "expect": {
     "status": 2
   },

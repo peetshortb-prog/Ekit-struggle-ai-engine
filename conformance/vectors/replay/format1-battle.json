@@ -6,7 +6,7 @@
   "description": "The same calls written in replay format 1: older files are still read (narrower candidate rows are widened, missing fields read as their defaults).",
   "covers": ["replay format 1", "replay compatibility"],
   "file": "format1-battle.uaereplay",
-  "bytes": 12570,
+  "bytes": 12634,
   "expect": {
     "status": 0,
     "report": {

@@ -6,7 +6,7 @@
   "description": "A replay file with a wrong magic is refused with a plain error, never a crash.",
   "covers": ["replay error"],
   "file": "malformed-bad-magic.uaereplay",
-  "bytes": 31582,
+  "bytes": 31646,
   "expect": {
     "status": 2
   },
