@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.1.0",
+  "suite_version": "2.2.0",
   "id": "think/considerations-softmax",
   "kind": "think",
   "description": "scoring = considerations with temperature 0.25 and variety 3: the probabilities are a softmax of score / temperature (the engine's exp) and the variety draw reads them; the supervisor still ranks and reports the score.",

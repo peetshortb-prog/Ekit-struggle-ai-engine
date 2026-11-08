@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Conformance suite 2.2.0: vectors re-recorded for brain format 18 / replay
+  format 11; decisions unchanged. Binary brains and the brain inside each
+  replay vector are format 18 bytes; `brain_reject/min-format-too-new` uses
+  `min_format = 19` and `binary-format-16` is now `binary-format-19`.
 - The handles `ekt_slots_live` returns are documented as borrowed (owned by
   the slots, never destroyed). A debug build of the library refuses
   `ekt_brain_destroy` / `ekt_adapter_destroy` on them and sets the last

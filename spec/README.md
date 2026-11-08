@@ -16,7 +16,7 @@ same decisions as this engine, bit for bit:
 The [conformance suite](../conformance/README.md) turns these documents into
 test vectors: inputs and the reference engine's exact outputs. An
 implementation conforms when it passes every vector of the suite version it
-claims (`certify` runs them and writes a report). Suite **2.1.0** goes with
+claims (`certify` runs them and writes a report). Suite **2.2.0** goes with
 the revisions in the table above.
 
 ## Status and authority
@@ -62,7 +62,7 @@ Two numbers are kept apart:
 * **The document revision** counts edits of one document. Each document
   ends with a revision history table naming the suite version each revision
   goes with. Revision 2 of every older document goes with suite 2.0.0;
-  suite 2.1.0 changed no document.
+  suites 2.1.0 and 2.2.0 changed no document.
 
 What each version means:
 
@@ -83,7 +83,8 @@ What each version means:
   vector format (candidate rows carry the mode fields, traces the mode
   fields, think calls the expected modes, new kinds `hash` and
   `perception`). 2.1.0 removed the `checks` kind (the Workbench's `.checks`
-  vectors moved to the Workbench).
+  vectors moved to the Workbench). 2.2.0 re-recorded the vectors at brain
+  format 18 / replay format 11 with every expected decision unchanged.
 
 ## Revision history (this README)
 
@@ -92,3 +93,4 @@ What each version means:
 | 1 | 1.0.0 | Brain-v1 r1, decision-math-v3 r1, replay-v5 r1; an appendix listed the engine pull requests not yet specified (#72 considerations, #75 desync kit, #76 semantic lint, #78 modes, #79 per-tick hash, #80 perception and memory). |
 | 2 | 2.0.0 | Every pending extension is merged in the engine and now specified: #72 and #78 in brain-v1 r2 and decision-math-v3 r2, #76 (declared ranges, lint codes) in brain-v1 r2, #80 in perception-v1 and replay-v7 (format 7), #79 in aihash-v1, #75's replay digest in replay-v7 section 1.4. The appendix is gone. Not specified: engine features with no effect on decisions or files (the console hooks, release packaging), and anything not yet merged on the reference engine. |
 | 3 | 2.1.0 | The Workbench's `.checks` language is no longer specified here: the Workbench is a separate product, and its checks vectors moved to the Workbench. The engine documents are unchanged. |
+| 4 | 2.2.0 | Vectors re-recorded for brain format 18 / replay format 11: binary brains (and the brain inside every replay file) are format 18 bytes, the too-new refusals moved to 19; decisions unchanged. The documents are unchanged and do not yet describe brain formats 16 to 18 or replay formats 8 to 11. |

@@ -24,7 +24,7 @@ use super::json::{f32_hex, hex_bytes, hex_f32, Json};
 /// Version of the suite (the vector format and the vector set). A vector
 /// that changes meaning bumps the minor version; a format change bumps the
 /// major version.
-pub const SUITE_VERSION: &str = "2.1.0";
+pub const SUITE_VERSION: &str = "2.2.0";
 /// Name written into every manifest and report.
 pub const SUITE_NAME: &str = "ekit-conformance";
 

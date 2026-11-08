@@ -1,12 +1,12 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.1.0",
+  "suite_version": "2.2.0",
   "id": "replay/format5-battle",
   "kind": "replay",
   "description": "The same calls written in replay format 5: older files are still read (narrower candidate rows are widened, missing fields read as their defaults).",
   "covers": ["replay format 5", "replay compatibility"],
   "file": "format5-battle.uaereplay",
-  "bytes": 31062,
+  "bytes": 31170,
   "expect": {
     "status": 0,
     "report": {

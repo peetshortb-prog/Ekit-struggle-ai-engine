@@ -2521,7 +2521,7 @@ fn reject_vectors(out: &mut Out) {
         ),
         (
             "min-format-too-new",
-            ok.replace("min_format = 13", "min_format = 16"),
+            ok.replace("min_format = 13", "min_format = 19"),
             "min_format",
         ),
         (
@@ -2915,7 +2915,7 @@ fn reject_vectors(out: &mut Out) {
     let mut bad_version = good.clone();
     bad_version[8..12].copy_from_slice(&8u32.to_le_bytes());
     let mut too_new = good.clone();
-    too_new[8..12].copy_from_slice(&16u32.to_le_bytes());
+    too_new[8..12].copy_from_slice(&19u32.to_le_bytes());
     let truncated = good[..good.len() - 4].to_vec();
     let mut trailing = good.clone();
     trailing.push(0);
@@ -2925,7 +2925,7 @@ fn reject_vectors(out: &mut Out) {
     for (name, bytes) in [
         ("binary-bad-magic", bad_magic),
         ("binary-format-8", bad_version),
-        ("binary-format-16", too_new),
+        ("binary-format-19", too_new),
         ("binary-truncated", truncated),
         ("binary-trailing-byte", trailing),
         ("binary-nan-weight", nan_weight),
