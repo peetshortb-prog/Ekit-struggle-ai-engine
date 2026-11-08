@@ -488,7 +488,9 @@ impl CensusSpec {
                     let rest: Vec<&str> = it.collect();
                     let spec = parse_param(ln, &rest)?;
                     if in_archetype {
-                        let arch = archetypes.last_mut().expect("in an archetype");
+                        let Some(arch) = archetypes.last_mut() else {
+                            return Err(syntax(ln, "param outside an archetype"));
+                        };
                         if !param_names.contains(&pname) {
                             return Err(syntax(
                                 ln,
@@ -639,7 +641,9 @@ impl CensusSpec {
         for (a, ppm, line, over) in archetypes {
             let mut p = vec![None; params.len()];
             for (n, s) in over {
-                let i = param_names.iter().position(|x| *x == n).expect("checked");
+                let Some(i) = param_names.iter().position(|x| *x == n) else {
+                    return Err(syntax(line, format!("unknown param '{n}'")));
+                };
                 p[i] = Some(s);
             }
             archetype_list.push(Archetype {
