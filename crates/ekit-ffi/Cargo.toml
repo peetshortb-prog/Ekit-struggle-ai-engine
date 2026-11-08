@@ -13,12 +13,16 @@ name = "ekt"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [features]
-# One header, one set of symbols, whatever the build. Without `gpu` every
-# GPU entry point returns EKT_STATUS_UNSUPPORTED ("built without GPU
-# support"); without `remote` every ekt_remote_* entry point returns
-# EKT_STATUS_UNSUPPORTED too. `--no-default-features` is the CPU-only
-# library: no wgpu, no shader compiler, no helper process.
-default = ["gpu", "remote", "alloc-hooks"]
+# One header, one set of symbols, whatever the build. The default is the
+# CPU-only library (no wgpu, no shader compiler, no helper process): the 1.0
+# core needs nothing more. `gpu` and `remote` are opt-in (experimental, see
+# docs/api-1.0.md): without `gpu` every GPU entry point returns
+# EKT_STATUS_UNSUPPORTED ("built without GPU support"); without `remote`
+# every ekt_remote_* entry point returns EKT_STATUS_UNSUPPORTED too. The
+# full library, as released: `--features gpu,remote` (from the workspace
+# root with the helper: `-p ekit-ffi -p ekit-remote --features
+# ekit-ffi/gpu,ekit-ffi/remote`).
+default = ["alloc-hooks"]
 gpu = ["ekit-core/gpu", "ekit-remote?/gpu", "dep:log"]
 remote = ["dep:ekit-remote"]
 # The console build (docs/consoles.md): `--no-default-features --features

@@ -4,7 +4,7 @@
  * Also checks: a third submit returns BUSY, a read ticket cannot be read
  * again, a released ticket cannot be used, and no GPU buffers are created.
  * Build (Linux):
- *   cargo build -p ekit-ffi
+ *   cargo build -p ekit-ffi --features gpu
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
  *      crates/ekit-ffi/examples/c/async_smoke.c target/debug/libekt.a \
  *      -lpthread -ldl -lm -o target/ekt_async_smoke && ./target/ekt_async_smoke

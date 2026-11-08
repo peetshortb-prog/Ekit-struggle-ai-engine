@@ -9,7 +9,7 @@
  * automatically) and carries on. Results are checked against a CPU
  * reference; prints one "ok:" line.
  * Build (Linux):
- *   cargo build -p ekit-ffi -p ekit-remote
+ *   cargo build -p ekit-ffi -p ekit-remote --features ekit-ffi/gpu,ekit-ffi/remote
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
  *      crates/ekit-ffi/examples/c/remote_loop.c target/debug/libekt.a \
  *      -lpthread -ldl -lm -o target/ekt_remote_loop

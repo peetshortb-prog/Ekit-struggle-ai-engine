@@ -53,7 +53,7 @@ jobs:
           echo "version=$base-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - name: Build (full and CPU-only, as release.yml)
         run: |
-          cargo build --locked --release -p ekit-ffi -p ekit-remote --target "$TRIPLE"
+          cargo build --locked --release -p ekit-ffi -p ekit-remote --features ekit-ffi/gpu,ekit-ffi/remote --target "$TRIPLE"
           cargo build --locked --release -p ekit-ffi --no-default-features --target "$TRIPLE" --target-dir target-cpu
       - name: Package
         env:

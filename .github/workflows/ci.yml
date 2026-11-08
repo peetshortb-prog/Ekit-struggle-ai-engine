@@ -49,14 +49,14 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --all --check
       - name: cargo check
-        run: cargo check --locked --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote
       - name: cargo clippy
         # On failure the lints go into the run's annotations: the log host
         # is not always reachable, the annotations always are.
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
             { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
             if [ -s lints.txt ]; then
               echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
@@ -103,7 +103,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
       - name: cargo test
         run: |
-          cargo test --locked --workspace -- --nocapture 2>&1 | tee test.log
+          cargo test --locked --workspace --features ekit-ffi/gpu,ekit-ffi/remote -- --nocapture 2>&1 | tee test.log
           if grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped; it must run on lavapipe"
             exit 1
@@ -133,7 +133,7 @@ jobs:
           cargo run --locked --release -q -p ekit-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build ekit-ffi and the ekt-host helper
-        run: cargo build --locked -p ekit-ffi -p ekit-remote
+        run: cargo build --locked -p ekit-ffi -p ekit-remote --features ekit-ffi/gpu,ekit-ffi/remote
       - name: Build and run C smoke test
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -570,14 +570,14 @@ jobs:
       - name: Probe GPU adapters
         run: cargo run --locked -p ekit-core --features gpu --example adapter_probe
       - name: cargo check
-        run: cargo check --locked --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote
       - name: cargo clippy
         # On failure the lints go into the run's annotations: the log host
         # is not always reachable, the annotations always are.
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
             { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
             if [ -s lints.txt ]; then
               echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
@@ -586,7 +586,7 @@ jobs:
           }
       - name: cargo test
         run: |
-          cargo test --locked --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked --workspace --features ekit-ffi/gpu,ekit-ffi/remote --no-fail-fast -- --nocapture 2>&1 | tee test.log
           if [ "$EKT_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped although EKT_REQUIRE_GPU=1"
             exit 1
@@ -619,7 +619,7 @@ jobs:
         run: |
           # Force rustc to run so it prints the link line for the staticlib.
           touch crates/ekit-ffi/src/lib.rs
-          cargo rustc --locked --color never -p ekit-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          cargo rustc --locked --color never -p ekit-ffi --features gpu,remote --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1)
           if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
           echo "native-static-libs: $libs"
@@ -660,14 +660,14 @@ jobs:
       - name: Probe GPU adapters
         run: cargo run --locked -p ekit-core --features gpu --example adapter_probe
       - name: cargo check
-        run: cargo check --locked --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote
       - name: cargo clippy
         # On failure the lints go into the run's annotations: the log host
         # is not always reachable, the annotations always are.
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
             { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
             if [ -s lints.txt ]; then
               echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
@@ -676,7 +676,7 @@ jobs:
           }
       - name: cargo test
         run: |
-          cargo test --locked --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked --workspace --features ekit-ffi/gpu,ekit-ffi/remote --no-fail-fast -- --nocapture 2>&1 | tee test.log
           if [ "$EKT_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped although EKT_REQUIRE_GPU=1"
             exit 1
@@ -699,7 +699,7 @@ jobs:
       - name: Build ekit-ffi (cdylib + staticlib) and query native libs
         run: |
           touch crates/ekit-ffi/src/lib.rs
-          cargo rustc --locked --color never -p ekit-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          cargo rustc --locked --color never -p ekit-ffi --features gpu,remote --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1 | tr -d '\r')
           if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
           echo "native-static-libs: $libs"

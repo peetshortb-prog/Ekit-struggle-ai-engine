@@ -103,7 +103,7 @@ const() { sed -n "s/^pub const $2: u32 = \([0-9]*\);/\1/p" "$root/$1"; }
   echo "decision math:  $(const crates/ekit-core/src/dmath.rs DECISION_MATH_VERSION)"
   case "$target" in
     *-cpu) echo "build:          CPU-only (cargo build -p ekit-ffi --release --no-default-features)" ;;
-    *) echo "build:          full (GPU engine + ekt-host helper; cargo build -p ekit-ffi -p ekit-remote --release)" ;;
+    *) echo "build:          full (GPU engine + ekt-host helper; cargo build -p ekit-ffi -p ekit-remote --release --features ekit-ffi/gpu,ekit-ffi/remote)" ;;
   esac
   echo
   echo "files (SHA-256):"
