@@ -3084,7 +3084,7 @@ fn a_cpu_only_build_answers_gpu_calls_with_unsupported() {
     let mut engine: *mut EktEngine = std::ptr::NonNull::dangling().as_ptr();
     let st = unsafe { ekt_engine_create(std::ptr::null(), ptr::null(), &mut engine) };
     assert_eq!(st, EktStatus::Unsupported);
-    assert_eq!(st as u32, 15);
+    assert_eq!(st as u32, 16);
     assert!(engine.is_null(), "the out handle is nulled");
     let msg = last_error();
     assert!(msg.contains("without GPU support"), "{msg}");
