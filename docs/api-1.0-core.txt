@@ -68,5 +68,6 @@ ekt_sync_begin_tick
 ekt_sync_end_tick
 ekt_sync_record
 ekt_sync_record_decisions
+ekt_sync_describe_channel
 ekt_sync_write
 ekt_sync_write_file

@@ -49,7 +49,7 @@ and the trainer need no GPU and no `wgpu`. The features:
   are experimental, see [api-1.0.md](api-1.0.md#cargo-features)); the
   default build is the CPU-only library plus `alloc-hooks`, and
   `--no-default-features` drops `alloc-hooks` too. Every build has the
-  **same header and the same 242 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
+  **same header and the same 244 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
   with `ekt_last_error_message` saying "built without GPU support", and a
   `ekt_remote_*` entry point returns `EKT_STATUS_UNSUPPORTED` too. A C
   program links against either library without changing a line.
@@ -514,7 +514,7 @@ apart fail to compile. Structs with pointer or `size_t` fields
 are checked on 64-bit targets only; on 32-bit targets every other struct
 has the same size and offsets (i686 Linux aligns `uint64_t` to 4).
 
-**Start with the 1.0 core.** `include/ekt_core.h` declares the 37
+**Start with the 1.0 core.** `include/ekt_core.h` declares the 38
 functions (and only the types they use) covered by the ABI freeze: load and
 check a brain and an adapter, decide a batch (with or without a life
 table), hash decisions, life and memory, explain a row, record, read and

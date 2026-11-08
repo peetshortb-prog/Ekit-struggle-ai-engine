@@ -2,13 +2,13 @@
 
 Ekit (product name Fatelock) promises that its C ABI does not break. That
 promise is only worth something if it covers a surface small enough to keep
-forever. `ekt.h` has 242 functions; nobody can promise all of them. So 1.0
+forever. `ekt.h` has 244 functions; nobody can promise all of them. So 1.0
 splits the API in two:
 
 | Header | What | Promise |
 |---|---|---|
-| `include/ekt_core.h` | **The 1.0 core**: 37 functions (cap: 40) | Covered by the ABI freeze. Signatures, struct layouts and behaviour stay while `EKT_ABI_VERSION` is 1. |
-| `include/ekt_experimental.h` | Everything else (205 functions) | **Not covered by the ABI freeze.** Works and is tested, but may change or be removed in a later release (always announced in `CHANGELOG.md`). |
+| `include/ekt_core.h` | **The 1.0 core**: 38 functions (cap: 40) | Covered by the ABI freeze. Signatures, struct layouts and behaviour stay while `EKT_ABI_VERSION` is 1. |
+| `include/ekt_experimental.h` | Everything else (206 functions) | **Not covered by the ABI freeze.** Works and is tested, but may change or be removed in a later release (always announced in `CHANGELOG.md`). |
 | `include/ekt.h` | Both, in one self-contained file | Unchanged: existing code keeps compiling. |
 
 `ekt_core.h` plus `ekt_experimental.h` declare exactly what `ekt.h` declares,
@@ -43,24 +43,25 @@ regenerates both split headers from `ekt.h` and the list.
 | Hashes (3) | `ekt_decisions_hash`, `ekt_life_hash`, `ekt_memory_hash` | The lockstep checksum: peers compare one number per tick. The hash definitions (EKIT-AIHASH v1) are part of the contract, so the perception memory hash is core even though the memory table itself is experimental. |
 | Explain (1) | `ekt_explain_row` | Why a row decided what it did: the data every debugger and the Workbench draw. |
 | Replay (7) | `ekt_replay_create`, `ekt_replay_destroy`, `ekt_replay_record`, `ekt_replay_record_life`, `ekt_replay_write`, `ekt_replay_digest_file`, `ekt_replay_check_file` | Record, write, read and re-check a replay: the proof that decisions are bit-identical everywhere. |
-| Sync tracer (8) | `ekt_sync_open`, `ekt_sync_close`, `ekt_sync_begin_tick`, `ekt_sync_end_tick`, `ekt_sync_record`, `ekt_sync_record_decisions`, `ekt_sync_write`, `ekt_sync_write_file` | Most desyncs are in the game's own simulation, not the AI. Recording per-tick state next to the decisions is what finds them. |
+| Sync tracer (9) | `ekt_sync_open`, `ekt_sync_close`, `ekt_sync_begin_tick`, `ekt_sync_end_tick`, `ekt_sync_record`, `ekt_sync_record_decisions`, `ekt_sync_describe_channel`, `ekt_sync_write`, `ekt_sync_write_file` | Most desyncs are in the game's own simulation, not the AI. Recording per-tick state next to the decisions is what finds them; describing a channel (its role: game state, inputs or AI, and its field names) is part of recording and is what lets a report say "not the AI". |
 
-37 functions plus 1 reserved slot = 38 of 40. The core also holds the types
+38 functions plus 1 reserved slot = 39 of 40. The core also holds the types
 and constants these functions use (and only those): `EktStatus`,
 `EktTraceReason`, the handles `EktBrain`, `EktAdapter`, `EktThinker`,
 `EktLife`, `EktMemory`, `EktReplay`, `EktSyncLog`, the structs
 `EktTensorView`, `EktNpcCandidates`, `EktDecision`, `EktTraceEntry`,
 `EktThinkReport`, `EktModeState`, `EktExplainVerb`, `EktExplainTerm`,
 `EktExplainReport`, `EktReplayReport`, and the `EKT_MAX_*`, `EKT_NAME_*`,
-`EKT_REPLAY_MISMATCH_*` and sync flag constants. A test checks the core is
+`EKT_REPLAY_MISMATCH_*`, sync flag and `EKT_SYNC_ROLE_*` constants. A test checks the core is
 closed: `ekt_core.h` compiles alone.
 
 ### Left out on purpose
 
-- **`ekt_sync_first_divergence`** (compare two sync files): a tool-side call,
-  not something a game calls every tick. The Workbench and the `ekit-sync`
-  crate do the comparison. It can join the core when the `.ekitsync` file
-  spec is frozen; there are 2 free slots.
+- **`ekt_sync_first_divergence` and `ekt_sync_report`** (compare two sync
+  files; the report as text, with the culprit `EKT_SYNC_CULPRIT_*`):
+  tool-side calls, not something a game calls every tick. The Workbench and
+  the `ekit-sync` crate do the comparison. They can join the core when the
+  `.ekitsync` file spec is frozen; there is 1 free slot.
 - **The budgeted crowd** (`ekt_crowd_*`, `ekt_thinker_think_budget`,
   `ekt_budget_apply`): it was in the pre-1.0 core tier, but a wall-clock
   budget decides how many rows a frame reaches, which is not repeatable, and

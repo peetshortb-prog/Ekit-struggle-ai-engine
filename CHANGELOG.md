@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **1.0 core header.** `ekt_core.h` is now the 1.0 core: the 37 functions
+- **1.0 core header.** `ekt_core.h` is now the 1.0 core: the 38 functions
   covered by the ABI freeze (list and reasons in `docs/api-1.0.md`, names in
   `docs/api-1.0-core.txt`, capped at 40 by `scripts/check-core-api.py` in
   CI). New `ekt_experimental.h` holds every other declaration and is marked
