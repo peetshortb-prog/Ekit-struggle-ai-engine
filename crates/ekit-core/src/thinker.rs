@@ -214,9 +214,9 @@ impl ObservationAdapter {
     pub fn load_path(path: &std::path::Path, brain: &Brain) -> Result<Self> {
         // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
         let bytes = crate::compose::read_text_file(path)
-            .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
+            .map_err(|(kind, reason)| CoreError::file("adapter file", path, kind, reason))?;
         let text = String::from_utf8(bytes)
-            .map_err(|_| CoreError::InvalidAdapter("failed to read adapter file from path"))?;
+            .map_err(|_| CoreError::InvalidAdapter("adapter file is not valid UTF-8 text"))?;
         Self::from_text(&text, brain)
     }
 
@@ -509,7 +509,7 @@ impl Default for NpcCandidates {
 
 /// Summary of one [`CpuThinker::think_batch`] call, including self-timed CPU nanoseconds.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct ThinkReport {
     /// Rows that received a new decision.
     pub rows_processed: u32,
@@ -1078,7 +1078,7 @@ impl CpuThinker {
     }
 
     /// [`Self::think_batch`] with the MLP logits computed elsewhere (the GPU
-    /// profile, [`crate::gpu::GpuThinker`]): `logits` is `[batch_rows,
+    /// profile, `GpuThinker`): `logits` is `[batch_rows,
     /// action_count]`, the pre-softmax scores of every verb for every row, as
     /// the brain's layers (style slices included) would produce from the
     /// adapted features of this call. Everything else, the adapter, the
@@ -1117,23 +1117,28 @@ impl CpuThinker {
         )
     }
 
-    /// Decide as many of a population's NPCs as fit in `budget_ns`, starting
-    /// where `cursor`'s last frame stopped, and return.
+    /// Decide the next frame of a population's NPCs, starting where
+    /// `cursor`'s last frame stopped, and return: the cursor's fixed row
+    /// count (the default), or with a wall-clock cursor
+    /// ([`CrowdCursor::with_wall_clock_budget`]) as many as fit in
+    /// `budget_ns`.
     ///
     /// `raw_or_features`, `candidates` and `decisions` hold the whole
     /// population (`cursor.population()` rows, laid out as for
     /// [`Self::think_batch`]); `decisions` is in/out, and NPCs not reached
     /// this frame keep their entry. The walk wraps at the end of the
-    /// population. A frame always decides at least one NPC, splits its rows
-    /// into calls of at most `max_batch` (each one a [`Self::think_batch`],
-    /// so worker threads apply), and before each call stops if the measured
-    /// rate says the next rows would not fit. A frame that overruns shrinks
-    /// the cursor's next row cap; one that finishes its rows early raises it.
-    /// [`Self::traces`] holds the frame's sampled traces (first `max_trace`).
+    /// population. A frame splits its rows into calls of at most
+    /// `max_batch` (each one a [`Self::think_batch`], so worker threads
+    /// apply). [`Self::traces`] holds the frame's sampled traces (first
+    /// `max_trace`). Allocates nothing.
     ///
-    /// With [`CrowdCursor::set_fixed_rows`] the frame ignores time
-    /// (`budget_ns` may be `0`) and decides exactly that many NPCs:
-    /// repeatable. A budgeted cursor needs `budget_ns > 0`. Allocates nothing.
+    /// A fixed-rows cursor ignores time (`budget_ns` may be `0`) and decides
+    /// exactly its row count: repeatable. A wall-clock cursor needs
+    /// `budget_ns > 0`; its frame always decides at least one NPC and before
+    /// each call stops if the measured rate says the next rows would not
+    /// fit, a frame that overruns shrinks the cursor's next row cap and one
+    /// that finishes early raises it, and the report's `wall_clock` is `1`
+    /// (not repeatable).
     ///
     /// Several brains share one frame budget by subtracting each report's
     /// `spent_ns` before the next brain's call.
@@ -1209,6 +1214,7 @@ impl CpuThinker {
                 cursor.next_row()
             },
             budget_ns: if fixed { 0 } else { budget_ns },
+            wall_clock: u32::from(!fixed),
             state_version,
             ..BudgetReport::default()
         };

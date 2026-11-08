@@ -241,11 +241,14 @@ batch; only the reports are per chunk.
   round-robin cursor over a population of any size (no cap: the population
   is whatever the game sized its arrays for). Each frame
   `ekt_thinker_think_budget(thinker, brain, crowd, budget_ns, ...)` decides
-  as many NPCs as fit in `budget_ns`, starting where the last frame stopped,
-  and returns; NPCs it did not reach keep their last decision. The row cap
-  adapts from measured time: an overrun shrinks the next frame's cap, an
-  early finish raises it, and within a frame the filler stops before a chunk
-  that would not fit. A frame always moves at least one NPC and splits its
+  the next NPCs, starting where the last frame stopped, and returns; NPCs it
+  did not reach keep their last decision. By default a frame decides a fixed
+  256 NPCs (see "Fixed rows" below). Opting in to the wall-clock budget with
+  `ekt_crowd_set_fixed_rows(crowd, 0)` decides as many NPCs as fit in
+  `budget_ns` instead: the row cap adapts from measured time (an overrun
+  shrinks the next frame's cap, an early finish raises it), within a frame
+  the filler stops before a chunk that would not fit, and the report's
+  `wall_clock` is 1 (not repeatable). A frame always moves at least one NPC and splits its
   rows into thinker calls of at most `max_batch` (so worker threads apply).
   `ekt_budget_apply` copies only the frame's rows into the live table, and
   only at the frame's `state_version`. Several roles share one frame budget
@@ -254,10 +257,11 @@ batch; only the reports are per chunk.
   allocation per frame (`crates/ekit-core/tests/thinker_alloc.rs`);
   `crates/ekit-core/tests/crowd.rs` shows a round-robin walk deciding exactly
   what one big batch decides.
-- **Fixed rows (repeatable).** `ekt_crowd_set_fixed_rows(crowd, n)` decides
-  exactly `n` NPCs per frame and ignores time, so a strategy game's daily
-  pulse is repeatable (which NPCs a budgeted frame reaches depends on
-  timing). `ekt_crowd_seek` moves the cursor. Use this for lockstep and
+- **Fixed rows (repeatable, the default).** A new crowd decides exactly
+  `min(256, population)` NPCs per frame; `ekt_crowd_set_fixed_rows(crowd,
+  n)` changes the count. Frames ignore time, so a strategy game's daily
+  pulse is repeatable (which NPCs a wall-clock frame reaches depends on
+  timing). `ekt_crowd_seek` moves the cursor. Keep this for lockstep and
   replays.
 - **Priority and starvation.** `ekt_crowd_create_prioritized(population,
   max_rows, row_stride, &crowd)` replaces the round-robin walk: the game sets

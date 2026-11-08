@@ -6,9 +6,10 @@
 //! every row of every tick (about a nanosecond a row on a desktop CPU), and
 //! [`crate::LifeTable::state_hash`] adds the long-term life state (goal,
 //! plan, progress, interrupt, saved goal, memory) that the next tick's
-//! decisions depend on. Two peers whose hashes for a tick agree decided every
+//! decisions depend on, and [`crate::MemoryTable::state_hash`] the
+//! perception memory. Two peers whose hashes for a tick agree decided every
 //! row of that tick to the same bits (up to a 2^-64 chance per tick); a
-//! single differing row always changes the hash.
+//! single differing word always changes the hash.
 //!
 //! The hash is **EKIT-AIHASH v1**, fixed forever (a change would be v2 under
 //! a new name). It is defined on integer values, not on memory, so it is the
@@ -43,7 +44,9 @@
 //! always changes the result. The seed lets a caller key a hash by tick
 //! (`seed` = the tick number) or chain ticks (`seed` = the previous hash).
 //! The life hash feeds the same lanes with 17 words per resident (see
-//! [`crate::LifeTable::state_hash`]), with `rows` the number of residents.
+//! [`crate::LifeTable::state_hash`]), with `rows` the number of residents;
+//! the perception memory hash 93 words per row (see
+//! [`crate::MemoryTable::state_hash`]), with `rows` the number of rows.
 
 use crate::thinker::Decision;
 

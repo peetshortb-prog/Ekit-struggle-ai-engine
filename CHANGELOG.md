@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- `ThinkReport` no longer implements `PartialEq`/`Eq`: it carries
+  `measured_cpu_ns`, so two reports of the same decisions were never equal.
+  Compare the fields you mean (replays already compare the counts and the
+  `state_version`).
+- `include` is confined to the folder of the brain being loaded and the
+  folders below it: an absolute path, or one that leads above that folder
+  (`..`, or a link pointing outside), is refused with a line error instead
+  of reading any file on the machine. `examples/roles/sniper.brain` moved to
+  `examples/sniper.brain` (next to the base it includes).
+- Perception memory joins the lockstep checksum: `MemoryTable::state_hash`
+  / `ekt_memory_hash` is EKIT-AIHASH v1 over every memory row, the same
+  family as `ekt_decisions_hash` and `ekt_life_hash` (chain them by passing
+  the previous hash as the seed). Word order and a test vector are in
+  `docs/lockstep.md`. The FNV `MemoryTable::digest` stays for existing
+  callers.
+- `CoreError` is `#[non_exhaustive]` (match with a `_` arm), and its GPU
+  variants (`NoAdapter`, `DeviceRequest`, `Device`, `Map`, `StaleTicket`,
+  `Busy`, `NotReady`) exist only with the `gpu` feature. File failures are a
+  new `CoreError::File { what, path, kind, reason }` that keeps the path and
+  the `std::io::ErrorKind` (brain and adapter `load_path`, replay and
+  training-log reads and writes) instead of "failed to read brain file from
+  path"; the C ABI still returns `EKT_STATUS_INVALID_ARGUMENT` for them, and
+  `ekt_last_error_message` now names the file.
+- Crowds are repeatable by default: a new crowd cursor (`CrowdCursor::new`,
+  `ekt_crowd_create`, `ekt_crowd_create_prioritized`) decides a fixed
+  `min(256, population)` NPCs per frame whatever the time. The wall-clock
+  budget is an explicit opt-in (`CrowdCursor::with_wall_clock_budget` /
+  `set_wall_clock_budget`; in C `ekt_crowd_set_fixed_rows(crowd, 0)`, whose
+  meaning is unchanged), and its frames report `wall_clock = 1` in
+  `BudgetReport` / `EktBudgetReport` (the first reserved word; size and
+  every other offset unchanged). A game that relied on the old budgeted
+  default adds that one call.
+- Replay files with a malformed perception memory row (a ring length or
+  cursor past its capacity) are refused by `ReplayFile::from_bytes` instead
+  of panicking the re-run. `PerceptionRecord::rerun` now builds one memory
+  row per input (`inputs[i]` in row `i`) rather than `max(row) + 1` rows, so
+  a crafted row id can no longer overflow or allocate gigabytes.
 - Sync tracer: find any lockstep desync, not just AI ones. New crate
   `crates/ekit-sync` (`no_std` + `alloc`, no dependencies, nothing about
   brains) and `ekt_sync_*` in the C ABI (new functions and structs

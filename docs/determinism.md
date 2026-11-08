@@ -53,11 +53,13 @@ Why it holds:
 
 ## What is not
 
-- **The time-budgeted crowd filler.** Which NPCs a budgeted frame
-  (`ekt_thinker_think_budget` with a `budget_ns`) reaches depends on the
-  machine's speed. Each decision it makes is deterministic, but the set of
-  rows decided in a frame is not. For lockstep or replays, use
-  `ekt_crowd_set_fixed_rows`, not a time budget.
+- **The wall-clock crowd budget (opt-in).** A crowd is fixed-rows by
+  default (256 NPCs per frame, or `ekt_crowd_set_fixed_rows(crowd, n)`).
+  Opting in to the wall-clock budget (`ekt_crowd_set_fixed_rows(crowd, 0)`;
+  Rust `CrowdCursor::with_wall_clock_budget`) makes which NPCs a frame
+  reaches depend on the machine's speed. Each decision it makes is
+  deterministic, but the set of rows decided in a frame is not; such frames
+  report `wall_clock = 1`. Keep the fixed default for lockstep or replays.
 - **The GPU paths** (experimental): the GPU tensor engine, the GPU thinker
   and GPU jobs through the helper. GPU float sums may differ by driver and
   are tree-ordered in f32, so they are not bit-identical to the CPU nor
@@ -200,8 +202,8 @@ Notes:
 The engine controls its own math; it cannot control what the host gives it
 or how the host's process is set up.
 
-- **Do not use a time budget where you need repeatability.** Lockstep
-  multiplayer and replays need `ekt_crowd_set_fixed_rows`.
+- **Do not opt in to the wall-clock budget where you need repeatability.**
+  Lockstep multiplayer and replays keep the fixed-rows default.
 - **Do not use the GPU paths where you need repeatability.** Route
   lockstep and replayed decisions to the CPU thinker.
 - **Send the same inputs.** The engine's result is a function of the rows,

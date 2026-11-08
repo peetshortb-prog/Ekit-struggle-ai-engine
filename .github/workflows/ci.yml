@@ -63,6 +63,12 @@ jobs:
             fi
             exit 1
           }
+      - name: cargo doc (broken links fail)
+        # Without the gpu feature, as most users build it: a link to a
+        # GPU-only item would be broken there.
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p ekit-core --no-deps
 
   test:
     name: test (lavapipe) + C smoke

@@ -1811,7 +1811,8 @@ fn budgeted_crowd_through_the_c_abi() {
         assert_eq!(ekt_crowd_create(0, &mut crowd), EktStatus::ShapeMismatch);
         assert!(crowd.is_null());
         assert_eq!(ekt_crowd_create(8, &mut crowd), EktStatus::Ok);
-        assert_eq!(ekt_crowd_set_fixed_rows(crowd, 8), EktStatus::Ok);
+        // A new crowd is fixed-rows (min(256, population) = 8 here): it
+        // needs no budget and time chooses nothing.
 
         let raw = [10.0f32; 8 * 5];
         // SAFETY: `EktNpcCandidates` is plain `#[repr(C)]` integers and floats.
@@ -1848,6 +1849,7 @@ fn budgeted_crowd_through_the_c_abi() {
         );
         assert_eq!(rep.rows_decided, 8);
         assert_eq!(rep.state_version, 7);
+        assert_eq!(rep.wall_clock, 0, "fixed rows: time chose nothing");
         // Review finding: the count is what was written to `out_traces`, as
         // in `ekt_thinker_think_cpu` (8 sampled rows, room for 2).
         assert_eq!(rep.trace_count, 2);
@@ -1891,6 +1893,27 @@ fn budgeted_crowd_through_the_c_abi() {
             EktStatus::ShapeMismatch
         );
         assert_eq!(rep, EktBudgetReport::default());
+        // With a budget, the opted-in wall-clock frame says time chose it.
+        assert_eq!(
+            ekt_thinker_think_budget(
+                th,
+                br,
+                crowd,
+                1_000_000_000,
+                7,
+                ad,
+                view(&raw),
+                5,
+                cands.as_ptr(),
+                decs.as_mut_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut rep,
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(rep.wall_clock, 1);
+        assert_eq!(ekt_crowd_seek(crowd, 0), EktStatus::Ok);
         let (mut next, mut cap, mut ns, mut over) = (0u32, 0u32, 0f64, 0u64);
         assert_eq!(
             ekt_crowd_state(crowd, &mut next, &mut cap, &mut ns, &mut over),
@@ -4080,9 +4103,25 @@ fn perception_and_memory_through_c_abi() {
             "{}",
             last_error()
         );
+        // The lockstep hash: seed-keyed, and it sees a reset.
+        let (mut h0, mut h1) = (0u64, 0u64);
+        assert_eq!(ekt_memory_hash(mem, 9, &mut h0), EktStatus::Ok);
+        assert_eq!(ekt_memory_hash(mem, 10, &mut h1), EktStatus::Ok);
+        assert_ne!(h0, h1, "the seed counts");
         assert_eq!(ekt_memory_reset_row(mem, 1), EktStatus::Ok);
         assert_eq!(ekt_memory_view(mem, 1, &mut view), EktStatus::Ok);
         assert_eq!(view.pulses, 0);
+        assert_eq!(ekt_memory_hash(mem, 9, &mut h1), EktStatus::Ok);
+        assert_ne!(h0, h1);
+        assert_eq!(
+            ekt_memory_hash(ptr::null(), 9, &mut h1),
+            EktStatus::NullPointer
+        );
+        assert_eq!(h1, 0);
+        assert_eq!(
+            ekt_memory_hash(mem, 9, ptr::null_mut()),
+            EktStatus::NullPointer
+        );
 
         assert_eq!(ekt_replay_write(log, replay_path.as_ptr()), EktStatus::Ok);
         let mut rr = EktReplayReport::default();

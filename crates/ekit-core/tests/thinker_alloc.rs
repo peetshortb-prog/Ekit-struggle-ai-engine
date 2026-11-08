@@ -372,7 +372,7 @@ fn think_batch_allocates_nothing() {
 
     // Budgeted frames over a population larger than max_batch: several
     // chunks, wrapping, traces gathered; nothing allocated.
-    let mut cur = ekit_core::CrowdCursor::new(BIG as u32).unwrap();
+    let mut cur = ekit_core::CrowdCursor::with_wall_clock_budget(BIG as u32).unwrap();
     let mut small = CpuThinker::new(&brain, 300, 64).unwrap();
     let mut pcur = ekit_core::CrowdCursor::with_priority(BIG as u32, 700, fields).unwrap();
     let prios: Vec<f32> = (0..BIG).map(|i| (i % 13) as f32).collect();

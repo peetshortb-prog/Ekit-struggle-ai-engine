@@ -13,12 +13,12 @@
 //! For a batch of `B` rows and hidden dimensions `H_0, ..., H_{L-2}` (`A` actions,
 //! `F` features):
 //! * Every hidden layer `l < L - 1` uses [`Graph::matmul_bias_relu`], which
-//!   [`crate::gpu::GpuEngine::prepare`] fuses into a single `MatMul + Bias + ReLU`
+//!   `GpuEngine::prepare` fuses into a single `MatMul + Bias + ReLU`
 //!   dispatch and elides the two intermediate `[B, H_l]` tensors from the arena.
 //!   Thus the largest live hidden activation tensor in the arena is
 //!   `B * max(H_l) * 4` bytes.
 //! * The ring is sized once at engine creation time and never grows;
-//!   [`Brain::max_batch`] computes from a [`RingConfig`](crate::gpu::RingConfig)
+//!   [`Brain::max_batch`] computes from a [`RingConfig`]
 //!   (and optional remote shared-data size) the exact maximum `B` that fits in
 //!   `arena_bytes`, `upload_bytes` and `readback_bytes`.
 
@@ -4310,7 +4310,7 @@ impl Brain {
     pub fn load_path(path: &std::path::Path) -> Result<Self> {
         // A regular file of at most MAX_BRAIN_TEXT_BYTES: not a device or pipe.
         let bytes = crate::compose::read_text_file(path)
-            .map_err(|_| CoreError::InvalidBrain("failed to read brain file from path"))?;
+            .map_err(|(kind, reason)| CoreError::file("brain file", path, kind, reason))?;
         if bytes.starts_with(&BRAIN_MAGIC.to_le_bytes()) {
             return Err(CoreError::InvalidBrain(
                 "binary brain blob refused: ship a readable text brain file",
@@ -5230,7 +5230,7 @@ impl Brain {
     }
 
     /// The MLP alone, for the GPU profile that returns the same three ids as
-    /// the CPU thinker ([`crate::gpu::GpuThinker`]): the layers of
+    /// the CPU thinker (`GpuThinker`): the layers of
     /// [`Self::build_graph`] without the softmax and the mask, so the output is
     /// the pre-softmax logits the CPU thinker continues from
     /// ([`crate::CpuThinker::think_batch_with_logits`]).
