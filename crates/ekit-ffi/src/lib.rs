@@ -7717,6 +7717,40 @@ pub unsafe extern "C" fn ekt_memory_known_target(
     })
 }
 
+/// EKIT-AIHASH v1 of every row's perception memory, from `seed`: the part
+/// of the AI's state that later perceive calls and decisions depend on, for
+/// a lockstep or rollback checksum next to `ekt_decisions_hash` and
+/// `ekt_life_hash` (pass the previous hash as `seed` to get one number per
+/// tick). Allocates nothing. The word order is in `docs/lockstep.md`.
+/// `*out_hash` is written 0 on failure.
+///
+/// # Safety
+/// `memory` must be a live handle; `out_hash` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_memory_hash(
+    memory: *const EktMemory,
+    seed: u64,
+    out_hash: *mut u64,
+) -> EktStatus {
+    guard(|| {
+        if out_hash.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_hash is NULL"));
+        }
+        if !out_hash.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out_hash is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out_hash.write(0) };
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let m = unsafe { memory.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "memory is NULL"))?;
+        let h = m.inner.state_hash(seed);
+        // SAFETY: as above.
+        unsafe { out_hash.write(h) };
+        Ok(())
+    })
+}
+
 /// Static, NUL-terminated name of perception output `output`
 /// (`EKT_PERCEPTION_*`: `"suspicion"`, ...), the part after `perceive.` in
 /// an adapter field; NULL for an unknown index.

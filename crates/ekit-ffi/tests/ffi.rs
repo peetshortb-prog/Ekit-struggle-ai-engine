@@ -4103,9 +4103,25 @@ fn perception_and_memory_through_c_abi() {
             "{}",
             last_error()
         );
+        // The lockstep hash: seed-keyed, and it sees a reset.
+        let (mut h0, mut h1) = (0u64, 0u64);
+        assert_eq!(ekt_memory_hash(mem, 9, &mut h0), EktStatus::Ok);
+        assert_eq!(ekt_memory_hash(mem, 10, &mut h1), EktStatus::Ok);
+        assert_ne!(h0, h1, "the seed counts");
         assert_eq!(ekt_memory_reset_row(mem, 1), EktStatus::Ok);
         assert_eq!(ekt_memory_view(mem, 1, &mut view), EktStatus::Ok);
         assert_eq!(view.pulses, 0);
+        assert_eq!(ekt_memory_hash(mem, 9, &mut h1), EktStatus::Ok);
+        assert_ne!(h0, h1);
+        assert_eq!(
+            ekt_memory_hash(ptr::null(), 9, &mut h1),
+            EktStatus::NullPointer
+        );
+        assert_eq!(h1, 0);
+        assert_eq!(
+            ekt_memory_hash(mem, 9, ptr::null_mut()),
+            EktStatus::NullPointer
+        );
 
         assert_eq!(ekt_replay_write(log, replay_path.as_ptr()), EktStatus::Ok);
         let mut rr = EktReplayReport::default();

@@ -3170,6 +3170,17 @@ enum EktStatus ekt_memory_known_target(const struct EktMemory *memory,
                                        float *out_threat,
                                        uint32_t *out_known);
 
+// EKIT-AIHASH v1 of every row's perception memory, from `seed`: the part
+// of the AI's state that later perceive calls and decisions depend on, for
+// a lockstep or rollback checksum next to `ekt_decisions_hash` and
+// `ekt_life_hash` (pass the previous hash as `seed` to get one number per
+// tick). Allocates nothing. The word order is in `docs/lockstep.md`.
+// `*out_hash` is written 0 on failure.
+//
+// # Safety
+// `memory` must be a live handle; `out_hash` valid for a write.
+enum EktStatus ekt_memory_hash(const struct EktMemory *memory, uint64_t seed, uint64_t *out_hash);
+
 // Static, NUL-terminated name of perception output `output`
 // (`EKT_PERCEPTION_*`: `"suspicion"`, ...), the part after `perceive.` in
 // an adapter field; NULL for an unknown index.

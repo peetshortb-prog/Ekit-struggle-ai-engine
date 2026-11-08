@@ -64,10 +64,11 @@ hash log, and a final job checks that every log is identical.
 uint64_t h;
 ekt_decisions_hash(live, n, tick, &h);  /* this tick's decisions */
 ekt_life_hash(life, h, &h);             /* + goals, plans, memory (if you use life) */
+ekt_memory_hash(memory, h, &h);         /* + perception memory (if you use it) */
 ```
 
-Rust: `ekit_core::decisions_hash(&decisions, tick)` and
-`LifeTable::state_hash(seed)`.
+Rust: `ekit_core::decisions_hash(&decisions, tick)`,
+`LifeTable::state_hash(seed)` and `MemoryTable::state_hash(seed)`.
 
 - **What it covers.** Every field of every decision row (`verb_id`,
   `action_id`, `target_id`, `waypoint_id`, the score by its exact bits), in
@@ -119,6 +120,24 @@ Test vectors (from `crates/ekit-core/src/statehash.rs`, which an
 independent implementation of the text above reproduced): no rows, seed 0:
 `0x5d387212dd445ee0`; a fresh 3-resident life table, seed 0:
 `0xaace172ec0bed2d0`.
+
+The perception memory hash (`ekt_memory_hash`) feeds the same lanes, row by
+row, with 93 `u64` words each: the row's 186 32-bit values packed two to a
+word (`a | b << 32`, floats by their bits, signed cells as two's complement),
+and `rows` = the number of rows. A row's values, in order:
+
+```text
+pulses, suspicion, has_last_known, last_target_id, last_kind,
+last_known x y z, last_age, pos x y z, the 10 outputs (EKT_PERCEPTION_* order),
+stimulus cursor, stimulus count,
+8 stimuli: kind, source_id, pos x y z, strength, age_pulses, 0,
+searched count, 16 searched spots: cell x y z, weight,
+known count, 8 known targets: target_id, familiarity, threat, age_pulses
+```
+
+Ring slots past their count hold their cleared value (0, and `EKT_NO_ID` for
+a known target's id). Test vector (`crates/ekit-core/src/perception.rs`): a
+fresh 3-row table with the default config, seed 0: `0xb5804fb9a3c5457b`.
 
 ## Lockstep: what the game must do
 

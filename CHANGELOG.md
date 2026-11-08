@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Perception memory joins the lockstep checksum: `MemoryTable::state_hash`
+  / `ekt_memory_hash` is EKIT-AIHASH v1 over every memory row, the same
+  family as `ekt_decisions_hash` and `ekt_life_hash` (chain them by passing
+  the previous hash as the seed). Word order and a test vector are in
+  `docs/lockstep.md`. The FNV `MemoryTable::digest` stays for existing
+  callers.
 - `CoreError` is `#[non_exhaustive]` (match with a `_` arm), and its GPU
   variants (`NoAdapter`, `DeviceRequest`, `Device`, `Map`, `StaleTicket`,
   `Busy`, `NotReady`) exist only with the `gpu` feature. File failures are a

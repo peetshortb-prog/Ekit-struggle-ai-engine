@@ -264,6 +264,7 @@ fn ten_thousand_pulses_give_the_same_bits_on_every_platform() {
     let mut again = MemoryTable::new(&MemoryConfig::default(), 8).unwrap();
     assert_eq!(scenario(&mut again, 10_000), got);
     assert_eq!(m.digest(), again.digest());
+    assert_eq!(m.state_hash(got), again.state_hash(got));
     for r in 0..8 {
         let o = m.outputs(r).unwrap();
         for (k, v) in o.iter().enumerate() {
@@ -274,6 +275,12 @@ fn ten_thousand_pulses_give_the_same_bits_on_every_platform() {
     assert_eq!(
         got, 0x0b4f_9b24_4c12_cb05,
         "this machine evolves the memory differently ({got:#018x})"
+    );
+    // The lockstep hash of the same memory, pinned like the outputs.
+    let h = m.state_hash(7);
+    assert_eq!(
+        h, 0x1183_5c30_aaad_1f0e,
+        "this machine hashes the memory differently ({h:#018x})"
     );
 }
 

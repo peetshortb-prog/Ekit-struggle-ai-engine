@@ -1472,8 +1472,50 @@ impl MemoryTable {
         Ok(())
     }
 
+    /// EKIT-AIHASH v1 of every row's perception memory from `seed`, for a
+    /// lockstep or rollback checksum next to [`crate::decisions_hash`] and
+    /// [`crate::LifeTable::state_hash`] (pass the previous hash as `seed` to
+    /// chain them): everything in the table that later perceive calls and
+    /// decisions depend on. The lanes of [`crate::statehash`] are fed, row
+    /// by row in index order, the row's 186 32-bit values packed two to a
+    /// word (`a | b << 32`, floats by their bits, signed cells as two's
+    /// complement), 93 words a row, and `rows` is the number of rows. A
+    /// row's values, in order:
+    ///
+    /// ```text
+    /// pulses, suspicion, has_last_known, last_target_id, last_kind,
+    /// last_known x y z, last_age, pos x y z, the 10 outputs (OUT_* order),
+    /// stimulus cursor, stimulus count,
+    /// 8 stimuli: kind, source_id, pos x y z, strength, age_pulses, 0,
+    /// searched count, 16 searched spots: cell x y z, weight,
+    /// known count, 8 known targets: target_id, familiarity, threat, age_pulses
+    /// ```
+    ///
+    /// Ring slots past their count hold their cleared value (0, and
+    /// `NO_ID` for a known target's id), so equal memories hash equal. The
+    /// duplicate-row check's scratch is not part of it. Allocates nothing.
+    pub fn state_hash(&self, seed: u64) -> u64 {
+        const _: () = assert!(
+            ROW_WORDS == 186
+                && MAX_STIMULI == 8
+                && MAX_SEARCHED == 16
+                && MAX_KNOWN_TARGETS == 8
+                && PERCEPTION_OUTPUTS == 10,
+            "EKIT-AIHASH v1 memory rows"
+        );
+        let mut h = crate::statehash::Lanes::new(seed);
+        for r in &self.rows {
+            for p in words_of(r).as_chunks::<2>().0 {
+                h.word(u64::from(p[0]) | u64::from(p[1]) << 32);
+            }
+        }
+        h.finish(self.rows.len() as u64)
+    }
+
     /// FNV-1a over every row's state words, in row order: two tables with
-    /// the same digest hold the same bits.
+    /// the same digest hold the same bits. [`Self::state_hash`] is the
+    /// lockstep checksum (the same family as the decision and life
+    /// hashes); this digest is kept for existing callers.
     pub fn digest(&self) -> u64 {
         let mut h = 0xcbf2_9ce4_8422_2325u64;
         for r in &self.rows {
@@ -1665,5 +1707,82 @@ mod tests {
         r.searched_len = MAX_SEARCHED as u32;
         r.known_len = MAX_KNOWN_TARGETS as u32;
         assert!(m.set_row_words(1, words_of(&r)).is_ok());
+    }
+
+    /// The written-out EKIT-AIHASH v1 (statehash module docs) over the
+    /// documented row values, independent of `Lanes`.
+    fn spec_hash(m: &MemoryTable, seed: u64) -> u64 {
+        const M: u64 = 0x9e37_79b9_7f4a_7c15;
+        const K: [u64; 4] = [
+            0x243f_6a88_85a3_08d3,
+            0x1319_8a2e_0370_7344,
+            0xa409_3822_299f_31d0,
+            0x082e_fa98_ec4e_6c89,
+        ];
+        let mut lane = K.map(|k| seed ^ k);
+        let mut j = 0usize;
+        for row in 0..m.rows() {
+            let u = m.row_words(row).unwrap();
+            assert_eq!(u.len(), 186);
+            for p in u.chunks(2) {
+                let w = u64::from(p[0]) | u64::from(p[1]) << 32;
+                lane[j % 4] = (lane[j % 4] ^ w).rotate_left(29).wrapping_mul(M);
+                j += 1;
+            }
+        }
+        let mut h = lane[0]
+            ^ lane[1].rotate_left(16)
+            ^ lane[2].rotate_left(32)
+            ^ lane[3].rotate_left(48)
+            ^ u64::from(m.rows());
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+        h ^= h >> 33;
+        h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+        h ^ (h >> 33)
+    }
+
+    #[test]
+    fn the_memory_hash_is_the_documented_aihash_and_sees_every_word() {
+        let mut m = MemoryTable::new(&MemoryConfig::default(), 3).unwrap();
+        let inp = PerceiveInput {
+            row: 1,
+            pos: [1.0, 0.0, 0.0],
+            facing: [1.0, 0.0, 0.0],
+            target_count: 1,
+            targets: [
+                target(7, [4.0, 0.0, 0.0]),
+                PerceiveTarget::default(),
+                PerceiveTarget::default(),
+                PerceiveTarget::default(),
+            ],
+            damage: 0.5,
+            ..PerceiveInput::default()
+        };
+        m.perceive(&[inp], &[]).unwrap();
+        for seed in [0, 1, 0xdead_beef] {
+            assert_eq!(m.state_hash(seed), spec_hash(&m, seed));
+        }
+        let h = m.state_hash(5);
+        assert_ne!(h, m.state_hash(6), "the seed counts");
+        // The test vector in docs/lockstep.md (default config).
+        let fresh = MemoryTable::new(&MemoryConfig::default(), 3).unwrap();
+        let v = fresh.state_hash(0);
+        assert_eq!(
+            v, 0xb580_4fb9_a3c5_457b,
+            "fresh 3-row memory, seed 0: {v:#018x}"
+        );
+        // Any one word of any row changes it.
+        let base: Vec<u32> = m.row_words(2).unwrap().to_vec();
+        for i in [0, 1, 21, 185] {
+            let mut w = base.clone();
+            w[i] ^= 1;
+            if check_row_words(&w).is_err() {
+                continue;
+            }
+            let mut t = m.clone();
+            t.set_row_words(2, &w).unwrap();
+            assert_ne!(t.state_hash(5), h, "word {i}");
+        }
     }
 }
