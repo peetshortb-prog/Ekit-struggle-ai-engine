@@ -116,6 +116,7 @@ Ekit desync check (C kit)
   battle-format3.uaereplay     PASS  fmt 3 math 3   12 records    576 rows  digest 0x3a9cc16f7c64bc96
   battle-format2.uaereplay     PASS  fmt 2 math 3   12 records    576 rows  digest 0x20857905d62f95c1
   battle-considerations.ekreplay PASS  fmt 5 math 3   12 records    576 rows  digest 0xf89aa2f52136984f
+  ...
 
 [2] flush-to-zero (x86 MXCSR FTZ+DAZ)
   subnormals flush on this thread: yes
@@ -123,8 +124,12 @@ Ekit desync check (C kit)
   probe (a decision that hinges on a subnormal): same with and without flush-to-zero: the engine guards its float modes
 
 PASS: this machine re-decided every golden battle to the committed bits, with and without flush-to-zero.
-EKIT-DESYNC v1 result=PASS default=4/4 ftz=PASS:4/4 probe=guarded os=linux arch=x86_64 compiler=gcc-13.3.0 abi=1 kit=c
+EKIT-DESYNC v1 result=PASS default=6/6 ftz=PASS:6/6 probe=guarded os=linux arch=x86_64 compiler=gcc-13.3.0 abi=1 kit=c
 ```
+
+Abbreviated: the real report has one line per battle listed in
+`crates/ekit-core/tests/golden/digests.txt` (six today, including the modes
+and perception battles) in both sections.
 
 `fmt` is the replay file's format and `math` the decision-math version it
 was recorded with. On a mismatch, the line under the battle names the first

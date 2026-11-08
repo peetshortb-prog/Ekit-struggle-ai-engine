@@ -306,7 +306,9 @@ pushed.
   and outputs into it (no allocation; the oldest calls go when it is full;
   `ekt_replay_state` reports records and drops). Off the pulse,
   `ekt_replay_write(log, path)` saves one self-contained `.ekreplay` file:
-  the brain, the adapter and the calls. `ekt_replay_check_file(path,
+  the brain, the adapter and the calls. Files named `.uaereplay` (the
+  extension before the rename to Ekit, used by the oldest golden battles)
+  are the same format and open the same way. `ekt_replay_check_file(path,
   &report)` re-decides every call anywhere on the deterministic CPU thinker
   and compares bit for bit; a mismatch names the record and the row
   (`first_mismatch_record`, `first_mismatch_row`). Rust:

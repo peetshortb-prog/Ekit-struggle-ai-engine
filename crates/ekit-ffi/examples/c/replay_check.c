@@ -10,7 +10,7 @@
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
  *      crates/ekit-ffi/examples/c/replay_check.c target/release/libekt.a \
  *      -lpthread -ldl -lm -o target/ekt_replay_check
- *   ./target/ekt_replay_check crates/ekit-core/tests/golden/battle.uaereplay
+ *   ./target/ekt_replay_check crates/ekit-core/tests/golden/battle-modes.ekreplay
  */
 #include <stdio.h>
 #include <string.h>
@@ -19,7 +19,7 @@
 int main(int argc, char **argv) {
     int failed = 0;
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <file.uaereplay>...\n", argv[0]);
+        fprintf(stderr, "usage: %s <file.ekreplay>...\n", argv[0]);
         return 2;
     }
     if (ekt_abi_version() != EKT_ABI_VERSION) {
