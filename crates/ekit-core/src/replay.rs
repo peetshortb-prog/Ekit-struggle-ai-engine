@@ -31,9 +31,8 @@ use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, Th
 
 /// File magic: the eight bytes `UAEREPL1` (from the engine's first name,
 /// kept so every recorded file still opens). Replay files use the
-/// `.ekreplay` extension; older ones `.uaereplay`.
-/// File magic: `UAEREPL1`. Frozen: the pre-rename name stays so every
-/// recorded file still opens; format changes bump the version, not this.
+/// `.ekreplay` extension; older ones `.uaereplay`. Format changes bump
+/// the version, not the magic.
 pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// Format version of the replay file. Version 2 added the decision-math
 /// version ([`crate::dmath::DECISION_MATH_VERSION`]) after the format
