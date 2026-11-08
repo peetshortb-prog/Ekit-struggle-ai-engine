@@ -31,7 +31,7 @@
 //! is a multiplication by a constant per pulse; a value that decays below a
 //! fixed floor becomes exactly 0, so no subnormal is ever stored. The same
 //! inputs give the same memory on every platform, and the memory's state is
-//! plain words, so a replay can store it ([`crate::ReplayLog::record_perception`]).
+//! plain words, so a replay can store it (`ReplayLog::record_perception`).
 //!
 //! **Fixed size, no allocation.** A table is allocated once for `rows` NPCs
 //! ([`MemoryTable::new`]); each row holds a fixed ring of

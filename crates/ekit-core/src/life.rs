@@ -10,7 +10,7 @@
 //! * a ring of the last [`MEMORY_LEN`] event ids the game reported.
 //!
 //! Nothing grows after create. Three clocks, and only the due one runs:
-//! * **Life goal**, rarely: picked by [`LifeTable::goal_pass`] only for a
+//! * **Life goal**, rarely: picked by `LifeTable::goal_pass` only for a
 //!   resident with no goal, a completed goal, a passed deadline, or an
 //!   interrupt that started or cleared.
 //! * **Plan**, sometimes: filled from the goal's `plan` line when the goal
@@ -65,7 +65,7 @@ use crate::error::{CoreError, Result};
 /// Fixed number of remembered events per resident.
 pub const MEMORY_LEN: usize = 8;
 
-/// Why a resident's goal was (re)picked in the last [`LifeTable::goal_pass`].
+/// Why a resident's goal was (re)picked in the last `LifeTable::goal_pass`.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GoalChange {

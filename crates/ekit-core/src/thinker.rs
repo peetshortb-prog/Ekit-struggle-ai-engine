@@ -1001,7 +1001,7 @@ impl CpuThinker {
     }
 
     /// [`Self::think_batch`] with the MLP logits computed elsewhere (the GPU
-    /// profile, [`crate::gpu::GpuThinker`]): `logits` is `[batch_rows,
+    /// profile, `GpuThinker`): `logits` is `[batch_rows,
     /// action_count]`, the pre-softmax scores of every verb for every row, as
     /// the brain's layers (style slices included) would produce from the
     /// adapted features of this call. Everything else, the adapter, the

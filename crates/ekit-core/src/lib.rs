@@ -9,7 +9,7 @@
 //!   (verb, target, waypoint, score) per row out, with no allocation per call.
 //! * [`crowd`], [`shares`], [`squad`], [`life`], [`perception`] – time-budgeted
 //!   crowds, budget splits, followers, long-term goals and perception memory.
-//! * [`replay`], [`train`], [`swap`] – bug-report replays, the offline
+//! * [`replay`], [`train`](mod@train), [`swap`] – bug-report replays, the offline
 //!   training log and hot-swap of brains.
 //! * [`gpu`] (cargo feature `gpu`) – an optional wgpu profile: the GPU
 //!   thinker and a small compute graph over a fixed ring buffer.

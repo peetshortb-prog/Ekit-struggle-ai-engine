@@ -422,7 +422,7 @@ impl CrowdCursor {
 
     /// Priority mode, filler building block: pick this frame's `n` rows
     /// (`n <= max_rows`) by `priority + boost * age`, ties by lower index, in
-    /// decreasing score. Nothing is aged yet; see [`Self::finish_selected`].
+    /// decreasing score. Nothing is aged yet; see [`Self::scatter`].
     /// Outside priority mode: no-op.
     pub fn select(&mut self, n: usize) {
         let Some(p) = self.priority.as_mut() else {
