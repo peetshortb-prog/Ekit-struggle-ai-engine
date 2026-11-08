@@ -6,7 +6,7 @@
   "description": "A brain with modes recorded with ekt_replay_record_modes: RECM records store each row's mode after the call (mode, age, the mode before, the transition), and the check re-decides them bit for bit.",
   "covers": ["replay format 6", "replay modes", "modes"],
   "file": "format6-modes.uaereplay",
-  "bytes": 60403,
+  "bytes": 60451,
   "expect": {
     "status": 0,
     "report": {

@@ -154,12 +154,18 @@ fn npc_ids_out_of_order_or_repeated_are_refused() {
     cands[5].npc_id = 1;
     let a = args(&h, &raw, &cands, &mut decs, 1);
     assert_eq!(think(th, &a), EktStatus::NpcOrder);
-    // The range call checks the whole batch.
-    // SAFETY: as above.
-    assert_eq!(
-        unsafe { ekt_think_range(th, &a, 0, 2) },
-        EktStatus::NpcOrder
-    );
+    // A range call checks its own rows and the boundary with the row
+    // before it (each pair once over a split batch), not the whole batch.
+    for (first, count, want) in [
+        (0, 2, EktStatus::Ok),
+        (4, 2, EktStatus::NpcOrder),
+        (5, 2, EktStatus::NpcOrder),
+        (6, 2, EktStatus::Ok),
+    ] {
+        // SAFETY: as above.
+        let got = unsafe { ekt_think_range(th, &a, first, count) };
+        assert_eq!(got, want, "rows {first}..{}", first + count);
+    }
     // Unchecked: decided as before.
     let mut a = args(&h, &raw, &cands, &mut decs, 1);
     a.flags = EKT_THINK_UNCHECKED;

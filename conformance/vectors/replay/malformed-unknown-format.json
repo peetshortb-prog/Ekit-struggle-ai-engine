@@ -6,7 +6,7 @@
   "description": "A replay file with an unknown format version (99) is refused with a plain error, never a crash.",
   "covers": ["replay error"],
   "file": "malformed-unknown-format.uaereplay",
-  "bytes": 31582,
+  "bytes": 31646,
   "expect": {
     "status": 2
   },

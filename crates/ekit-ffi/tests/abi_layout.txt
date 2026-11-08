@@ -271,7 +271,7 @@ struct EktWhyVeto size=32 align=4
   EktWhyVeto.source @8
   EktWhyVeto.span @12
   EktWhyVeto.rule_id @20
-  EktWhyVeto.reserved @24
+  EktWhyVeto.reserved2 @24
 struct EktWhy size=1216 align=4
   EktWhy.struct_size @0
   EktWhy.version @4
@@ -320,7 +320,7 @@ struct EktThinkArgs size=256 align=8
   EktThinkArgs.outcomes @176
   EktThinkArgs.out_why @184
   EktThinkArgs.flags @192
-  EktThinkArgs.reserved @200
+  EktThinkArgs.reserved2 @200
 struct EktExplainTerm size=24 align=4
   EktExplainTerm.input @0
   EktExplainTerm.feature @4

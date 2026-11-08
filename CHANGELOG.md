@@ -21,11 +21,18 @@
   vectors.
 - **Determinism checks in `ekt_think`** (on by default; the new
   `EktThinkArgs::flags`, formerly `reserved[0]`, with `EKT_THINK_UNCHECKED`
-  turns them off): rows whose `npc_id`s are not strictly increasing are
-  refused (`EKT_STATUS_NPC_ORDER`), and so is a tick that does not advance
+  turns them off; the remaining words are now `reserved2[7]`): rows whose
+  `npc_id`s are not strictly increasing are refused
+  (`EKT_STATUS_NPC_ORDER`), and so is a tick that does not advance
   on the thinker (`EKT_STATUS_TICK_NOT_ADVANCING`; the tick is `pulse` with
-  a life table, else `state_version`; `ekt_think_range` accepts the same
-  tick for the ranges of one batch). Nothing is decided on a refusal. A
+  a life table, else `state_version`). Nothing is decided on a refusal.
+  `ekt_think_range` checks the order of its own rows and the boundary with
+  the row before `first_row` (O(batch) over a split batch), and accepts
+  the thinker's current tick as well as a newer one so the ranges of one
+  batch can share a thinker; only a later `ekt_think` (or a range call
+  with a newer tick) advances it, so a batch repeated through range calls
+  is not detected: games that decide a tick in one call should use
+  `ekt_think`. A
   caller whose `struct_size` ends before `flags` (an older header) reads
   it as 0, so the checks are on for every accepted size. The
   deprecated think calls never check. **Breaking for `ekt_think` callers
@@ -46,9 +53,14 @@
   layout and the order of an action's `feature` lines do not change it,
   anything that can change a decision does. Compiled brains carry a source
   map: file, line and column of every action, term, target, consider,
-  curve, `min_commit` and `cooldown` line under a stable rule id
-  (`kind << 28 | a << 14 | b`). `EktWhy` fills its spans and the new
-  `rule_id` words (former reserved words; sizes unchanged);
+  curve, `min_commit`, `cooldown` and `style` block line under a rule id
+  (`kind << 28 | a << 14 | b`; style lines `EKT_RULE_STYLE`). Rule ids
+  are positional, valid only with the brain hash of the brain that made
+  them (`Brain::rule_for_hash` checks both). A feature term of a row in
+  a non-default style points at that style's line when it set the weight.
+  The hash always covers format-19 bytes, whatever the current format.
+  `EktWhy` fills its spans and the new `rule_id` words (former reserved words; sizes unchanged; the shrunk
+  `EktWhyVeto::reserved` is now `reserved2[2]`);
   `ekt_brain_rule_span` and `EKT_NAME_SOURCE_FILE` resolve them
   (experimental). Spec: brain-v1 r4 section 18.
 - **Attribution hashes** (experimental): `ekt_npc_hashes` (a decision hash

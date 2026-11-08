@@ -293,12 +293,15 @@ impl<'a> ThinkArgs<'a> {
     /// decides anything:
     ///
     /// * rows whose `npc_id`s are not strictly increasing (a repeated or
-    ///   out-of-order NPC): [`CoreError::NpcOrder`];
+    ///   out-of-order NPC): [`CoreError::NpcOrder`]
+    ///   ([`CpuThinker::think_range`]: its own rows and the row before
+    ///   them);
     /// * a tick that does not advance on this thinker: the call's tick is
     ///   its life pulse with a life table, else its `state_version`, and
     ///   must be greater than the last checked call's
     ///   ([`CpuThinker::think_range`]: at least equal, so one tick's ranges
-    ///   may share a thinker): [`CoreError::TickNotAdvancing`].
+    ///   may share a thinker; a batch repeated through range calls is
+    ///   therefore not detected): [`CoreError::TickNotAdvancing`].
     ///
     /// The first checked call on a thinker (or after
     /// [`CpuThinker::reset_tick`]) may have any tick.
@@ -428,12 +431,13 @@ pub(crate) struct Extras<'a> {
     pub why: Option<&'a mut [Why]>,
 }
 
-/// `npcs` sorted by strictly increasing `npc_id`.
-fn check_order(npcs: &[NpcCandidates]) -> Result<()> {
+/// `npcs` sorted by strictly increasing `npc_id`; `first` is the batch
+/// row of `npcs[0]` (for the error's row).
+fn check_order(npcs: &[NpcCandidates], first: usize) -> Result<()> {
     for (r, w) in npcs.windows(2).enumerate() {
         if w[1].npc_id <= w[0].npc_id {
             return Err(CoreError::NpcOrder {
-                row: (r + 1) as u32,
+                row: (first + r + 1) as u32,
                 npc_id: w[1].npc_id,
             });
         }
@@ -490,7 +494,7 @@ impl CpuThinker {
     ) -> Result<ThinkReport> {
         let checked = args.checked.then(|| args.tick());
         if let Some(tick) = checked {
-            check_order(args.npcs)?;
+            check_order(args.npcs, 0)?;
             self.check_tick(tick, false)?;
         }
         self.think_body(brain, args, out, checked)
@@ -628,17 +632,20 @@ impl CpuThinker {
                 "think_range does not split life batches: decide them with one think call",
             ));
         }
-        let checked = args.checked.then(|| args.tick());
-        if let Some(tick) = checked {
-            check_order(args.npcs)?;
-            self.check_tick(tick, true)?;
-        }
         let b = args.npcs.len();
         let lo = first_row as usize;
         let hi = lo
             .checked_add(row_count as usize)
             .filter(|&hi| hi <= b)
             .ok_or(CoreError::InvalidShape("row range outside the batch"))?;
+        let checked = args.checked.then(|| args.tick());
+        if let Some(tick) = checked {
+            // The range's rows and the boundary with the row before it:
+            // over a split batch every adjacent pair is checked once.
+            let from = lo.saturating_sub(1);
+            check_order(&args.npcs[from..hi], from)?;
+            self.check_tick(tick, true)?;
+        }
         let full = [
             args.outcomes.map(<[u32]>::len),
             args.candidates.map(|c| c.runs.len()),

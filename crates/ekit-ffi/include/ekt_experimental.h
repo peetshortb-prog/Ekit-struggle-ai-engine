@@ -101,6 +101,12 @@
 // Rule kind: an action's `cooldown` line (a = action).
 #define EKT_RULE_COOLDOWN 7
 
+// Rule kind: a line of a `style` block, packed as `8 << 28 | style << 25 |
+// action << 13 | slot` (style 1 to 7; slot = the input column of a
+// `feature` line, 0x1fff for `bias` / `weight`, 0x1ff0 + k for `target`
+// k). `EktWhyTerm` carries it when the row's style set the weight.
+#define EKT_RULE_STYLE 8
+
 // Most planner facts one brain may declare: one 64-bit word per resident.
 #define EKT_MAX_FACTS 64
 
@@ -1739,10 +1745,17 @@ enum EktStatus ekt_brain_hash(const struct EktBrain *brain, uint8_t *out_hash);
 // for `ekt_brain_name` with `EKT_NAME_SOURCE_FILE`) and `*out_span` (line
 // and column, from 1). Rule ids come from `EktWhy` (`rule_id` of a verb,
 // term or veto) or are built as `kind << 28 | a << 14 | b` from
-// `EKT_RULE_*` (`spec/brain-v1.md`, "Source map"); an id depends only on
-// what the rule is, so it survives edits to comments and other blocks.
-// `EKT_STATUS_INVALID_ARGUMENT` when the brain has no such rule (or no
-// source map); outputs are zeroed on failure. Allocates nothing.
+// `EKT_RULE_*` (`EKT_RULE_STYLE` packs differently; `spec/brain-v1.md`,
+// "Source map"). Ids are positional (action, column, curve or `consider`
+// index): they survive edits to comments, blank lines and unrelated
+// blocks, but an id is only valid together with the brain hash
+// (`ekt_brain_hash`) of the brain that produced it. Resolving an id
+// against a brain with another hash is unsupported: it may name another
+// rule. A tool that stores ids (with a replay, a desync report) stores the
+// hash too and compares it with `ekt_brain_hash` of `brain` before
+// calling this. `EKT_STATUS_INVALID_ARGUMENT` when the brain has no such
+// rule (or no source map); outputs are zeroed on failure. Allocates
+// nothing.
 //
 // # Safety
 // `brain` must be a live handle; `out_file` and `out_span` NULL or valid

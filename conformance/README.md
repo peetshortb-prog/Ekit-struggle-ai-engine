@@ -36,7 +36,8 @@ chosen candidates), `format12-think-tampered-candidate`,
 report now includes `first_mismatch_kind`; no other expected value
 changed apart from `suite_version`.
 
-2.4.0 re-recorded every vector at brain format 19 (the source map;
+2.4.0 re-recorded every vector at brain format 19 (the source map,
+style-block lines included as `EKT_RULE_STYLE` rules;
 `brain_reject/binary-format-20` is now the too-new format) and added
 `brain_hash` to each `brain_binary` vector; no expected decision changed.
 

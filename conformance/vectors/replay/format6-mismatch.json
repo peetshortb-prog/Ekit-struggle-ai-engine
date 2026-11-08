@@ -6,7 +6,7 @@
   "description": "One stored decision is one bit off: the check names record 1, row 4.",
   "covers": ["replay format 6", "replay mismatch"],
   "file": "format6-mismatch.uaereplay",
-  "bytes": 24222,
+  "bytes": 24286,
   "expect": {
     "status": 0,
     "report": {

@@ -6,7 +6,7 @@
   "description": "A ring too small for every call: the oldest records were dropped and the header counts them.",
   "covers": ["replay format 6", "replay dropped"],
   "file": "format6-dropped.uaereplay",
-  "bytes": 16862,
+  "bytes": 16926,
   "expect": {
     "status": 0,
     "report": {

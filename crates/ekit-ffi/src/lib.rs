@@ -339,6 +339,11 @@ pub const EKT_RULE_CURVE: u32 = 5;
 pub const EKT_RULE_MIN_COMMIT: u32 = 6;
 /// Rule kind: an action's `cooldown` line (a = action).
 pub const EKT_RULE_COOLDOWN: u32 = 7;
+/// Rule kind: a line of a `style` block, packed as `8 << 28 | style << 25 |
+/// action << 13 | slot` (style 1 to 7; slot = the input column of a
+/// `feature` line, 0x1fff for `bias` / `weight`, 0x1ff0 + k for `target`
+/// k). `EktWhyTerm` carries it when the row's style set the weight.
+pub const EKT_RULE_STYLE: u32 = 8;
 /// Most planner facts one brain may declare: one 64-bit word per resident.
 pub const EKT_MAX_FACTS: usize = 64;
 /// Largest `plan_nodes` (planner expansions per search) a brain may set.
@@ -1518,8 +1523,10 @@ pub struct EktWhyTerm {
     /// What it adds to the logit (feature terms) or multiplies the score by
     /// (considerations).
     pub contribution: f32,
-    /// The brain line it comes from: the action's `feature` line or the
-    /// `consider` line (all zero without a source map).
+    /// The brain line it comes from: the action's `feature` line, the
+    /// row's style's `<action> feature` line when that style set the weight
+    /// (`EKT_RULE_STYLE`), or the `consider` line (all zero without a source
+    /// map).
     pub span: EktSourceSpan,
     /// That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
     pub rule_id: u32,
@@ -1544,7 +1551,7 @@ pub struct EktWhyVeto {
     /// That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
     pub rule_id: u32,
     /// Always 0.
-    pub reserved: [u32; 2],
+    pub reserved2: [u32; 2],
 }
 
 /// Why one row decided what it did (`EktThinkArgs::out_why`), version
@@ -1682,7 +1689,7 @@ pub struct EktThinkArgs {
     /// `EKT_THINK_*` flags; 0 = the determinism checks on.
     pub flags: u64,
     /// Must be 0.
-    pub reserved: [u64; 7],
+    pub reserved2: [u64; 7],
 }
 
 /// One input column times its weight, for one verb (`ekt_explain_row`).
@@ -3999,10 +4006,17 @@ pub unsafe extern "C" fn ekt_brain_hash(brain: *const EktBrain, out_hash: *mut u
 /// for `ekt_brain_name` with `EKT_NAME_SOURCE_FILE`) and `*out_span` (line
 /// and column, from 1). Rule ids come from `EktWhy` (`rule_id` of a verb,
 /// term or veto) or are built as `kind << 28 | a << 14 | b` from
-/// `EKT_RULE_*` (`spec/brain-v1.md`, "Source map"); an id depends only on
-/// what the rule is, so it survives edits to comments and other blocks.
-/// `EKT_STATUS_INVALID_ARGUMENT` when the brain has no such rule (or no
-/// source map); outputs are zeroed on failure. Allocates nothing.
+/// `EKT_RULE_*` (`EKT_RULE_STYLE` packs differently; `spec/brain-v1.md`,
+/// "Source map"). Ids are positional (action, column, curve or `consider`
+/// index): they survive edits to comments, blank lines and unrelated
+/// blocks, but an id is only valid together with the brain hash
+/// (`ekt_brain_hash`) of the brain that produced it. Resolving an id
+/// against a brain with another hash is unsupported: it may name another
+/// rule. A tool that stores ids (with a replay, a desync report) stores the
+/// hash too and compares it with `ekt_brain_hash` of `brain` before
+/// calling this. `EKT_STATUS_INVALID_ARGUMENT` when the brain has no such
+/// rule (or no source map); outputs are zeroed on failure. Allocates
+/// nothing.
 ///
 /// # Safety
 /// `brain` must be a live handle; `out_file` and `out_span` NULL or valid
@@ -4889,6 +4903,16 @@ pub unsafe extern "C" fn ekt_think(
 /// `EKT_STATUS_INVALID_ARGUMENT` for a range outside the batch or with
 /// `life` set (a life batch is decided by one `ekt_think` call).
 ///
+/// Determinism checks (as `ekt_think`, unless `EKT_THINK_UNCHECKED`): the
+/// `npc_id` order check covers the range's rows and the boundary with the
+/// row before `first_row`, so the ranges of a split batch check each
+/// adjacent pair once (O(batch_rows) in all). The tick check accepts the
+/// thinker's current tick as well as a newer one (the ranges of one batch
+/// may share a thinker); only a later `ekt_think`, or a range call with a
+/// newer tick, advances it. A batch repeated through range calls with the
+/// same tick is therefore not detected: a game that decides each tick in
+/// one call should use `ekt_think`.
+///
 /// # Safety
 /// As `ekt_think`. Ranges decided at the same time must not overlap.
 #[no_mangle]
@@ -4966,7 +4990,7 @@ impl EktThinkArgs {
         outcomes: ptr::null(),
         out_why: ptr::null_mut(),
         flags: 0,
-        reserved: [0; 7],
+        reserved2: [0; 7],
     };
 
     /// The smaller `struct_size`s accepted (an older header's): where each
@@ -4993,7 +5017,7 @@ impl EktThinkArgs {
             offset_of!(Self, outcomes),
             offset_of!(Self, out_why),
             offset_of!(Self, flags),
-            offset_of!(Self, reserved),
+            offset_of!(Self, reserved2),
         ]
     };
 }
@@ -5045,8 +5069,8 @@ unsafe fn read_think_args(args: *const EktThinkArgs) -> Result<EktThinkArgs, Ekt
             size.min(known),
         );
     }
-    if a.reserved != [0; 7] {
-        return Err(fail(EktStatus::InvalidArgument, "args->reserved is not 0"));
+    if a.reserved2 != [0; 7] {
+        return Err(fail(EktStatus::InvalidArgument, "args->reserved2 is not 0"));
     }
     if a.flags & !EKT_THINK_UNCHECKED != 0 {
         return Err(fail(
@@ -10767,6 +10791,7 @@ const _: () = assert!(
         && EKT_RULE_CURVE == ekit_core::brain::RULE_CURVE
         && EKT_RULE_MIN_COMMIT == ekit_core::brain::RULE_MIN_COMMIT
         && EKT_RULE_COOLDOWN == ekit_core::brain::RULE_COOLDOWN
+        && EKT_RULE_STYLE == ekit_core::brain::RULE_STYLE
 );
 // Codes match the core enum.
 const _: () = assert!(

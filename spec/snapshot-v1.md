@@ -10,8 +10,8 @@ same bits. Reference: `crates/ekit-core/src/snapshot.rs`.
 | Part | Bit | What |
 |---|---|---|
 | Thinker | 1 | The tick of the thinker's last checked `ekt_think` call (`EktThinkArgs::flags` without `EKT_THINK_UNCHECKED`), or none. Nothing else of a thinker reaches the next call: its buffers are per-call scratch. |
-| Life table | 2 | Every resident's state as `LIFE_ROW_WORDS` (54) words, the layout of replay format 11's life words (goal, plan, event ring, interrupt save, planner state). |
-| Memory table | 4 | The table's `EktMemoryConfig` (32 words) and every row's perception memory (186 words, perception-v1 section 3). |
+| Life table | 2 | Every resident's state as `LIFE_ROW_WORDS` (45) words, the layout of replay format 11's life words (goal, plan, event ring, interrupt save, planner state). |
+| Memory table | 4 | The table's `EktMemoryConfig` (32 words) and every row's perception memory (186 words, perception-v1 section 2.6). |
 
 Not in it, because the game owns them and rolls them back itself: each
 NPC's `EktNpcCandidates` (its last verb, verb age, mode and mode age), its
@@ -27,8 +27,8 @@ offset 0   8 bytes  magic "EKSNAP01"
       20   u32      reserved = 0
 then, for each part present, in bit order:
   thinker: u32 has_tick (0 or 1), u32 reserved = 0, u64 tick (0 without)
-  life:    u32 residents, u32 words per resident (54),
-           residents x 54 u32
+  life:    u32 residents, u32 words per resident (45),
+           residents x 45 u32
   memory:  u32 rows, u32 words per row (186), u32 config words (32),
            32 u32 config, rows x 186 u32
 trailer:   u64 FNV-1a 64 (offset basis 0xcbf29ce484222325, prime
@@ -43,7 +43,10 @@ those handles' snapshot and fits the buffer, the checksum, each part's
 sizes (and the memory configuration, word for word), and that every life
 and memory row is one the engine can produce (ring lengths and cursors in
 range, known goal-change and planner codes). If any check fails nothing is
-restored (`EKT_STATUS_BAD_SNAPSHOT`). Both calls allocate nothing.
+restored (`EKT_STATUS_BAD_SNAPSHOT`). The buffer may be longer than the
+snapshot: the bytes after its length (the header's total length) are not
+read, so a game can restore from a fixed-size slot. Both calls allocate
+nothing.
 
 ## Revision history
 

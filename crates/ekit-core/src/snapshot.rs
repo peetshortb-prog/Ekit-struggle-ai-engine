@@ -272,3 +272,29 @@ pub fn restore(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// spec/snapshot-v1.md states these numbers; keep the two in step.
+    #[test]
+    fn the_spec_numbers_are_the_code_numbers() {
+        assert_eq!((HEADER, THINKER, TRAILER), (24, 16, 8));
+        let spec = include_str!("../../../spec/snapshot-v1.md");
+        let l = LIFE_ROW_WORDS;
+        let (m, c) = (ROW_WORDS, CONFIG_WORDS);
+        for want in [
+            format!("`LIFE_ROW_WORDS` ({l}) words"),
+            format!("words per resident ({l})"),
+            format!("residents x {l} u32"),
+            format!("`EktMemoryConfig` ({c} words)"),
+            format!("perception memory ({m} words"),
+            format!("words per row ({m})"),
+            format!("config words ({c})"),
+            format!("{c} u32 config, rows x {m} u32"),
+        ] {
+            assert!(spec.contains(&want), "spec/snapshot-v1.md lacks {want:?}");
+        }
+    }
+}
