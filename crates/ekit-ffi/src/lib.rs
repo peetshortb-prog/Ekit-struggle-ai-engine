@@ -171,6 +171,14 @@ pub const EKT_OUTCOME_SUCCEEDED: u32 = 2;
 /// row (`EKT_ROW_STATUS_RESERVED_SET`).
 pub const EKT_OUTCOME_FAILED: u32 = 3;
 
+/// `EktThinkArgs::flags`: skip the determinism checks (NPC id order, an
+/// advancing tick). Off (0) by default: `ekt_think` refuses rows whose
+/// `npc_id`s are not strictly increasing (`EKT_STATUS_NPC_ORDER`) and a
+/// tick that does not advance on the thinker
+/// (`EKT_STATUS_TICK_NOT_ADVANCING`). The deprecated think calls never
+/// check.
+pub const EKT_THINK_UNCHECKED: u64 = 1;
+
 /// Most candidates one `EktCandidateRun` may hold.
 pub const EKT_MAX_RUN_CANDIDATES: u32 = 1024;
 
@@ -445,6 +453,18 @@ pub enum EktStatus {
     /// `EKT_STATUS_NO_ADAPTER` (built in, but no device on this machine),
     /// retrying elsewhere does not help: link a library built with it.
     Unsupported = 16,
+    /// `ekt_think` (checks on): the rows' `npc_id`s are not strictly
+    /// increasing (an NPC listed twice, or out of order). Sort the rows by
+    /// `npc_id`. Nothing was decided.
+    NpcOrder = 17,
+    /// `ekt_think` (checks on): the call's tick (`pulse` with a life table,
+    /// else `state_version`) is not past the last checked call's on this
+    /// thinker (`ekt_think_range`: not before it). Nothing was decided.
+    TickNotAdvancing = 18,
+    /// `ekt_restore`: the buffer is not a snapshot this library wrote, is
+    /// cut short or corrupt, or was taken of tables of another size or
+    /// tuning. Nothing was restored.
+    BadSnapshot = 19,
     /// Never returned. It fixes the enum at 32 bits on every compiler (even
     /// with `-fshort-enums`), so codes added after the freeze fit; treat any
     /// code you do not know as an error.
@@ -1579,8 +1599,10 @@ pub struct EktThinkArgs {
     /// NULL, or `batch_rows` why snapshots (`why_size` must be
     /// `sizeof(EktWhy)`).
     pub out_why: *mut EktWhy,
+    /// `EKT_THINK_*` flags; 0 = the determinism checks on.
+    pub flags: u64,
     /// Must be 0.
-    pub reserved: [u64; 8],
+    pub reserved: [u64; 7],
 }
 
 /// One input column times its weight, for one verb (`ekt_explain_row`).
@@ -1786,6 +1808,8 @@ fn map_err(e: CoreError) -> EktStatus {
         | CoreError::Replay(_) => EktStatus::InvalidArgument,
         CoreError::StaleState { .. } => EktStatus::StaleState,
         CoreError::InvalidRow { .. } => EktStatus::InvalidArgument,
+        CoreError::NpcOrder { .. } => EktStatus::NpcOrder,
+        CoreError::TickNotAdvancing { .. } => EktStatus::TickNotAdvancing,
         #[cfg(feature = "gpu")]
         CoreError::StaleTicket => EktStatus::InvalidTicket,
         #[cfg(feature = "gpu")]
@@ -1928,6 +1952,9 @@ pub extern "C" fn ekt_status_str(status: i32) -> *const c_char {
         14 => b"stale state_version: result not applied\0",
         15 => b"allocator locked: ekt_set_allocator must come first, once\0",
         16 => b"not supported by this build\0",
+        17 => b"npc ids not strictly increasing\0",
+        18 => b"tick does not advance\0",
+        19 => b"bad snapshot\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()
@@ -4645,7 +4672,15 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 /// longer than `EKT_MAX_RUN_CANDIDATES`, a candidate's reserved word set.
 /// A row with an outcome above `EKT_OUTCOME_FAILED` fails (it keeps its
 /// decision). A thinker with worker threads splits only calls with no
-/// option set; split any other with `ekt_think_range`. Allocates nothing.
+/// option set; split any other with `ekt_think_range`. Allocates nothing
+/// and reads no clock (the report's `measured_cpu_ns` is 0).
+///
+/// Determinism checks (on unless `flags` has `EKT_THINK_UNCHECKED`), also
+/// before anything is decided: rows whose `npc_id`s are not strictly
+/// increasing (`EKT_STATUS_NPC_ORDER`), and a tick (`pulse` with a life
+/// table, else `state_version`) not greater than the last checked call's
+/// on this thinker (`EKT_STATUS_TICK_NOT_ADVANCING`). `ekt_restore` puts
+/// the thinker's last tick back with the rest of a snapshot.
 ///
 /// # Safety
 /// `thinker` a live handle used by one thread; `args` valid for
@@ -4748,8 +4783,14 @@ unsafe fn think_with_args(
     }
     // SAFETY: non-null, aligned, valid for `size >= known` bytes.
     let a = unsafe { args.read() };
-    if a.reserved != [0; 8] {
+    if a.reserved != [0; 7] {
         return Err(fail(EktStatus::InvalidArgument, "args->reserved is not 0"));
+    }
+    if a.flags & !EKT_THINK_UNCHECKED != 0 {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "args->flags has an unknown bit",
+        ));
     }
     if !a.out_report.is_null() {
         if !a.out_report.is_aligned() {
@@ -4943,7 +4984,8 @@ unsafe fn think_with_args(
     };
     let mut targs = ThinkArgs::new(npcs, inputs)
         .maybe_adapter(ad, a.row_stride)
-        .state_version(a.state_version);
+        .state_version(a.state_version)
+        .checked(a.flags & EKT_THINK_UNCHECKED == 0);
     if let Some(r) = runs {
         targs = targs.candidates(r, list);
     }
@@ -5554,7 +5596,8 @@ unsafe fn think_common(
                 &br.inner,
                 ThinkArgs::new(cands, ins[0])
                     .maybe_adapter(ad, row_stride)
-                    .state_version(state_version),
+                    .state_version(state_version)
+                    .timed(true),
                 ThinkOut::new(decs),
             ),
             #[cfg(feature = "gpu")]
@@ -5601,7 +5644,8 @@ unsafe fn think_common(
                     ThinkArgs::new(cands, ins[0])
                         .maybe_adapter(ad, row_stride)
                         .state_version(state_version)
-                        .life(&mut lt.inner, res, pulse),
+                        .life(&mut lt.inner, res, pulse)
+                        .timed(true),
                     ThinkOut::new(decs),
                 )
             }
@@ -9605,6 +9649,139 @@ pub unsafe extern "C" fn ekt_memory_hash(
         // SAFETY: as above.
         unsafe { out_hash.write(h) };
         Ok(())
+    })
+}
+
+/// Bytes `ekt_snapshot` writes for these parts: the thinker's last checked
+/// tick, the life table and the perception memory table. Each may be NULL
+/// (left out), not all three. Allocates nothing. `*out_size` is written 0
+/// on failure.
+///
+/// # Safety
+/// Each non-NULL handle must be live; `out_size` valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_snapshot_size(
+    thinker: *const EktThinker,
+    life: *const EktLife,
+    memory: *const EktMemory,
+    out_size: *mut usize,
+) -> EktStatus {
+    guard(|| {
+        if out_size.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_size is NULL"));
+        }
+        if !out_size.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out_size is misaligned"));
+        }
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out_size.write(0) };
+        // SAFETY: NULL or live by contract.
+        let (t, l, m) = unsafe { (thinker.as_ref(), life.as_ref(), memory.as_ref()) };
+        if t.is_none() && l.is_none() && m.is_none() {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "thinker, life and memory are all NULL",
+            ));
+        }
+        let n = ekit_core::snapshot::snapshot_size(
+            t.map(|x| &x.inner),
+            l.map(|x| &x.inner),
+            m.map(|x| &x.inner),
+        );
+        // SAFETY: as above.
+        unsafe { out_size.write(n) };
+        Ok(())
+    })
+}
+
+/// Write everything a re-think depends on into `buf` (`len >=
+/// ekt_snapshot_size` bytes): the thinker's last checked tick, every
+/// resident of the life table and every row of the perception memory table
+/// (each handle may be NULL, not all three). The NPCs' own clocks and modes
+/// are in the game's `EktNpcCandidates` and roll back with the game. The
+/// format is versioned (`spec/snapshot-v1.md`); allocates nothing. Restore
+/// with `ekt_restore` and the same handles.
+///
+/// # Safety
+/// Each non-NULL handle must be live; `buf` valid for `len` writes.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_snapshot(
+    thinker: *const EktThinker,
+    life: *const EktLife,
+    memory: *const EktMemory,
+    buf: *mut u8,
+    len: usize,
+) -> EktStatus {
+    guard(|| {
+        if buf.is_null() {
+            return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+        }
+        // SAFETY: NULL or live by contract.
+        let (t, l, m) = unsafe { (thinker.as_ref(), life.as_ref(), memory.as_ref()) };
+        if t.is_none() && l.is_none() && m.is_none() {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "thinker, life and memory are all NULL",
+            ));
+        }
+        // SAFETY: non-null, valid for `len` writes by contract.
+        let out = unsafe { std::slice::from_raw_parts_mut(buf, len) };
+        ekit_core::snapshot::snapshot(
+            t.map(|x| &x.inner),
+            l.map(|x| &x.inner),
+            m.map(|x| &x.inner),
+            out,
+        )
+        .map(|_| ())
+        .map_err(|e| match e {
+            CoreError::CapacityExceeded(msg) => fail_static(EktStatus::CapacityExceeded, msg),
+            other => map_err(other),
+        })
+    })
+}
+
+/// Put back what `ekt_snapshot` wrote, into the same kinds of handles (the
+/// same ones NULL) of the same sizes: the thinker's last checked tick, the
+/// life table, the memory table. The whole buffer is checked first (magic,
+/// version, size, checksum, every row); on `EKT_STATUS_BAD_SNAPSHOT`
+/// nothing changed. Allocates nothing. Snapshot at tick T, run, restore,
+/// run the same ticks again: the same decisions and hashes, bit for bit.
+///
+/// # Safety
+/// Each non-NULL handle must be live and not in use; `buf` valid for `len`
+/// reads.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_restore(
+    thinker: *mut EktThinker,
+    life: *mut EktLife,
+    memory: *mut EktMemory,
+    buf: *const u8,
+    len: usize,
+) -> EktStatus {
+    guard(|| {
+        if buf.is_null() {
+            return Err(fail(EktStatus::NullPointer, "buf is NULL"));
+        }
+        // SAFETY: NULL or live and exclusive by contract.
+        let (t, l, m) = unsafe { (thinker.as_mut(), life.as_mut(), memory.as_mut()) };
+        if t.is_none() && l.is_none() && m.is_none() {
+            return Err(fail(
+                EktStatus::NullPointer,
+                "thinker, life and memory are all NULL",
+            ));
+        }
+        // SAFETY: non-null, valid for `len` reads by contract.
+        let data = unsafe { std::slice::from_raw_parts(buf, len) };
+        ekit_core::snapshot::restore(
+            t.map(|x| &mut x.inner),
+            l.map(|x| &mut x.inner),
+            m.map(|x| &mut x.inner),
+            data,
+        )
+        .map_err(|e| {
+            map_err(e);
+            EktStatus::BadSnapshot
+        })
     })
 }
 

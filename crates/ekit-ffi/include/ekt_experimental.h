@@ -27,6 +27,14 @@
 // (bindings are kept in fixed stack arrays so the call never allocates).
 #define EKT_MAX_BINDINGS 16
 
+// `EktThinkArgs::flags`: skip the determinism checks (NPC id order, an
+// advancing tick). Off (0) by default: `ekt_think` refuses rows whose
+// `npc_id`s are not strictly increasing (`EKT_STATUS_NPC_ORDER`) and a
+// tick that does not advance on the thinker
+// (`EKT_STATUS_TICK_NOT_ADVANCING`). The deprecated think calls never
+// check.
+#define EKT_THINK_UNCHECKED 1
+
 // Plan storage of every goal and resident: the most steps a plan can have.
 // A brain sets its own `plan_len` (`1..=8`, default 4); `EktResidentInfo.plan`
 // is padded with `EKT_NO_ID` past it.

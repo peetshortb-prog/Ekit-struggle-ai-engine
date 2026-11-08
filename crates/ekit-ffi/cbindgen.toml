@@ -441,7 +441,8 @@ EKT_LAYOUT64(offsetof(EktThinkArgs, candidate_count) == 160);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_candidate) == 168);
 EKT_LAYOUT64(offsetof(EktThinkArgs, outcomes) == 176);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_why) == 184);
-EKT_LAYOUT64(offsetof(EktThinkArgs, reserved) == 192);
+EKT_LAYOUT64(offsetof(EktThinkArgs, flags) == 192);
+EKT_LAYOUT64(offsetof(EktThinkArgs, reserved) == 200);
 
 EKT_LAYOUT(sizeof(EktExplainTerm) == 24);
 EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTerm) == 4);

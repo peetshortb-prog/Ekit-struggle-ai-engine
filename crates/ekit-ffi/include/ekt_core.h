@@ -3,7 +3,7 @@
 
 /* Generated from include/ekt.h by crates/ekit-ffi/tests/core_header.rs. Do not edit by hand. */
 
-// Ekit 1.0 core: the 37 functions covered by the ABI freeze (docs/api-1.0.md,
+// Ekit 1.0 core: the 40 functions covered by the ABI freeze (docs/api-1.0.md,
 // list in docs/api-1.0-core.txt). Load and check a brain and an adapter,
 // decide a batch (with or without a life table), hash decisions, life and
 // memory, explain a row, record, read and check a replay, record a sync
@@ -291,6 +291,18 @@ typedef enum EktStatus {
   // `EKT_STATUS_NO_ADAPTER` (built in, but no device on this machine),
   // retrying elsewhere does not help: link a library built with it.
   EKT_STATUS_UNSUPPORTED = 16,
+  // `ekt_think` (checks on): the rows' `npc_id`s are not strictly
+  // increasing (an NPC listed twice, or out of order). Sort the rows by
+  // `npc_id`. Nothing was decided.
+  EKT_STATUS_NPC_ORDER = 17,
+  // `ekt_think` (checks on): the call's tick (`pulse` with a life table,
+  // else `state_version`) is not past the last checked call's on this
+  // thinker (`ekt_think_range`: not before it). Nothing was decided.
+  EKT_STATUS_TICK_NOT_ADVANCING = 18,
+  // `ekt_restore`: the buffer is not a snapshot this library wrote, is
+  // cut short or corrupt, or was taken of tables of another size or
+  // tuning. Nothing was restored.
+  EKT_STATUS_BAD_SNAPSHOT = 19,
   // Never returned. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit; treat any
   // code you do not know as an error.
@@ -847,8 +859,10 @@ typedef struct EktThinkArgs {
   // NULL, or `batch_rows` why snapshots (`why_size` must be
   // `sizeof(EktWhy)`).
   struct EktWhy *out_why;
+  // `EKT_THINK_*` flags; 0 = the determinism checks on.
+  uint64_t flags;
   // Must be 0.
-  uint64_t reserved[8];
+  uint64_t reserved[7];
 } EktThinkArgs;
 
 // What `ekt_replay_check_file` found.
@@ -1081,7 +1095,15 @@ void ekt_thinker_destroy(struct EktThinker *thinker);
 // longer than `EKT_MAX_RUN_CANDIDATES`, a candidate's reserved word set.
 // A row with an outcome above `EKT_OUTCOME_FAILED` fails (it keeps its
 // decision). A thinker with worker threads splits only calls with no
-// option set; split any other with `ekt_think_range`. Allocates nothing.
+// option set; split any other with `ekt_think_range`. Allocates nothing
+// and reads no clock (the report's `measured_cpu_ns` is 0).
+// 
+// Determinism checks (on unless `flags` has `EKT_THINK_UNCHECKED`), also
+// before anything is decided: rows whose `npc_id`s are not strictly
+// increasing (`EKT_STATUS_NPC_ORDER`), and a tick (`pulse` with a life
+// table, else `state_version`) not greater than the last checked call's
+// on this thinker (`EKT_STATUS_TICK_NOT_ADVANCING`). `ekt_restore` puts
+// the thinker's last tick back with the rest of a snapshot.
 //
 // # Safety
 // `thinker` a live handle used by one thread; `args` valid for
@@ -1281,6 +1303,50 @@ enum EktStatus ekt_replay_digest_file(const char *path,
 // # Safety
 // `memory` must be a live handle; `out_hash` valid for a write.
 enum EktStatus ekt_memory_hash(const struct EktMemory *memory, uint64_t seed, uint64_t *out_hash);
+
+// Bytes `ekt_snapshot` writes for these parts: the thinker's last checked
+// tick, the life table and the perception memory table. Each may be NULL
+// (left out), not all three. Allocates nothing. `*out_size` is written 0
+// on failure.
+//
+// # Safety
+// Each non-NULL handle must be live; `out_size` valid for a write.
+enum EktStatus ekt_snapshot_size(const struct EktThinker *thinker,
+                                 const struct EktLife *life,
+                                 const struct EktMemory *memory,
+                                 size_t *out_size);
+
+// Write everything a re-think depends on into `buf` (`len >=
+// ekt_snapshot_size` bytes): the thinker's last checked tick, every
+// resident of the life table and every row of the perception memory table
+// (each handle may be NULL, not all three). The NPCs' own clocks and modes
+// are in the game's `EktNpcCandidates` and roll back with the game. The
+// format is versioned (`spec/snapshot-v1.md`); allocates nothing. Restore
+// with `ekt_restore` and the same handles.
+//
+// # Safety
+// Each non-NULL handle must be live; `buf` valid for `len` writes.
+enum EktStatus ekt_snapshot(const struct EktThinker *thinker,
+                            const struct EktLife *life,
+                            const struct EktMemory *memory,
+                            uint8_t *buf,
+                            size_t len);
+
+// Put back what `ekt_snapshot` wrote, into the same kinds of handles (the
+// same ones NULL) of the same sizes: the thinker's last checked tick, the
+// life table, the memory table. The whole buffer is checked first (magic,
+// version, size, checksum, every row); on `EKT_STATUS_BAD_SNAPSHOT`
+// nothing changed. Allocates nothing. Snapshot at tick T, run, restore,
+// run the same ticks again: the same decisions and hashes, bit for bit.
+//
+// # Safety
+// Each non-NULL handle must be live and not in use; `buf` valid for `len`
+// reads.
+enum EktStatus ekt_restore(struct EktThinker *thinker,
+                           struct EktLife *life,
+                           struct EktMemory *memory,
+                           const uint8_t *buf,
+                           size_t len);
 
 // Open a sync log: a recorder of the game's own per-tick state (positions,
 // RNG, entity counts, physics), independent of brains and thinkers.
@@ -1583,7 +1649,8 @@ EKT_LAYOUT64(offsetof(EktThinkArgs, candidate_count) == 160);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_candidate) == 168);
 EKT_LAYOUT64(offsetof(EktThinkArgs, outcomes) == 176);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_why) == 184);
-EKT_LAYOUT64(offsetof(EktThinkArgs, reserved) == 192);
+EKT_LAYOUT64(offsetof(EktThinkArgs, flags) == 192);
+EKT_LAYOUT64(offsetof(EktThinkArgs, reserved) == 200);
 
 EKT_LAYOUT(sizeof(EktExplainTerm) == 24);
 EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTerm) == 4);

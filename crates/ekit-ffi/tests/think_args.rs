@@ -416,7 +416,10 @@ fn malformed_args_are_refused_before_anything_is_decided() {
         unsafe { ekt_think(th, ptr::null()) },
         EktStatus::NullPointer
     );
-    let base = args(&h, &raw, &cands, &mut d);
+    // The calls below that succeed repeat one tick: no tick check here
+    // (tests/determinism.rs covers it).
+    let mut base = args(&h, &raw, &cands, &mut d);
+    base.flags = EKT_THINK_UNCHECKED;
     let mut a = base;
     a.struct_size -= 8;
     check(&a, EktStatus::InvalidArgument, "struct_size too small");

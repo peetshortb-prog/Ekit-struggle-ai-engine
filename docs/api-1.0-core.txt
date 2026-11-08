@@ -51,6 +51,11 @@ ekt_decisions_hash
 ekt_life_hash
 ekt_memory_hash
 
+# Rollback: snapshot and restore everything a re-think depends on
+ekt_snapshot_size
+ekt_snapshot
+ekt_restore
+
 # Explain: why a row decided what it did
 ekt_explain_row
 

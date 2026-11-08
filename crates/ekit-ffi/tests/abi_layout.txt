@@ -316,7 +316,8 @@ struct EktThinkArgs size=256 align=8
   EktThinkArgs.out_candidate @168
   EktThinkArgs.outcomes @176
   EktThinkArgs.out_why @184
-  EktThinkArgs.reserved @192
+  EktThinkArgs.flags @192
+  EktThinkArgs.reserved @200
 struct EktExplainTerm size=24 align=4
   EktExplainTerm.input @0
   EktExplainTerm.feature @4
