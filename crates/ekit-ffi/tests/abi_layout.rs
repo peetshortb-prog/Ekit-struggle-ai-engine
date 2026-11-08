@@ -55,7 +55,8 @@ macro_rules! layouts {
     }};
 }
 
-/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, then remote.rs).
+/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, remote.rs,
+/// then console.rs).
 fn items() -> Vec<Item> {
     layouts! {
         enum EktStatus;
@@ -98,6 +99,8 @@ fn items() -> Vec<Item> {
         struct EktMemoryView { outputs, last_known, has_last_known, last_target_id, last_kind, pulses, stimulus_count, searched_count, known_count, reserved }
         struct EktStimulus { kind, source_id, pos, strength, age_pulses, reserved }
         struct EktRemoteOptions { ring, engine, data_bytes, tick_budget_ns, startup_timeout_ns, request_timeout_ns, heartbeat_timeout_ns, host_path, gpu_mode, reserved_tail }
+        struct EktAllocator { malloc_fn, realloc_fn, free_fn, user, reserved_tail }
+        struct EktMemoryStats { bytes_live, bytes_peak, allocations, frees, custom_allocator, reserved, reserved_tail }
     }
 }
 
@@ -108,6 +111,7 @@ fn declared() -> Vec<(String, Option<Vec<String>>)> {
     for src in [
         include_str!("../src/lib.rs"),
         include_str!("../src/remote.rs"),
+        include_str!("../src/console.rs"),
     ] {
         let lines: Vec<&str> = src.lines().collect();
         let mut i = 0;

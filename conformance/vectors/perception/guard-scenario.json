@@ -1,0 +1,3066 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "perception/guard-scenario",
+  "kind": "perception",
+  "description": "Three guards and a player walking past them (the default tuning): vision cones with light and cover, occlusion, a friend gaining familiarity, noises heard and not heard, a hit from the player, a guard searching; every output, the remembered characters and stimuli, the features written into raw rows and candidates, a marked spot, a reset row and search proposals.",
+  "covers": ["perception", "perceive", "vision", "hearing", "damage", "suspicion", "familiarity", "threat", "last known", "searched", "write_features", "write_target_features", "propose_search", "mark_searched", "reset_row"],
+  "config": {
+    "vision_range": "0x41a00000",
+    "vision_near": "0x3fc00000",
+    "vision_cos_fov": "0x3f441b7c",
+    "vision_cos_peripheral": "0x3e31d0d4",
+    "peripheral_weight": "0x3f000000",
+    "light_floor": "0x3e19999a",
+    "seen_threshold": "0x3eb33333",
+    "hearing_weight": "0x3f19999a",
+    "hearing_threshold": "0x3dcccccd",
+    "suspicion_rise": "0x3e800000",
+    "suspicion_decay": "0x3f733333",
+    "familiarity_rise": "0x3ca3d70a",
+    "familiarity_decay": "0x3f7fbe77",
+    "threat_sight": "0x3dcccccd",
+    "threat_damage": "0x3f800000",
+    "threat_decay": "0x3f7ae148",
+    "search_cell": "0x40000000",
+    "search_decay": "0x3f7d70a4",
+    "search_radius": "0x41000000",
+    "search_full": "0x40800000",
+    "search_skip": "0x3f000000",
+    "max_age": 600
+  },
+  "rows": 3,
+  "steps": [
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x3f800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 2,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc1400000", "0x00000000", "0x40400000"],
+              "light": "0x3f000000",
+              "cover": "0x3f000000"
+            },
+            {
+              "target_id": 3,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x3f800000", "0x00000000", "0x3f800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"],
+          "facing": ["0xbf800000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f400000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc1400000", "0x00000000", "0x40400000"],
+              "light": "0x3e4ccccd",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0xc0800000", "0x00000000", "0x41000000"],
+          "facing": ["0x3f800000", "0x00000000", "0xbf800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc1400000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x3e800000"
+            }
+          ]
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3ad0fca5", "0x3bd0fca5", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3a273084"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 2
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3bacd01e", "0x3cacd01e", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3b0a4018"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3905c069",
+          "threat": "0x3a273084"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 3,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3c984138",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 1,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 0,
+          "familiarity": "0x00000000",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 0,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0xc1400000", "0x00000000", "0x40400000"],
+          "strength": "0x3bd0fca5",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 1,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": null
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [2, 0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x3f000000", "0x3f800000", "0x3fc00000", "0x40000000", "0x40200000", "0x40400000", "0x40600000", "0x40800000", "0x40900000", "0x40a00000", "0x40b00000", "0x40c00000", "0x40d00000", "0x40e00000"],
+      "expect": {
+        "status": 0,
+        "raw": ["0x3bacd01e", "0x3cacd01e", "0x00000000", "0x3fc00000", "0x00000000", "0x3ad0fca5", "0x3bd0fca5", "0x00000000", "0x40800000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x40d00000", "0x00000000"]
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1, 2],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "target_mask": 1,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "candidates": [
+          {
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3905c069", "0x3a273084", "0x41100000", "0x00000000", "0x3c984138"]
+          },
+          {
+            "npc_id": 1,
+            "trace_sample": 1,
+            "target_mask": 1,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+          },
+          {
+            "npc_id": 2,
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x39dd3359", "0x3b0a4018", "0x41100000"]
+          }
+        ]
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x3f800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 2,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc1180000", "0x00000000", "0x40400000"],
+              "light": "0x3f0ccccd",
+              "cover": "0x00000000"
+            },
+            {
+              "target_id": 3,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x3f800000", "0x00000000", "0x3f800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"],
+          "facing": ["0xbf800000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f400000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 1,
+              "pos": ["0xc1180000", "0x00000000", "0x40400000"],
+              "light": "0x3e4ccccd",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0xc0800000", "0x00000000", "0x41000000"],
+          "facing": ["0x3f800000", "0x00000000", "0xbf800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc1180000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x3e800000"
+            }
+          ]
+        }
+      ],
+      "noises": [
+        {
+          "pos": ["0xc1180000", "0x00000000", "0x40400000"],
+          "loudness": "0x3f4ccccd",
+          "radius": "0x41700000",
+          "source_id": 7
+        },
+        {
+          "pos": ["0x41a00000", "0x00000000", "0x41a00000"],
+          "loudness": "0x3f800000",
+          "radius": "0x40800000",
+          "source_id": 4294967295
+        }
+      ],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d8c7466", "0x3d089605", "0x00000000", "0x00000000", "0x411f661c", "0x3ee4ebc0", "0x00000000", "0x00000000", "0x3f800000", "0x3b81bfe1"],
+          "last_known": ["0xc1180000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 2,
+          "stimulus_count": 3,
+          "searched_count": 0,
+          "known_count": 2
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3db9698c", "0x00000000", "0x00000000", "0x00000000", "0x40eddb6b", "0x3f1a829f", "0x00000000", "0x00000000", "0x3f800000", "0x00000000"],
+          "last_known": ["0xc1180000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 2,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3ba42c1c", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3b077c41"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 2,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3a2ed481",
+          "threat": "0x3b81bfe1"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 3,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3d182dbb",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 1,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 0,
+          "familiarity": "0x00000000",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 0,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 2,
+          "source_id": 7,
+          "pos": ["0xc1180000", "0x00000000", "0x40400000"],
+          "strength": "0x3ee4ebc0",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 1,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": null
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [2, 0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x3f000000", "0x3f800000", "0x3fc00000", "0x40000000", "0x40200000", "0x40400000", "0x40600000", "0x40800000", "0x40900000", "0x40a00000", "0x40b00000", "0x40c00000", "0x40d00000", "0x40e00000"],
+      "expect": {
+        "status": 0,
+        "raw": ["0x3ba42c1c", "0x00000000", "0x00000000", "0x3fc00000", "0x00000000", "0x3d8c7466", "0x3d089605", "0x3ee4ebc0", "0x40800000", "0x00000000", "0x3db9698c", "0x00000000", "0x3f1a829f", "0x40d00000", "0x00000000"]
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1, 2],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "target_mask": 1,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "candidates": [
+          {
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3a2ed481", "0x3b81bfe1", "0x41100000", "0x00000000", "0x3d182dbb"]
+          },
+          {
+            "npc_id": 1,
+            "trace_sample": 1,
+            "target_mask": 1,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+          },
+          {
+            "npc_id": 2,
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x39dcfab9", "0x3b077c41", "0x41100000"]
+          }
+        ]
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x3f800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 2,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc0e00000", "0x00000000", "0x40400000"],
+              "light": "0x3f19999a",
+              "cover": "0x00000000"
+            },
+            {
+              "target_id": 3,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x3f800000", "0x00000000", "0x3f800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"],
+          "facing": ["0xbf800000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f400000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc0e00000", "0x00000000", "0x40400000"],
+              "light": "0x3e4ccccd",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0xc0800000", "0x00000000", "0x41000000"],
+          "facing": ["0x3f800000", "0x00000000", "0xbf800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc0e00000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x3e800000"
+            }
+          ]
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3dac5567", "0x3d9b9b4c", "0x00000000", "0x3f800000", "0x411f661c", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3c3c1005"],
+          "last_known": ["0xc1180000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 3,
+          "stimulus_count": 4,
+          "searched_count": 0,
+          "known_count": 2
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3dbff591", "0x3cfd14c6", "0x00000000", "0x3f800000", "0x40eddb6b", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3b4a7705"],
+          "last_known": ["0xc1180000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 3,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3cedf20b", "0x3dc6f45e", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3c405b8a"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 3,
+          "stimulus_count": 2,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3b0f4087",
+          "threat": "0x3c3c1005"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 3,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3d642762",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 1,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3a21f8d0",
+          "threat": "0x3b4a7705"
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 0,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0xc0e00000", "0x00000000", "0x40400000"],
+          "strength": "0x3d9b9b4c",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 1,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 2,
+          "source_id": 7,
+          "pos": ["0xc1180000", "0x00000000", "0x40400000"],
+          "strength": "0x3f1a829f",
+          "age_pulses": 1
+        }
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [2, 0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x3f000000", "0x3f800000", "0x3fc00000", "0x40000000", "0x40200000", "0x40400000", "0x40600000", "0x40800000", "0x40900000", "0x40a00000", "0x40b00000", "0x40c00000", "0x40d00000", "0x40e00000"],
+      "expect": {
+        "status": 0,
+        "raw": ["0x3cedf20b", "0x3dc6f45e", "0x00000000", "0x3fc00000", "0x00000000", "0x3dac5567", "0x3d9b9b4c", "0x00000000", "0x40800000", "0x00000000", "0x3dbff591", "0x3cfd14c6", "0x00000000", "0x40d00000", "0x00000000"]
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1, 2],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "target_mask": 1,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "candidates": [
+          {
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3b0f4087", "0x3c3c1005", "0x41100000", "0x00000000", "0x3d642762"]
+          },
+          {
+            "npc_id": 1,
+            "trace_sample": 1,
+            "target_mask": 1,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3a21f8d0", "0x3b4a7705", "0x41100000"]
+          },
+          {
+            "npc_id": 2,
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3b1aecfc", "0x3c405b8a", "0x41100000"]
+          }
+        ]
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x3f800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 2,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc0900000", "0x00000000", "0x40400000"],
+              "light": "0x3f266666",
+              "cover": "0x3f000000"
+            },
+            {
+              "target_id": 3,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x3f800000", "0x00000000", "0x3f800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"],
+          "facing": ["0xbf800000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f400000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc0900000", "0x00000000", "0x40400000"],
+              "light": "0x3e4ccccd",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0xc0800000", "0x00000000", "0x41000000"],
+          "facing": ["0x3f800000", "0x00000000", "0xbf800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc0900000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x3e800000"
+            }
+          ]
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3dcdea82", "0x3da8cbe6", "0x00000000", "0x40000000", "0x411f661c", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3c9fab54"],
+          "last_known": ["0xc1180000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 4,
+          "stimulus_count": 5,
+          "searched_count": 0,
+          "known_count": 2
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e12f249", "0x3e5f102b", "0x00000000", "0x40000000", "0x40eddb6b", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3ccb40a3"],
+          "last_known": ["0xc1180000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 4,
+          "stimulus_count": 3,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d7a29be", "0x3e092392", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3ccbf764"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 4,
+          "stimulus_count": 3,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3b7b2378",
+          "threat": "0x3c9fab54"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 3,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3d9806cb",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 1,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3ba2fc96",
+          "threat": "0x3ccb40a3"
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 0,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0xc0900000", "0x00000000", "0x40400000"],
+          "strength": "0x3da8cbe6",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 1,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0xc0e00000", "0x00000000", "0x40400000"],
+          "strength": "0x3cfd14c6",
+          "age_pulses": 1
+        }
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [2, 0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x3f000000", "0x3f800000", "0x3fc00000", "0x40000000", "0x40200000", "0x40400000", "0x40600000", "0x40800000", "0x40900000", "0x40a00000", "0x40b00000", "0x40c00000", "0x40d00000", "0x40e00000"],
+      "expect": {
+        "status": 0,
+        "raw": ["0x3d7a29be", "0x3e092392", "0x00000000", "0x3fc00000", "0x00000000", "0x3dcdea82", "0x3da8cbe6", "0x00000000", "0x40800000", "0x00000000", "0x3e12f249", "0x3e5f102b", "0x00000000", "0x40d00000", "0x00000000"]
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1, 2],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "target_mask": 1,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "candidates": [
+          {
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3b7b2378", "0x3c9fab54", "0x41100000", "0x00000000", "0x3d9806cb"]
+          },
+          {
+            "npc_id": 1,
+            "trace_sample": 1,
+            "target_mask": 1,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3ba2fc96", "0x3ccb40a3", "0x41100000"]
+          },
+          {
+            "npc_id": 2,
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3ba52782", "0x3ccbf764", "0x41100000"]
+          }
+        ]
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x3f800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 2,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc0000000", "0x00000000", "0x40400000"],
+              "light": "0x3f333333",
+              "cover": "0x00000000"
+            },
+            {
+              "target_id": 3,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x3f800000", "0x00000000", "0x3f800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 1,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"],
+          "facing": ["0xbf800000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f400000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc0000000", "0x00000000", "0x40400000"],
+              "light": "0x3e4ccccd",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0xc0800000", "0x00000000", "0x41000000"],
+          "facing": ["0x3f800000", "0x00000000", "0xbf800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0xc0000000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x3e800000"
+            }
+          ]
+        }
+      ],
+      "noises": [
+        {
+          "pos": ["0xc0000000", "0x00000000", "0x40400000"],
+          "loudness": "0x3f4ccccd",
+          "radius": "0x41700000",
+          "source_id": 7
+        },
+        {
+          "pos": ["0x41a00000", "0x00000000", "0x41a00000"],
+          "loudness": "0x3f800000",
+          "radius": "0x40800000",
+          "source_id": 4294967295
+        }
+      ],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e7e25c8", "0x3f1c5664", "0x3f800000", "0x00000000", "0x4066c15a", "0x3f40f795", "0x00000000", "0x00000000", "0x3f800000", "0x3da4305e"],
+          "last_known": ["0xc0000000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 1,
+          "pulses": 5,
+          "stimulus_count": 7,
+          "searched_count": 0,
+          "known_count": 2
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e8bf365", "0x3f0c4d6b", "0x3f800000", "0x00000000", "0x40ac5345", "0x3f32674f", "0x00000000", "0x00000000", "0x3f800000", "0x3da209ee"],
+          "last_known": ["0xc0000000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 1,
+          "pulses": 5,
+          "stimulus_count": 5,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3de63d18", "0x3e2d1d18", "0x00000000", "0x00000000", "0x4116f196", "0x3eb9af72", "0x00000000", "0x00000000", "0x3f800000", "0x3d293061"],
+          "last_known": ["0xc0000000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 5,
+          "stimulus_count": 5,
+          "searched_count": 1,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3c836aba",
+          "threat": "0x3da4305e"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 3,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3dbdf02e",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 1,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3c827fdd",
+          "threat": "0x3da209ee"
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 0,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 2,
+          "source_id": 7,
+          "pos": ["0xc0000000", "0x00000000", "0x40400000"],
+          "strength": "0x3f40f795",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 1,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0xc0000000", "0x00000000", "0x40400000"],
+          "strength": "0x3f0c4d6b",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [2, 0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x3f000000", "0x3f800000", "0x3fc00000", "0x40000000", "0x40200000", "0x40400000", "0x40600000", "0x40800000", "0x40900000", "0x40a00000", "0x40b00000", "0x40c00000", "0x40d00000", "0x40e00000"],
+      "expect": {
+        "status": 0,
+        "raw": ["0x3de63d18", "0x3e2d1d18", "0x3eb9af72", "0x3fc00000", "0x00000000", "0x3e7e25c8", "0x3f1c5664", "0x3f40f795", "0x40800000", "0x00000000", "0x3e8bf365", "0x3f0c4d6b", "0x3f32674f", "0x40d00000", "0x00000000"]
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1, 2],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "target_mask": 1,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "candidates": [
+          {
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3c836aba", "0x3da4305e", "0x41100000", "0x00000000", "0x3dbdf02e"]
+          },
+          {
+            "npc_id": 1,
+            "trace_sample": 1,
+            "target_mask": 1,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3c827fdd", "0x3da209ee", "0x41100000"]
+          },
+          {
+            "npc_id": 2,
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3c09e416", "0x3d293061", "0x41100000"]
+          }
+        ]
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x3f800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 2,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x3f000000", "0x00000000", "0x40400000"],
+              "light": "0x3f400000",
+              "cover": "0x00000000"
+            },
+            {
+              "target_id": 3,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x3f800000", "0x00000000", "0x3f800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 1,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"],
+          "facing": ["0xbf800000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f400000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 1,
+              "pos": ["0x3f000000", "0x00000000", "0x40400000"],
+              "light": "0x3e4ccccd",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0xc0800000", "0x00000000", "0x41000000"],
+          "facing": ["0x3f800000", "0x00000000", "0xbf800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x3ecccccd",
+          "damage_from": 7,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x3f000000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x3e800000"
+            }
+          ]
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3ece3108", "0x3f2af160", "0x3f800000", "0x00000000", "0x4042a5fe", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3e14d469"],
+          "last_known": ["0x3f000000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 1,
+          "pulses": 6,
+          "stimulus_count": 8,
+          "searched_count": 0,
+          "known_count": 2
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3ec4aa1e", "0x3efed860", "0x3f800000", "0x00000000", "0x40d7420b", "0x00000000", "0x3ecccccd", "0x00000000", "0x3f800000", "0x3f06fdf5"],
+          "last_known": ["0x3f000000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 1,
+          "pulses": 6,
+          "stimulus_count": 7,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3ddaba0a", "0x00000000", "0x00000000", "0x3f800000", "0x4116f196", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3d25ce22"],
+          "last_known": ["0xc0000000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 6,
+          "stimulus_count": 5,
+          "searched_count": 1,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3cf0b05e",
+          "threat": "0x3e14d469"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 3,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3de3cfdc",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 1,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3cd3eb60",
+          "threat": "0x3f06fdf5"
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 0,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0x3f000000", "0x00000000", "0x40400000"],
+          "strength": "0x3f2af160",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 1,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0x3f000000", "0x00000000", "0x40400000"],
+          "strength": "0x3efed860",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [2, 0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x3f000000", "0x3f800000", "0x3fc00000", "0x40000000", "0x40200000", "0x40400000", "0x40600000", "0x40800000", "0x40900000", "0x40a00000", "0x40b00000", "0x40c00000", "0x40d00000", "0x40e00000"],
+      "expect": {
+        "status": 0,
+        "raw": ["0x3ddaba0a", "0x00000000", "0x00000000", "0x3fc00000", "0x00000000", "0x3ece3108", "0x3f2af160", "0x00000000", "0x40800000", "0x00000000", "0x3ec4aa1e", "0x3efed860", "0x00000000", "0x40d00000", "0x00000000"]
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1, 2],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "target_mask": 1,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "candidates": [
+          {
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3cf0b05e", "0x3e14d469", "0x41100000", "0x00000000", "0x3de3cfdc"]
+          },
+          {
+            "npc_id": 1,
+            "trace_sample": 1,
+            "target_mask": 1,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3cd3eb60", "0x3f06fdf5", "0x41100000"]
+          },
+          {
+            "npc_id": 2,
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3c09c0c9", "0x3d25ce22", "0x41100000"]
+          }
+        ]
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x3f800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 2,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x40400000", "0x00000000", "0x40400000"],
+              "light": "0x3f4ccccd",
+              "cover": "0x3f000000"
+            },
+            {
+              "target_id": 3,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x3f800000", "0x00000000", "0x3f800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 1,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"],
+          "facing": ["0xbf800000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f400000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x40400000", "0x00000000", "0x40400000"],
+              "light": "0x3e4ccccd",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0xc0800000", "0x00000000", "0x41000000"],
+          "facing": ["0x3f800000", "0x00000000", "0xbf800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x40400000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x3e800000"
+            }
+          ]
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3ed6b9cf", "0x3e16c03d", "0x00000000", "0x3f800000", "0x4042a5fe", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3e20eda0"],
+          "last_known": ["0x3f000000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 1,
+          "pulses": 7,
+          "stimulus_count": 8,
+          "searched_count": 0,
+          "known_count": 2
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3ef18a46", "0x3edad5d9", "0x3f800000", "0x00000000", "0x4109a320", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3f0f3be4"],
+          "last_known": ["0x40400000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 1,
+          "pulses": 7,
+          "stimulus_count": 8,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3df12ecf", "0x3d8591e5", "0x00000000", "0x40000000", "0x4116f196", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3d3d33fd"],
+          "last_known": ["0xc0000000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 7,
+          "stimulus_count": 6,
+          "searched_count": 1,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3d0448c1",
+          "threat": "0x3e20eda0"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 3,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3e04d2ec",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 1,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3d0cde0f",
+          "threat": "0x3f0f3be4"
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 0,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0x40400000", "0x00000000", "0x40400000"],
+          "strength": "0x3e16c03d",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 1,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 3,
+          "source_id": 7,
+          "pos": ["0x3f000000", "0x00000000", "0x40400000"],
+          "strength": "0x3ecccccd",
+          "age_pulses": 1
+        }
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [2, 0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x3f000000", "0x3f800000", "0x3fc00000", "0x40000000", "0x40200000", "0x40400000", "0x40600000", "0x40800000", "0x40900000", "0x40a00000", "0x40b00000", "0x40c00000", "0x40d00000", "0x40e00000"],
+      "expect": {
+        "status": 0,
+        "raw": ["0x3df12ecf", "0x3d8591e5", "0x00000000", "0x3fc00000", "0x00000000", "0x3ed6b9cf", "0x3e16c03d", "0x00000000", "0x40800000", "0x00000000", "0x3ef18a46", "0x3edad5d9", "0x00000000", "0x40d00000", "0x00000000"]
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1, 2],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "target_mask": 1,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "candidates": [
+          {
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3d0448c1", "0x3e20eda0", "0x41100000", "0x00000000", "0x3e04d2ec"]
+          },
+          {
+            "npc_id": 1,
+            "trace_sample": 1,
+            "target_mask": 1,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3d0cde0f", "0x3f0f3be4", "0x41100000"]
+          },
+          {
+            "npc_id": 2,
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3c1efc8b", "0x3d3d33fd", "0x41100000"]
+          }
+        ]
+      }
+    },
+    {
+      "op": "mark_searched",
+      "row": 2,
+      "pos": ["0x40e00000", "0x00000000", "0x3f800000"],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3df12ecf", "0x3d8591e5", "0x00000000", "0x40000000", "0x4116f196", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3d3d33fd"],
+          "last_known": ["0xc0000000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 7,
+          "stimulus_count": 6,
+          "searched_count": 2,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x3f800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 2,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x40b00000", "0x00000000", "0x40400000"],
+              "light": "0x3f59999a",
+              "cover": "0x00000000"
+            },
+            {
+              "target_id": 3,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x3f800000", "0x00000000", "0x3f800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 1,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"],
+          "facing": ["0xbf800000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f400000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x40b00000", "0x00000000", "0x40400000"],
+              "light": "0x3e4ccccd",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0xc0800000", "0x00000000", "0x41000000"],
+          "facing": ["0x3f800000", "0x00000000", "0xbf800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x40b00000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x3e800000"
+            }
+          ]
+        }
+      ],
+      "noises": [
+        {
+          "pos": ["0x40b00000", "0x00000000", "0x40400000"],
+          "loudness": "0x3f4ccccd",
+          "radius": "0x41700000",
+          "source_id": 7
+        },
+        {
+          "pos": ["0x41a00000", "0x00000000", "0x41a00000"],
+          "loudness": "0x3f800000",
+          "radius": "0x40800000",
+          "source_id": 4294967295
+        }
+      ],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3efeb62f", "0x3e1e0e7b", "0x00000000", "0x00000000", "0x40c87abc", "0x3f2912e3", "0x00000000", "0x00000000", "0x3f800000", "0x3e2d83ec"],
+          "last_known": ["0x40b00000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 8,
+          "searched_count": 0,
+          "known_count": 2
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3f08f76a", "0x3eb1e116", "0x00000000", "0x00000000", "0x412bc46d", "0x3ec7cb35", "0x00000000", "0x00000000", "0x3f800000", "0x3f154364"],
+          "last_known": ["0x40b00000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 8,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e446124", "0x00000000", "0x00000000", "0x00000000", "0x40a0cc4a", "0x3f085cd8", "0x00000000", "0x3efeb852", "0x3f800000", "0x3d396b45"],
+          "last_known": ["0x40b00000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 8,
+          "stimulus_count": 7,
+          "searched_count": 2,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3d10cbe4",
+          "threat": "0x3e2d83ec"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 3,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3e17b912",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 1,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3d292fee",
+          "threat": "0x3f154364"
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 0,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 2,
+          "source_id": 7,
+          "pos": ["0x40b00000", "0x00000000", "0x40400000"],
+          "strength": "0x3f2912e3",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 1,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0x40b00000", "0x00000000", "0x40400000"],
+          "strength": "0x3eb1e116",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [2, 0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x3f000000", "0x3f800000", "0x3fc00000", "0x40000000", "0x40200000", "0x40400000", "0x40600000", "0x40800000", "0x40900000", "0x40a00000", "0x40b00000", "0x40c00000", "0x40d00000", "0x40e00000"],
+      "expect": {
+        "status": 0,
+        "raw": ["0x3e446124", "0x00000000", "0x3f085cd8", "0x3fc00000", "0x3efeb852", "0x3efeb62f", "0x3e1e0e7b", "0x3f2912e3", "0x40800000", "0x00000000", "0x3f08f76a", "0x3eb1e116", "0x3ec7cb35", "0x40d00000", "0x00000000"]
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1, 2],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "target_mask": 1,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "candidates": [
+          {
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3d10cbe4", "0x3e2d83ec", "0x41100000", "0x00000000", "0x3e17b912"]
+          },
+          {
+            "npc_id": 1,
+            "trace_sample": 1,
+            "target_mask": 1,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3d292fee", "0x3f154364", "0x41100000"]
+          },
+          {
+            "npc_id": 2,
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3c1ed3d8", "0x3d396b45", "0x41100000"]
+          }
+        ]
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x3f800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 2,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x41000000", "0x00000000", "0x40400000"],
+              "light": "0x3f666666",
+              "cover": "0x00000000"
+            },
+            {
+              "target_id": 3,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x3f800000", "0x00000000", "0x3f800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 1,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"],
+          "facing": ["0xbf800000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f400000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x41000000", "0x00000000", "0x40400000"],
+              "light": "0x3e4ccccd",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0xc0800000", "0x00000000", "0x41000000"],
+          "facing": ["0x3f800000", "0x00000000", "0xbf800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x41000000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x3e800000"
+            }
+          ]
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3efc0675", "0x3da0c956", "0x00000000", "0x3f800000", "0x40c87abc", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3e321597"],
+          "last_known": ["0x40b00000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 9,
+          "stimulus_count": 8,
+          "searched_count": 0,
+          "known_count": 2
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3f12eb0b", "0x3e866667", "0x00000000", "0x3f800000", "0x412bc46d", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3f18ff7c"],
+          "last_known": ["0x40b00000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 9,
+          "stimulus_count": 8,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e3a8f7c", "0x00000000", "0x00000000", "0x3f800000", "0x40a0cc4a", "0x00000000", "0x00000000", "0x3efd73eb", "0x3f800000", "0x3d35b5ed"],
+          "last_known": ["0x40b00000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 9,
+          "stimulus_count": 7,
+          "searched_count": 2,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3d171547",
+          "threat": "0x3e321597"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 3,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3e2a9a62",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 1,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3d3e85a4",
+          "threat": "0x3f18ff7c"
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 0,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0x41000000", "0x00000000", "0x40400000"],
+          "strength": "0x3da0c956",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 1,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 2,
+          "source_id": 7,
+          "pos": ["0x40b00000", "0x00000000", "0x40400000"],
+          "strength": "0x3ec7cb35",
+          "age_pulses": 1
+        }
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [2, 0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x3f000000", "0x3f800000", "0x3fc00000", "0x40000000", "0x40200000", "0x40400000", "0x40600000", "0x40800000", "0x40900000", "0x40a00000", "0x40b00000", "0x40c00000", "0x40d00000", "0x40e00000"],
+      "expect": {
+        "status": 0,
+        "raw": ["0x3e3a8f7c", "0x00000000", "0x00000000", "0x3fc00000", "0x3efd73eb", "0x3efc0675", "0x3da0c956", "0x00000000", "0x40800000", "0x00000000", "0x3f12eb0b", "0x3e866667", "0x00000000", "0x40d00000", "0x00000000"]
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1, 2],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "target_mask": 1,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "candidates": [
+          {
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3d171547", "0x3e321597", "0x41100000", "0x00000000", "0x3e2a9a62"]
+          },
+          {
+            "npc_id": 1,
+            "trace_sample": 1,
+            "target_mask": 1,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3d3e85a4", "0x3f18ff7c", "0x41100000"]
+          },
+          {
+            "npc_id": 2,
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3c1eab2f", "0x3d35b5ed", "0x41100000"]
+          }
+        ]
+      }
+    },
+    {
+      "op": "reset_row",
+      "row": 1,
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 0,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x3f800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 2,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x41280000", "0x00000000", "0x40400000"],
+              "light": "0x3f733334",
+              "cover": "0x3f000000"
+            },
+            {
+              "target_id": 3,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x3f800000", "0x00000000", "0x3f800000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "flags": 1,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"],
+          "facing": ["0xbf800000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f400000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 1,
+              "pos": ["0x41280000", "0x00000000", "0x40400000"],
+              "light": "0x3e4ccccd",
+              "cover": "0x00000000"
+            }
+          ]
+        },
+        {
+          "row": 1,
+          "flags": 0,
+          "pos": ["0xc0800000", "0x00000000", "0x41000000"],
+          "facing": ["0x3f800000", "0x00000000", "0xbf800000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 7,
+              "hostile": 1,
+              "occluded": 0,
+              "pos": ["0x41280000", "0x00000000", "0x40400000"],
+              "light": "0x3f800000",
+              "cover": "0x3e800000"
+            }
+          ]
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3ef1cc1c", "0x3c97e4c2", "0x00000000", "0x40000000", "0x40c87abc", "0x00000000", "0x00000000", "0x00000000", "0x3f800000", "0x3e306bdc"],
+          "last_known": ["0x40b00000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 10,
+          "stimulus_count": 8,
+          "searched_count": 0,
+          "known_count": 2
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 1,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3d3306af", "0x3e3306af", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x3c8f388c"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 1,
+          "searched_count": 0,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x3e313b82", "0x00000000", "0x00000000", "0x40000000", "0x40a0cc4a", "0x00000000", "0x00000000", "0x3efc32c2", "0x3f800000", "0x3d321391"],
+          "last_known": ["0x40b00000", "0x00000000", "0x40400000"],
+          "has_last_known": 1,
+          "last_target_id": 7,
+          "last_kind": 2,
+          "pulses": 10,
+          "stimulus_count": 7,
+          "searched_count": 2,
+          "known_count": 1
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3d187373",
+          "threat": "0x3e306bdc"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 0,
+      "target_id": 3,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3e3d76dd",
+          "threat": "0x00000000"
+        }
+      }
+    },
+    {
+      "op": "known",
+      "row": 1,
+      "target_id": 7,
+      "expect": {
+        "status": 0,
+        "known": {
+          "known": 1,
+          "familiarity": "0x3b652746",
+          "threat": "0x3c8f388c"
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 0,
+      "index": 0,
+      "expect": {
+        "status": 0,
+        "stimulus": {
+          "kind": 1,
+          "source_id": 7,
+          "pos": ["0x41280000", "0x00000000", "0x40400000"],
+          "strength": "0x3c97e4c2",
+          "age_pulses": 0
+        }
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 1,
+      "index": 1,
+      "expect": {
+        "status": 0,
+        "stimulus": null
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [2, 0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x3f000000", "0x3f800000", "0x3fc00000", "0x40000000", "0x40200000", "0x40400000", "0x40600000", "0x40800000", "0x40900000", "0x40a00000", "0x40b00000", "0x40c00000", "0x40d00000", "0x40e00000"],
+      "expect": {
+        "status": 0,
+        "raw": ["0x3e313b82", "0x00000000", "0x00000000", "0x3fc00000", "0x3efc32c2", "0x3ef1cc1c", "0x3c97e4c2", "0x00000000", "0x40800000", "0x00000000", "0x3d3306af", "0x3e3306af", "0x00000000", "0x40d00000", "0x00000000"]
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1, 2],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 1,
+          "trace_sample": 1,
+          "target_mask": 1,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        },
+        {
+          "npc_id": 2,
+          "trace_sample": 1,
+          "target_mask": 3,
+          "legal_count": 1,
+          "target_ids": [7, 3],
+          "legal_verbs": [0],
+          "target_features": ["0x00000000", "0x00000000", "0x41100000"]
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "candidates": [
+          {
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3d187373", "0x3e306bdc", "0x41100000", "0x00000000", "0x3e3d76dd"]
+          },
+          {
+            "npc_id": 1,
+            "trace_sample": 1,
+            "target_mask": 1,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3b652746", "0x3c8f388c", "0x41100000"]
+          },
+          {
+            "npc_id": 2,
+            "trace_sample": 1,
+            "target_mask": 3,
+            "legal_count": 1,
+            "target_ids": [7, 3],
+            "legal_verbs": [0],
+            "target_features": ["0x3c1e8291", "0x3d321391", "0x41100000"]
+          }
+        ]
+      }
+    },
+    {
+      "op": "propose_search",
+      "row": 2,
+      "waypoints": [
+        {
+          "id": 11,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"]
+        },
+        {
+          "id": 12,
+          "pos": ["0x41000000", "0x00000000", "0x40800000"]
+        },
+        {
+          "id": 13,
+          "pos": ["0xbf800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 14,
+          "pos": ["0x40800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 4294967295,
+          "pos": ["0x40800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 15,
+          "pos": ["0x40800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 16,
+          "pos": ["0x42200000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 10,
+          "pos": ["0x41000000", "0x00000000", "0x40800000"]
+        }
+      ],
+      "max_ids": 8,
+      "expect": {
+        "status": 0,
+        "ids": [14, 15, 10, 12, 13]
+      }
+    },
+    {
+      "op": "propose_search",
+      "row": 0,
+      "waypoints": [
+        {
+          "id": 11,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"]
+        },
+        {
+          "id": 12,
+          "pos": ["0x41000000", "0x00000000", "0x40800000"]
+        },
+        {
+          "id": 13,
+          "pos": ["0xbf800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 14,
+          "pos": ["0x40800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 4294967295,
+          "pos": ["0x40800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 15,
+          "pos": ["0x40800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 16,
+          "pos": ["0x42200000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 10,
+          "pos": ["0x41000000", "0x00000000", "0x40800000"]
+        }
+      ],
+      "max_ids": 3,
+      "expect": {
+        "status": 0,
+        "ids": [14, 15, 10]
+      }
+    },
+    {
+      "op": "propose_search",
+      "row": 1,
+      "waypoints": [
+        {
+          "id": 11,
+          "pos": ["0x40c00000", "0x00000000", "0xc0000000"]
+        },
+        {
+          "id": 12,
+          "pos": ["0x41000000", "0x00000000", "0x40800000"]
+        },
+        {
+          "id": 13,
+          "pos": ["0xbf800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 14,
+          "pos": ["0x40800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 4294967295,
+          "pos": ["0x40800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 15,
+          "pos": ["0x40800000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 16,
+          "pos": ["0x42200000", "0x00000000", "0x40400000"]
+        },
+        {
+          "id": 10,
+          "pos": ["0x41000000", "0x00000000", "0x40800000"]
+        }
+      ],
+      "max_ids": 8,
+      "expect": {
+        "status": 0,
+        "ids": [13]
+      }
+    }
+  ]
+}

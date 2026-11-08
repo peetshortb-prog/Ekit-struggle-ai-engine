@@ -1,0 +1,490 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.1.0",
+  "id": "perception/errors",
+  "kind": "perception",
+  "description": "Refused calls change nothing: a row named twice, a row out of range, a non-finite position, an unknown flag, more than 4 targets, a non-finite light, a non-finite noise (status 2); bad rows for view, stimulus, mark_searched and reset; a binding column past the row stride (2), a raw buffer too short (3), a memory row out of range (2), a target feature slot out of range (2).",
+  "covers": ["perception", "perception error"],
+  "config": {
+    "vision_range": "0x41a00000",
+    "vision_near": "0x3fc00000",
+    "vision_cos_fov": "0x3f441b7c",
+    "vision_cos_peripheral": "0x3e31d0d4",
+    "peripheral_weight": "0x3f000000",
+    "light_floor": "0x3e19999a",
+    "seen_threshold": "0x3eb33333",
+    "hearing_weight": "0x3f19999a",
+    "hearing_threshold": "0x3dcccccd",
+    "suspicion_rise": "0x3e800000",
+    "suspicion_decay": "0x3f733333",
+    "familiarity_rise": "0x3ca3d70a",
+    "familiarity_decay": "0x3f7fbe77",
+    "threat_sight": "0x3dcccccd",
+    "threat_damage": "0x3f800000",
+    "threat_decay": "0x3f7ae148",
+    "search_cell": "0x40000000",
+    "search_decay": "0x3f7d70a4",
+    "search_radius": "0x41000000",
+    "search_full": "0x40800000",
+    "search_skip": "0x3f000000",
+    "max_age": 600
+  },
+  "rows": 2,
+  "steps": [
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x3f800000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 0
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x3f800000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        },
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x40000000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 2,
+          "flags": 0,
+          "pos": ["0x3f800000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x3f800000", "0x7fc00000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 2,
+          "pos": ["0x3f800000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x3f800000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 5,
+          "targets": [
+            {
+              "target_id": 4294967295,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x00000000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            },
+            {
+              "target_id": 4294967295,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x00000000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            },
+            {
+              "target_id": 4294967295,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x00000000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            },
+            {
+              "target_id": 4294967295,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x00000000"],
+              "light": "0x3f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x3f800000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 1,
+          "targets": [
+            {
+              "target_id": 1,
+              "hostile": 0,
+              "occluded": 0,
+              "pos": ["0x00000000", "0x00000000", "0x00000000"],
+              "light": "0x7f800000",
+              "cover": "0x00000000"
+            }
+          ]
+        }
+      ],
+      "noises": [],
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "perceive",
+      "inputs": [
+        {
+          "row": 0,
+          "flags": 0,
+          "pos": ["0x3f800000", "0x00000000", "0x00000000"],
+          "facing": ["0x00000000", "0x00000000", "0x00000000"],
+          "hearing": "0x3f800000",
+          "damage": "0x00000000",
+          "damage_from": 4294967295,
+          "target_count": 0,
+          "targets": []
+        }
+      ],
+      "noises": [
+        {
+          "pos": ["0x00000000", "0x00000000", "0x00000000"],
+          "loudness": "0x7fc00000",
+          "radius": "0x3f800000",
+          "source_id": 0
+        }
+      ],
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "view",
+      "row": 0,
+      "expect": {
+        "status": 0,
+        "view": {
+          "outputs": ["0x00000000", "0x00000000", "0x00000000", "0x44160000", "0x41a00000", "0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+          "last_known": ["0x00000000", "0x00000000", "0x00000000"],
+          "has_last_known": 0,
+          "last_target_id": 4294967295,
+          "last_kind": 0,
+          "pulses": 1,
+          "stimulus_count": 0,
+          "searched_count": 0,
+          "known_count": 0
+        }
+      }
+    },
+    {
+      "op": "view",
+      "row": 2,
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "stimulus",
+      "row": 5,
+      "index": 0,
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "mark_searched",
+      "row": 0,
+      "pos": ["0x7f800000", "0x00000000", "0x00000000"],
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "reset_row",
+      "row": 9,
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [5, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [0, 1],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+      "expect": {
+        "status": 3
+      }
+    },
+    {
+      "op": "write_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 1
+      },
+      "memory_rows": [5],
+      "row_stride": 5,
+      "raw": ["0x00000000", "0x00000000", "0x00000000", "0x00000000", "0x00000000"],
+      "expect": {
+        "status": 2
+      }
+    },
+    {
+      "op": "write_target_features",
+      "binding": {
+        "columns": [0, 1, 4294967295, 4294967295, 4294967295, 2, 4294967295, 4, 4294967295, 4294967295],
+        "familiarity_slot": 0,
+        "threat_slot": 4
+      },
+      "memory_rows": [0],
+      "candidates": [
+        {
+          "trace_sample": 1,
+          "legal_count": 1,
+          "legal_verbs": [0]
+        }
+      ],
+      "expect": {
+        "status": 2
+      }
+    }
+  ]
+}
