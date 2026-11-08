@@ -85,7 +85,7 @@ fn tick_rows(tick: u64, n: usize, prev: &[EktDecision]) -> (Vec<f32>, Vec<NpcCan
         ]);
         let mut c = NpcCandidates {
             npc_id: 10 * (r as u32 + 1),
-            interrupt: (rng.next() % 13 == 0) as u32,
+            interrupt: rng.next().is_multiple_of(13) as u32,
             style_id: (r % 2) as u32,
             ..NpcCandidates::default()
         };
@@ -318,7 +318,7 @@ impl World {
                 ekt_memory_perceive(self.memory, ins.as_ptr(), NPCS as u32, ptr::null(), 0),
                 EktStatus::Ok
             );
-            if tick % 7 == 0 {
+            if tick.is_multiple_of(7) {
                 assert_eq!(
                     ekt_life_push_event(self.life, (tick % NPCS as u64) as u32, 0),
                     EktStatus::Ok

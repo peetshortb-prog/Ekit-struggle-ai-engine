@@ -415,23 +415,23 @@ pub struct SourceLines {
     pub cooldown: Vec<(u32, usize)>,
 }
 
-/// [`Rule::kind`]: an `action <name>` line (`a` = action id).
+/// Rule kind ([`rule_id`]): an `action <name>` line (`a` = action id).
 pub const RULE_ACTION: u32 = 1;
-/// [`Rule::kind`]: an action's `feature` line (`a` = action, `b` = input
+/// Rule kind ([`rule_id`]): an action's `feature` line (`a` = action, `b` = input
 /// column, a curve or `times` column included).
 pub const RULE_TERM: u32 = 2;
-/// [`Rule::kind`]: a `consider` line (`a` = its index in
+/// Rule kind ([`rule_id`]): a `consider` line (`a` = its index in
 /// [`Brain::considers`]).
 pub const RULE_CONSIDER: u32 = 3;
-/// [`Rule::kind`]: an action's `target` line (`a` = action, `b` = target
+/// Rule kind ([`rule_id`]): an action's `target` line (`a` = action, `b` = target
 /// feature).
 pub const RULE_TARGET: u32 = 4;
-/// [`Rule::kind`]: the first line that made a derived input column (`a` =
+/// Rule kind ([`rule_id`]): the first line that made a derived input column (`a` =
 /// the curve's index: column `feature_count + a`).
 pub const RULE_CURVE: u32 = 5;
-/// [`Rule::kind`]: an action's `min_commit` line (`a` = action).
+/// Rule kind ([`rule_id`]): an action's `min_commit` line (`a` = action).
 pub const RULE_MIN_COMMIT: u32 = 6;
-/// [`Rule::kind`]: an action's `cooldown` line (`a` = action).
+/// Rule kind ([`rule_id`]): an action's `cooldown` line (`a` = action).
 pub const RULE_COOLDOWN: u32 = 7;
 /// Largest `a` or `b` a rule id holds.
 const RULE_FIELD_MAX: u32 = (1 << 14) - 1;
