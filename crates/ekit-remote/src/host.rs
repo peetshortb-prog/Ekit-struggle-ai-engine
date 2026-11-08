@@ -11,8 +11,10 @@
 //! watcher thread blocks on stdin), so it is never orphaned; it then also
 //! deletes the shared file the dead client could not.
 //!
-//! Test-only fault injection: `EKT_HOST_FAULT=panic|abort|hang` makes the
-//! host panic, abort or stop (without heartbeat) when it receives `SUBMIT`.
+//! Test-only fault injection (cargo feature `test-fault`, off in a shipping
+//! helper): `EKT_HOST_FAULT=panic|abort|hang` makes the host panic, abort or
+//! stop (without heartbeat) when it receives `SUBMIT`. Without the feature
+//! the variable is ignored.
 
 use std::io::Read;
 use std::sync::atomic::Ordering;
@@ -76,8 +78,11 @@ struct Job {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
     None,
+    #[cfg(feature = "test-fault")]
     Panic,
+    #[cfg(feature = "test-fault")]
     Abort,
+    #[cfg(feature = "test-fault")]
     Hang,
 }
 
@@ -130,12 +135,15 @@ pub fn host_main() -> i32 {
             }
         }
     });
+    #[cfg(feature = "test-fault")]
     let fault = match std::env::var(FAULT_ENV).as_deref() {
         Ok("panic") => Fault::Panic,
         Ok("abort") => Fault::Abort,
         Ok("hang") => Fault::Hang,
         _ => Fault::None,
     };
+    #[cfg(not(feature = "test-fault"))]
+    let fault = Fault::None;
     let ctrl = shm.layout().ctrl_bytes;
     let h = shm.header();
     h.host_pid.store(std::process::id(), Ordering::Relaxed);
@@ -364,8 +372,11 @@ impl Host {
     fn submit(&mut self) -> Result<String, (u32, String)> {
         match self.fault {
             Fault::None => {}
+            #[cfg(feature = "test-fault")]
             Fault::Panic => panic!("injected host panic ({FAULT_ENV}=panic)"),
+            #[cfg(feature = "test-fault")]
             Fault::Abort => std::process::abort(),
+            #[cfg(feature = "test-fault")]
             Fault::Hang => loop {
                 std::thread::sleep(Duration::from_secs(1));
             },

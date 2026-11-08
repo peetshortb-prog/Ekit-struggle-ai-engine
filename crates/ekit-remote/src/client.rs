@@ -124,8 +124,10 @@ pub type Result<T> = std::result::Result<T, RemoteError>;
 /// Settings of a [`RemoteEngine`].
 #[derive(Clone, Debug)]
 pub struct RemoteOptions {
-    /// `ekt-host` executable. `None`: `$EKT_HOST_PATH`, else `ekt-host` next
-    /// to the current executable or in its parent directory.
+    /// `ekt-host` executable. `None`: `ekt-host` next to the current
+    /// executable or in its parent directory; in a debug build (or with the
+    /// `host-path-env` feature) `$EKT_HOST_PATH` first. A release build
+    /// ignores the variable, so the environment cannot pick what it starts.
     pub host_path: Option<PathBuf>,
     /// Ring of the host's engine.
     pub ring: RingConfig,
@@ -154,7 +156,8 @@ pub struct RemoteOptions {
     /// (and killed).
     pub heartbeat_timeout: Duration,
     /// Test only: value of `EKT_HOST_FAULT` for the host (`panic`, `abort`,
-    /// `hang` on the first submit).
+    /// `hang` on the first submit). Obeyed only by a host built with the
+    /// `test-fault` feature.
     #[doc(hidden)]
     pub test_fault: Option<String>,
 }
@@ -389,8 +392,10 @@ impl RemoteEngine {
         if let Some(p) = &self.opts.host_path {
             return Ok(p.clone());
         }
-        if let Some(p) = std::env::var_os(HOST_PATH_ENV) {
-            return Ok(PathBuf::from(p));
+        if cfg!(any(debug_assertions, feature = "host-path-env")) {
+            if let Some(p) = std::env::var_os(HOST_PATH_ENV) {
+                return Ok(PathBuf::from(p));
+            }
         }
         let name = format!("ekt-host{}", std::env::consts::EXE_SUFFIX);
         if let Ok(exe) = std::env::current_exe() {
@@ -402,7 +407,8 @@ impl RemoteEngine {
             }
         }
         Err(RemoteError::Spawn(format!(
-            "{name} not found; set {HOST_PATH_ENV} or RemoteOptions::host_path"
+            "{name} not found next to the executable; set RemoteOptions::host_path \
+             (or {HOST_PATH_ENV} in a debug build)"
         )))
     }
 

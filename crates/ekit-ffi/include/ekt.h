@@ -1221,8 +1221,10 @@ typedef struct EktRemoteOptions {
   // killed, ns.
   uint64_t heartbeat_timeout_ns;
   // NUL-terminated path of the `ekt-host` executable, or NULL for
-  // `$EKT_HOST_PATH`, else `ekt-host` next to the executable or in its
-  // parent directory.
+  // `ekt-host` next to the executable or in its parent directory. A debug
+  // build of the library looks at `$EKT_HOST_PATH` first; a release build
+  // ignores it (unless built with the `host-path-env` feature), so the
+  // environment cannot choose the executable a shipped game starts.
   const char *host_path;
   // `EKT_REMOTE_GPU_REQUIRED` (0, the default: no adapter fails
   // `ekt_remote_create` with `EKT_STATUS_NO_ADAPTER`),

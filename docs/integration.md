@@ -571,8 +571,9 @@ down. Rust: `ekit_remote::RemoteEngine`; C: `ekt_remote_*` (example
   bounded counts, and no Rust reference points into the payload/data regions (raw copies only).
   Malformed input yields a protocol error, never UB (`tests/remote.rs`, fuzz tests in `proto`).
 - *Lifecycle.* `RemoteEngine::spawn` / `ekt_remote_create` creates the mapping, starts
-  `ekt-host` with `std::process::Command` (path: option, `$EKT_HOST_PATH`, or next to the
-  executable) and waits (bounded) for its engine. `prepare`, `destroy_plan` and `respawn` are
+  `ekt-host` with `std::process::Command` (path: the option, else next to the executable;
+  `$EKT_HOST_PATH` is honoured only in debug builds or with the `host-path-env` feature, so a
+  shipped game's environment cannot choose the executable it starts) and waits (bounded) for its engine. `prepare`, `destroy_plan` and `respawn` are
   init-time calls bounded by timeouts. `submit` / `poll` / `read` / `check` never wait for the
   host, allocate nothing on success (`tests/remote_alloc.rs`) and handle one job at a time. The
   host runs the job with `submit_budgeted` + `tick(tick_budget)`, so the dispatch cap applies as
