@@ -584,7 +584,15 @@ fn the_why_snapshot_explains_the_decision() {
                 .unwrap();
             assert_eq!(t.reason, w.reason);
         }
-        assert!(w.terms.iter().all(|t| t.span.line == 0));
+        // Each listed term points at its brain line (the sample brain's
+        // source map), the unused slots stay zero.
+        let n = w.term_count as usize;
+        assert!(w.terms[..n]
+            .iter()
+            .all(|t| t.span.line > 0 && t.rule_id != 0));
+        assert!(w.terms[n..]
+            .iter()
+            .all(|t| t.span.line == 0 && t.rule_id == 0));
     }
     assert!(decided > 10);
 }

@@ -59,7 +59,7 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// [`crate::routine`]). Version 18 added the planner (`facts = ...`,
 /// `plan_nodes`, `pre` / `eff` / `cost` / `cost_feature` action lines,
 /// `want` and `plan auto` goal lines, see [`crate::plan`]).
-pub const BRAIN_FORMAT_VERSION: u32 = 18;
+pub const BRAIN_FORMAT_VERSION: u32 = 19;
 
 /// First brain format with the squad coordination section.
 const COORD_FORMAT: u32 = 16;
@@ -67,6 +67,8 @@ const COORD_FORMAT: u32 = 16;
 const ROUTINE_FORMAT: u32 = 17;
 /// First brain format with the planner section.
 const PLAN_FORMAT: u32 = 18;
+/// First format with a source map ([`SourceMap`]).
+const SOURCE_MAP_FORMAT: u32 = 19;
 
 /// Binary curve tag of a derived column without a curve (`times` only).
 const NO_CURVE_TAG: u32 = u32::MAX;
@@ -328,8 +330,9 @@ pub(crate) fn plain_name(s: &str) -> bool {
 /// What a text brain says about itself that does not change a decision:
 /// the declared feature ranges and where each line came from, for
 /// [`crate::lint`]. Not part of a brain's identity: two brains that decide
-/// alike compare equal whatever their annotations, and the binary form does
-/// not keep them (a brain loaded from bytes has none).
+/// alike compare equal whatever their annotations (and have the same
+/// [`Brain::brain_hash`]). The binary form keeps only the [`SourceMap`]
+/// (format 19); a brain loaded from bytes has no ranges, lines or labels.
 #[derive(Clone, Debug, Default)]
 pub struct Annotations {
     /// Per feature: `range <feature> <lo> <hi>`, if declared.
@@ -341,6 +344,8 @@ pub struct Annotations {
     /// Per composed line (index = line - 1): `line 12`, or for a line from
     /// an included file `line 3 (base.brain line 12)`.
     labels: Vec<String>,
+    /// Where each rule is in its source file (kept in the binary form).
+    pub source_map: SourceMap,
 }
 
 impl PartialEq for Annotations {
@@ -400,6 +405,99 @@ pub struct SourceLines {
     /// Each goal's `want` line (0 = none), in goal id order (empty without
     /// facts).
     pub wants: Vec<usize>,
+    /// Each action `feature` line: `(action, input column, line)`.
+    pub terms: Vec<(u32, u32, usize)>,
+    /// Each action `target` line: `(action, target feature, line)`.
+    pub targets: Vec<(u32, u32, usize)>,
+    /// Each action `min_commit` line: `(action, line)`.
+    pub min_commit: Vec<(u32, usize)>,
+    /// Each action `cooldown` line: `(action, line)`.
+    pub cooldown: Vec<(u32, usize)>,
+}
+
+/// [`Rule::kind`]: an `action <name>` line (`a` = action id).
+pub const RULE_ACTION: u32 = 1;
+/// [`Rule::kind`]: an action's `feature` line (`a` = action, `b` = input
+/// column, a curve or `times` column included).
+pub const RULE_TERM: u32 = 2;
+/// [`Rule::kind`]: a `consider` line (`a` = its index in
+/// [`Brain::considers`]).
+pub const RULE_CONSIDER: u32 = 3;
+/// [`Rule::kind`]: an action's `target` line (`a` = action, `b` = target
+/// feature).
+pub const RULE_TARGET: u32 = 4;
+/// [`Rule::kind`]: the first line that made a derived input column (`a` =
+/// the curve's index: column `feature_count + a`).
+pub const RULE_CURVE: u32 = 5;
+/// [`Rule::kind`]: an action's `min_commit` line (`a` = action).
+pub const RULE_MIN_COMMIT: u32 = 6;
+/// [`Rule::kind`]: an action's `cooldown` line (`a` = action).
+pub const RULE_COOLDOWN: u32 = 7;
+/// Largest `a` or `b` a rule id holds.
+const RULE_FIELD_MAX: u32 = (1 << 14) - 1;
+
+/// The stable id of rule `(kind, a, b)`: `kind << 28 | a << 14 | b`
+/// (`a`, `b` < 16384), never 0. It depends only on what the rule is, not
+/// on where its line is, so editing comments, blank lines or other blocks
+/// leaves it alone. `None` for an unknown kind or a field out of range.
+pub fn rule_id(kind: u32, a: u32, b: u32) -> Option<u32> {
+    ((RULE_ACTION..=RULE_COOLDOWN).contains(&kind) && a <= RULE_FIELD_MAX && b <= RULE_FIELD_MAX)
+        .then_some(kind << 28 | a << 14 | b)
+}
+
+/// `(kind, a, b)` of a rule id ([`rule_id`]'s inverse).
+pub fn rule_parts(id: u32) -> (u32, u32, u32) {
+    (id >> 28, (id >> 14) & RULE_FIELD_MAX, id & RULE_FIELD_MAX)
+}
+
+/// Where one rule of a brain is in its source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rule {
+    /// [`rule_id`] of the rule.
+    pub id: u32,
+    /// Index into [`SourceMap::files`] (0 = the brain file itself).
+    pub file: u32,
+    /// Line in that file, from 1.
+    pub line: u32,
+    /// Column of the line's first character that is not a space, from 1.
+    pub column: u32,
+}
+
+/// Most rules a source map holds.
+pub const MAX_SOURCE_RULES: usize = 1 << 20;
+/// Most files a source map names.
+pub const MAX_SOURCE_FILES: usize = 1 << 12;
+
+/// Where a brain's actions, terms, vetoes and curves are in its text: the
+/// files it was composed from (index 0 the brain itself, then each
+/// `include`d file as written) and one [`Rule`] per rule, sorted by id.
+/// Built when a text brain loads; kept in the binary form (format 19) so a
+/// replay's brain still points at its lines. Not part of the brain hash.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceMap {
+    /// File names: the brain file's own name (empty for a brain parsed from
+    /// a string), then the included files' names as the `include` lines
+    /// wrote them.
+    pub files: Vec<String>,
+    /// Sorted by [`Rule::id`], each id once.
+    pub rules: Vec<Rule>,
+}
+
+impl SourceMap {
+    /// The rule with id `id`. Allocates nothing.
+    pub fn rule(&self, id: u32) -> Option<&Rule> {
+        self.rules
+            .binary_search_by_key(&id, |r| r.id)
+            .ok()
+            .map(|i| &self.rules[i])
+    }
+
+    /// `(rule id, line, column)` of `(kind, a, b)`, all 0 when unknown.
+    pub fn span(&self, kind: u32, a: u32, b: u32) -> (u32, u32, u32) {
+        rule_id(kind, a, b)
+            .and_then(|id| self.rule(id))
+            .map_or((0, 0, 0), |r| (r.id, r.line, r.column))
+    }
 }
 
 /// One parsed `action` block: name, bias, and `(feature index, weight)` terms.
@@ -2165,11 +2263,12 @@ impl Brain {
     /// action except the one the NPC is already doing. Errors are plain and
     /// carry the line number. An unlabeled `weights = [...]` matrix is refused.
     pub fn from_text(text: &str) -> Result<Self> {
-        Self::from_composed(crate::compose::compose(text, None)?)
+        Self::from_composed(crate::compose::compose(text, None)?, "")
     }
 
-    /// Parse composed lines, pointing errors back into their files.
-    fn from_composed(lines: Vec<crate::compose::SrcLine>) -> Result<Self> {
+    /// Parse composed lines, pointing errors back into their files. `top`
+    /// is the brain file's name for the source map.
+    fn from_composed(lines: Vec<crate::compose::SrcLine>, top: &str) -> Result<Self> {
         let text: String = lines
             .iter()
             .map(|l| l.text.as_str())
@@ -2184,6 +2283,7 @@ impl Brain {
             .collect();
         Self::parse_text(&text)
             .map(|mut b| {
+                b.annotations.source_map = source_map(&b.annotations.lines, &lines, top);
                 b.annotations.labels = labels;
                 b
             })
@@ -3146,6 +3246,7 @@ impl Brain {
                         ));
                     }
                     target_terms.push((ai, k, 1.0));
+                    src.targets.push((ai as u32, k as u32, ln));
                     target_curve_lines.push(TargetCurve {
                         action: ai as u32,
                         target_feature: k as u32,
@@ -3197,6 +3298,7 @@ impl Brain {
                         ));
                     }
                     act.2.push((fi, wv));
+                    src.terms.push((actions.len() as u32 - 1, fi as u32, ln));
                     continue;
                 }
                 "target" => {
@@ -3233,6 +3335,7 @@ impl Brain {
                         ));
                     }
                     target_terms.push((ai, k, wv));
+                    src.targets.push((ai as u32, k as u32, ln));
                     if let Some(kind) = tcurve {
                         target_curve_lines.push(TargetCurve {
                             action: ai as u32,
@@ -3342,6 +3445,11 @@ impl Brain {
                         ));
                     }
                     list.push((ai, p));
+                    if head == "min_commit" {
+                        src.min_commit.push((ai as u32, ln));
+                    } else {
+                        src.cooldown.push((ai as u32, ln));
+                    }
                     continue;
                 }
                 "switch_cost" | "keep_bonus" if !line.contains('=') => {
@@ -4292,6 +4400,7 @@ impl Brain {
             target_ranges,
             lines: src,
             labels: Vec::new(),
+            source_map: SourceMap::default(),
         };
         Ok(brain)
     }
@@ -4325,7 +4434,11 @@ impl Brain {
                 d
             }
         });
-        Self::from_composed(crate::compose::compose(text, dir)?)
+        let top = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Self::from_composed(crate::compose::compose(text, dir)?, &top)
     }
 
     /// Validate a brain file on disk without replacing any live state.
@@ -4335,6 +4448,35 @@ impl Brain {
 
     /// Serialize this [`Brain`] to the self-contained binary brain file format.
     pub fn to_bytes(&self) -> Vec<u8> {
+        self.encode(Some(&self.annotations.source_map))
+    }
+
+    /// The source map: where each action, term, veto and curve is in the
+    /// text (empty for a brain built in code or loaded from format 18 or
+    /// older).
+    pub fn source_map(&self) -> &SourceMap {
+        &self.annotations.source_map
+    }
+
+    /// The brain hash (EKIT-BRAINHASH v1): SHA-256 of the 18 bytes
+    /// `EKIT-BRAINHASH v1\0` then the brain's format-19 binary form with an
+    /// empty source map. The binary form holds what decides (names, weights,
+    /// curves, rules, in the order the engine reads them) and nothing a
+    /// text editor adds: comments, blank lines, spacing, the order of an
+    /// action's `feature` lines, `range` lines and where lines are all hash
+    /// alike, while a change that can change a decision (a weight, a curve,
+    /// the order of `consider` lines or of the curve columns, a name) gives
+    /// another hash. Two machines with the same brain hash run the same
+    /// brain. See `spec/brain-v1.md`.
+    pub fn brain_hash(&self) -> [u8; 32] {
+        let mut h = crate::sha256::Sha256::new();
+        h.update(b"EKIT-BRAINHASH v1\0");
+        h.update(&self.encode(None));
+        h.finish()
+    }
+
+    /// The binary form with `map` (or an empty source map).
+    fn encode(&self, map: Option<&SourceMap>) -> Vec<u8> {
         let mut out = Vec::with_capacity(128 + self.weights.len() * 4);
         out.extend_from_slice(&BRAIN_MAGIC.to_le_bytes());
         out.extend_from_slice(&BRAIN_FORMAT_VERSION.to_le_bytes());
@@ -4514,6 +4656,24 @@ impl Brain {
                 out.extend_from_slice(&u32::from(g.auto).to_le_bytes());
                 out.extend_from_slice(&g.want_on.to_le_bytes());
                 out.extend_from_slice(&g.want_off.to_le_bytes());
+            }
+        }
+        // Format 19: the source map.
+        let empty = SourceMap::default();
+        let map = map.unwrap_or(&empty);
+        out.extend_from_slice(&(map.files.len() as u32).to_le_bytes());
+        for f in &map.files {
+            let mut n = f.len().min(MAX_NAME_BYTES);
+            while !f.is_char_boundary(n) {
+                n -= 1;
+            }
+            out.extend_from_slice(&(n as u16).to_le_bytes());
+            out.extend_from_slice(&f.as_bytes()[..n]);
+        }
+        out.extend_from_slice(&(map.rules.len() as u32).to_le_bytes());
+        for r in &map.rules {
+            for w in [r.id, r.file, r.line, r.column] {
+                out.extend_from_slice(&w.to_le_bytes());
             }
         }
         for name in &self.style_names {
@@ -4976,6 +5136,48 @@ impl Brain {
                 }
             }
         }
+        let mut source_map = SourceMap::default();
+        if fmt_ver >= SOURCE_MAP_FORMAT {
+            let bad = CoreError::InvalidBrain;
+            let nf = r.read_u32()? as usize;
+            if nf > MAX_SOURCE_FILES {
+                return Err(bad("too many source files"));
+            }
+            for _ in 0..nf {
+                let len = r.read_u16()? as usize;
+                if len > MAX_NAME_BYTES {
+                    return Err(bad("source file name too long"));
+                }
+                let b = r.take(len)?;
+                let name =
+                    std::str::from_utf8(b).map_err(|_| bad("invalid UTF-8 source file name"))?;
+                source_map.files.push(name.to_owned());
+            }
+            let nr = r.read_u32()? as usize;
+            if nr > MAX_SOURCE_RULES || nr > r.remaining() / 16 {
+                return Err(bad("too many source map rules"));
+            }
+            let mut last = 0u32;
+            for _ in 0..nr {
+                let rule = Rule {
+                    id: r.read_u32()?,
+                    file: r.read_u32()?,
+                    line: r.read_u32()?,
+                    column: r.read_u32()?,
+                };
+                let (kind, a, b) = rule_parts(rule.id);
+                if rule.id <= last
+                    || rule_id(kind, a, b) != Some(rule.id)
+                    || rule.file as usize >= nf
+                    || rule.line == 0
+                    || rule.column == 0
+                {
+                    return Err(bad("bad source map rule"));
+                }
+                last = rule.id;
+                source_map.rules.push(rule);
+            }
+        }
         if style_count == 0 || style_count as usize > MAX_STYLES {
             return Err(CoreError::InvalidBrain("style_count out of range"));
         }
@@ -5052,6 +5254,8 @@ impl Brain {
             .with_coordination(coord)?
             .with_routine(routine)?
             .with_planner(planner)?;
+        let mut brain = brain;
+        brain.annotations.source_map = source_map;
         Ok(brain)
     }
 
@@ -5580,6 +5784,65 @@ impl Brain {
     }
 }
 
+/// The source map of a parsed text brain: each rule's composed line `src`
+/// recorded, pointed back into its file through `lines`.
+fn source_map(src: &SourceLines, lines: &[crate::compose::SrcLine], top: &str) -> SourceMap {
+    let mut files: Vec<String> = vec![top.to_owned()];
+    let mut rules: Vec<Rule> = Vec::new();
+    let mut add = |kind: u32, a: u32, b: u32, ln: usize| {
+        let (Some(id), Some(l)) = (
+            rule_id(kind, a, b),
+            ln.checked_sub(1).and_then(|i| lines.get(i)),
+        ) else {
+            return;
+        };
+        let file = match &l.file {
+            None => 0,
+            Some(f) => match files.iter().skip(1).position(|x| x == f) {
+                Some(i) => i + 1,
+                None => {
+                    files.push(f.clone());
+                    files.len() - 1
+                }
+            },
+        };
+        let text = l.text.strip_prefix('\u{feff}').unwrap_or(&l.text);
+        let column = text.chars().take_while(|c| c.is_whitespace()).count() + 1;
+        rules.push(Rule {
+            id,
+            file: file as u32,
+            line: l.line as u32,
+            column: column as u32,
+        });
+    };
+    for (a, &ln) in src.actions.iter().enumerate() {
+        add(RULE_ACTION, a as u32, 0, ln);
+    }
+    for &(a, col, ln) in &src.terms {
+        add(RULE_TERM, a, col, ln);
+    }
+    for (i, &ln) in src.considers.iter().enumerate() {
+        add(RULE_CONSIDER, i as u32, 0, ln);
+    }
+    for &(a, k, ln) in &src.targets {
+        add(RULE_TARGET, a, k, ln);
+    }
+    for (i, &ln) in src.curves.iter().enumerate() {
+        add(RULE_CURVE, i as u32, 0, ln);
+    }
+    for &(a, ln) in &src.min_commit {
+        add(RULE_MIN_COMMIT, a, 0, ln);
+    }
+    for &(a, ln) in &src.cooldown {
+        add(RULE_COOLDOWN, a, 0, ln);
+    }
+    rules.sort_by_key(|r| r.id);
+    rules.dedup_by_key(|r| r.id);
+    rules.truncate(MAX_SOURCE_RULES);
+    files.truncate(MAX_SOURCE_FILES);
+    SourceMap { files, rules }
+}
+
 fn validate_names(names: &[String], err: &'static str) -> Result<()> {
     for (i, n) in names.iter().enumerate() {
         if n.is_empty()
@@ -5754,7 +6017,7 @@ mod tests {
 
         // Text and binary round-trips keep every slice.
         let again = Brain::from_text(&b.to_text().unwrap()).unwrap();
-        assert_eq!(again.to_bytes(), b.to_bytes());
+        assert_eq!(again.brain_hash(), b.brain_hash());
         let bin = Brain::from_bytes(&b.to_bytes()).unwrap();
         assert_eq!(bin.style_names(), b.style_names());
         assert_eq!(bin.interrupt_style(), 1);
@@ -5826,7 +6089,7 @@ mod tests {
         assert_eq!(b.layer_weights_styled(1, 0).unwrap()[0], 3.0);
         assert_eq!(b.layer_bias_styled(1, 0).unwrap()[2], 0.9);
         let again = Brain::from_text(&b.to_text().unwrap()).unwrap();
-        assert_eq!(again.to_bytes(), b.to_bytes());
+        assert_eq!(again.brain_hash(), b.brain_hash());
         // 3. One named style survives a text round-trip (and so a hot-swap of its own dump).
         let one = "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\n\
             safe_action = hold\nsurvive_action = hold\nfeatures = hp\nstyles = calm\n\
@@ -5839,7 +6102,7 @@ mod tests {
         let again = Brain::from_text(&b.to_text().unwrap()).unwrap();
         assert_eq!(again.style_names(), b.style_names());
         assert_eq!(again.interrupt_style(), 0);
-        assert_eq!(again.to_bytes(), b.to_bytes());
+        assert_eq!(again.brain_hash(), b.brain_hash());
     }
 
     #[test]

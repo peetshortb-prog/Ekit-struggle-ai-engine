@@ -96,6 +96,7 @@ pub mod plan;
 mod pool;
 pub mod replay;
 pub mod routine;
+pub mod sha256;
 pub mod shares;
 pub mod snapshot;
 pub mod squad;
