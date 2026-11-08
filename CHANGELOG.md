@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **1.0 core header.** `ekt_core.h` is now the 1.0 core: the 37 functions
+- **1.0 core header.** `ekt_core.h` is now the 1.0 core: the 38 functions
   covered by the ABI freeze (list and reasons in `docs/api-1.0.md`, names in
   `docs/api-1.0-core.txt`, capped at 40 by `scripts/check-core-api.py` in
   CI). New `ekt_experimental.h` holds every other declaration and is marked
@@ -19,6 +19,31 @@
   released archives are unchanged: the release workflows pass the features
   explicitly. A build that relied on the old default to get the GPU engine
   now gets `EKT_STATUS_UNSUPPORTED` from the GPU and `ekt_remote_*` calls.
+- Sync tracer: host-state channels and plain verdicts.
+  `ekt_sync_describe_channel` / `SyncLog::describe_channel` give a channel
+  a role (`EKT_SYNC_ROLE_HOST` game state, `_INPUT`, `_AI`) and field names
+  for its elements; no hash changes. The first-divergence report opens with
+  a verdict (`not the AI: game state channel 'physics' differs first, field
+  'vy' (A 1.5, B 1.25)`, `not the AI: inputs differ first`, `the AI:
+  decision channel 'ai' differs first, entity 7, field 'action'`);
+  undescribed channels are inferred and the report says so.
+  `EktSyncDivergence.reserved` is now `culprit` (`EKT_SYNC_CULPRIT_*`, 0 as
+  before); `ekt_sync_report` returns the text report.
+  `ekt_sync_describe_channel` and the `EKT_SYNC_ROLE_*` constants are in the
+  1.0 core (`ekt_core.h`, 38 functions); `ekt_sync_report` and
+  `EKT_SYNC_CULPRIT_*` are experimental, like `ekt_sync_first_divergence`.
+  An AI verdict says the game state and inputs agree only when such
+  channels were recorded, and a verdict on an inferred role says so.
+- **`.ekitsync` version 2.** A log with a described channel writes
+  `.ekitsync` version 2 (roles and fields in the channel table), which only
+  this version's tools read: older `ekit-check`, `ekit-view`, `ekit-sync`
+  and Workbench builds refuse it as an unknown version. A log that
+  describes no channel still writes version 1, byte for byte, so leave
+  channels undescribed while a peer or tool is older.
+- New `EKIT-SYNC-TEXT 1` interchange (first line `ekit-sync-text 1`, read
+  in any case, written in lower case) and a dependency-free `ekit-sync`
+  command line (`diff`, `import`, `text`) to bring in GGRS, Tickwise and
+  Photon Quantum checksums; `examples/ggrs_adapter.rs`.
 
 - Renamed reserved fields that shrank; layout unchanged.
   `EktBudgetReport.reserved_tail` -> `reserved_tail2` (`[7]`),

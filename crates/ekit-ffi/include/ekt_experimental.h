@@ -5,7 +5,7 @@
 
 // EXPERIMENTAL: NOT COVERED BY THE ABI FREEZE.
 //
-// The 205 functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the
+// The 206 functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the
 // GPU engine and GPU thinker, the helper process, training logs, census,
 // director shares, squads, schedules, needs and orders, perception memory,
 // crowd budgets, hot-swap slots, graphs and the rest. They work and are
@@ -258,6 +258,26 @@
 // `EktSyncDivergence::what`: the channel hashes differ and the records are
 // not in both files (hash-only mode, or they did not fit).
 #define EKT_SYNC_WHAT_HASH_ONLY 7
+
+// `EktSyncDivergence::culprit`: nothing differs, or a library older than
+// the field.
+#define EKT_SYNC_CULPRIT_NONE 0
+
+// `EktSyncDivergence::culprit`: a game state channel differs first: not
+// the AI.
+#define EKT_SYNC_CULPRIT_HOST 1
+
+// `EktSyncDivergence::culprit`: an input channel differs first: not the
+// AI's decisions.
+#define EKT_SYNC_CULPRIT_INPUT 2
+
+// `EktSyncDivergence::culprit`: an AI decision channel differs first,
+// with everything recorded before it agreeing.
+#define EKT_SYNC_CULPRIT_AI 3
+
+// `EktSyncDivergence::culprit`: the channel is not described and the
+// files hold no records to tell.
+#define EKT_SYNC_CULPRIT_UNKNOWN 4
 // `ekt_census_generate` flag: use the `seed` argument instead of the
 // spec's own seed (one spec, a different village per seed).
 #define EKT_CENSUS_SEED_OVERRIDE 1
@@ -1193,8 +1213,10 @@ typedef struct EktSyncDivergence {
   uint64_t only_b;
   // Channels that differ in the divergent tick.
   uint32_t channels_differing;
-  // Reserved, `0`.
-  uint32_t reserved;
+  // Where the first difference is: `EKT_SYNC_CULPRIT_*` (game state,
+  // inputs, the AI). For a channel not described with
+  // `ekt_sync_describe_channel` it is inferred; `ekt_sync_report` says so.
+  uint32_t culprit;
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint64_t reserved_tail[4];
 } EktSyncDivergence;
@@ -3821,6 +3843,28 @@ enum EktStatus ekt_sync_first_divergence(const uint8_t *a,
                                          const uint8_t *b,
                                          size_t b_len,
                                          struct EktSyncDivergence *out);
+
+// The plain-text report of `ekt_sync_first_divergence`, as `ekit-sync diff`
+// prints it: the verdict first (`VERDICT: not the AI: game state channel
+// 'physics' differs first, field 'vy' (A 1.5 (0x3fc00000), B 1.25
+// (0x3fa00000))`), then the tick, channel, record, entity, byte, both
+// values and every channel by its first divergent tick. Copied into `buf`
+// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`, never
+// cut inside a character); `*out_len`, if non-NULL, is the full length
+// excluding NUL (call with `buf` NULL and `buf_len` 0 to ask it).
+// Allocates (a tool, not a per-tick call).
+//
+// # Safety
+// `a` valid for `a_len` reads, `b` for `b_len`; `buf` valid for `buf_len`
+// writes (NULL allowed when `buf_len == 0`); `out_len` NULL or valid for a
+// write.
+enum EktStatus ekt_sync_report(const uint8_t *a,
+                               size_t a_len,
+                               const uint8_t *b,
+                               size_t b_len,
+                               char *buf,
+                               size_t buf_len,
+                               size_t *out_len);
 // Generate the population of a `.census` spec (`spec_len` bytes of UTF-8
 // text; see docs/census.md): the same spec and seed give the same
 // population, bit for bit, on every platform. `flags` is 0 or
@@ -4276,7 +4320,7 @@ EKT_LAYOUT(offsetof(EktSyncDivergence, ticks_agreeing) == 88);
 EKT_LAYOUT(offsetof(EktSyncDivergence, only_a) == 96);
 EKT_LAYOUT(offsetof(EktSyncDivergence, only_b) == 104);
 EKT_LAYOUT(offsetof(EktSyncDivergence, channels_differing) == 112);
-EKT_LAYOUT(offsetof(EktSyncDivergence, reserved) == 116);
+EKT_LAYOUT(offsetof(EktSyncDivergence, culprit) == 116);
 EKT_LAYOUT(offsetof(EktSyncDivergence, reserved_tail) == 120);
 
 EKT_LAYOUT(sizeof(EktCensusBuffers) == 96);

@@ -4,11 +4,12 @@
 //! `ekt_sync_record_decisions` touches Ekit's decision rows.
 
 use std::ffi::{c_char, c_void, CStr};
+use std::ptr;
 
 use ekit_core::Decision;
 use ekit_sync::{
-    first_divergence, Found, SyncError, SyncFile, SyncLog, SyncOptions, What, KIND_AIHASH,
-    KIND_DECISION,
+    first_divergence, Culprit, Divergence, Found, SyncError, SyncFile, SyncLog, SyncOptions, What,
+    KIND_AIHASH, KIND_DECISION,
 };
 
 use super::{fail, guard, EktDecision, EktStatus, EKT_NO_ID};
@@ -59,6 +60,37 @@ pub const EKT_SYNC_WHAT_VALUE: u32 = 6;
 /// `EktSyncDivergence::what`: the channel hashes differ and the records are
 /// not in both files (hash-only mode, or they did not fit).
 pub const EKT_SYNC_WHAT_HASH_ONLY: u32 = 7;
+/// The `.ekitsync` version a log writes once a channel is described
+/// (`ekt_sync_describe_channel`): version 1 plus roles and field names.
+pub const EKT_SYNC_FORMAT_VERSION_DESCRIBED: u32 = 2;
+/// `ekt_sync_describe_channel` role: not described; reports infer it (a
+/// channel of Ekit decisions is the AI's, any other is game state).
+pub const EKT_SYNC_ROLE_AUTO: u32 = 0;
+/// `ekt_sync_describe_channel` role: the game's own simulation state
+/// (physics, positions, RNG). A first divergence here is not the AI.
+pub const EKT_SYNC_ROLE_HOST: u32 = 1;
+/// `ekt_sync_describe_channel` role: inputs (player commands, network
+/// input, what the AI is fed).
+pub const EKT_SYNC_ROLE_INPUT: u32 = 2;
+/// `ekt_sync_describe_channel` role: the AI's decisions.
+pub const EKT_SYNC_ROLE_AI: u32 = 3;
+/// The longest field list of `ekt_sync_describe_channel`, in bytes.
+pub const EKT_SYNC_MAX_FIELDS_LEN: u32 = 255;
+/// `EktSyncDivergence::culprit`: nothing differs, or a library older than
+/// the field.
+pub const EKT_SYNC_CULPRIT_NONE: u32 = 0;
+/// `EktSyncDivergence::culprit`: a game state channel differs first: not
+/// the AI.
+pub const EKT_SYNC_CULPRIT_HOST: u32 = 1;
+/// `EktSyncDivergence::culprit`: an input channel differs first: not the
+/// AI's decisions.
+pub const EKT_SYNC_CULPRIT_INPUT: u32 = 2;
+/// `EktSyncDivergence::culprit`: an AI decision channel differs first,
+/// with everything recorded before it agreeing.
+pub const EKT_SYNC_CULPRIT_AI: u32 = 3;
+/// `EktSyncDivergence::culprit`: the channel is not described and the
+/// files hold no records to tell.
+pub const EKT_SYNC_CULPRIT_UNKNOWN: u32 = 4;
 
 /// Opaque sync log: per-tick hashes and records of the game's own state.
 #[cfg(not(ekt_core_h))]
@@ -141,8 +173,10 @@ pub struct EktSyncDivergence {
     pub only_b: u64,
     /// Channels that differ in the divergent tick.
     pub channels_differing: u32,
-    /// Reserved, `0`.
-    pub reserved: u32,
+    /// Where the first difference is: `EKT_SYNC_CULPRIT_*` (game state,
+    /// inputs, the AI). For a channel not described with
+    /// `ekt_sync_describe_channel` it is inferred; `ekt_sync_report` says so.
+    pub culprit: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
     pub reserved_tail: [u64; 4],
 }
@@ -296,6 +330,37 @@ pub unsafe extern "C" fn ekt_sync_name_channel(
         // SAFETY: by contract.
         let (l, n) = unsafe { (live(log)?, utf8(channel_name, "channel_name")?) };
         l.name_channel(channel_id, n).map_err(sync_err)
+    })
+}
+
+/// Describe channel `channel_id`: its role (`EKT_SYNC_ROLE_HOST` game
+/// state, `EKT_SYNC_ROLE_INPUT` inputs, `EKT_SYNC_ROLE_AI` decisions,
+/// `EKT_SYNC_ROLE_AUTO` to infer it) and, optionally, the names of its
+/// records' elements joined by commas (`"x,y,vx,vy"`: element 3 of a record
+/// is `vy`; NULL or "" for none; up to `EKT_SYNC_MAX_FIELDS_LEN` bytes, no
+/// empty name, no whitespace). Reports then say whether the first difference
+/// is the AI and name the field. Allowed at any time; changes no hash. A log
+/// with a described channel writes `.ekitsync` version 2.
+///
+/// # Safety
+/// `log` live; `fields` NULL or NUL-terminated.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_sync_describe_channel(
+    log: *mut EktSyncLog,
+    channel_id: u32,
+    role: u32,
+    fields: *const c_char,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: by contract.
+        let l = unsafe { live(log)? };
+        let f = if fields.is_null() {
+            ""
+        } else {
+            // SAFETY: non-null and NUL-terminated by contract.
+            unsafe { utf8(fields, "fields")? }
+        };
+        l.describe_channel(channel_id, role, f).map_err(sync_err)
     })
 }
 
@@ -758,11 +823,7 @@ pub unsafe extern "C" fn ekt_sync_first_divergence(
         unsafe { put(out, EktSyncDivergence::default(), "out")? };
         // SAFETY: by contract.
         let (ba, bb) = unsafe { (elems(a, a_len, "a")?, elems(b, b_len, "b")?) };
-        let fa = SyncFile::parse(ba)
-            .map_err(|e| fail(EktStatus::InvalidArgument, &format!("file A: {e}")))?;
-        let fb = SyncFile::parse(bb)
-            .map_err(|e| fail(EktStatus::InvalidArgument, &format!("file B: {e}")))?;
-        let d = first_divergence(&fa, &fb);
+        let (_, _, d) = compare(ba, bb)?;
         let no = |v: Option<u32>| v.unwrap_or(EKT_NO_ID);
         let v = EktSyncDivergence {
             found: match d.found {
@@ -798,11 +859,71 @@ pub unsafe extern "C" fn ekt_sync_first_divergence(
             only_a: d.only_a,
             only_b: d.only_b,
             channels_differing: d.channels_at_tick.len() as u32,
-            reserved: 0,
+            culprit: match d.culprit {
+                Culprit::None => EKT_SYNC_CULPRIT_NONE,
+                Culprit::Host => EKT_SYNC_CULPRIT_HOST,
+                Culprit::Input => EKT_SYNC_CULPRIT_INPUT,
+                Culprit::Ai => EKT_SYNC_CULPRIT_AI,
+                Culprit::Unknown => EKT_SYNC_CULPRIT_UNKNOWN,
+            },
             reserved_tail: [0; 4],
         };
         // SAFETY: checked by the first `put`.
         unsafe { out.write(v) };
+        Ok(())
+    })
+}
+
+/// Parse two files and compare them.
+fn compare(ba: &[u8], bb: &[u8]) -> Result<(SyncFile, SyncFile, Divergence), EktStatus> {
+    let fa = SyncFile::parse(ba)
+        .map_err(|e| fail(EktStatus::InvalidArgument, &format!("file A: {e}")))?;
+    let fb = SyncFile::parse(bb)
+        .map_err(|e| fail(EktStatus::InvalidArgument, &format!("file B: {e}")))?;
+    let d = first_divergence(&fa, &fb);
+    Ok((fa, fb, d))
+}
+
+/// The plain-text report of `ekt_sync_first_divergence`, as `ekit-sync diff`
+/// prints it: the verdict first (`VERDICT: not the AI: game state channel
+/// 'physics' differs first, field 'vy' (A 1.5 (0x3fc00000), B 1.25
+/// (0x3fa00000))`), then the tick, channel, record, entity, byte, both
+/// values and every channel by its first divergent tick. Copied into `buf`
+/// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`, never
+/// cut inside a character); `*out_len`, if non-NULL, is the full length
+/// excluding NUL (call with `buf` NULL and `buf_len` 0 to ask it).
+/// Allocates (a tool, not a per-tick call).
+///
+/// # Safety
+/// `a` valid for `a_len` reads, `b` for `b_len`; `buf` valid for `buf_len`
+/// writes (NULL allowed when `buf_len == 0`); `out_len` NULL or valid for a
+/// write.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_sync_report(
+    a: *const u8,
+    a_len: usize,
+    b: *const u8,
+    b_len: usize,
+    buf: *mut c_char,
+    buf_len: usize,
+    out_len: *mut usize,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: by contract.
+        let (ba, bb) = unsafe { (elems(a, a_len, "a")?, elems(b, b_len, "b")?) };
+        let (fa, fb, d) = compare(ba, bb)?;
+        let text = d.to_text(&fa, &fb, "first file", "second file");
+        // A short buffer gets whole characters only.
+        let mut n = text.len().min(buf_len.saturating_sub(1));
+        while !text.is_char_boundary(n) {
+            n -= 1;
+        }
+        // SAFETY: by contract.
+        unsafe { super::census::write_text(&text[..n], buf, buf_len, ptr::null_mut())? };
+        if !out_len.is_null() {
+            // SAFETY: non-null and writable by contract.
+            unsafe { out_len.write(text.len()) };
+        }
         Ok(())
     })
 }

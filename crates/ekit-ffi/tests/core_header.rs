@@ -57,6 +57,12 @@ const CORE_TYPES: &[&str] = &[
     "EKT_SYNC_MAX_NAME_LEN",
     "EKT_SYNC_FORMAT_VERSION",
     "EKT_SYNC_DECISIONS_AIHASH",
+    "EKT_SYNC_FORMAT_VERSION_DESCRIBED",
+    "EKT_SYNC_ROLE_AUTO",
+    "EKT_SYNC_ROLE_HOST",
+    "EKT_SYNC_ROLE_INPUT",
+    "EKT_SYNC_ROLE_AI",
+    "EKT_SYNC_MAX_FIELDS_LEN",
     // Types.
     "EktStatus",
     "EktTraceReason",

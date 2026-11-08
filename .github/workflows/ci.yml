@@ -197,6 +197,8 @@ jobs:
           grep -q '^ok: the tracer named tick ' sync_two_machines.log
       - name: Run the Rust sync-tracer demo (two machines, hash map order)
         run: cargo run -p ekit-sync --locked --example two_machines
+      - name: Run the GGRS adapter demo (rollback, confirmed frames, DesyncDetected)
+        run: cargo run -p ekit-sync --locked --example ggrs_adapter
 
   cpu_only:
     name: CPU-only build (no wgpu) + C thinker example

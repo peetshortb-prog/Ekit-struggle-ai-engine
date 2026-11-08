@@ -183,6 +183,8 @@ fn first_divergence_through_the_c_abi() {
     assert_eq!((d.count_a, d.count_b), (10, 10));
     assert_eq!((d.common_ticks, d.ticks_agreeing), (50, 30));
     assert_eq!(d.channels_differing, 1);
+    // An undescribed u32 channel is taken for game state.
+    assert_eq!(d.culprit, EKT_SYNC_CULPRIT_HOST);
     // SAFETY: as above.
     ok(unsafe { ekt_sync_first_divergence(a.as_ptr(), a.len(), a.as_ptr(), a.len(), &mut d) });
     assert_eq!(
@@ -350,5 +352,215 @@ fn errors_say_why() {
             ekt_sync_write_file(log.0, c"/nonexistent-dir/x.ekitsync".as_ptr()),
             EktStatus::InvalidArgument
         );
+    }
+}
+
+/// Two machines whose channels are described: game state, then the AI.
+fn described(bug_host: bool, bug_ai: bool) -> Vec<u8> {
+    let log = Log::open(1 << 16, 0, 0);
+    // SAFETY: live handle and locals.
+    unsafe {
+        ok(ekt_sync_name_channel(log.0, 1, c"physics".as_ptr()));
+        ok(ekt_sync_describe_channel(
+            log.0,
+            1,
+            EKT_SYNC_ROLE_HOST,
+            c"x,y,vy".as_ptr(),
+        ));
+        ok(ekt_sync_name_channel(log.0, 2, c"ai".as_ptr()));
+        ok(ekt_sync_describe_channel(
+            log.0,
+            2,
+            EKT_SYNC_ROLE_AI,
+            ptr::null(),
+        ));
+        for t in 0..8u64 {
+            ok(ekt_sync_begin_tick(log.0, t));
+            let vy = if bug_host && t >= 5 { 1.25 } else { 1.5 };
+            ok(ekt_sync_record_f32s(
+                log.0,
+                1,
+                3,
+                [0.0f32, 2.0, vy].as_ptr(),
+                3,
+            ));
+            let row = EktDecision {
+                verb_id: 0,
+                action_id: if bug_ai && t >= 3 { 4 } else { 2 },
+                target_id: EKT_NO_ID,
+                waypoint_id: EKT_NO_ID,
+                score: 0.5,
+            };
+            let id = 9u64;
+            ok(ekt_sync_record_decisions(log.0, 2, &row, 1, &id, 0));
+            ok(ekt_sync_end_tick(log.0, ptr::null_mut()));
+        }
+    }
+    log.bytes()
+}
+
+fn report(a: &[u8], b: &[u8]) -> String {
+    let mut len = 0usize;
+    // SAFETY: locals; NULL buffer of length 0 asks the size.
+    ok(unsafe {
+        ekt_sync_report(
+            a.as_ptr(),
+            a.len(),
+            b.as_ptr(),
+            b.len(),
+            ptr::null_mut(),
+            0,
+            &mut len,
+        )
+    });
+    let mut buf = vec![0u8; len + 1];
+    let mut len2 = 0usize;
+    // SAFETY: locals.
+    ok(unsafe {
+        ekt_sync_report(
+            a.as_ptr(),
+            a.len(),
+            b.as_ptr(),
+            b.len(),
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            &mut len2,
+        )
+    });
+    assert_eq!((len, buf[len]), (len2, 0));
+    String::from_utf8(buf[..len].to_vec()).unwrap()
+}
+
+#[test]
+fn described_channels_give_a_verdict_through_the_c_abi() {
+    let good = described(false, false);
+    assert_eq!(
+        &good[8..12],
+        &EKT_SYNC_FORMAT_VERSION_DESCRIBED.to_le_bytes()
+    );
+    let mut d = EktSyncDivergence::default();
+    for (host, ai, tick, culprit, verdict) in [
+        (
+            true,
+            false,
+            5,
+            EKT_SYNC_CULPRIT_HOST,
+            "VERDICT: not the AI: game state channel 'physics' differs first, field 'vy'",
+        ),
+        (
+            false,
+            true,
+            3,
+            EKT_SYNC_CULPRIT_AI,
+            "VERDICT: the AI: decision channel 'ai' differs first, entity 9, field 'action'",
+        ),
+        (
+            true,
+            true,
+            3,
+            EKT_SYNC_CULPRIT_AI,
+            "VERDICT: the AI: decision channel 'ai'",
+        ),
+    ] {
+        let bad = described(host, ai);
+        // SAFETY: locals.
+        ok(unsafe {
+            ekt_sync_first_divergence(good.as_ptr(), good.len(), bad.as_ptr(), bad.len(), &mut d)
+        });
+        assert_eq!((d.tick, d.culprit), (tick, culprit));
+        let text = report(&good, &bad);
+        assert!(text.contains(verdict), "{text}");
+    }
+    // SAFETY: locals.
+    ok(unsafe {
+        ekt_sync_first_divergence(good.as_ptr(), good.len(), good.as_ptr(), good.len(), &mut d)
+    });
+    assert_eq!(d.culprit, EKT_SYNC_CULPRIT_NONE);
+    assert!(report(&good, &good).contains("IN SYNC"));
+    // A small buffer is truncated and NUL-terminated.
+    let mut small = [0x55u8; 8];
+    let mut len = 0usize;
+    // SAFETY: locals.
+    ok(unsafe {
+        ekt_sync_report(
+            good.as_ptr(),
+            good.len(),
+            good.as_ptr(),
+            good.len(),
+            small.as_mut_ptr().cast(),
+            small.len(),
+            &mut len,
+        )
+    });
+    assert_eq!((small[7], &small[..3]), (0, &b"A: "[..]));
+    assert!(len > 8);
+}
+
+#[test]
+fn describe_errors_say_why() {
+    let log = Log::open(1 << 12, 0, 0);
+    // SAFETY: live handle and locals.
+    unsafe {
+        assert_eq!(
+            ekt_sync_describe_channel(log.0, 1, 9, ptr::null()),
+            EktStatus::InvalidArgument
+        );
+        assert!(last_error().contains("roles"), "{}", last_error());
+        assert_eq!(
+            ekt_sync_describe_channel(log.0, 1, EKT_SYNC_ROLE_HOST, c"x,,y".as_ptr()),
+            EktStatus::InvalidArgument
+        );
+        assert!(last_error().contains("field lists"), "{}", last_error());
+        assert_eq!(
+            ekt_sync_describe_channel(ptr::null_mut(), 1, 0, ptr::null()),
+            EktStatus::NullPointer
+        );
+        let s = ekt_sync_report(
+            ptr::null(),
+            0,
+            ptr::null(),
+            0,
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+        );
+        assert_eq!(s, EktStatus::InvalidArgument);
+    }
+}
+
+#[test]
+fn a_short_report_buffer_never_splits_a_character() {
+    let file = |v: u32| {
+        let log = Log::open(1 << 12, 0, 0);
+        // SAFETY: live handle and locals.
+        unsafe {
+            ok(ekt_sync_name_channel(
+                log.0,
+                1,
+                c"Lebensenergie-ü€".as_ptr(),
+            ));
+            ok(ekt_sync_begin_tick(log.0, 0));
+            ok(ekt_sync_record_u32(log.0, 1, 1, v));
+            ok(ekt_sync_end_tick(log.0, ptr::null_mut()));
+        }
+        log.bytes()
+    };
+    let (a, b) = (file(1), file(2));
+    for size in 1..400usize {
+        let mut buf = vec![0xaau8; size];
+        // SAFETY: locals.
+        ok(unsafe {
+            ekt_sync_report(
+                a.as_ptr(),
+                a.len(),
+                b.as_ptr(),
+                b.len(),
+                buf.as_mut_ptr().cast(),
+                size,
+                ptr::null_mut(),
+            )
+        });
+        let end = buf.iter().position(|&c| c == 0).unwrap();
+        assert!(std::str::from_utf8(&buf[..end]).is_ok(), "size {size}");
     }
 }

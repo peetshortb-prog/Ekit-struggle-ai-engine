@@ -110,7 +110,7 @@ fn items() -> Vec<Item> {
         struct EktOrderSlot { order_code, priority, issuer, reserved, issued_pulse, expires_pulse }
         struct EktRemoteOptions { ring, engine, data_bytes, tick_budget_ns, startup_timeout_ns, request_timeout_ns, heartbeat_timeout_ns, host_path, gpu_mode, reserved_tail }
         struct EktSyncStats { ticks_begun, ticks_stored, ticks_dropped, ticks_truncated, bytes_used, capacity_bytes, channels, tick_open, reserved_tail }
-        struct EktSyncDivergence { found, what, tick, channel_id, record_index, entity_a, entity_b, kind_a, kind_b, byte_offset, element_index, bits_a, bits_b, count_a, count_b, common_ticks, ticks_agreeing, only_a, only_b, channels_differing, reserved, reserved_tail }
+        struct EktSyncDivergence { found, what, tick, channel_id, record_index, entity_a, entity_b, kind_a, kind_b, byte_offset, element_index, bits_a, bits_b, count_a, count_b, common_ticks, ticks_agreeing, only_a, only_b, channels_differing, culprit, reserved_tail }
         struct EktCensusBuffers { npc_ids, style_ids, archetype_ids, params, param_feature_ids, names, names_capacity, row_capacity, param_stride, reserved_tail }
         struct EktCensusInfo { population, param_count, style_count, archetype_count, seed, digest, names_bytes, unfilled_rules, unfilled_npcs, reserved_tail }
         struct EktAllocator { malloc_fn, realloc_fn, free_fn, user, reserved_tail }

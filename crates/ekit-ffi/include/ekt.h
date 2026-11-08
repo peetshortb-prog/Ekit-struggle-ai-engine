@@ -387,6 +387,48 @@
 // `EktSyncDivergence::what`: the channel hashes differ and the records are
 // not in both files (hash-only mode, or they did not fit).
 #define EKT_SYNC_WHAT_HASH_ONLY 7
+
+// The `.ekitsync` version a log writes once a channel is described
+// (`ekt_sync_describe_channel`): version 1 plus roles and field names.
+#define EKT_SYNC_FORMAT_VERSION_DESCRIBED 2
+
+// `ekt_sync_describe_channel` role: not described; reports infer it (a
+// channel of Ekit decisions is the AI's, any other is game state).
+#define EKT_SYNC_ROLE_AUTO 0
+
+// `ekt_sync_describe_channel` role: the game's own simulation state
+// (physics, positions, RNG). A first divergence here is not the AI.
+#define EKT_SYNC_ROLE_HOST 1
+
+// `ekt_sync_describe_channel` role: inputs (player commands, network
+// input, what the AI is fed).
+#define EKT_SYNC_ROLE_INPUT 2
+
+// `ekt_sync_describe_channel` role: the AI's decisions.
+#define EKT_SYNC_ROLE_AI 3
+
+// The longest field list of `ekt_sync_describe_channel`, in bytes.
+#define EKT_SYNC_MAX_FIELDS_LEN 255
+
+// `EktSyncDivergence::culprit`: nothing differs, or a library older than
+// the field.
+#define EKT_SYNC_CULPRIT_NONE 0
+
+// `EktSyncDivergence::culprit`: a game state channel differs first: not
+// the AI.
+#define EKT_SYNC_CULPRIT_HOST 1
+
+// `EktSyncDivergence::culprit`: an input channel differs first: not the
+// AI's decisions.
+#define EKT_SYNC_CULPRIT_INPUT 2
+
+// `EktSyncDivergence::culprit`: an AI decision channel differs first,
+// with everything recorded before it agreeing.
+#define EKT_SYNC_CULPRIT_AI 3
+
+// `EktSyncDivergence::culprit`: the channel is not described and the
+// files hold no records to tell.
+#define EKT_SYNC_CULPRIT_UNKNOWN 4
 // `ekt_census_generate` flag: use the `seed` argument instead of the
 // spec's own seed (one spec, a different village per seed).
 #define EKT_CENSUS_SEED_OVERRIDE 1
@@ -1772,8 +1814,10 @@ typedef struct EktSyncDivergence {
   uint64_t only_b;
   // Channels that differ in the divergent tick.
   uint32_t channels_differing;
-  // Reserved, `0`.
-  uint32_t reserved;
+  // Where the first difference is: `EKT_SYNC_CULPRIT_*` (game state,
+  // inputs, the AI). For a channel not described with
+  // `ekt_sync_describe_channel` it is inferred; `ekt_sync_report` says so.
+  uint32_t culprit;
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint64_t reserved_tail[4];
 } EktSyncDivergence;
@@ -4709,6 +4753,22 @@ enum EktStatus ekt_sync_name_channel(struct EktSyncLog *log,
                                      uint32_t channel_id,
                                      const char *channel_name);
 
+// Describe channel `channel_id`: its role (`EKT_SYNC_ROLE_HOST` game
+// state, `EKT_SYNC_ROLE_INPUT` inputs, `EKT_SYNC_ROLE_AI` decisions,
+// `EKT_SYNC_ROLE_AUTO` to infer it) and, optionally, the names of its
+// records' elements joined by commas (`"x,y,vx,vy"`: element 3 of a record
+// is `vy`; NULL or "" for none; up to `EKT_SYNC_MAX_FIELDS_LEN` bytes, no
+// empty name, no whitespace). Reports then say whether the first difference
+// is the AI and name the field. Allowed at any time; changes no hash. A log
+// with a described channel writes `.ekitsync` version 2.
+//
+// # Safety
+// `log` live; `fields` NULL or NUL-terminated.
+enum EktStatus ekt_sync_describe_channel(struct EktSyncLog *log,
+                                         uint32_t channel_id,
+                                         uint32_t role,
+                                         const char *fields);
+
 // Begin tick `tick`; every record until `ekt_sync_end_tick` belongs to it.
 // Tick numbers must increase (a rollback game records confirmed ticks).
 //
@@ -4914,6 +4974,28 @@ enum EktStatus ekt_sync_first_divergence(const uint8_t *a,
                                          const uint8_t *b,
                                          size_t b_len,
                                          struct EktSyncDivergence *out);
+
+// The plain-text report of `ekt_sync_first_divergence`, as `ekit-sync diff`
+// prints it: the verdict first (`VERDICT: not the AI: game state channel
+// 'physics' differs first, field 'vy' (A 1.5 (0x3fc00000), B 1.25
+// (0x3fa00000))`), then the tick, channel, record, entity, byte, both
+// values and every channel by its first divergent tick. Copied into `buf`
+// (up to `buf_len` bytes, always NUL-terminated when `buf_len > 0`, never
+// cut inside a character); `*out_len`, if non-NULL, is the full length
+// excluding NUL (call with `buf` NULL and `buf_len` 0 to ask it).
+// Allocates (a tool, not a per-tick call).
+//
+// # Safety
+// `a` valid for `a_len` reads, `b` for `b_len`; `buf` valid for `buf_len`
+// writes (NULL allowed when `buf_len == 0`); `out_len` NULL or valid for a
+// write.
+enum EktStatus ekt_sync_report(const uint8_t *a,
+                               size_t a_len,
+                               const uint8_t *b,
+                               size_t b_len,
+                               char *buf,
+                               size_t buf_len,
+                               size_t *out_len);
 // Generate the population of a `.census` spec (`spec_len` bytes of UTF-8
 // text; see docs/census.md): the same spec and seed give the same
 // population, bit for bit, on every platform. `flags` is 0 or
@@ -5502,7 +5584,7 @@ EKT_LAYOUT(offsetof(EktSyncDivergence, ticks_agreeing) == 88);
 EKT_LAYOUT(offsetof(EktSyncDivergence, only_a) == 96);
 EKT_LAYOUT(offsetof(EktSyncDivergence, only_b) == 104);
 EKT_LAYOUT(offsetof(EktSyncDivergence, channels_differing) == 112);
-EKT_LAYOUT(offsetof(EktSyncDivergence, reserved) == 116);
+EKT_LAYOUT(offsetof(EktSyncDivergence, culprit) == 116);
 EKT_LAYOUT(offsetof(EktSyncDivergence, reserved_tail) == 120);
 
 EKT_LAYOUT(sizeof(EktCensusBuffers) == 96);

@@ -3,7 +3,7 @@
 
 /* Generated from include/ekt.h by crates/ekit-ffi/tests/core_header.rs. Do not edit by hand. */
 
-// Ekit 1.0 core: the 37 functions covered by the ABI freeze (docs/api-1.0.md,
+// Ekit 1.0 core: the 38 functions covered by the ABI freeze (docs/api-1.0.md,
 // list in docs/api-1.0-core.txt). Load and check a brain and an adapter,
 // decide a batch (with or without a life table), hash decisions, life and
 // memory, explain a row, record, read and check a replay, record a sync
@@ -165,6 +165,28 @@
 // (the `ekt_decisions_hash` of the open tick, seeded with the tick number)
 // instead of one record per row.
 #define EKT_SYNC_DECISIONS_AIHASH 1
+
+// The `.ekitsync` version a log writes once a channel is described
+// (`ekt_sync_describe_channel`): version 1 plus roles and field names.
+#define EKT_SYNC_FORMAT_VERSION_DESCRIBED 2
+
+// `ekt_sync_describe_channel` role: not described; reports infer it (a
+// channel of Ekit decisions is the AI's, any other is game state).
+#define EKT_SYNC_ROLE_AUTO 0
+
+// `ekt_sync_describe_channel` role: the game's own simulation state
+// (physics, positions, RNG). A first divergence here is not the AI.
+#define EKT_SYNC_ROLE_HOST 1
+
+// `ekt_sync_describe_channel` role: inputs (player commands, network
+// input, what the AI is fed).
+#define EKT_SYNC_ROLE_INPUT 2
+
+// `ekt_sync_describe_channel` role: the AI's decisions.
+#define EKT_SYNC_ROLE_AI 3
+
+// The longest field list of `ekt_sync_describe_channel`, in bytes.
+#define EKT_SYNC_MAX_FIELDS_LEN 255
 
 // Result code of every C entry point.
 typedef enum EktStatus {
@@ -1028,6 +1050,22 @@ enum EktStatus ekt_sync_open(uint64_t capacity_bytes,
 // # Safety
 // `log` NULL or a handle from `ekt_sync_open` not closed before.
 void ekt_sync_close(struct EktSyncLog *log);
+
+// Describe channel `channel_id`: its role (`EKT_SYNC_ROLE_HOST` game
+// state, `EKT_SYNC_ROLE_INPUT` inputs, `EKT_SYNC_ROLE_AI` decisions,
+// `EKT_SYNC_ROLE_AUTO` to infer it) and, optionally, the names of its
+// records' elements joined by commas (`"x,y,vx,vy"`: element 3 of a record
+// is `vy`; NULL or "" for none; up to `EKT_SYNC_MAX_FIELDS_LEN` bytes, no
+// empty name, no whitespace). Reports then say whether the first difference
+// is the AI and name the field. Allowed at any time; changes no hash. A log
+// with a described channel writes `.ekitsync` version 2.
+//
+// # Safety
+// `log` live; `fields` NULL or NUL-terminated.
+enum EktStatus ekt_sync_describe_channel(struct EktSyncLog *log,
+                                         uint32_t channel_id,
+                                         uint32_t role,
+                                         const char *fields);
 
 // Begin tick `tick`; every record until `ekt_sync_end_tick` belongs to it.
 // Tick numbers must increase (a rollback game records confirmed ticks).
