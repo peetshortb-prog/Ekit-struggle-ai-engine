@@ -248,8 +248,8 @@ if !engine.plan_within_cap(&plan) { /* re-prepare outside the frame loop */ }
 ```
 
 C: `ekt_plan_create(engine, graph, slice_or_NULL, cap_ns, &plan)`,
-`ekt_plan_within_cap`, `ekt_engine_cap_stats`; `EktTickReport` gained
-`previous_slice_max_dispatch_ns`, `cap_overruns` and `worst_dispatch_ns` (hence ABI 4).
+`ekt_plan_within_cap`, `ekt_engine_cap_stats`; `EktTickReport` reports
+`previous_slice_max_dispatch_ns`, `cap_overruns` and `worst_dispatch_ns`.
 
 - *Estimate.* A dispatch's cost is a fixed per-dispatch overhead plus its padded work (elements
   rounded up to 64-wide workgroups; matmul MACs with rows and columns rounded up to whole tiles,
@@ -288,7 +288,7 @@ C: `ekt_plan_create(engine, graph, slice_or_NULL, cap_ns, &plan)`,
   The overhead is the fastest of a few samples, not a worst case. `set_tick_cost_model` can seed a
   saved calibration, including the overhead.
 
-## Row ops: ReLU, softmax, reductions (C ABI 6)
+## Row ops: ReLU, softmax, reductions
 
 `Graph::relu`, `softmax` (last axis), `sum_last` / `max_last` (`[.., n] -> [.., 1]`) and
 `sum_all` / `max_all` (`-> [1]`), or `Graph::unary(op, x)`. In C: `ekt_graph_unary(g,
