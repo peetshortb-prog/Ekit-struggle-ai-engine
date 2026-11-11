@@ -1943,7 +1943,14 @@ fn fail_static(status: EktStatus, msg: &'static str) -> EktStatus {
 }
 
 /// Run `f`, converting `Err` into a status and any panic into `EKT_STATUS_PANIC`.
+///
+/// Float exceptions are masked for the call and the host's control word
+/// and flags put back after it: a host thread that traps on them (debug
+/// builds of some engines) must not take a hardware trap inside the
+/// library, which no `catch_unwind` would see. The float modes stay the
+/// host's here; the decision calls set their own (`ekit_core::fpenv`).
 fn guard(f: impl FnOnce() -> Result<(), EktStatus>) -> EktStatus {
+    let _fp = ekit_core::fpenv::FpGuard::mask_exceptions();
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => {
             set_last_error("");
@@ -9670,6 +9677,9 @@ pub unsafe extern "C" fn ekt_memory_config_default(out: *mut EktMemoryConfig) ->
 /// `*_decay` fields of `EktMemoryConfig`.
 #[no_mangle]
 pub extern "C" fn ekt_memory_half_life_decay(pulses: u32) -> f32 {
+    // Not behind `guard` (it returns the value), so it masks float
+    // exceptions itself: the engine's `exp` is inexact by nature.
+    let _fp = ekit_core::fpenv::FpGuard::mask_exceptions();
     ekit_core::perception::half_life_decay(pulses)
 }
 

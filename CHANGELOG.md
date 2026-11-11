@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Fixed: a host thread with float exceptions unmasked no longer dies
+  inside a think call.** The float-mode guard reset flush-to-zero,
+  denormals-are-zero and the rounding mode but left the host's exception
+  masks alone, so on a thread with invalid, divide-by-zero or overflow
+  unmasked (`_controlfp_s`, `feenableexcept`; some engines' debug builds)
+  the first row whose weighted sum overflowed took a hardware trap inside
+  `ekt_think` (Windows exit code `0xC0000091`). Every decision call now
+  masks all float exceptions for its own duration and puts the host's
+  control word back on return, together with the host's sticky exception
+  flags: the flags the engine's maths raised are no longer left in the
+  host's status register either. Every other `ekt_` call that returns a
+  status (explain, perception, loading ...) masks the exceptions the same
+  way but keeps the host's float modes, so its results are what they
+  were. Covers x86_64 (MXCSR), 32-bit x86 (MXCSR and the x87 environment,
+  new: 32-bit x86 had no guard at all) and AArch64 (FPCR trap enables,
+  FPSR). Decisions are unchanged.
 - **Fixed: a snapshot or replay with a plan step past the plan no longer
   panics think calls.** `ekt_restore` accepted a checksum-valid snapshot
   whose resident had a plan step (or the step an interrupt saved) above 8,

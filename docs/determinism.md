@@ -32,6 +32,18 @@ Why it holds:
   register, a write only when the host's modes differ;
   `crates/ekit-core/tests/float_modes.rs` decides a battle built on a
   subnormal with the host modes on).
+- **A host that traps on float exceptions is safe.** The maths computes
+  through overflow and NaN on purpose (below), so a thread with the
+  invalid, divide-by-zero or overflow exception unmasked (`_controlfp_s`,
+  `feenableexcept`; some engines' debug builds) would otherwise take a
+  hardware trap inside the call. For the length of each call every float
+  exception is masked, and on return the host's control word and its
+  sticky exception flags are put back exactly: the host sees neither the
+  engine's modes nor the flags the engine's maths raised (x86_64 MXCSR;
+  32-bit x86 MXCSR and the x87 environment; AArch64 FPCR and FPSR; the
+  same test file runs an overflowing row with the exceptions unmasked).
+  Calls that are not decision calls (explain, perception, loading) mask
+  the exceptions too and leave the host's float modes as they are.
 - **Threads never split a row.** `ekt_thinker_create(brain, max_batch,
   max_trace, threads, &thinker)` splits a batch over worker threads by whole
   rows, so each row is computed by the same code in the same order whatever
@@ -194,8 +206,8 @@ Notes:
 - **Android and iOS** run the same aarch64 code generation as Linux ARM64
   and macOS ARM (tier 1), with the same exactly specified operations; the
   build is CPU-only (`--no-default-features`).
-- **Host float modes** are handled for x86_64 and AArch64 (above); on
-  WebAssembly there are none to set.
+- **Host float modes and exception masks** are handled for x86_64, 32-bit
+  x86 and AArch64 (above); on WebAssembly there are none to set.
 
 ## What the host must not do
 
@@ -219,11 +231,13 @@ or how the host's process is set up.
   record it.
 - **Keep the brain and adapter the same.** A replay log is bound to one
   brain and adapter pair; after a hot-swap, write it and start a new one.
-- **Float modes are handled for you on x86_64 and AArch64.** Every decision
-  call, on every worker thread, sets the IEEE defaults (no flush-to-zero, no
-  denormals-are-zero, round-to-nearest) and restores the host's modes
-  afterwards, so a host that sets FTZ/DAZ (x86 MXCSR) or FZ (Arm FPCR) for
-  speed still gets the same decisions. On other architectures, leave the
+- **Float modes are handled for you on x86_64, 32-bit x86 and AArch64.**
+  Every decision call, on every worker thread, sets the IEEE defaults (no
+  flush-to-zero, no denormals-are-zero, round-to-nearest, every float
+  exception masked) and restores the host's control word and exception
+  flags afterwards, so a host that sets FTZ/DAZ (x86 MXCSR) or FZ (Arm
+  FPCR) for speed, or unmasks float exceptions to catch its own bugs, still
+  gets the same decisions and no trap. On other architectures, leave the
   defaults on the thread that calls Ekit.
 
 ## What this buys a game
