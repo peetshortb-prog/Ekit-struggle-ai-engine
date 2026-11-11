@@ -454,20 +454,18 @@ impl SyncLog {
         let canon = self.canon();
         match kind {
             KIND_F32 if canon => {
-                for e in bytes.chunks_exact(4) {
-                    let v = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+                for e in bytes.as_chunks::<4>().0 {
+                    let v = u32::from_le_bytes(*e);
                     self.data(ci, store, &canon_f32(v).to_le_bytes());
                 }
             }
             KIND_F64 if canon => {
-                for e in bytes.chunks_exact(8) {
-                    let mut w = [0u8; 8];
-                    w.copy_from_slice(e);
-                    self.data(ci, store, &canon_f64(u64::from_le_bytes(w)).to_le_bytes());
+                for e in bytes.as_chunks::<8>().0 {
+                    self.data(ci, store, &canon_f64(u64::from_le_bytes(*e)).to_le_bytes());
                 }
             }
             KIND_DECISION if canon => {
-                for e in bytes.chunks_exact(20) {
+                for e in bytes.as_chunks::<20>().0 {
                     let s = u32::from_le_bytes([e[16], e[17], e[18], e[19]]);
                     self.data(ci, store, &e[..16]);
                     self.data(ci, store, &canon_f32(s).to_le_bytes());

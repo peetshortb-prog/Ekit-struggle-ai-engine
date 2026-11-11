@@ -3893,8 +3893,10 @@ fn check_memory_rows(table: &MemoryTable, inputs: &[PerceiveInput]) {
     // The record holds the rows before the call: compare with `table`.
     let bytes = log.to_bytes();
     let words: Vec<u32> = bytes
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
         .collect();
     let n = words.len();
     let rec_words = 4 + 32 + 16 + inputs.len() * (MEMORY_ROW_WORDS + 56);

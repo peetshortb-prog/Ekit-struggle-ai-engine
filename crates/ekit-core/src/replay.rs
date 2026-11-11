@@ -1772,7 +1772,9 @@ impl ReplayFile {
                     }
                     let mut v = vec![0u32; rows * LIFE_ROW_WORDS];
                     for (dst, src) in v
-                        .chunks_exact_mut(LIFE_ROW_WORDS)
+                        .as_chunks_mut::<LIFE_ROW_WORDS>()
+                        .0
+                        .iter_mut()
                         .zip(words.chunks_exact(lrw))
                     {
                         dst[..lrw].copy_from_slice(src);
