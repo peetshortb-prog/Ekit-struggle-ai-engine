@@ -415,6 +415,16 @@ typedef struct EktTensorView {
   size_t len;
 } EktTensorView;
 
+// Where a brain line is in its source text. All zero = not known (the
+// brain carries no source map); line and column count from 1. The file is
+// the rule's: `ekt_brain_rule_span` with the `rule_id` next to the span.
+typedef struct EktSourceSpan {
+  // Line, from 1; 0 = unknown.
+  uint32_t line;
+  // Column, from 1; 0 = unknown.
+  uint32_t column;
+} EktSourceSpan;
+
 // Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
 typedef struct EktNpcCandidates {
   // Game-side NPC identifier.
@@ -698,6 +708,16 @@ typedef struct EktThinkReport {
   uint32_t reserved_tail2[6];
 } EktThinkReport;
 
+// One row's candidates: `candidate_list[first..first + count]`. Ties go to
+// the first candidate of the run: sort it deterministically (by stable
+// id; see `EktCandidate`).
+typedef struct EktCandidateRun {
+  // Index of the row's first candidate.
+  uint32_t first;
+  // Number of candidates (`0..=EKT_MAX_RUN_CANDIDATES`).
+  uint32_t count;
+} EktCandidateRun;
+
 // One game-supplied candidate (a point, a cover spot, an entity) a row's
 // verbs are scored against (`ekt_think`): the game's `score` plus the
 // brain's `target` lines on its `features`, as a target slot of
@@ -725,26 +745,6 @@ typedef struct EktCandidate {
   // Must be 0.
   uint32_t reserved;
 } EktCandidate;
-
-// One row's candidates: `candidate_list[first..first + count]`. Ties go to
-// the first candidate of the run: sort it deterministically (by stable
-// id; see `EktCandidate`).
-typedef struct EktCandidateRun {
-  // Index of the row's first candidate.
-  uint32_t first;
-  // Number of candidates (`0..=EKT_MAX_RUN_CANDIDATES`).
-  uint32_t count;
-} EktCandidateRun;
-
-// Where a brain line is in its source text. All zero = not known (the
-// brain carries no source map); line and column count from 1. The file is
-// the rule's: `ekt_brain_rule_span` with the `rule_id` next to the span.
-typedef struct EktSourceSpan {
-  // Line, from 1; 0 = unknown.
-  uint32_t line;
-  // Column, from 1; 0 = unknown.
-  uint32_t column;
-} EktSourceSpan;
 
 // One of the top verbs of an `EktWhy`.
 typedef struct EktWhyVerb {
