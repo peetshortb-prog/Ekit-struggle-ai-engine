@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Fixed: `ekt_sync_close` is behind the panic boundary** like every
+  other destroy call (it dropped the log without `catch_unwind`). A new
+  test reads the C ABI's sources and fails for any `extern "C"` entry
+  point that is neither behind the boundary nor on a short reviewed list
+  of calls that cannot panic.
 - **Fixed: a failing `ekt_think` no longer allocates.** A call that
   returned an error formatted its message into a temporary string (3
   allocations per failed call), so a game that sent a bad batch every tick

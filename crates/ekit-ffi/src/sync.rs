@@ -4,6 +4,7 @@
 //! `ekt_sync_record_decisions` touches Ekit's decision rows.
 
 use std::ffi::{c_char, c_void, CStr};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use ekit_core::Decision;
 use ekit_sync::{
@@ -274,10 +275,15 @@ pub unsafe extern "C" fn ekt_sync_open(
 /// `log` NULL or a handle from `ekt_sync_open` not closed before.
 #[no_mangle]
 pub unsafe extern "C" fn ekt_sync_close(log: *mut EktSyncLog) {
-    if !log.is_null() {
+    if log.is_null() {
+        return;
+    }
+    // Dropping the log frees its buffers through the game's allocator
+    // hooks: a panic there must stop here, like in every other destroy.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: from `Box::into_raw` in `ekt_sync_open`, closed once.
         drop(unsafe { Box::from_raw(log) });
-    }
+    }));
 }
 
 /// Name channel `channel_id` ("positions"): reports show the name instead
