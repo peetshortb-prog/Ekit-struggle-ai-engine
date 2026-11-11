@@ -10,6 +10,10 @@ name: CI
 # ticked to include the macOS jobs, the full Windows job and the Windows
 # lockstep and desync jobs on a branch; a "macos" label on a pull request
 # does the same.
+# The full Windows job runs on the owner's self-hosted runner. Before this
+# repository is made public, remove that runner or require approval for
+# outside contributors' workflows: a fork's pull request must never run on
+# the owner's PC.
 on:
   push:
     branches: [main]
@@ -662,21 +666,31 @@ jobs:
 
   windows:
     name: Windows (DX12) build/test + C smoke (MSVC)
-    # About 30 minutes with a warm cache, at Windows rates: run on merges to
-    # main, or when asked (same switch as the macOS job).
+    # The full build and every test: run on merges to main, or when asked
+    # (same switch as the macOS job).
     if: >-
       github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.macos) ||
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
-    runs-on: windows-latest
+    # The owner's PC (runner `suah-pc-engine`): on hosted runners this job is
+    # about 30 minutes at Windows rates, the PC runs it for free and on a
+    # real GPU. While the PC is off the job waits in the queue.
+    runs-on: [self-hosted, Windows, engine]
     timeout-minutes: 60
     env:
+      # DX12 on the machine's real adapter (a hosted runner has only WARP,
+      # the software one).
       EKT_REQUIRE_GPU: "1"
       WGPU_BACKEND: dx12
-      # wgpu's `Auto` uses FXC unless a dxcompiler.dll is found (the runner
-      # has none). Pin it so the tested compiler can't change with the image.
+      # wgpu's `Auto` uses FXC unless it finds a dxcompiler.dll. Pin it so
+      # the tested compiler can't change with what the machine has installed.
       WGPU_DX12_COMPILER: fxc
     steps:
+      - name: Git Bash ahead of WSL's bash.exe
+        # `shell: bash` takes the first bash on PATH; on a plain Windows
+        # install that is System32's WSL launcher, not Git Bash.
+        shell: powershell
+        run: Add-Content -Path $env:GITHUB_PATH -Value "$env:ProgramFiles\Git\bin"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -734,7 +748,9 @@ jobs:
         run: cargo build --locked -p ekit-remote --bin ekt-host
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Build and run C smoke tests (MSVC cl /W4 /WX)
-        shell: pwsh
+        # Windows PowerShell: it ships with Windows; PowerShell 7 (`pwsh`) is
+        # not installed on the runner.
+        shell: powershell
         env:
           EKT_HOST_PATH: target\debug\ekt-host.exe
         run: |
