@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Docs: the measurement commands work, and every number names its
+  machine and date.** `MEASUREMENTS.md` and the README gave `cargo run
+  --release -p ekit-core --example measure`, which cargo refuses (`target
+  'measure' requires the features: 'gpu'`); the commands now carry
+  `--features gpu`, and `think_bench` is named as the CPU-only benchmark
+  that needs no GPU build. `MEASUREMENTS.md` separates CPU numbers from
+  GPU numbers, states the program, hardware and date of each, and adds
+  the first x86_64 figures: the round-1 reviewer's `think_bench` runs on a
+  busy Windows laptop, labelled as such.
 - **Docs: the quickstart and the README use the 1.0 call.** Both showed
   `ekt_thinker_think_cpu`, which the header marks deprecated, so the
   quickstart's own `cc -std=c99 -Wall -Wextra -Werror` command failed with

@@ -225,11 +225,16 @@ in full builds, the C examples, the sample brains, these docs and
 attestations. Versioning, the release checklist and the signing secrets:
 [docs/releasing.md](docs/releasing.md).
 
-**Measurements.** `cargo run --release -p ekit-core --example measure`
-prints a Markdown report of this machine's CPU thinker (ns per decision, 1
-thread and one per core), GPU warmup and measured CPU/GPU cutoff, with the
-adapter named; CI posts the same report from its Linux (lavapipe) and macOS
-(Apple GPU) runners as a notice annotation on every run. Measurements beside
+**Measurements.** `cargo run --release -p ekit-core --example think_bench`
+prints this machine's CPU thinker throughput (ns per NPC row at several
+batch sizes and thread counts) and needs no GPU build.
+`cargo run --release -p ekit-core --features gpu --example measure` prints
+a Markdown report of the CPU thinker (ns per decision, 1 thread and one per
+core), GPU warmup and measured CPU/GPU cutoff, with the adapter named (it
+drives the GPU engine, so it needs the `gpu` feature); CI posts that report
+from its Linux (lavapipe) and macOS (Apple GPU) runners as a notice
+annotation on every run. Recorded numbers, each with its machine and date:
+[MEASUREMENTS.md](MEASUREMENTS.md). Measurements beside
 a real game, still in progress:
 [docs/case-study-bannerlord.md](docs/case-study-bannerlord.md).
 
