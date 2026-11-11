@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Brain errors suggest the name you meant.** An unknown feature,
+  action, goal or mode name in a brain file now names the closest declared
+  one: `brain line 76: unknown feature 'threat_lvl' (did you mean
+  'threat_level'?)`. A name is close when it is within one edit per three
+  characters (a swapped pair counts as one), or when one name is the start
+  of the other (`ally_distance` for `ally_dist`); on a tie the name
+  declared first wins, so the message is the same on every machine. A name
+  close to nothing keeps the message it had. Load time only.
 - **Docs: `ekt_core.h` no longer describes the deprecated think calls.**
   The comments of `ekt_thinker_create`, `ekt_think`, `EktThinkArgs::life`,
   `EktThinkReport`, `ekt_replay_record` and `ekt_replay_record_life` named

@@ -58,6 +58,7 @@ use crate::brain::{Brain, Scoring, MAX_UTILITY_WEIGHT, NO_ID};
 use crate::curve::CurveKind;
 use crate::error::{CoreError, Result};
 use crate::modes::{CmpOp, Condition, MAX_CONDITIONS};
+use crate::suggest::did_you_mean;
 
 /// Most needs one brain may declare (and floats in [`RoutineRow::needs`]).
 pub const MAX_NEEDS: usize = 8;
@@ -890,7 +891,7 @@ fn parse_effect(
                 while i < words.len() && !kw(&words[i]) {
                     let v = brain
                         .verb_id(&words[i])
-                        .ok_or_else(|| err(ln, format!("unknown action '{}'", words[i])))?;
+                        .ok_or_else(|| unknown_action(brain, ln, &words[i]))?;
                     if l[v as usize] {
                         return Err(err(ln, format!("action '{}' is listed twice", words[i])));
                     }
@@ -908,7 +909,7 @@ fn parse_effect(
                 };
                 let vi = brain
                     .verb_id(v)
-                    .ok_or_else(|| err(ln, format!("unknown action '{v}'")))?;
+                    .ok_or_else(|| unknown_action(brain, ln, v))?;
                 let b = number(ln, "bias", Some(n))?;
                 if b.abs() > MAX_UTILITY_WEIGHT {
                     return Err(err(ln, "bias must be between -1000000 and 1000000"));
@@ -970,6 +971,12 @@ fn spaced(s: &str) -> String {
     o
 }
 
+/// The error for an action name the brain lacks, naming the closest one.
+fn unknown_action(brain: &Brain, ln: usize, name: &str) -> CoreError {
+    let hint = did_you_mean(name, brain.action_names(), "");
+    err(ln, format!("unknown action '{name}'{hint}"))
+}
+
 /// Parse the routine lines against the brain the rest of the text made.
 pub(crate) fn parse(lines: &[RLine], brain: &Brain) -> Result<Routine> {
     let mut r = Routine::default();
@@ -978,7 +985,14 @@ pub(crate) fn parse(lines: &[RLine], brain: &Brain) -> Result<Routine> {
         brain.feature_id(n).ok_or_else(|| {
             err(
                 ln,
-                format!("unknown feature '{n}' (declare it in 'features = ...' first)"),
+                format!(
+                    "unknown feature '{n}'{}",
+                    did_you_mean(
+                        n,
+                        brain.feature_names(),
+                        " (declare it in 'features = ...' first)"
+                    )
+                ),
             )
         })
     };
@@ -1023,7 +1037,7 @@ pub(crate) fn parse(lines: &[RLine], brain: &Brain) -> Result<Routine> {
             while let [v, a, tail @ ..] = rest {
                 let vi = brain
                     .verb_id(v)
-                    .ok_or_else(|| err(ln, format!("unknown action '{v}'")))?;
+                    .ok_or_else(|| unknown_action(brain, ln, v))?;
                 let amt = number(ln, v, Some(a))?;
                 if !(amt > 0.0 && amt <= 1.0) {
                     return Err(err(
@@ -1065,9 +1079,7 @@ pub(crate) fn parse(lines: &[RLine], brain: &Brain) -> Result<Routine> {
                     format!("a '{head}' line belongs inside an action block"),
                 )
             })?;
-            brain
-                .verb_id(a)
-                .ok_or_else(|| err(ln, format!("unknown action '{a}'")))
+            brain.verb_id(a).ok_or_else(|| unknown_action(brain, ln, a))
         };
         match head {
             "need" if w.get(2) == Some(&"decay") => {}

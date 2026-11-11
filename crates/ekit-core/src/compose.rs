@@ -383,9 +383,18 @@ fn apply_overrides(lines: Vec<SrcLine>) -> Result<Vec<SrcLine>> {
             let (Some("action"), Some(name), None) = (w.next(), w.next(), w.next()) else {
                 return Err(err_at(l, "expected 'override action <name>'"));
             };
-            let b = *actions
-                .get(name)
-                .ok_or_else(|| err_at(l, format!("override of unknown action '{name}' (declare it, or include the file that does, first)")))?;
+            let b = *actions.get(name).ok_or_else(|| {
+                // Sorted first: the map's own order changes from run to
+                // run, and the hint must not.
+                let mut known: Vec<&String> = actions.keys().collect();
+                known.sort();
+                let hint = crate::suggest::did_you_mean(
+                    name,
+                    known,
+                    " (declare it, or include the file that does, first)",
+                );
+                err_at(l, format!("override of unknown action '{name}'{hint}"))
+            })?;
             let block = &mut blocks[b];
             // First line of each key in the block (after its 'action' line).
             let mut keys: HashMap<String, usize> = HashMap::new();
