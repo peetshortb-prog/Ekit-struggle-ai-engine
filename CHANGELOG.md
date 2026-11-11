@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Docs: the sync tracer page marks the Workbench commands that are not
+  in this release.** `docs/sync-tracer.md` described `ekit-check
+  --first-divergence a.ekitsync b.ekitsync` and `ekit-view --sync`; the
+  released Workbench reads replay files only. The page now says so where
+  it shows them and points at what compares two `.ekitsync` files today:
+  `ekt_sync_first_divergence` (C) and `ekit_sync::first_divergence`
+  (Rust), which both demos call.
 - **Docs: the measurement commands work, and every number names its
   machine and date.** `MEASUREMENTS.md` and the README gave `cargo run
   --release -p ekit-core --example measure`, which cargo refuses (`target

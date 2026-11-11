@@ -19,8 +19,15 @@ log, so AI and game state share one timeline.
 - C: `ekt_sync_*` in `ekt.h`, in the same `libekt` as the rest of the
   engine (one library and one header for the Unity, Godot and Unreal
   plugins; the CPU-only build `--no-default-features` is small).
-- Tools: `ekit-check --first-divergence a.ekitsync b.ekitsync` and
-  `ekit-view --sync a.ekitsync [b.ekitsync]` in the workbench.
+- Comparing two files today: `ekt_sync_first_divergence` (C) or
+  `ekit_sync::first_divergence` (Rust), which return and print the report;
+  the two demos below call them.
+- **Not in this release:** the Workbench commands
+  `ekit-check --first-divergence a.ekitsync b.ekitsync` and
+  `ekit-view --sync a.ekitsync [b.ekitsync]`. The released Workbench reads
+  replay files only and answers `bad magic` to an `.ekitsync` file; its
+  sync-tracer support is in a separate pull request that has not shipped.
+  Where this page shows those commands they describe that later release.
 
 ## In a game loop
 
@@ -44,10 +51,13 @@ ekt_sync_end_tick(log, &h);                       /* send h with the tick's inpu
 ekt_sync_write_file(log, "desync-tick-1234.ekitsync");
 ```
 
-Then, with both peers' files:
+Then, with both peers' files, call `ekt_sync_first_divergence` (or
+`ekit_sync::first_divergence`) on their bytes and print the report it
+fills, as the two demos below do. With a Workbench that has sync-tracer
+support (not in this release) the same comparison is one command:
 
 ```text
-ekit-check --first-divergence host.ekitsync client.ekitsync
+ekit-check --first-divergence host.ekitsync client.ekitsync    # not in this release
 ```
 
 The demos do exactly this:
@@ -199,8 +209,9 @@ is not in the file.
 
 ## Comparing
 
-`ekt_sync_first_divergence` (C), `ekit_sync::first_divergence` (Rust) and
-`ekit-check --first-divergence` match ticks by number (two rings of
+`ekt_sync_first_divergence` (C) and `ekit_sync::first_divergence` (Rust),
+and `ekit-check --first-divergence` once the Workbench has sync-tracer
+support (not in this release), match ticks by number (two rings of
 different sizes still line up), and take apart the first common tick whose
 hash differs:
 
@@ -214,8 +225,9 @@ hash differs:
 3. a session summary: every channel that ever differs, by the first tick it
    differs at, and in how many common ticks.
 
-`ekit-check` exits 0 when the files agree, 1 when they diverge (or share no
-tick), 2 for a bad file, like the replay comparison.
+`ekit-check` (not in this release for `.ekitsync` files) will exit 0 when
+the files agree, 1 when they diverge (or share no tick), 2 for a bad file,
+like the replay comparison.
 
 ## Tests
 
