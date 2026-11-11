@@ -471,9 +471,9 @@ goal take_hill
   deadline 30
 ```
 
-Goals are read only by the life path (C `ekt_thinker_think_life`), which
-keeps a goal per character in a resident table; a plain think call ignores
-them (lint `life-only`). At most 64 goals, distinct names, all after the
+Goals are read only by a think call that is given a life table (C
+`ekt_think` with `life`), which keeps a goal per character in a resident
+table; a call without one ignores them (lint `life-only`). At most 64 goals, distinct names, all after the
 actions. Lines:
 
 | Line | Rules | Meaning |

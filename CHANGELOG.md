@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Lint points at `ekt_think`.** The `life-only` messages named
+  `ekt_thinker_think_life`, which the header marks deprecated; they now
+  say the lines need a think call given a life table (`ekt_think` with
+  `life`). The designer guide's lint table gains `routine-only` and says
+  that `life-only`, `squad-only` and `routine-only` are notes, not faults,
+  and the quickstart and genre pages no longer say the starter brains
+  "lint clean" without that exception (a brain with goals or `remember`
+  lines always gets the `life-only` note).
 - **Brain errors suggest the name you meant.** An unknown feature,
   action, goal or mode name in a brain file now names the closest declared
   one: `brain line 76: unknown feature 'threat_lvl' (did you mean

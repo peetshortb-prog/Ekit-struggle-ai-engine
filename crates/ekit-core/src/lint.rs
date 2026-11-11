@@ -5,8 +5,9 @@
 //! with the line it is about (`line 12: ...`, or `line 3 (base.brain line
 //! 12): ...` for an included file) when the brain was read from text.
 //!
-//! * `life-only`: `remember` lines and `goal` blocks are read only by the
-//!   life path (`CpuThinker::think_batch_life`, C `ekt_thinker_think_life`).
+//! * `life-only`: `remember` lines and `goal` blocks are read only by a
+//!   think call that is given a life table (`ThinkArgs::life`, C
+//!   `ekt_think` with `life`).
 //!   A plain think call scores the brain without them.
 //! * `unread-feature`: a feature no action, style, goal, `consider` line or
 //!   `times` reads with a non-zero weight. The game still has to send it.
@@ -495,7 +496,7 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
         warn(
             "life-only",
             format!(
-                "{}{} remember line(s) are read only by the life path (think_batch_life, ekt_thinker_think_life); a plain think call ignores them",
+                "{}{} remember line(s) are read only by a think call given a life table (ekt_think with `life`; Rust ThinkArgs::life); a call without one ignores them",
                 cx.at(lines.remembers.first().copied().unwrap_or(0)),
                 brain.remembers().len()
             ),
@@ -505,7 +506,7 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
         warn(
             "life-only",
             format!(
-                "{}{} goal block(s) are read only by the life path (think_batch_life, ekt_thinker_think_life); a plain think call ignores them",
+                "{}{} goal block(s) are read only by a think call given a life table (ekt_think with `life`; Rust ThinkArgs::life); a call without one ignores them",
                 cx.at(lines.goals.first().copied().unwrap_or(0)),
                 brain.goals().len()
             ),
