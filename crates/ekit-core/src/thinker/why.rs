@@ -239,9 +239,45 @@ pub(super) struct RowCtx<'a> {
     pub reason: TraceReason,
 }
 
+impl Why {
+    /// Write the one canonical NaN wherever a float of the snapshot is a
+    /// NaN. A row whose scores overflowed carries NaN in its logits and
+    /// terms, and which NaN bits the hardware made differs between x86, Arm
+    /// and WebAssembly; a tool that hashes or diffs snapshots across
+    /// machines must see the same bytes. No other value changes.
+    fn canonicalise_nans(&mut self) {
+        let fix = |x: &mut f32| *x = crate::dmath::canonical_nan(*x);
+        for v in &mut self.verbs {
+            for x in [
+                &mut v.probability,
+                &mut v.logit,
+                &mut v.bias,
+                &mut v.target_term,
+                &mut v.switch_term,
+                &mut v.mode_term,
+                &mut v.other_term,
+                &mut v.consider,
+            ] {
+                fix(x);
+            }
+        }
+        for t in &mut self.terms {
+            for x in [&mut t.value, &mut t.weight, &mut t.contribution] {
+                fix(x);
+            }
+        }
+    }
+}
+
 impl CpuThinker {
     /// Row `r`'s snapshot (after the call's step 3c).
     pub(super) fn fill_why(&self, brain: &Brain, r: usize, x: &RowCtx<'_>, out: &mut Why) {
+        self.fill_why_terms(brain, r, x, out);
+        out.canonicalise_nans();
+    }
+
+    /// [`Self::fill_why`] with the floats as the call computed them.
+    fn fill_why_terms(&self, brain: &Brain, r: usize, x: &RowCtx<'_>, out: &mut Why) {
         *out = Why::default();
         let a = brain.action_count() as usize;
         let f = brain.input_count() as usize;

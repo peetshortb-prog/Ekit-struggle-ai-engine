@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Fixed: `EktWhy` and `ekt_explain_row` hand out the canonical NaN.** A
+  row whose scores overflowed carried the hardware's NaN bits in the why
+  snapshot's logits and terms and in the explanation (`0xffc00000` on
+  x86, `0x7fc00000` on Arm), so a tool that hashed or compared them
+  across platforms saw a difference. Every float of both is now written
+  with the one canonical NaN (`0x7fc00000`), as `row_scores` and the
+  decision score already were. No other value changes.
 - **Fixed: a host thread with float exceptions unmasked no longer dies
   inside a think call.** The float-mode guard reset flush-to-zero,
   denormals-are-zero and the rounding mode but left the host's exception
