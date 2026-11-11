@@ -27,7 +27,7 @@ The cloud build machine has ~7 GB RAM: use `-j 1` or `-j 2` and delete `target/`
 - Format numbers stack across open PRs; check the newest open PR before picking a brain/replay format version.
 
 ## Workflow
-- Merge only after the owner writes "merge #N" and every CI job is success or skipped (macOS is skipped on PRs unless labelled `macos`).
+- Merge only after the owner writes "merge #N" and every CI job is success or skipped (the macOS and full Windows jobs are skipped on PRs unless labelled `macos`; CI runs only for PRs that target `main`).
 - Normal pushes only: no force-push, history rewrite or branch deletion. Never merge #73 (old "Verdikt" rename).
 - Commits end with the `Co-Authored-By` / `Claude-Session` trailers; PR bodies end with the Claude Code line. Never hide AI provenance.
 - Contributor sign-off: the owner chose a CLA (PR #94); `CONTRIBUTING.md` still describes DCO until that merges.
