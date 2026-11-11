@@ -108,13 +108,24 @@ EktBrain *brain; EktAdapter *adapter; EktThinker *thinker;
 ekt_brain_load_file("soldier.brain", &brain);
 ekt_adapter_load_file("soldier.adapter", brain, &adapter);
 ekt_thinker_create(brain, 512, 32, 1, &thinker);  /* 1 thread */
-/* each frame: fill rows and candidates, then */
-ekt_thinker_think_cpu(thinker, brain, state_version, adapter, rows, fields,
-                      candidates, n, fresh, traces, 32, &report);
-ekt_decisions_apply(&report, state_version, fresh, live, n);
+/* each tick: fill the rows (n NPCs, `fields` floats each) and npcs, then */
+EktThinkArgs args = EKT_THINK_ARGS_INIT;          /* every option off */
+args.brain = brain;
+args.adapter = adapter;
+args.inputs.data = rows;
+args.inputs.len = (size_t)n * fields;
+args.row_stride = fields;
+args.batch_rows = n;
+args.npcs = npcs;                  /* sorted by npc_id */
+args.out_decisions = decisions;    /* in: last tick's, out: this tick's */
+args.state_version = tick;         /* must advance from call to call */
+ekt_think(thinker, &args);
 ```
 
-Full walk-through: `crates/ekit-ffi/examples/c/think_cpu.c`.
+`ekt_think` is the one think call of the 1.0 API (`ekt_core.h`,
+[docs/api-1.0.md](docs/api-1.0.md)); the older `ekt_thinker_think_*` calls
+are deprecated. Walk-throughs: `crates/ekit-ffi/examples/c/core_smoke.c`
+(the 1.0 core end to end) and `think_args.c` (every option of `ekt_think`).
 
 **New here? [The 10-minute quickstart](docs/quickstart.md)** builds the
 library, runs your first decision from C, and changes it by editing one

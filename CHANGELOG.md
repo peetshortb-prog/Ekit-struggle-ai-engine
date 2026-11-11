@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Docs: the quickstart and the README use the 1.0 call.** Both showed
+  `ekt_thinker_think_cpu`, which the header marks deprecated, so the
+  quickstart's own `cc -std=c99 -Wall -Wextra -Werror` command failed with
+  `-Werror=deprecated-declarations`. The quickstart program now includes
+  `ekt_core.h` and calls `ekt_think` (compiled with those flags and run),
+  and the README snippet does the same. The quickstart built with
+  `--no-default-features`, which is not what "CPU-only" needs (the default
+  build is CPU-only) and drops `alloc-hooks`, so `console_smoke.c` failed
+  against that library; it now uses the plain `cargo build -p ekit-ffi
+  --release` the README shows, and says when `--no-default-features` is
+  wanted. The Windows section adds the MinGW gcc route (link
+  `ekt.dll.lib`).
 - **Lint points at `ekt_think`.** The `life-only` messages named
   `ekt_thinker_think_life`, which the header marks deprecated; they now
   say the lines need a think call given a life table (`ekt_think` with
