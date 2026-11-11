@@ -3,6 +3,7 @@
 
     scripts/check-core-api.py [--header crates/ekit-ffi/include/ekt_core.h]
                               [--list docs/api-1.0-core.txt]
+                              [--doc docs/api-1.0.md]
 
 The 1.0 core (docs/api-1.0.md) is the part of the C API covered by the ABI
 freeze, and it must stay small. This check lists the functions ekt_core.h
@@ -12,7 +13,10 @@ declares and fails when
     without a decision), or the allowlist names one the header does not
     declare (it disappeared without one);
   * the allowlist's functions plus its `reserved NAME` slots (planned core
-    functions that do not exist yet) are more than 40.
+    functions that do not exist yet) are more than 40;
+  * a function count docs/api-1.0.md states (ekt.h, the core, the
+    experimental header) is not the number the headers next to ekt_core.h
+    declare.
 
 Fix either by regenerating the header from ekt.h (see
 crates/ekit-ffi/tests/core_header.rs) or by changing the allowlist and
@@ -60,10 +64,38 @@ def allowlist(path):
     return functions, reserved
 
 
+# The sentences of docs/api-1.0.md that state a function count, and the
+# header each one counts. Every pattern must match exactly once.
+DOC_COUNTS = [
+    (r"`ekt\.h` has (\d+) functions", "ekt.h"),
+    (r"\*\*The 1\.0 core\*\*: (\d+) functions", "ekt_core.h"),
+    (r"Everything else \((\d+) functions\)", "ekt_experimental.h"),
+]
+
+
+def doc_count_errors(doc_path, include_dir):
+    """Counts the doc states that the headers do not declare."""
+    with open(doc_path, encoding="utf-8") as f:
+        doc = f.read()
+    errors = []
+    for pattern, header in DOC_COUNTS:
+        actual = len(header_functions(os.path.join(include_dir, header)))
+        found = re.findall(pattern, doc)
+        rel = os.path.relpath(doc_path, ROOT)
+        if len(found) != 1:
+            errors.append(f"{rel}: expected one sentence matching /{pattern}/, found {len(found)}")
+        elif int(found[0]) != actual:
+            errors.append(f"{rel} says {header} has {found[0]} functions; it declares {actual}")
+        else:
+            print(f"{rel}: {header} has {actual} functions, as stated")
+    return errors
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--header", default=os.path.join(ROOT, "crates/ekit-ffi/include/ekt_core.h"))
     ap.add_argument("--list", default=os.path.join(ROOT, "docs/api-1.0-core.txt"))
+    ap.add_argument("--doc", default=os.path.join(ROOT, "docs/api-1.0.md"))
     args = ap.parse_args()
 
     declared = header_functions(args.header)
@@ -93,9 +125,12 @@ def main():
     if slots > CAP:
         ok = False
         print(f"error: the 1.0 core is capped at {CAP} functions (reserved slots included); it has {slots}")
+    for message in doc_count_errors(args.doc, os.path.dirname(args.header)):
+        ok = False
+        print(f"error: {message}")
     if not ok:
         print("A core function appears, disappears or goes over the cap only with a decision:")
-        print("update docs/api-1.0-core.txt and docs/api-1.0.md, then regenerate the headers with")
+        print("update docs/api-1.0-core.txt and docs/api-1.0.md (its counts too), then regenerate the headers with")
         print("EKT_WRITE_CORE_HEADER=1 cargo test -p ekit-ffi --no-default-features --test core_header")
         return 1
     print("ok: the 1.0 core matches its allowlist")

@@ -1808,7 +1808,7 @@ enum EktStatus ekt_adapter_load_text(const char *text,
 // `path` must be a valid NUL-terminated string; `brain` a live handle.
 enum EktStatus ekt_adapter_check_file(const char *path, const struct EktBrain *brain);
 
-// Threads that decide each `ekt_thinker_think_cpu` call: 1 plus the worker
+// Threads that decide each plain `ekt_think` call: 1 plus the worker
 // threads.
 //
 // # Safety

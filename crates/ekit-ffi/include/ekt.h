@@ -1177,7 +1177,7 @@ typedef struct EktTraceEntry {
 #endif
 
 #if !defined(EKT_CORE_H)
-// Summary of one `ekt_thinker_think_cpu` call, including self-timed CPU nanoseconds.
+// Summary of one think call (`ekt_think`, `ekt_think_range`).
 typedef struct EktThinkReport {
   // Rows that received a new decision.
   uint32_t rows_processed;
@@ -1438,8 +1438,8 @@ typedef struct EktThinkArgs {
   struct EktThinkReport *out_report;
   // The game's world version, echoed in the report.
   uint64_t state_version;
-  // NULL, or the life table (goals, plans, `remember` lines) as
-  // `ekt_thinker_think_life` uses it.
+  // NULL, or the life table: the residents' goals, plans and remembered
+  // events, which the call reads and advances.
   struct EktLife *life;
   // With `life`: `batch_rows` resident indices.
   const uint32_t *residents;
@@ -2937,15 +2937,17 @@ void ekt_adapter_destroy(struct EktAdapter *adapter);
 // supporting up to `max_batch` rows and `max_trace` sampled trace records per
 // call. Both must be at most 16777216 (`1 << 24`); a larger value returns
 // `EKT_STATUS_CAPACITY_EXCEEDED` without allocating. `threads` threads decide
-// each `ekt_thinker_think_cpu` call: `1` = the calling thread only, `0` = one
-// per available core (at most 64).
+// each `ekt_think` call: `1` = the calling thread only, `0` = one per
+// available core (at most 64).
 //
 // The `threads - 1` worker threads are started here, once, and park between
 // calls; a think call wakes them and waits for them, but never starts a
 // thread and never allocates. A batch below 512 rows stays on the calling
 // thread. Decisions, report and traces are bit-identical to one thread.
-// `ekt_thinker_think_life` always runs on the calling thread. If the game
-// forbids a library's own threads, pass `1`.
+// A call with a life table or any option (candidate scoring, outcomes,
+// fixed-point rows, why snapshots, chosen candidates) always runs on the
+// calling thread; split such a batch yourself with `ekt_think_range`. If
+// the game forbids a library's own threads, pass `1`.
 // `ekt_thinker_destroy` stops and joins the workers.
 //
 // # Safety
@@ -2956,7 +2958,7 @@ enum EktStatus ekt_thinker_create(const struct EktBrain *brain,
                                   uint32_t threads,
                                   struct EktThinker **out);
 
-// Threads that decide each `ekt_thinker_think_cpu` call: 1 plus the worker
+// Threads that decide each plain `ekt_think` call: 1 plus the worker
 // threads.
 //
 // # Safety
@@ -3142,9 +3144,8 @@ void ekt_thinker_destroy(struct EktThinker *thinker);
 // Decide a batch: the one think call of the 1.0 API. `args` holds every
 // input and output (see `EktThinkArgs`): the rows, the decisions, and the
 // optional life table, candidate scoring, action outcomes, fixed-point
-// rows and why snapshots. An option left NULL / 0 is off and decides
-// exactly as `ekt_thinker_think_cpu` (or, with `life`,
-// `ekt_thinker_think_life`) did, bit for bit.
+// rows and why snapshots. An option left NULL / 0 is off, and the call
+// decides exactly as it does without that option, bit for bit.
 //
 // Refused before anything is decided: a `struct_size` that is not a size
 // of `EktThinkArgs` (see its Versioning note), or bytes past this
@@ -4191,18 +4192,19 @@ enum EktStatus ekt_replay_create(const struct EktBrain *brain,
 // `replay` must be NULL or a live handle from `ekt_replay_create`.
 void ekt_replay_destroy(struct EktReplay *replay);
 
-// Record one `ekt_thinker_think_cpu` call: the arguments it was given
-// (`state_version`, `raw_or_features` with `row_stride` floats per row,
-// `candidates`, and `before`, the decisions it started from) and what it
-// returned (`after`, `report`); all row arrays are `batch_rows` long. Drops
-// the oldest records to make room; a call larger than the whole ring is
-// refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
+// Record one plain `ekt_think` call (no life table): the inputs it was
+// given (`state_version`, `raw_or_features` with `row_stride` floats per
+// row, `candidates` = the call's `npcs`, and `before`, the decisions it
+// started from) and what it returned (`after`, `report`); all row arrays
+// are `batch_rows` long. Drops the oldest records to make room; a call
+// larger than the whole ring is refused with
+// `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 //
-// Records an `ekt_think` call too, but not its candidate, outcome or
-// fixed-point options: a call that used one (`report->think_options` not
-// 0) is refused with `EKT_STATUS_INVALID_ARGUMENT` and nothing is
-// recorded; record it with `ekt_replay_record_think`. The why snapshot
-// changes no decision and records fine.
+// It does not store the candidate, outcome or fixed-point options: a call
+// that used one (`report->think_options` not 0) is refused with
+// `EKT_STATUS_INVALID_ARGUMENT` and nothing is recorded; record it with
+// `ekt_replay_record_think`. The why snapshot changes no decision and
+// records fine.
 //
 // # Safety
 // `replay` must be a live handle; `raw_or_features` valid for its `len`
@@ -4257,7 +4259,7 @@ enum EktStatus ekt_replay_record_squad(struct EktReplay *replay,
                                        const struct EktSquadRow *squad_after,
                                        const struct EktThinkReport *report);
 
-// Record one `ekt_thinker_think_life` call (replay format 11): what
+// Record one `ekt_think` call with a life table (replay format 11): what
 // `ekt_replay_record` stores, each row's mode after the call (`modes`,
 // `batch_rows` long from `ekt_thinker_modes`, or NULL for a brain without
 // modes), the call's `pulse` and `residents`, each row's resident state

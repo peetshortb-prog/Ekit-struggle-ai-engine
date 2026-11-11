@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Docs: `ekt_core.h` no longer describes the deprecated think calls.**
+  The comments of `ekt_thinker_create`, `ekt_think`, `EktThinkArgs::life`,
+  `EktThinkReport`, `ekt_replay_record` and `ekt_replay_record_life` named
+  `ekt_thinker_think_cpu` / `ekt_thinker_think_life`, which the core header
+  does not declare; they now describe `ekt_think`. `ekt_thinker_create`
+  also says which calls the worker threads split (plain ones; a call with
+  a life table or an option runs on the calling thread). The headers are
+  regenerated with cbindgen 0.29.4 (the committed `ekt.h` had drifted from
+  its output; no declaration changed). `docs/api-1.0.md` stated 248 and
+  209 functions for `ekt.h` and `ekt_experimental.h`; they declare 251
+  and 212, and `scripts/check-core-api.py` now fails when the document's
+  counts and the headers disagree.
 - **Fixed: `ekt_sync_close` is behind the panic boundary** like every
   other destroy call (it dropped the log without `catch_unwind`). A new
   test reads the C ABI's sources and fails for any `extern "C"` entry
