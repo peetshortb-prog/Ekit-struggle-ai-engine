@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Fixed: a failing `ekt_think` no longer allocates.** A call that
+  returned an error formatted its message into a temporary string (3
+  allocations per failed call), so a game that sent a bad batch every tick
+  (unsorted `npc_id`s, a misaligned array) paid the allocator every tick.
+  Error messages are now formatted straight into the thread's message
+  buffer, which is allocated once by the thread's first error (256 bytes,
+  growing only for a longer message) and reused. The allocation test
+  covers failing `ekt_think` and `ekt_think_range` calls.
 - **Fixed: `EktWhy` and `ekt_explain_row` hand out the canonical NaN.** A
   row whose scores overflowed carried the hardware's NaN bits in the why
   snapshot's logits and terms and in the explanation (`0xffc00000` on

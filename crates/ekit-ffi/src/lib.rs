@@ -1871,19 +1871,38 @@ thread_local! {
 }
 
 fn set_last_error(msg: &str) {
+    set_last_error_fmt(format_args!("{msg}"));
+}
+
+/// Room the thread's message buffer gets the first time it is written:
+/// enough for the messages of the per-tick calls, so one allocation per
+/// thread is all an error on that path ever costs.
+const LAST_ERROR_ROOM: usize = 256;
+
+/// Format the thread's last error straight into its buffer. The buffer
+/// keeps its capacity between calls, so once it has grown to fit, a failing
+/// call allocates nothing: a game that sends a bad batch every tick must
+/// not pay the allocator every tick.
+fn set_last_error_fmt(msg: std::fmt::Arguments<'_>) {
+    use std::fmt::Write as _;
     LAST_ERROR_STATIC.with(|s| s.set(None));
-    if !msg.is_empty() {
-        console::log_message(EKT_LOG_DEBUG, msg);
+    // Taken out while it is written and logged: the game's log sink may
+    // call back into the library, which must find the cell free.
+    let mut buf = LAST_ERROR.with(|e| std::mem::take(&mut *e.borrow_mut()));
+    buf.clear();
+    if buf.capacity() == 0 {
+        buf.reserve(LAST_ERROR_ROOM);
     }
-    LAST_ERROR.with(|e| {
-        let mut e = e.borrow_mut();
-        e.clear();
-        e.push_str(msg);
-    });
+    // Writing to a `String` cannot fail.
+    let _ = buf.write_fmt(msg);
+    if !buf.is_empty() {
+        console::log_message(EKT_LOG_DEBUG, &buf);
+    }
+    LAST_ERROR.with(|e| *e.borrow_mut() = buf);
 }
 
 fn map_err(e: CoreError) -> EktStatus {
-    set_last_error(&e.to_string());
+    set_last_error_fmt(format_args!("{e}"));
     match e {
         CoreError::InvalidShape(_)
         | CoreError::ShapeMismatch(_)
@@ -1934,6 +1953,12 @@ fn fail(status: EktStatus, msg: &str) -> EktStatus {
     status
 }
 
+/// [`fail`] with a formatted message, written without a temporary string.
+fn fail_fmt(status: EktStatus, msg: std::fmt::Arguments<'_>) -> EktStatus {
+    set_last_error_fmt(msg);
+    status
+}
+
 /// `fail` that allocates nothing, for calls that must not allocate before
 /// the game's allocator is in (`ekt_set_allocator`, `ekt_memory_stats`): an
 /// allocation there would lock the system allocator in for good. Not logged.
@@ -1963,7 +1988,7 @@ fn guard(f: impl FnOnce() -> Result<(), EktStatus>) -> EktStatus {
                 .copied()
                 .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                 .unwrap_or("panic");
-            set_last_error(&format!("internal panic: {msg}"));
+            set_last_error_fmt(format_args!("internal panic: {msg}"));
             EktStatus::Panic
         }
     }
@@ -1978,9 +2003,9 @@ fn guard(f: impl FnOnce() -> Result<(), EktStatus>) -> EktStatus {
 /// `n` reads of `T` for `'a`.
 unsafe fn aligned_slice<'a, T>(p: *const T, n: usize, what: &str) -> Result<&'a [T], EktStatus> {
     if !p.is_aligned() {
-        return Err(fail(
+        return Err(fail_fmt(
             EktStatus::InvalidArgument,
-            &format!("{what} is misaligned for its element type"),
+            format_args!("{what} is misaligned for its element type"),
         ));
     }
     // SAFETY: aligned (checked); the rest is the caller's contract.
@@ -1998,9 +2023,9 @@ unsafe fn aligned_slice_mut<'a, T>(
     what: &str,
 ) -> Result<&'a mut [T], EktStatus> {
     if !p.is_aligned() {
-        return Err(fail(
+        return Err(fail_fmt(
             EktStatus::InvalidArgument,
-            &format!("{what} is misaligned for its element type"),
+            format_args!("{what} is misaligned for its element type"),
         ));
     }
     // SAFETY: aligned (checked); the rest is the caller's contract.
