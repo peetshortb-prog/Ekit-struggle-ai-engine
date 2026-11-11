@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Fixed: a snapshot or replay with a plan step past the plan no longer
+  panics think calls.** `ekt_restore` accepted a checksum-valid snapshot
+  whose resident had a plan step (or the step an interrupt saved) above 8,
+  and the replay reader accepted the same words in a life record; every
+  later think call on that resident then failed with `EKT_STATUS_PANIC`
+  (an abort under the console profile), and so did
+  `ekt_replay_check_file` / `ekt_replay_digest_file`. Such words are now
+  refused when loaded: `ekt_restore` changes nothing and returns an error,
+  a replay file is refused ("resident state out of range"), and the
+  replay log refuses to record them. A step inside 8 but past the
+  resident's own plan (possible after a brain swap) is accepted and
+  decides normally. Found in review round 1; the crashing file is a test
+  fixture and a `replay` fuzz seed.
 - **Replays record `ekt_think` with every option** (replay format 12):
   `ekt_replay_record_think(log, &args, before, modes_or_NULL,
   life_before_or_NULL)` (experimental; Rust `ReplayLog::record_think` with

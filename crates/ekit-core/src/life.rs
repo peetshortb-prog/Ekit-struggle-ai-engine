@@ -441,6 +441,16 @@ impl LifeTable {
         if len as usize > MEMORY_LEN || head as usize >= MEMORY_LEN || w[2 + PLAN_LEN + 5] > 1 {
             return Err(CoreError::InvalidShape("resident state: bad memory ring"));
         }
+        // The plan step (and the one an interrupt saved) indexes the plan.
+        // The table never holds one past `PLAN_LEN`, so stored words that
+        // do (a corrupt snapshot or replay) are refused here, before any
+        // call can slice the plan with them.
+        let b = 2 + PLAN_LEN;
+        if w[b] > PLAN_LEN as u32 || w[b + 8] > PLAN_LEN as u32 {
+            return Err(CoreError::InvalidShape(
+                "resident state: plan step past the plan",
+            ));
+        }
         let p = LIFE_ROW_WORDS_V8;
         if w[p + 4] > PlanStatus::Failed as u32
             || w[p + 5] > PlanWhy::FactChanged as u32
@@ -453,7 +463,8 @@ impl LifeTable {
 
     /// Set one resident's whole state from [`Self::row_words`]. Words that
     /// cannot come from `row_words` (a memory count above [`MEMORY_LEN`], an
-    /// unknown goal change) are refused and nothing changes.
+    /// unknown goal change, a plan step above [`PLAN_LEN`]) are refused and
+    /// nothing changes.
     pub fn set_row_words(&mut self, resident: u32, w: &[u32]) -> Result<()> {
         let i = self.check(resident)?;
         let (w, change) = Self::check_row_words(w)?;
@@ -893,7 +904,9 @@ impl LifeTable {
                 {
                     self.step[i] += 1;
                 }
-                let k = self.step[i] as usize;
+                // Never past the plan, whatever step the table was given:
+                // the two slices below must hold.
+                let k = (self.step[i] as usize).min(len);
                 // What the plan expected now, and which facts it still reads.
                 let mut expect = self.plan_facts[i];
                 for &v in &self.plan[i][..k] {

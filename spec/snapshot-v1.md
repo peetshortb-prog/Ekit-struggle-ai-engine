@@ -42,7 +42,8 @@ that the parts equal the handles given, that the length equals the size of
 those handles' snapshot and fits the buffer, the checksum, each part's
 sizes (and the memory configuration, word for word), and that every life
 and memory row is one the engine can produce (ring lengths and cursors in
-range, known goal-change and planner codes). If any check fails nothing is
+range, a plan step and a saved plan step of at most 8, known goal-change
+and planner codes). If any check fails nothing is
 restored (`EKT_STATUS_BAD_SNAPSHOT`). The buffer may be longer than the
 snapshot: the bytes after its length (the header's total length) are not
 read, so a game can restore from a fixed-size slot. Both calls allocate
