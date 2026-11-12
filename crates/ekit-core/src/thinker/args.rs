@@ -525,6 +525,15 @@ impl CpuThinker {
         args: ThinkArgs<'_>,
         out: ThinkOut<'_>,
     ) -> Result<ThinkReport> {
+        let checked = self.check_call(&args)?;
+        self.call_first_row = 0;
+        self.think_body(brain, args, out, checked)
+    }
+
+    /// [`Self::think`]'s determinism checks: the checked call's tick, or
+    /// `None` for an unchecked call. Its own function so that its locals
+    /// are off the stack while the thinker decides.
+    fn check_call(&self, args: &ThinkArgs<'_>) -> Result<Option<u64>> {
         let checked = args.checked.then(|| args.tick());
         if let Some(tick) = checked {
             check_order(args.npcs, 0)?;
@@ -532,8 +541,7 @@ impl CpuThinker {
                 self.check_tick(tick, false)?;
             }
         }
-        self.call_first_row = 0;
-        self.think_body(brain, args, out, checked)
+        Ok(checked)
     }
 
     /// [`Self::think`] after its checks; `tick` is a checked call's, set
@@ -588,6 +596,20 @@ impl CpuThinker {
                 batch_rows,
             );
         }
+        self.think_options(brain, args, out, batch_rows)
+    }
+
+    /// [`Self::think_unclocked`] for a call with options (the caller holds
+    /// the float-mode guard). Its own function so that the plain path's
+    /// stack does not carry this one's locals (unoptimized builds give
+    /// every temporary its own slot).
+    fn think_options(
+        &mut self,
+        brain: &Brain,
+        args: ThinkArgs<'_>,
+        out: ThinkOut<'_>,
+        batch_rows: u32,
+    ) -> Result<ThinkReport> {
         let b = args.npcs.len();
         let lens = [
             out.candidate.as_ref().map(|x| x.len()),
