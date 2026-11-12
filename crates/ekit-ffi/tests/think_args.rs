@@ -1310,6 +1310,20 @@ fn a_record_whose_views_do_not_fit_its_rows_is_refused() {
             assert_eq!(records(replay), 0, "{what}, options {opts}");
         }
     }
+    // The refusal is `ekt_think`'s own (one rule, one message).
+    let mut short = a;
+    short.inputs = view(3);
+    assert_eq!(record(&short), EktStatus::ShapeMismatch);
+    let mut msg = [0u8; 160];
+    // SAFETY: a live buffer of the given length.
+    let len = unsafe { ekt_last_error_message(msg.as_mut_ptr().cast(), msg.len()) };
+    assert_eq!(
+        std::str::from_utf8(&msg[..len]).unwrap(),
+        format!(
+            "inputs.len is 3 values; batch_rows {n} rows of 5 need exactly {}",
+            n * 5
+        )
+    );
     // The older record call: a stride other than the adapter's is refused
     // too; its inputs are stored as given (as `ekt_thinker_think_cpu`
     // takes them, failing the rows they do not cover).

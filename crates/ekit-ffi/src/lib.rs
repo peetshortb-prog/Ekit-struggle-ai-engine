@@ -9270,6 +9270,15 @@ pub unsafe extern "C" fn ekt_replay_record_think(
                 _ => return Err(fail(EktStatus::InvalidArgument, "unknown input_format")),
             }
         };
+        // The rule `ekt_think` applies (the args carry the replay's adapter,
+        // so the width is `row_stride`); the core checks it again, with the
+        // stride against the adapter's field count.
+        check_input_len(
+            a.input_format == EKT_INPUT_F32,
+            inputs.len(),
+            b,
+            a.row_stride,
+        )?;
         let npcs: &[NpcCandidates] =
             unsafe { aligned_slice(a.npcs.cast::<NpcCandidates>(), b, "npcs")? };
         let after: &[Decision] =
