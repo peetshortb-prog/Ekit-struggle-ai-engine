@@ -150,10 +150,22 @@ fn undeprecate(line: &str) -> &str {
         .unwrap_or(line)
 }
 
+/// Whether `line` is a deprecation marker on a line of its own, as cbindgen
+/// writes it above the declaration it marks: `EKT_DEPRECATED("note")`.
+fn is_marker_line(line: &str) -> bool {
+    line.starts_with("EKT_DEPRECATED(\"") && line.ends_with("\")")
+}
+
 /// What one blank-line-separated chunk of `ekt.h` declares, or `None` for
-/// the guards, includes and prose.
+/// the guards, includes and prose. A deprecated function's chunk holds its
+/// marker too (on the declaration's line or on its own line above it), so
+/// the function and its marker land in the same header.
 fn declared_name(chunk: &str) -> Option<String> {
-    let code = undeprecate(unguard(chunk).lines().find(|l| !l.starts_with("//"))?);
+    let code = undeprecate(
+        unguard(chunk)
+            .lines()
+            .find(|l| !l.starts_with("//") && !is_marker_line(l))?,
+    );
     let ident = |s: &str| -> String {
         s.chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -387,7 +399,7 @@ fn declarations(header: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for line in header
         .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
+        .filter(|l| !l.trim_start().starts_with("//") && !is_marker_line(l))
         .map(undeprecate)
     {
         if let Some(rest) = line.strip_prefix("#define ") {
