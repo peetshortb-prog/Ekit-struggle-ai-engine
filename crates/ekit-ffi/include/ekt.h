@@ -552,6 +552,7 @@
 // `EktSyncDivergence::what`: the channel hashes differ and the records are
 // not in both files (hash-only mode, or they did not fit).
 #define EKT_SYNC_WHAT_HASH_ONLY 7
+
 // `ekt_census_generate` flag: use the `seed` argument instead of the
 // spec's own seed (one spec, a different village per seed).
 #define EKT_CENSUS_SEED_OVERRIDE 1
@@ -2065,6 +2066,7 @@ typedef struct EktOrderSlot {
   // The last pulse it is active in (`issued_pulse + expires`).
   uint64_t expires_pulse;
 } EktOrderSlot;
+
 // `EktAllocator::malloc_fn`: return `size` bytes (never 0) aligned to
 // `align` (a power of two, possibly above 16), or NULL when out of memory
 // (the library then aborts the process: Rust's allocation-failure path).
@@ -2246,6 +2248,7 @@ typedef struct EktSyncDivergence {
   // Reserved for fields added after the ABI freeze; always written as 0.
   uint64_t reserved_tail[4];
 } EktSyncDivergence;
+
 // Caller buffers `ekt_census_generate` fills. Every pointer may be NULL
 // (that output is skipped). The call checks every capacity before it
 // writes anything: all or nothing.
@@ -4908,6 +4911,7 @@ enum EktStatus ekt_lint_orders(const struct EktBrain *const *brains,
                                size_t buf_len,
                                size_t *out_len,
                                uint32_t *out_count);
+
 // `ekt_replay_write` into memory: the same self-contained file image (the
 // brain, the adapter and the recorded calls, oldest first), byte for byte,
 // into `buf`; the game stores it with its own file API.
@@ -5635,6 +5639,7 @@ enum EktStatus ekt_sync_first_divergence(const uint8_t *a,
                                          const uint8_t *b,
                                          size_t b_len,
                                          struct EktSyncDivergence *out);
+
 // Generate the population of a `.census` spec (`spec_len` bytes of UTF-8
 // text; see docs/census.md): the same spec and seed give the same
 // population, bit for bit, on every platform. `flags` is 0 or
@@ -5705,6 +5710,8 @@ enum EktStatus ekt_census_check(const char *spec,
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus
+
+#endif  /* EKT_H */
 
 // Layout checks (C11 or C++11 and later): each struct's size and field
 // offsets, and on 64-bit targets its alignment, as the library was built.
@@ -6337,18 +6344,18 @@ EKT_LAYOUT(offsetof(EktSyncDivergence, channels_differing) == 112);
 EKT_LAYOUT(offsetof(EktSyncDivergence, reserved) == 116);
 EKT_LAYOUT(offsetof(EktSyncDivergence, reserved_tail) == 120);
 
-EKT_LAYOUT(sizeof(EktCensusBuffers) == 96);
+EKT_LAYOUT64(sizeof(EktCensusBuffers) == 96);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCensusBuffers) == 8);
-EKT_LAYOUT(offsetof(EktCensusBuffers, npc_ids) == 0);
-EKT_LAYOUT(offsetof(EktCensusBuffers, style_ids) == 8);
-EKT_LAYOUT(offsetof(EktCensusBuffers, archetype_ids) == 16);
-EKT_LAYOUT(offsetof(EktCensusBuffers, params) == 24);
-EKT_LAYOUT(offsetof(EktCensusBuffers, param_feature_ids) == 32);
-EKT_LAYOUT(offsetof(EktCensusBuffers, names) == 40);
-EKT_LAYOUT(offsetof(EktCensusBuffers, names_capacity) == 48);
-EKT_LAYOUT(offsetof(EktCensusBuffers, row_capacity) == 56);
-EKT_LAYOUT(offsetof(EktCensusBuffers, param_stride) == 60);
-EKT_LAYOUT(offsetof(EktCensusBuffers, reserved_tail) == 64);
+EKT_LAYOUT64(offsetof(EktCensusBuffers, npc_ids) == 0);
+EKT_LAYOUT64(offsetof(EktCensusBuffers, style_ids) == 8);
+EKT_LAYOUT64(offsetof(EktCensusBuffers, archetype_ids) == 16);
+EKT_LAYOUT64(offsetof(EktCensusBuffers, params) == 24);
+EKT_LAYOUT64(offsetof(EktCensusBuffers, param_feature_ids) == 32);
+EKT_LAYOUT64(offsetof(EktCensusBuffers, names) == 40);
+EKT_LAYOUT64(offsetof(EktCensusBuffers, names_capacity) == 48);
+EKT_LAYOUT64(offsetof(EktCensusBuffers, row_capacity) == 56);
+EKT_LAYOUT64(offsetof(EktCensusBuffers, param_stride) == 60);
+EKT_LAYOUT64(offsetof(EktCensusBuffers, reserved_tail) == 64);
 
 EKT_LAYOUT(sizeof(EktCensusInfo) == 80);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCensusInfo) == 8);
@@ -6363,13 +6370,13 @@ EKT_LAYOUT(offsetof(EktCensusInfo, unfilled_rules) == 40);
 EKT_LAYOUT(offsetof(EktCensusInfo, unfilled_npcs) == 44);
 EKT_LAYOUT(offsetof(EktCensusInfo, reserved_tail) == 48);
 
-EKT_LAYOUT(sizeof(EktAllocator) == 64);
+EKT_LAYOUT64(sizeof(EktAllocator) == 64);
 EKT_LAYOUT64(EKT_ALIGNOF(EktAllocator) == 8);
-EKT_LAYOUT(offsetof(EktAllocator, malloc_fn) == 0);
-EKT_LAYOUT(offsetof(EktAllocator, realloc_fn) == 8);
-EKT_LAYOUT(offsetof(EktAllocator, free_fn) == 16);
-EKT_LAYOUT(offsetof(EktAllocator, user) == 24);
-EKT_LAYOUT(offsetof(EktAllocator, reserved_tail) == 32);
+EKT_LAYOUT64(offsetof(EktAllocator, malloc_fn) == 0);
+EKT_LAYOUT64(offsetof(EktAllocator, realloc_fn) == 8);
+EKT_LAYOUT64(offsetof(EktAllocator, free_fn) == 16);
+EKT_LAYOUT64(offsetof(EktAllocator, user) == 24);
+EKT_LAYOUT64(offsetof(EktAllocator, reserved_tail) == 32);
 
 EKT_LAYOUT(sizeof(EktMemoryStats) == 72);
 EKT_LAYOUT64(EKT_ALIGNOF(EktMemoryStats) == 8);
@@ -6385,5 +6392,3 @@ EKT_LAYOUT(offsetof(EktMemoryStats, reserved_tail) == 40);
 #undef EKT_ALIGNOF
 #undef EKT_LAYOUT
 #endif  // layout checks
-
-#endif  /* EKT_H */

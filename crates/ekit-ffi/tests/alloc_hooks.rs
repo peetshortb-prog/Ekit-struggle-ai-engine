@@ -88,7 +88,8 @@ fn main() {
 }
 
 fn allocator_is_refused_after_the_first_allocation() {
-    let b = Box::new(7u64);
+    // Unused otherwise: an optimized build would drop the allocation.
+    let b = std::hint::black_box(Box::new(7u64));
     let s = stats();
     assert!(s.allocations >= 1, "{s:?}");
     assert!(s.bytes_live >= 8 && s.bytes_peak >= s.bytes_live, "{s:?}");
@@ -279,6 +280,9 @@ fn decision_calls_allocate_nothing_after_warm_up() {
 /// Console job threads and fibers often have small stacks: a CPU think call
 /// (the whole C ABI path) runs on `EKT_TEST_STACK_KIB` (default 64) KiB.
 /// Loading stays on the main thread: it happens once, off the pulse.
+/// The guarantee is for the profile this test is built with. `cargo test`
+/// is the unoptimized build, the deepest one: the call used about 26 KiB
+/// of stack there and about 3 KiB in a release build (x86_64 Windows).
 fn a_think_call_fits_a_small_stack() {
     let kib: usize = std::env::var("EKT_TEST_STACK_KIB")
         .ok()

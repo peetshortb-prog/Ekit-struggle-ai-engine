@@ -126,17 +126,20 @@ fn items() -> Vec<Item> {
     }
 }
 
+/// The files of `src/` that declare `#[repr(C)]` types, in table order.
+const SOURCES: [&str; 5] = [
+    include_str!("../src/lib.rs"),
+    include_str!("../src/remote.rs"),
+    include_str!("../src/sync.rs"),
+    include_str!("../src/census.rs"),
+    include_str!("../src/console.rs"),
+];
+
 /// The `#[repr(C)]` types and their `pub` fields as `src/` declares them,
 /// read from the source text: `(name, None)` for an enum.
 fn declared() -> Vec<(String, Option<Vec<String>>)> {
     let mut out = Vec::new();
-    for src in [
-        include_str!("../src/lib.rs"),
-        include_str!("../src/remote.rs"),
-        include_str!("../src/sync.rs"),
-        include_str!("../src/census.rs"),
-        include_str!("../src/console.rs"),
-    ] {
+    for src in SOURCES {
         let lines: Vec<&str> = src.lines().collect();
         let mut i = 0;
         while i < lines.len() {
@@ -199,6 +202,8 @@ const POINTER_SIZED: &[&str] = &[
     "EktTensorViewMut",
     "EktThinkArgs",
     "EktRemoteOptions",
+    "EktCensusBuffers",
+    "EktAllocator",
 ];
 
 /// The layout checks for the end of `ekt.h`: size and every field offset of
@@ -335,10 +340,7 @@ fn portable(layout: &str) -> String {
 #[test]
 fn pointer_sized_types_are_listed() {
     let mut found = Vec::new();
-    for src in [
-        include_str!("../src/lib.rs"),
-        include_str!("../src/remote.rs"),
-    ] {
+    for src in SOURCES {
         let mut current: Option<&str> = None;
         let mut after_repr = false;
         for line in src.lines() {
@@ -400,11 +402,8 @@ fn header_layout_checks_match_the_table() {
         std::fs::write(&toml_path, toml).unwrap();
         let h = match span(&h) {
             Some((a, b)) => format!("{}{checks}{}", &h[..a], &h[b..]),
-            None => {
-                let guard = "\n#endif  /* EKT_H */";
-                let at = h.rfind(guard).expect("include guard end");
-                format!("{}\n{checks}\n{}", &h[..at], &h[at..])
-            }
+            // Where cbindgen writes the trailer: after the include guard.
+            None => format!("{h}\n{checks}\n"),
         };
         std::fs::write(&h_path, h).unwrap();
         return;
