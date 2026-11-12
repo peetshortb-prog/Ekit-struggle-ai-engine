@@ -1411,8 +1411,11 @@ void ekt_replay_destroy(struct EktReplay *replay);
 // 11), so the file keeps its older format. `args->adapter` must be the replay's
 // adapter (the one given to `ekt_replay_create`, or one equal to it):
 // `EKT_STATUS_INVALID_ARGUMENT` otherwise (also for NULL), since the
-// replay re-decides every call with its own adapter. The inputs must be
-// exactly `batch_rows * row_stride` values. A batch decided with
+// replay re-decides every call with its own adapter. `row_stride` must be
+// the adapter's field count and the inputs (`inputs.len`, or
+// `fixed_input_len` for fixed-point rows) exactly `batch_rows *
+// row_stride` values: `EKT_STATUS_SHAPE_MISMATCH` otherwise, nothing
+// recorded. A batch decided with
 // `ekt_think_range` is recorded once, whole, after every range returned:
 // the whole batch's `args` (as given to the ranges), `before` copied
 // before the first range ran, `modes` as the ranges filled it through
@@ -1516,9 +1519,11 @@ enum EktStatus ekt_restore(struct EktThinker *thinker,
 
 // Open a sync log: a recorder of the game's own per-tick state (positions,
 // RNG, entity counts, physics), independent of brains and thinkers.
-// `capacity_bytes` (at least 256) of storage is allocated here and nothing
-// is allocated per tick afterwards. A tick takes 32 bytes, 16 per channel
-// it touched and, unless `EKT_SYNC_HASH_ONLY`, 20 per record plus its data.
+// `capacity_bytes` (at least 256, at most 1 GiB) of storage is allocated
+// here and nothing is allocated per tick afterwards; over 1 GiB, or more
+// than the allocator can give, is `EKT_STATUS_CAPACITY_EXCEEDED`. A tick
+// takes 32 bytes, 16 per channel it touched and, unless
+// `EKT_SYNC_HASH_ONLY`, 20 per record plus its data.
 // `ring_ticks` 0 keeps the first ticks until the storage is full (then
 // keeps hashing without storing); N > 0 keeps the last N ticks (fewer if
 // the storage fills first), for always-on desync and crash capture.

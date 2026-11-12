@@ -543,6 +543,8 @@ pub struct ReplayLog {
     life_ops: u64,
     /// Think records held (the file is format 12 only with one).
     thinks: u64,
+    /// The adapter's raw fields per row: every recorded call's `row_stride`.
+    fields: usize,
 }
 
 /// What [`replay_file`] found.
@@ -621,6 +623,7 @@ impl ReplayLog {
             lives: 0,
             life_ops: 0,
             thinks: 0,
+            fields: adapter.num_fields() as usize,
         })
     }
 
@@ -646,10 +649,43 @@ impl ReplayLog {
         self.len * 4
     }
 
+    /// Every record's `row_stride`: the adapter's field count. The replay
+    /// re-decides with its adapter, and a think call with any other stride
+    /// is refused, so no other stride is a call that returned OK.
+    fn check_stride(&self, row_stride: usize) -> Result<()> {
+        if row_stride != self.fields {
+            return Err(CoreError::LengthMismatch {
+                expected: self.fields,
+                got: row_stride,
+            });
+        }
+        Ok(())
+    }
+
+    /// A think record's input shape, checked before anything is stored:
+    /// [`Self::check_stride`] and exactly `rows * row_stride` values
+    /// (overflow-checked), as `ekt_think` takes them. (The older records
+    /// store the inputs as given, `raw_len` and all: the older think calls
+    /// fail the rows a short input does not cover, and the replay re-decides
+    /// them the same way.)
+    fn check_think_inputs(&self, rows: usize, n_in: usize, row_stride: usize) -> Result<()> {
+        self.check_stride(row_stride)?;
+        if rows.checked_mul(row_stride) != Some(n_in) {
+            return Err(CoreError::InvalidShape(
+                "record inputs must be exactly rows * row_stride values",
+            ));
+        }
+        Ok(())
+    }
+
     /// Record one CPU decision call: its inputs (`raw` of `row_stride` floats
     /// per row, `candidates`, the `before` decisions the call started from)
-    /// and its outputs (`after`, `report`). Drops the oldest records to make
-    /// room; a call larger than the whole ring is refused. Allocates nothing.
+    /// and its outputs (`after`, `report`). `row_stride` must be the
+    /// adapter's field count (refused otherwise, for every record call);
+    /// `raw` is stored as given (rows it does not cover failed in the call
+    /// and fail again when re-decided). Drops the oldest records to make
+    /// room; a call larger than the whole ring is refused. Allocates
+    /// nothing.
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -934,16 +970,18 @@ impl ReplayLog {
     /// outcomes, chosen candidates or fixed-point rows is stored as the
     /// older record ([`Self::record`], [`Self::record_modes`],
     /// [`Self::record_life`]), so its file keeps the older format; any
-    /// other makes the file format 12. The inputs must be exactly
+    /// other makes the file format 12. `row_stride` must be the adapter's
+    /// field count (`LengthMismatch` otherwise) and the inputs exactly
     /// `rows * row_stride` values (`InvalidShape` otherwise; a reader
-    /// refuses any other `in_len`). Drops the oldest records to make
-    /// room; a call larger than the whole ring is refused. Allocates
-    /// nothing.
+    /// refuses any other `in_len`), also when it is stored as an older
+    /// record. Drops the oldest records to make room; a call larger than the whole ring is refused.
+    /// Allocates nothing.
     ///
     /// For a batch split with [`CpuThinker::think_range`], record the whole
     /// batch once, with a report whose counts are the ranges' sums.
     pub fn record_think(&mut self, call: &ThinkCall<'_>) -> Result<()> {
         let rows = call.npcs.len();
+        self.check_think_inputs(rows, call.inputs.len(), call.row_stride)?;
         let len_ok = |got: usize, want: usize| {
             if got == want {
                 Ok(())
@@ -1002,12 +1040,8 @@ impl ReplayLog {
         if call.life.as_ref().is_some_and(|l| !l.states_ok()) {
             return Err(CoreError::InvalidInput(BAD_LIFE_ROWS));
         }
+        // Checked on entry: `n_in == rows * row_stride`.
         let n_in = call.inputs.len();
-        if rows.checked_mul(call.row_stride) != Some(n_in) {
-            return Err(CoreError::InvalidShape(
-                "think record inputs must be rows * row_stride values",
-            ));
-        }
         let list = call.candidates.map_or(0, |c| c.list.len());
         if rows == 0
             || rows > u32::MAX as usize
@@ -1160,6 +1194,7 @@ impl ReplayLog {
         if rows == 0 || rows > u32::MAX as usize || row_stride > u32::MAX as usize {
             return Err(CoreError::InvalidShape("replay record of 0 rows"));
         }
+        self.check_stride(row_stride)?;
         if let Some((pulse, residents, before, after)) = life {
             let l = ThinkCallLife {
                 pulse,

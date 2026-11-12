@@ -2921,8 +2921,11 @@ enum EktStatus ekt_squads_apply(const struct EktSquads *squads,
 // given (`state_version`, `raw_or_features` with `row_stride` floats per
 // row, `candidates` = the call's `npcs`, and `before`, the decisions it
 // started from) and what it returned (`after`, `report`); all row arrays
-// are `batch_rows` long. Drops the oldest records to make room; a call
-// larger than the whole ring is refused with
+// are `batch_rows` long. `row_stride` must be the adapter's field count
+// (`EKT_STATUS_SHAPE_MISMATCH` otherwise, nothing recorded);
+// `raw_or_features` is stored as given (rows it does not cover failed in
+// the call and fail again when re-decided). Drops the oldest records to
+// make room; a call larger than the whole ring is refused with
 // `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 //
 // It does not store the candidate, outcome or fixed-point options: a call

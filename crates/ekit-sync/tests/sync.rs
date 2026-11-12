@@ -257,6 +257,13 @@ fn errors_change_nothing() {
         SyncLog::new(opts(4096, 0, 8)),
         Err(SyncError::InvalidOptions(_))
     ));
+    // Too large: an error, never an allocation-failure abort.
+    for cap in [ekit_sync::MAX_CAPACITY_BYTES + 1, usize::MAX] {
+        assert!(matches!(
+            SyncLog::new(opts(cap, 0, 0)),
+            Err(SyncError::TooLarge(_))
+        ));
+    }
     let mut log = SyncLog::new(SyncOptions::default()).unwrap();
     assert_eq!(log.record_u32(1, 0, 0), Err(SyncError::NoTick));
     assert_eq!(log.end_tick(), Err(SyncError::NoTick));
