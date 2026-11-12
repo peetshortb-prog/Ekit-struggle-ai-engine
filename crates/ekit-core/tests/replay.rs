@@ -34,8 +34,8 @@ fn cands(rows: usize, verbs: usize, seed: u32) -> Vec<NpcCandidates> {
             c.target_scores[1] = 0.3;
             c.target_features[0] = (x % 5) as f32;
             c.legal_count = verbs as u32;
-            for v in 0..verbs {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..verbs].iter_mut().enumerate() {
+                *slot = v as u32;
             }
             c
         })

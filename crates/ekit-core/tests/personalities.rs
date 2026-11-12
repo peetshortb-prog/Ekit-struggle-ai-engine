@@ -539,7 +539,11 @@ fn six_personalities_measure_as_documented() {
     digests.dedup();
     assert_eq!(digests.len(), PERSONALITIES.len());
 
-    let readme = std::fs::read_to_string(readme_path()).expect("gallery/personalities/README.md");
+    // A Windows checkout may hand the page back with CRLF line endings; the
+    // table is compared (and rewritten) as LF text.
+    let readme = std::fs::read_to_string(readme_path())
+        .expect("gallery/personalities/README.md")
+        .replace("\r\n", "\n");
     let (Some(a), Some(z)) = (readme.find(START), readme.find(END)) else {
         panic!("README.md has no measured-table markers");
     };

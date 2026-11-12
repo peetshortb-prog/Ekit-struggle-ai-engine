@@ -2259,8 +2259,8 @@ impl GpuEngine {
                 c.target_scores[0] = 0.5;
                 let lc = a.min(crate::MAX_LEGAL_VERBS);
                 c.legal_count = lc as u32;
-                for v in 0..lc {
-                    c.legal_verbs[v] = v as u32;
+                for (v, slot) in c.legal_verbs[..lc].iter_mut().enumerate() {
+                    *slot = v as u32;
                 }
             }
             let mut decisions = vec![Decision::default(); b];

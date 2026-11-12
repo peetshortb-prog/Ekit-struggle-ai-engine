@@ -35,8 +35,8 @@ fn row(npc: u32, brain: &Brain, mode: ModeState) -> NpcCandidates {
     c.target_features[0] = 10.0;
     let a = brain.action_count() as usize;
     c.legal_count = a as u32;
-    for v in 0..a {
-        c.legal_verbs[v] = v as u32;
+    for (v, slot) in c.legal_verbs[..a].iter_mut().enumerate() {
+        *slot = v as u32;
     }
     c
 }

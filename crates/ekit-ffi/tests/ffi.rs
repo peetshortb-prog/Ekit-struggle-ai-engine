@@ -3682,8 +3682,8 @@ map cover -> cover scale=1 bias=0 default=5\nmap alarm -> alarm scale=1 bias=0 d
             c.last_verb_id = EKT_NO_ID;
             c.prev_verb_id = EKT_NO_ID;
             c.legal_count = verbs;
-            for v in 0..verbs as usize {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..verbs as usize].iter_mut().enumerate() {
+                *slot = v as u32;
             }
         }
         let mut live = [EktDecision::default(); 2];
@@ -4038,8 +4038,8 @@ fn perception_and_memory_through_c_abi() {
                 c.target_ids[0] = 7;
                 c.target_mask = 1;
                 c.legal_count = verbs;
-                for v in 0..verbs as usize {
-                    c.legal_verbs[v] = v as u32;
+                for (v, slot) in c.legal_verbs[..verbs as usize].iter_mut().enumerate() {
+                    *slot = v as u32;
                 }
                 let mut n = 0u32;
                 assert_eq!(
@@ -5468,8 +5468,8 @@ fn planner_through_c_abi() {
             c.last_verb_id = EKT_NO_ID;
             c.prev_verb_id = EKT_NO_ID;
             c.legal_count = verbs;
-            for v in 0..verbs as usize {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..verbs as usize].iter_mut().enumerate() {
+                *slot = v as u32;
             }
         }
         let raw = [1.0f32, 4.0, 10.0, 6.0, 1.0, 4.0, 10.0, 6.0];

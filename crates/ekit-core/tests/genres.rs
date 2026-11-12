@@ -266,8 +266,11 @@ fn every_genre_brain_is_in_its_guide() {
             .find(|g| stem.starts_with(g) && stem != *g)
             .unwrap_or(stem);
         let doc = std::fs::read_to_string(docs_dir().join(format!("{guide}.md")))
-            .unwrap_or_else(|e| panic!("docs/genres/{guide}.md: {e}"));
-        let text = std::fs::read_to_string(path).unwrap();
+            .unwrap_or_else(|e| panic!("docs/genres/{guide}.md: {e}"))
+            .replace("\r\n", "\n");
+        // A Windows checkout may hand back CRLF for one file and LF for the
+        // other; "verbatim" means the same lines, not the same line endings.
+        let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
         assert!(
             doc.contains(text.trim_end()),
             "docs/genres/{guide}.md does not carry {} verbatim",

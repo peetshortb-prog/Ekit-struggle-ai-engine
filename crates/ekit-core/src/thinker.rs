@@ -4693,8 +4693,8 @@ mod tests {
             legal_count: MAX_LEGAL_VERBS as u32,
             ..NpcCandidates::default()
         };
-        for i in 0..MAX_LEGAL_VERBS {
-            c.legal_verbs[i] = (i + 3) as u32; // v3 ..= v66
+        for (i, v) in c.legal_verbs.iter_mut().enumerate() {
+            *v = (i + 3) as u32; // v3 ..= v66
         }
         let mut th = CpuThinker::new(&big, 1, 0).unwrap();
         let mut d = [Decision::default()];
