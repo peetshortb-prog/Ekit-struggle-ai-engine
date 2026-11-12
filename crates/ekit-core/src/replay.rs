@@ -2206,8 +2206,11 @@ impl ReplayFile {
             .map(|c| u32::from_le_bytes(*c))
             .collect();
         let version = u32_at(8);
-        let mut records = Vec::with_capacity(n_records.min(1 << 20));
-        let mut starts = Vec::with_capacity(n_records.min(1 << 20));
+        // Every record is at least a header and a report: reserve no more
+        // records than the body can hold (the count is checked below).
+        let cap = n_records.min(w.len() / (HEAD_WORDS + REPORT_WORDS));
+        let mut records = Vec::with_capacity(cap);
+        let mut starts = Vec::with_capacity(cap);
         let mut group = 0usize;
         let mut p = 0usize;
         let mut pending: Vec<PerceptionRecord> = Vec::new();
