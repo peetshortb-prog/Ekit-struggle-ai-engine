@@ -88,6 +88,14 @@
 #else
 #define EKT_THINK_ARGS_INIT { .struct_size = (uint32_t)sizeof(EktThinkArgs) }
 #endif
+//
+// EKT_POINTER_32: defined where pointers are 32 bits. There each pointer
+// EktThinkArgs gained from its reserved words is followed by a uint32_t
+// pad that must be 0, so the pointer takes the eight bytes of the word it
+// replaced and the fields after it stay where they were.
+#if !defined(EKT_POINTER_32) && UINTPTR_MAX == 0xFFFFFFFFu
+#define EKT_POINTER_32
+#endif
 
 // Maximum candidate targets nominated per NPC row.
 #define EKT_MAX_TARGETS 32
@@ -537,8 +545,8 @@ typedef struct EktNpcCandidates {
   uint32_t variety_seed;
   // The NPC's mode, for a brain with `modes = ...` (`0` = the initial
   // mode): send back the `mode_id` the last call returned for this NPC
-  // (`ekt_thinker_modes` (experimental)). Must be 0 for a brain without
-  // modes; a mode
+  // (`EktThinkArgs::out_modes`). Must be 0 for a brain without modes; a
+  // mode
   // the brain lacks fails the row.
   uint32_t mode_id;
   // Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
@@ -571,8 +579,8 @@ typedef struct EktDecision {
   float score;
 } EktDecision;
 
-// One NPC row's mode after a think call (`ekt_thinker_modes`
-// (experimental)). Store it
+// One NPC row's mode after a think call (`EktThinkArgs::out_modes`). Store
+// it
 // and send `mode_id` and `mode_age_pulses` back in the NPC's next
 // `EktNpcCandidates`. A failed row keeps what it sent; all zero for a
 // brain without modes.
@@ -840,6 +848,7 @@ typedef struct EktWhy {
   uint32_t reserved_tail[8];
 } EktWhy;
 
+#if !defined(EKT_POINTER_32)
 // Everything one `ekt_think` call reads and where it writes. Start from
 // `EKT_THINK_ARGS_INIT` (or zero it and set `struct_size =
 // sizeof(EktThinkArgs)`), then fill what you use: every optional pointer
@@ -921,9 +930,66 @@ typedef struct EktThinkArgs {
   struct EktWhy *out_why;
   // `EKT_THINK_*` flags; 0 = the determinism checks on.
   uint64_t flags;
+  // NULL (off), or `batch_rows` entries: what happened to each row, an
+  // `EktRowStatus` code as a `uint32_t`. Written when the call returns
+  // `EKT_STATUS_OK`; a call refused before it looked at the rows writes
+  // nothing. `ekt_think_range` writes only its range's entries. Changes
+  // no decision and sets no `think_options` bit.
+  uint32_t *out_row_status;
+  // NULL (off), or `batch_rows` entries: each row's mode after the call.
+  // Store each and send its `mode_id` and `mode_age_pulses` back in the
+  // NPC's next `EktNpcCandidates`. Written when the call returns
+  // `EKT_STATUS_OK`; `ekt_think_range` writes only its range's entries.
+  // Changes no decision and sets no `think_options` bit.
+  struct EktModeState *out_modes;
   // Must be 0.
-  uint64_t reserved2[7];
+  uint64_t reserved2[5];
 } EktThinkArgs;
+#endif
+
+#if defined(EKT_POINTER_32)
+// `EktThinkArgs` where pointers are 32 bits (`EKT_POINTER_32`): the same
+// fields with the same meaning as above, in the same order, and after each
+// pointer the struct gained from its reserved words (`out_row_status`,
+// `out_modes`) a pad word that must be 0. The pointer and its pad take
+// the eight bytes of the reserved word they replaced, so `reserved2` and
+// the struct's size (176 bytes) stay where they were.
+typedef struct EktThinkArgs {
+  uint32_t struct_size;
+  uint32_t batch_rows;
+  const struct EktBrain *brain;
+  const struct EktAdapter *adapter;
+  struct EktTensorView inputs;
+  size_t row_stride;
+  const struct EktNpcCandidates *npcs;
+  struct EktDecision *out_decisions;
+  struct EktTraceEntry *out_traces;
+  size_t max_traces_out;
+  struct EktThinkReport *out_report;
+  uint64_t state_version;
+  struct EktLife *life;
+  const uint32_t *residents;
+  uint64_t pulse;
+  uint32_t input_format;
+  uint32_t why_size;
+  const void *fixed_inputs;
+  size_t fixed_input_len;
+  const struct EktCandidateRun *candidate_runs;
+  const struct EktCandidate *candidate_list;
+  size_t candidate_count;
+  uint32_t *out_candidate;
+  const uint32_t *outcomes;
+  struct EktWhy *out_why;
+  uint64_t flags;
+  uint32_t *out_row_status;
+  // Must be 0.
+  uint32_t out_row_status_pad;
+  struct EktModeState *out_modes;
+  // Must be 0.
+  uint32_t out_modes_pad;
+  uint64_t reserved2[5];
+} EktThinkArgs;
+#endif
 
 // What `ekt_replay_check_file` found.
 typedef struct EktReplayReport {
@@ -1286,8 +1352,8 @@ void ekt_replay_destroy(struct EktReplay *replay);
 // (`out_decisions`) and its report (`out_report`, required), plus what the
 // args do not hold: `before`, the decisions the call started from
 // (`batch_rows`, copied before the call: `out_decisions` is in/out);
-// `modes`, each row's mode after the call (`ekt_thinker_modes`
-// (experimental)), or NULL;
+// `modes`, each row's mode after the call (the array the call filled
+// through `args->out_modes`), or NULL;
 // and for a life call (`args->life` set) `life_before`, each row's resident
 // state before the call (`batch_rows * EKT_LIFE_ROW_WORDS` words from
 // `ekt_life_save_rows`), the states after are read from `args->life` now.
@@ -1304,9 +1370,8 @@ void ekt_replay_destroy(struct EktReplay *replay);
 // exactly `batch_rows * row_stride` values. A batch decided with
 // `ekt_think_range` is recorded once, whole, after every range returned:
 // the whole batch's `args` (as given to the ranges), `before` copied
-// before the first range ran, `modes` gathered from each worker's
-// `ekt_thinker_modes` (experimental) into the batch's slots (or NULL), and
-// `out_report`
+// before the first range ran, `modes` as the ranges filled it through
+// `out_modes` (or NULL), and `out_report`
 // pointing at one report that sums the ranges' `rows_processed`,
 // `rows_failed` and `rows_no_legal`, with their (shared) `state_version`
 // and `think_options`. Drops the oldest records to make room; a call
@@ -1502,6 +1567,8 @@ enum EktStatus ekt_sync_write_file(const struct EktSyncLog *log, const char *pat
 // Layout checks (C11 or C++11 and later): each struct's size and field
 // offsets, and on 64-bit targets its alignment, as the library was built.
 // Generated by tests/abi_layout.rs from the table of tests/abi_layout.txt.
+// A check for another pointer width becomes one that always holds: an
+// empty macro would leave a stray ';' that strict C refuses.
 #if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L) || defined(__cplusplus)
 #ifdef __cplusplus
 #define EKT_LAYOUT(c) static_assert(c, #c)
@@ -1513,7 +1580,12 @@ enum EktStatus ekt_sync_write_file(const struct EktSyncLog *log, const char *pat
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
 #define EKT_LAYOUT64(c) EKT_LAYOUT(c)
 #else
-#define EKT_LAYOUT64(c)
+#define EKT_LAYOUT64(c) EKT_LAYOUT(1)
+#endif
+#if UINTPTR_MAX == 0xFFFFFFFFu
+#define EKT_LAYOUT32(c) EKT_LAYOUT(c)
+#else
+#define EKT_LAYOUT32(c) EKT_LAYOUT(1)
 #endif
 
 EKT_LAYOUT64(sizeof(EktTensorView) == 16);
@@ -1709,7 +1781,16 @@ EKT_LAYOUT64(offsetof(EktThinkArgs, out_candidate) == 168);
 EKT_LAYOUT64(offsetof(EktThinkArgs, outcomes) == 176);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_why) == 184);
 EKT_LAYOUT64(offsetof(EktThinkArgs, flags) == 192);
-EKT_LAYOUT64(offsetof(EktThinkArgs, reserved2) == 200);
+EKT_LAYOUT64(offsetof(EktThinkArgs, out_row_status) == 200);
+EKT_LAYOUT64(offsetof(EktThinkArgs, out_modes) == 208);
+EKT_LAYOUT64(offsetof(EktThinkArgs, reserved2) == 216);
+EKT_LAYOUT32(sizeof(EktThinkArgs) == 176);
+EKT_LAYOUT32(offsetof(EktThinkArgs, flags) == 112);
+EKT_LAYOUT32(offsetof(EktThinkArgs, out_row_status) == 120);
+EKT_LAYOUT32(offsetof(EktThinkArgs, out_row_status_pad) == 124);
+EKT_LAYOUT32(offsetof(EktThinkArgs, out_modes) == 128);
+EKT_LAYOUT32(offsetof(EktThinkArgs, out_modes_pad) == 132);
+EKT_LAYOUT32(offsetof(EktThinkArgs, reserved2) == 136);
 
 EKT_LAYOUT(sizeof(EktModeState) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktModeState) == 4);
@@ -1719,6 +1800,7 @@ EKT_LAYOUT(offsetof(EktModeState, from_mode_id) == 8);
 EKT_LAYOUT(offsetof(EktModeState, transition) == 12);
 EKT_LAYOUT(offsetof(EktModeState, reserved_tail) == 16);
 
+#undef EKT_LAYOUT32
 #undef EKT_LAYOUT64
 #undef EKT_ALIGNOF
 #undef EKT_LAYOUT

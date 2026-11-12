@@ -21,6 +21,7 @@
 //! After changing the core list or regenerating `ekt.h`, rewrite both with
 //! `EKT_WRITE_CORE_HEADER=1 cargo test -p ekit-ffi --no-default-features --test core_header`.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -134,12 +135,45 @@ fn include_dir() -> PathBuf {
 /// The `#if` cbindgen wraps a core type in (see the module docs).
 const CORE_GUARD: &str = "#if !defined(EKT_CORE_H)\n";
 
+/// The same guard on a type with one definition per pointer width
+/// (`EktThinkArgs`): cbindgen joins the two conditions.
+const CORE_GUARD_AND: &str = "#if (!defined(EKT_CORE_H) && ";
+
+/// A core type's chunk of `ekt.h` taken apart: the condition it carries
+/// besides the core guard (a pointer width), and the definition.
+struct Guarded<'a> {
+    other: Option<&'a str>,
+    body: &'a str,
+}
+
+fn guarded(chunk: &str) -> Option<Guarded<'_>> {
+    let inner = chunk.strip_suffix("\n#endif")?;
+    if let Some(body) = inner.strip_prefix(CORE_GUARD) {
+        return Some(Guarded { other: None, body });
+    }
+    let (other, body) = inner.strip_prefix(CORE_GUARD_AND)?.split_once(")\n")?;
+    Some(Guarded {
+        other: Some(other),
+        body,
+    })
+}
+
 /// `chunk` without the core-type guard, if it has one.
 fn unguard(chunk: &str) -> &str {
-    chunk
-        .strip_prefix(CORE_GUARD)
-        .and_then(|c| c.strip_suffix("\n#endif"))
-        .unwrap_or(chunk)
+    guarded(chunk).map_or(chunk, |g| g.body)
+}
+
+/// `chunk` as `ekt_core.h` holds it: without the core guard, and with the
+/// pointer-width condition of a type that has one definition per width.
+fn core_text(chunk: &str) -> Cow<'_, str> {
+    match guarded(chunk) {
+        Some(Guarded {
+            other: Some(other),
+            body,
+        }) => Cow::Owned(format!("#if {other}\n{body}\n#endif")),
+        Some(Guarded { other: None, body }) => Cow::Borrowed(body),
+        None => Cow::Borrowed(chunk),
+    }
 }
 
 /// `line` without a leading `EKT_DEPRECATED("note") ` (a deprecated
@@ -255,8 +289,10 @@ fn generate(ekt_h: &str, tier: Tier) -> String {
         };
         let in_core = core.contains(name.as_str());
         if in_core {
+            // One definition per pointer width is one declaration.
+            let per_width = guarded(chunk).is_some_and(|g| g.other.is_some());
             assert!(
-                seen.insert(name.clone()),
+                seen.insert(name.clone()) || per_width,
                 "{name} is declared twice in ekt.h"
             );
         }
@@ -266,7 +302,7 @@ fn generate(ekt_h: &str, tier: Tier) -> String {
         if name.starts_with("ekt_") {
             functions.push(*chunk);
         } else {
-            types.push(unguard(chunk));
+            types.push(core_text(chunk));
         }
     }
     let missing: Vec<_> = core.iter().filter(|n| !seen.contains(**n)).collect();
@@ -361,10 +397,10 @@ fn check_generated(file: &str, tier: Tier) {
     let got = read(file);
     if got != want {
         let full = read("ekt.h");
-        let ekt: BTreeSet<&str> = chunks(&full).into_iter().map(unguard).collect();
+        let ekt: BTreeSet<Cow<str>> = chunks(&full).into_iter().map(core_text).collect();
         let drifted: Vec<String> = chunks(&got)
             .into_iter()
-            .filter(|c| declared_name(c).is_some() && !ekt.contains(c))
+            .filter(|c| declared_name(c).is_some() && !ekt.contains(*c))
             .map(|c| {
                 c.lines()
                     .find(|l| !l.starts_with("//"))
@@ -518,9 +554,8 @@ fn ekt_h_skips_exactly_the_core_types_after_ekt_core_h() {
             continue;
         };
         let is_type = !name.starts_with("ekt_") && !name.starts_with("EKT_");
-        let guarded = chunk.starts_with(CORE_GUARD);
         assert_eq!(
-            guarded,
+            guarded(chunk).is_some(),
             is_type && core.contains(name.as_str()),
             "{name}: core types (and only they) need #[cfg(not(ekt_core_h))]"
         );

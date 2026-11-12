@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **`ekt_think` says what happened to each row, and gives each row's
+  mode.** Two reserved words of `EktThinkArgs` get a meaning (NULL, the
+  zeroed default, is off and decides as before, bit for bit):
+  `out_row_status`, one `EktRowStatus` code per row, and `out_modes`, one
+  `EktModeState` per row. Until now both needed a second, experimental
+  call on the thinker (`ekt_thinker_row_status`, `ekt_thinker_modes`), so
+  a program on the core alone could not run a brain with modes or tell
+  which NPC failed. `ekt_think_range` writes only its range's entries;
+  neither array sets a `think_options` bit. The struct keeps its size
+  (256 bytes; 176 where pointers are 32 bits, where each new pointer is
+  followed by a pad word that must be 0); `reserved2` is now 5 words at
+  offset 216. New core-only C program `core_modes.c`.
+- The headers define `EKT_POINTER_32` where pointers are 32 bits and
+  assert the 32-bit layout of `EktThinkArgs` too. A layout check for
+  another pointer width no longer leaves a stray `;` (strict C refused
+  the header on a 32-bit compiler).
 - **The 1.0 core list is final: 39 functions and one reserved slot.**
   `ekt_core.h` was never in a release, so this is the last time functions
   can move without breaking anyone. Five leave it (they stay in `ekt.h`

@@ -1297,8 +1297,8 @@ pub struct EktNpcCandidates {
     pub variety_seed: u32,
     /// The NPC's mode, for a brain with `modes = ...` (`0` = the initial
     /// mode): send back the `mode_id` the last call returned for this NPC
-    /// (`ekt_thinker_modes` (experimental)). Must be 0 for a brain without
-    /// modes; a mode
+    /// (`EktThinkArgs::out_modes`). Must be 0 for a brain without modes; a
+    /// mode
     /// the brain lacks fails the row.
     pub mode_id: u32,
     /// Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
@@ -1638,7 +1638,7 @@ pub struct EktWhy {
 /// this library's `sizeof(EktThinkArgs)` is 0.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-#[cfg(not(ekt_core_h))]
+#[cfg(all(not(ekt_core_h), not(target_pointer_width = "32")))]
 pub struct EktThinkArgs {
     /// `sizeof(EktThinkArgs)` as the caller was compiled (see Versioning
     /// above).
@@ -1706,9 +1706,79 @@ pub struct EktThinkArgs {
     pub out_why: *mut EktWhy,
     /// `EKT_THINK_*` flags; 0 = the determinism checks on.
     pub flags: u64,
+    /// NULL (off), or `batch_rows` entries: what happened to each row, an
+    /// `EktRowStatus` code as a `uint32_t`. Written when the call returns
+    /// `EKT_STATUS_OK`; a call refused before it looked at the rows writes
+    /// nothing. `ekt_think_range` writes only its range's entries. Changes
+    /// no decision and sets no `think_options` bit.
+    pub out_row_status: *mut u32,
+    /// NULL (off), or `batch_rows` entries: each row's mode after the call.
+    /// Store each and send its `mode_id` and `mode_age_pulses` back in the
+    /// NPC's next `EktNpcCandidates`. Written when the call returns
+    /// `EKT_STATUS_OK`; `ekt_think_range` writes only its range's entries.
+    /// Changes no decision and sets no `think_options` bit.
+    pub out_modes: *mut EktModeState,
     /// Must be 0.
-    pub reserved2: [u64; 7],
+    pub reserved2: [u64; 5],
 }
+
+/// `EktThinkArgs` where pointers are 32 bits (`EKT_POINTER_32`): the same
+/// fields with the same meaning as above, in the same order, and after each
+/// pointer the struct gained from its reserved words (`out_row_status`,
+/// `out_modes`) a pad word that must be 0. The pointer and its pad take
+/// the eight bytes of the reserved word they replaced, so `reserved2` and
+/// the struct's size (176 bytes) stay where they were.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+#[cfg(all(not(ekt_core_h), target_pointer_width = "32"))]
+pub struct EktThinkArgs {
+    pub struct_size: u32,
+    pub batch_rows: u32,
+    pub brain: *const EktBrain,
+    pub adapter: *const EktAdapter,
+    pub inputs: EktTensorView,
+    pub row_stride: usize,
+    pub npcs: *const EktNpcCandidates,
+    pub out_decisions: *mut EktDecision,
+    pub out_traces: *mut EktTraceEntry,
+    pub max_traces_out: usize,
+    pub out_report: *mut EktThinkReport,
+    pub state_version: u64,
+    pub life: *mut EktLife,
+    pub residents: *const u32,
+    pub pulse: u64,
+    pub input_format: u32,
+    pub why_size: u32,
+    pub fixed_inputs: *const c_void,
+    pub fixed_input_len: usize,
+    pub candidate_runs: *const EktCandidateRun,
+    pub candidate_list: *const EktCandidate,
+    pub candidate_count: usize,
+    pub out_candidate: *mut u32,
+    pub outcomes: *const u32,
+    pub out_why: *mut EktWhy,
+    pub flags: u64,
+    pub out_row_status: *mut u32,
+    /// Must be 0.
+    pub out_row_status_pad: u32,
+    pub out_modes: *mut EktModeState,
+    /// Must be 0.
+    pub out_modes_pad: u32,
+    pub reserved2: [u64; 5],
+}
+
+// `EktThinkArgs` has one size per pointer width, whatever fields its
+// reserved words become: 256 bytes with 64-bit pointers, 176 with 32-bit
+// ones (a pointer added there is followed by a pad word, so it takes the
+// eight bytes of the reserved word it replaces).
+const _: () = assert!(
+    std::mem::size_of::<EktThinkArgs>()
+        == if cfg!(target_pointer_width = "64") {
+            256
+        } else {
+            176
+        }
+);
 
 /// One input column times its weight, for one verb (`ekt_explain_row`).
 ///
@@ -1807,8 +1877,8 @@ pub struct EktExplainReport {
     pub reserved_tail: [u32; 4],
 }
 
-/// One NPC row's mode after a think call (`ekt_thinker_modes`
-/// (experimental)). Store it
+/// One NPC row's mode after a think call (`EktThinkArgs::out_modes`). Store
+/// it
 /// and send `mode_id` and `mode_age_pulses` back in the NPC's next
 /// `EktNpcCandidates`. A failed row keeps what it sent; all zero for a
 /// brain without modes.
@@ -5037,13 +5107,19 @@ impl EktThinkArgs {
         outcomes: ptr::null(),
         out_why: ptr::null_mut(),
         flags: 0,
-        reserved2: [0; 7],
+        out_row_status: ptr::null_mut(),
+        #[cfg(target_pointer_width = "32")]
+        out_row_status_pad: 0,
+        out_modes: ptr::null_mut(),
+        #[cfg(target_pointer_width = "32")]
+        out_modes_pad: 0,
+        reserved2: [0; 5],
     };
 
     /// The smaller `struct_size`s accepted (an older header's): where each
     /// field from `out_traces` on starts. A size ending at `flags` (a
     /// header from before it) reads `flags` as 0: the checks on.
-    const FIELD_STARTS: [usize; 19] = {
+    const FIELD_STARTS: [usize; 21] = {
         use std::mem::offset_of;
         [
             offset_of!(Self, out_traces),
@@ -5064,6 +5140,8 @@ impl EktThinkArgs {
             offset_of!(Self, outcomes),
             offset_of!(Self, out_why),
             offset_of!(Self, flags),
+            offset_of!(Self, out_row_status),
+            offset_of!(Self, out_modes),
             offset_of!(Self, reserved2),
         ]
     };
@@ -5116,8 +5194,15 @@ unsafe fn read_think_args(args: *const EktThinkArgs) -> Result<EktThinkArgs, Ekt
             size.min(known),
         );
     }
-    if a.reserved2 != [0; 7] {
+    if a.reserved2 != [0; 5] {
         return Err(fail(EktStatus::InvalidArgument, "args->reserved2 is not 0"));
+    }
+    #[cfg(target_pointer_width = "32")]
+    if a.out_row_status_pad != 0 || a.out_modes_pad != 0 {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "args: the pad word after out_row_status or out_modes is not 0",
+        ));
     }
     if a.flags & !EKT_THINK_UNCHECKED != 0 {
         return Err(fail(
@@ -5287,6 +5372,11 @@ unsafe fn think_with_args(
         range_of(a.out_why, if a.out_why.is_null() { 0 } else { b })?,
         range_of(a.out_traces, a.max_traces_out)?,
         range_of(a.out_report, usize::from(!a.out_report.is_null()))?,
+        range_of(
+            a.out_row_status,
+            if a.out_row_status.is_null() { 0 } else { b },
+        )?,
+        range_of(a.out_modes, if a.out_modes.is_null() { 0 } else { b })?,
     ];
     let ins_r = [
         in_range,
@@ -5341,6 +5431,24 @@ unsafe fn think_with_args(
             aligned_slice_mut(a.out_why.cast::<ekit_core::Why>().add(lo), n, "out_why")?
         })
     };
+    let out_row_status: Option<&mut [u32]> = if a.out_row_status.is_null() {
+        None
+    } else {
+        // SAFETY: as above.
+        Some(unsafe { aligned_slice_mut(a.out_row_status.add(lo), n, "out_row_status")? })
+    };
+    let out_modes: Option<&mut [ekit_core::ModeState]> = if a.out_modes.is_null() {
+        None
+    } else {
+        // SAFETY: as above; `EktModeState` mirrors the core type.
+        Some(unsafe {
+            aligned_slice_mut(
+                a.out_modes.cast::<ekit_core::ModeState>().add(lo),
+                n,
+                "out_modes",
+            )?
+        })
+    };
     let mut targs = ThinkArgs::new(npcs, inputs)
         .maybe_adapter(ad, a.row_stride)
         .state_version(a.state_version)
@@ -5366,6 +5474,18 @@ unsafe fn think_with_args(
         Some((first, count)) => th.inner.think_range(&br.inner, targs, out, first, count),
     }
     .map_err(map_err)?;
+    // The thinker keeps both per row of the call it just decided (range
+    // calls: per row of the range), so these are plain copies.
+    if let Some(dst) = out_row_status {
+        for (d, &s) in dst.iter_mut().zip(th.inner.row_status()) {
+            *d = s as u32;
+        }
+    }
+    if let Some(dst) = out_modes {
+        for (d, &m) in dst.iter_mut().zip(th.inner.row_modes()) {
+            *d = m;
+        }
+    }
     let traces = th.inner.traces();
     let n_copy = traces.len().min(a.max_traces_out);
     if n_copy > 0 {
@@ -8831,8 +8951,8 @@ pub unsafe extern "C" fn ekt_replay_record_life(
 /// (`out_decisions`) and its report (`out_report`, required), plus what the
 /// args do not hold: `before`, the decisions the call started from
 /// (`batch_rows`, copied before the call: `out_decisions` is in/out);
-/// `modes`, each row's mode after the call (`ekt_thinker_modes`
-/// (experimental)), or NULL;
+/// `modes`, each row's mode after the call (the array the call filled
+/// through `args->out_modes`), or NULL;
 /// and for a life call (`args->life` set) `life_before`, each row's resident
 /// state before the call (`batch_rows * EKT_LIFE_ROW_WORDS` words from
 /// `ekt_life_save_rows`), the states after are read from `args->life` now.
@@ -8849,9 +8969,8 @@ pub unsafe extern "C" fn ekt_replay_record_life(
 /// exactly `batch_rows * row_stride` values. A batch decided with
 /// `ekt_think_range` is recorded once, whole, after every range returned:
 /// the whole batch's `args` (as given to the ranges), `before` copied
-/// before the first range ran, `modes` gathered from each worker's
-/// `ekt_thinker_modes` (experimental) into the batch's slots (or NULL), and
-/// `out_report`
+/// before the first range ran, `modes` as the ranges filled it through
+/// `out_modes` (or NULL), and `out_report`
 /// pointing at one report that sums the ranges' `rows_processed`,
 /// `rows_failed` and `rows_no_legal`, with their (shared) `state_version`
 /// and `think_options`. Drops the oldest records to make room; a call

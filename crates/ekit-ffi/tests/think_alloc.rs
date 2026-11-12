@@ -67,6 +67,8 @@ fn main() {
         );
         let mut life: *mut EktLife = ptr::null_mut();
         assert_eq!(ekt_life_create(N as u32, &mut life), EktStatus::Ok);
+        let mut row_status = vec![0u32; N];
+        let mut modes = vec![EktModeState::default(); N];
         let mut a: EktThinkArgs = std::mem::zeroed();
         a.struct_size = std::mem::size_of::<EktThinkArgs>() as u32;
         a.batch_rows = N as u32;
@@ -86,6 +88,8 @@ fn main() {
         a.outcomes = outcomes.as_ptr();
         a.out_why = why.as_mut_ptr();
         a.why_size = std::mem::size_of::<EktWhy>() as u32;
+        a.out_row_status = row_status.as_mut_ptr();
+        a.out_modes = modes.as_mut_ptr();
         let before = allocs();
         for pulse in 0..20u64 {
             a.life = life;

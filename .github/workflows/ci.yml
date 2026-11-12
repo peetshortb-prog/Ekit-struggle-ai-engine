@@ -178,7 +178,7 @@ jobs:
           grep -q '^ok: ' think_cpu.log
       - name: Build and run the C core-tier programs (ekt_core.h only)
         run: |
-          for ex in core_smoke core_life core_fixed_point core_memory_load core_rollback; do
+          for ex in core_smoke core_life core_fixed_point core_memory_load core_rollback core_modes; do
             cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
               "crates/ekit-ffi/examples/c/$ex.c" target/debug/libekt.a \
               -lpthread -ldl -lm -o "target/ekt_$ex"
@@ -270,7 +270,7 @@ jobs:
           grep -q '^ok: ' think_cpu_only.log
       - name: Build and run the C core-tier programs against it (ekt_core.h only)
         run: |
-          for ex in core_smoke core_life core_fixed_point core_memory_load core_rollback; do
+          for ex in core_smoke core_life core_fixed_point core_memory_load core_rollback core_modes; do
             cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
               "crates/ekit-ffi/examples/c/$ex.c" target/release/libekt.a \
               -lpthread -ldl -lm -o "target/ekt_${ex}_cpu_only"
@@ -676,7 +676,7 @@ jobs:
           EKT_HOST_PATH: target/debug/ekt-host
         run: |
           read -r -a libs <<< "$EKT_NATIVE_LIBS"
-          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke core_life core_fixed_point core_memory_load core_rollback think_args console_smoke; do
+          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke core_life core_fixed_point core_memory_load core_rollback core_modes think_args console_smoke; do
             clang -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
               "crates/ekit-ffi/examples/c/$ex.c" target/debug/libekt.a "${libs[@]}" \
               -o "target/ekt_$ex"
@@ -758,7 +758,7 @@ jobs:
           EKT_HOST_PATH: target\debug\ekt-host.exe
         run: |
           $libs = $env:EKT_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
-          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu', 'core_smoke', 'core_life', 'core_fixed_point', 'core_memory_load', 'core_rollback', 'console_smoke') {
+          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu', 'core_smoke', 'core_life', 'core_fixed_point', 'core_memory_load', 'core_rollback', 'core_modes', 'console_smoke') {
             # /MD matches the dynamic CRT the Rust staticlib is built against.
             $cl = cl /nologo /std:c11 /W4 /WX /MD /I crates\ekit-ffi\include `
               "crates\ekit-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\ekt_$ex.exe" `

@@ -320,7 +320,9 @@ struct EktThinkArgs size=256 align=8
   EktThinkArgs.outcomes @176
   EktThinkArgs.out_why @184
   EktThinkArgs.flags @192
-  EktThinkArgs.reserved2 @200
+  EktThinkArgs.out_row_status @200
+  EktThinkArgs.out_modes @208
+  EktThinkArgs.reserved2 @216
 struct EktExplainTerm size=24 align=4
   EktExplainTerm.input @0
   EktExplainTerm.feature @4

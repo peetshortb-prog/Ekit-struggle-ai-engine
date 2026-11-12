@@ -129,6 +129,23 @@ bit for bit:
 | `outcomes` | **Action outcome feedback**: per row, `EKT_OUTCOME_RUNNING`, `_SUCCEEDED` or `_FAILED` for its current action. Succeeded or failed ends the verb (no `min_commit` hold, no switch cost, its `cooldown` starts); a failed verb is not legal for that one pulse unless it is the only legal one (it is legal again the next pulse: give it a `cooldown` to keep the NPC from retrying it every other pulse). |
 | `input_format`, `fixed_inputs`, `fixed_input_len` | **Fixed-point rows**: Q16.16 `int32` or raw Q48.16 `int64` (Photon Quantum `FP.RawValue`), converted the same on every machine (round to nearest even, then `* 2^-16`): exact for `|x| <= 256`; above that the nearest float (24 significant bits), never clamped. |
 | `out_why`, `why_size` | **Why snapshot**: per row a fixed-size, versioned `EktWhy`: the top 4 verbs with probability, logit and its parts (bias, target, switch, mode, the rest), each verb's largest terms, the vetoes that fired and why, mode, style, reason. Each verb carries the `rule_id` of its `action` line (no span); each term and veto carries the `rule_id` and the line and column of the brain line behind it (a style's line when the row's style set the weight; `ekt_brain_rule_span` gives the file). Rule ids are positional: valid only with the brain hash of the brain that produced them (brain-v1 section 18.2). |
+| `out_row_status` | **Row status**: per row an `EktRowStatus` code (`uint32_t`): decided, failed and why (bad observation, reserved word set, too many legal verbs, a mode or style the brain lacks), decided with unknown verb ids ignored, or no legal verb. A game reads it instead of guessing from `rows_failed` which NPC kept its last decision. |
+| `out_modes` | **Modes**: per row the `EktModeState` after the call, for a brain with `modes = ...`. The game stores it with the NPC and sends `mode_id` and `mode_age_pulses` back in the NPC's next row. |
+
+`out_row_status` and `out_modes` are written when the call returns
+`EKT_STATUS_OK`; a call refused before it looked at the rows writes
+neither. `ekt_think_range` writes only its range's entries, so workers
+fill one shared array each. Neither changes a decision or sets a
+`think_options` bit.
+
+**Layout.** `EktThinkArgs` is 256 bytes where pointers are 64 bits and 176
+where they are 32 bits, and stays that size: a new field takes reserved
+words. The two pointers above took the first two (offsets 200 and 208; 120
+and 128 with 32-bit pointers), and five remain. With 32-bit pointers
+(`EKT_POINTER_32`, which the header defines from `UINTPTR_MAX`) each of
+them is followed by a `uint32_t` pad that must be 0, so a pointer takes
+the eight bytes of the word it replaced on every target. The header
+asserts both layouts (C11, C++11).
 
 **Determinism checks.** `EktThinkArgs::flags` 0 (the zeroed default)
 turns on two checks, made before anything is decided: the rows' `npc_id`s
