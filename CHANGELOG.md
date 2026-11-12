@@ -10,15 +10,19 @@
   snapshots are bit-identical: every golden replay, the thread and range
   equivalence tests and a new tile test pass, and 39 example and gallery
   brains compared word for word against the previous build agree.
-  Measured on a busy Windows laptop (Intel Core i7-9750H), sample role,
-  one thread, best of 12 interleaved rounds: 606 -> 391 ns per row at
-  100,000 rows, 452 -> 380 at 8,192, unchanged at 1,024 and below.
+  Measured with `cargo run --release -p ekit-core --example think_bench`
+  on a Windows laptop that was not idle (Intel Core i7-9750H), sample
+  role, one thread, lowest of 5 runs before and 5 after, interleaved: 627
+  -> 477 ns per row at 65,536 rows, 590 -> 459 at 8,192, no change at
+  1,024 and below. The 32x16 role moved less than the run-to-run noise in
+  that benchmark.
 - **A thinker's workspace is 4x smaller for a typical brain.** Each row
   of `max_batch` was padded for 64 response-curve columns whatever the
-  brain had: 994 bytes per row for the 5-feature, 4-action sample brain
-  (99 MB for `max_batch` 100,000; 185 MB with 6 threads). Rows are now as
-  wide as the brain's own inputs: 226 bytes per row (22.6 MB; 44.6 MB with
-  6 threads). Decisions are bit-identical. One behaviour to know about: a
+  brain had. For the 5-feature, 4-action sample brain, `ekt_memory_stats`
+  around `ekt_thinker_create` with `max_batch` 100,000 read 100.6 MB
+  (1,006 bytes per row; 186.5 MB with 6 threads); rows are now as wide as
+  the brain's own inputs and it reads 23.8 MB (238 bytes per row; 45.7 MB
+  with 6 threads). Decisions are bit-identical. One behaviour to know about: a
   hot-swapped brain with more curve columns than the brain the thinker
   was created with makes its first think call grow the row buffers (one
   allocation per buffer, that call only; `docs/integration.md` section 8
