@@ -1979,7 +1979,9 @@ impl PerceptionRecord {
 /// log refuses to record others and the reader refuses a file that holds
 /// them: a decoded file is safe to re-run.
 fn life_rows_ok(rows: &[u32]) -> bool {
-    rows.chunks_exact(LIFE_ROW_WORDS)
+    rows.as_chunks::<LIFE_ROW_WORDS>()
+        .0
+        .iter()
         .all(|w| LifeTable::check_row_words(w).is_ok())
 }
 
