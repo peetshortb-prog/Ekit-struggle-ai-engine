@@ -63,7 +63,8 @@ those): `EktStatus`, `EktTraceReason`, `EktRowStatus`, the handles
 `EktReplayReport`, `EktThinkArgs`, `EktCandidate`, `EktCandidateRun`,
 `EktWhy`, `EktWhyVerb`, `EktWhyTerm`, `EktWhyVeto`, `EktSourceSpan`, and
 the `EKT_MAX_*` constants, `EKT_NAME_FEATURE` to `EKT_NAME_MODE`,
-`EKT_LIFE_ROW_WORDS`, the `EKT_REPLAY_MISMATCH_*`, `EKT_INPUT_*`,
+`EKT_LIFE_ROW_WORDS`, `EKT_THREADS_PER_CORE`, the `EKT_REPLAY_MISMATCH_*`,
+`EKT_INPUT_*`,
 `EKT_OUTCOME_*`, `EKT_THINK_*`, `EKT_WHY_*` and sync flag constants. Two
 tests check the core is closed: `ekt_core.h` compiles alone, and every
 `ekt_*` function its comments name is a core function or is marked
@@ -166,7 +167,10 @@ range of the same args; any split, decided in any order on one thinker per
 worker, writes the same bits as one call (tested with several splits in a
 shuffled order, and with workers on threads sharing the output arrays: a
 call touches only its range's entries). A life batch is decided by one
-`ekt_think` call. A thinker's own worker threads split only a call with no
+`ekt_think` call. A thinker has worker threads only when
+`ekt_thinker_create` was given `threads` of 2 or more, or
+`EKT_THREADS_PER_CORE` (`0` and `1` are the calling thread alone); they
+split only a call with no
 option set (`EktThinkReport::used_threads` says when they did); split any
 other call with `ekt_think_range`.
 

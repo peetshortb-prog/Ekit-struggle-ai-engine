@@ -167,6 +167,10 @@
 // check.
 #define EKT_THINK_UNCHECKED 1
 
+// `threads` of `ekt_thinker_create`: one thread per available core, at
+// most 64.
+#define EKT_THREADS_PER_CORE 4294967295u
+
 // Most candidates one `EktCandidateRun` may hold.
 #define EKT_MAX_RUN_CANDIDATES 1024
 
@@ -1149,8 +1153,10 @@ void ekt_adapter_destroy(struct EktAdapter *adapter);
 // supporting up to `max_batch` rows and `max_trace` sampled trace records per
 // call. Both must be at most 16777216 (`1 << 24`); a larger value returns
 // `EKT_STATUS_CAPACITY_EXCEEDED` without allocating. `threads` threads decide
-// each `ekt_think` call: `1` = the calling thread only, `0` = one per
-// available core (at most 64).
+// each `ekt_think` call: `0` and `1` both mean the calling thread only (no
+// thread is started, one workspace), so a zeroed setting never starts a
+// thread; `2` to `64` mean that many; a larger value means 64, except
+// `EKT_THREADS_PER_CORE`: one per available core, at most 64.
 //
 // The `threads - 1` worker threads are started here, once, and park between
 // calls; a think call wakes them and waits for them, but never starts a

@@ -3771,9 +3771,9 @@ enum EktStatus ekt_remote_kill_host(struct EktRemote *remote);
 // do not fit `data_bytes`. Init-time call. `*out_brain` stays valid across
 // `ekt_remote_respawn`.
 //
-// `threads` sizes the host thinker's worker threads: 1 = single-threaded, 0
-// = one per core of the host machine, n = n (capped like
-// `ekt_thinker_create`). The threads live in the helper process, so a game
+// `threads` sizes the host thinker's threads as `ekt_thinker_create` does:
+// 0 and 1 = single-threaded, `EKT_THREADS_PER_CORE` = one per core of the
+// host machine, n = n (at most 64). The threads live in the helper process, so a game
 // whose engine forbids libraries from spawning threads in the tick still
 // gets a multi-core thinker; same ids, scores and traces as one thread.
 //

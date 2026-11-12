@@ -336,14 +336,16 @@ as it is.
 ## 4. Threading
 
 `ekt_thinker_create(brain, max_batch, max_trace, threads, &thinker)` splits
-each `ekt_thinker_think_cpu` batch over `threads` threads (`0` = one per
-core, at most 64). The extra threads are started once, at create, and park
+each plain `ekt_think` batch over `threads` threads: `0` and `1` are the
+calling thread alone, `2` to `64` that many, `EKT_THREADS_PER_CORE` one per
+core (at most 64). The extra threads are started once, at create, and park
 between calls: a think call wakes them and waits for them, but never starts
 a thread and never allocates. Batches under 512 rows stay on the calling
 thread. Decisions, report and traces are bit for bit what one thread gives
 (`crates/ekit-core/tests/thinker_threads.rs`). `ekt_thinker_think_life`
 always runs on the calling thread. If the game forbids a library's own
-threads, pass `1`: no thread is started. `ekt_thinker_threads` says how many
+threads, pass `0` or `1`: no thread is started (before 1.0, `0` meant one
+per core: see the changelog). `ekt_thinker_threads` says how many
 a thinker has. On a 2-core test machine 2 threads cut ns/row by about
 40-45% at 8192 rows (`cargo run --release -p ekit-core --example
 think_bench`); `MEASUREMENTS.md` has 5-core numbers.
@@ -847,7 +849,8 @@ down. Rust: `ekit_remote::RemoteEngine`; C: `ekt_remote_*` (example
   a mod whose engine forbids libraries from spawning threads or doing heavy work in its tick can
   put the whole thing in the helper.
   - *Threads.* `RemoteBrainOptions::threads` / `threads` of `ekt_remote_brain_load_file` give the
-    host's thinker worker threads (`0` = one per core of the host machine); the game process
+    host's thinker worker threads (through C: `EKT_THREADS_PER_CORE` = one per core of the host
+    machine, `0` and `1` = none; in Rust `0` = one per core); the game process
     spawns none. Same ids, scores and traces as one thread. `brain_threads` /
     `ekt_remote_brain_threads` says how many the host got.
   - *Life.* `life_create` / `ekt_remote_life_create` makes a resident table in the host;

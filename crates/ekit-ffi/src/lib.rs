@@ -182,6 +182,10 @@ pub const EKT_OUTCOME_FAILED: u32 = 3;
 /// check.
 pub const EKT_THINK_UNCHECKED: u64 = 1;
 
+/// `threads` of `ekt_thinker_create`: one thread per available core, at
+/// most 64.
+pub const EKT_THREADS_PER_CORE: u32 = 0xFFFF_FFFFu32;
+
 /// Most candidates one `EktCandidateRun` may hold.
 pub const EKT_MAX_RUN_CANDIDATES: u32 = 1024;
 
@@ -4371,8 +4375,10 @@ pub unsafe extern "C" fn ekt_adapter_destroy(adapter: *mut EktAdapter) {
 /// supporting up to `max_batch` rows and `max_trace` sampled trace records per
 /// call. Both must be at most 16777216 (`1 << 24`); a larger value returns
 /// `EKT_STATUS_CAPACITY_EXCEEDED` without allocating. `threads` threads decide
-/// each `ekt_think` call: `1` = the calling thread only, `0` = one per
-/// available core (at most 64).
+/// each `ekt_think` call: `0` and `1` both mean the calling thread only (no
+/// thread is started, one workspace), so a zeroed setting never starts a
+/// thread; `2` to `64` mean that many; a larger value means 64, except
+/// `EKT_THREADS_PER_CORE`: one per available core, at most 64.
 ///
 /// The `threads - 1` worker threads are started here, once, and park between
 /// calls; a think call wakes them and waits for them, but never starts a
@@ -4403,14 +4409,27 @@ pub unsafe extern "C" fn ekt_thinker_create(
         // SAFETY: NULL rejected; liveness is caller contract.
         let b = unsafe { brain.as_ref() }
             .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
-        let t =
-            CpuThinker::with_threads(&b.inner, max_batch, max_trace, threads).map_err(map_err)?;
+        let t = CpuThinker::with_threads(&b.inner, max_batch, max_trace, core_threads(threads))
+            .map_err(map_err)?;
         let compact = compact_buf(max_batch.min(COMPACT_DEFAULT_ROWS) as usize)?;
         let handle = Box::into_raw(Box::new(EktThinker { inner: t, compact }));
         // SAFETY: as above.
         unsafe { out.write(handle) };
         Ok(())
     })
+}
+
+/// The C API's `threads` as `CpuThinker::with_threads` takes it. In C, `0`
+/// is the calling thread alone, as `1` is: a zeroed config struct or a
+/// forgotten argument must not start threads in a game whose engine
+/// forbids a library its own. One per core is asked for by name
+/// (`EKT_THREADS_PER_CORE`), which is the Rust API's `0`.
+pub(crate) fn core_threads(threads: u32) -> u32 {
+    match threads {
+        0 => 1,
+        EKT_THREADS_PER_CORE => 0,
+        n => n,
+    }
 }
 
 /// Threads that decide each plain `ekt_think` call: 1 plus the worker

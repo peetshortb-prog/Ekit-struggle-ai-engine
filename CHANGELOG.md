@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Behaviour change: `ekt_thinker_create` with `threads = 0` now means
+  the calling thread only**, as `1` does (no thread is started, one
+  workspace). It meant one thread per core, so a zeroed setting or a
+  forgotten argument started threads in a game whose engine forbids a
+  library its own. One per core (at most 64) is now asked for by name:
+  `#define EKT_THREADS_PER_CORE 0xFFFFFFFFu`. `2` to `64` are exact and
+  larger values still mean 64. A program that passed `0` to get one
+  thread per core passes `EKT_THREADS_PER_CORE`; its decisions are the
+  same bits either way. The experimental `ekt_remote_brain_load_file` and
+  `ekt_remote_slots_create` read `threads` the same way. The Rust API
+  (`CpuThinker::with_threads`) is unchanged.
 - **`ekt_think` says what happened to each row, and gives each row's
   mode.** Two reserved words of `EktThinkArgs` get a meaning (NULL, the
   zeroed default, is off and decides as before, bit for bit):

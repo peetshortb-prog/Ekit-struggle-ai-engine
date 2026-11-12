@@ -156,6 +156,10 @@
 // check.
 #define EKT_THINK_UNCHECKED 1
 
+// `threads` of `ekt_thinker_create`: one thread per available core, at
+// most 64.
+#define EKT_THREADS_PER_CORE 4294967295u
+
 // Most candidates one `EktCandidateRun` may hold.
 #define EKT_MAX_RUN_CANDIDATES 1024
 
@@ -3014,8 +3018,10 @@ void ekt_adapter_destroy(struct EktAdapter *adapter);
 // supporting up to `max_batch` rows and `max_trace` sampled trace records per
 // call. Both must be at most 16777216 (`1 << 24`); a larger value returns
 // `EKT_STATUS_CAPACITY_EXCEEDED` without allocating. `threads` threads decide
-// each `ekt_think` call: `1` = the calling thread only, `0` = one per
-// available core (at most 64).
+// each `ekt_think` call: `0` and `1` both mean the calling thread only (no
+// thread is started, one workspace), so a zeroed setting never starts a
+// thread; `2` to `64` mean that many; a larger value means 64, except
+// `EKT_THREADS_PER_CORE`: one per available core, at most 64.
 //
 // The `threads - 1` worker threads are started here, once, and park between
 // calls; a think call wakes them and waits for them, but never starts a
@@ -5246,9 +5252,9 @@ enum EktStatus ekt_remote_kill_host(struct EktRemote *remote);
 // do not fit `data_bytes`. Init-time call. `*out_brain` stays valid across
 // `ekt_remote_respawn`.
 //
-// `threads` sizes the host thinker's worker threads: 1 = single-threaded, 0
-// = one per core of the host machine, n = n (capped like
-// `ekt_thinker_create`). The threads live in the helper process, so a game
+// `threads` sizes the host thinker's threads as `ekt_thinker_create` does:
+// 0 and 1 = single-threaded, `EKT_THREADS_PER_CORE` = one per core of the
+// host machine, n = n (at most 64). The threads live in the helper process, so a game
 // whose engine forbids libraries from spawning threads in the tick still
 // gets a multi-core thinker; same ids, scores and traces as one thread.
 //
