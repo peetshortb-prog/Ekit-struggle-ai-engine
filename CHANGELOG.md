@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Large batches decide faster.** One call over a large batch walked
+  every row once per pass (about fifteen passes), so the rows left the
+  cache between passes. A call whose rows are independent (no life table,
+  not a squad or routine call, not a strict thinker) now runs the passes
+  over 256 rows at a time. Decisions, reports, traces, row scores and why
+  snapshots are bit-identical: every golden replay, the thread and range
+  equivalence tests and a new tile test pass, and 39 example and gallery
+  brains compared word for word against the previous build agree.
+  Measured on a busy Windows laptop (Intel Core i7-9750H), sample role,
+  one thread, best of 12 interleaved rounds: 606 -> 391 ns per row at
+  100,000 rows, 452 -> 380 at 8,192, unchanged at 1,024 and below.
 - **A thinker's workspace is 4x smaller for a typical brain.** Each row
   of `max_batch` was padded for 64 response-curve columns whatever the
   brain had: 994 bytes per row for the 5-feature, 4-action sample brain
