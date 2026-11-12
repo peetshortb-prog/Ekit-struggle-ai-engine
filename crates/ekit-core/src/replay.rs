@@ -2035,7 +2035,9 @@ fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usiz
         }
         _ => {
             let v: Vec<i64> = take(2 * n_in)
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|p| (u64::from(p[0]) | (u64::from(p[1]) << 32)) as i64)
                 .collect();
             (
@@ -2048,13 +2050,20 @@ fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usiz
     let candidates = (0..rows)
         .map(|i| cand_from_words(&cw_all[i * cw..], cw))
         .collect();
-    let decs =
-        |s: &[u32]| -> Vec<Decision> { s.chunks_exact(DEC_WORDS).map(dec_from_words).collect() };
+    let decs = |s: &[u32]| -> Vec<Decision> {
+        s.as_chunks::<DEC_WORDS>()
+            .0
+            .iter()
+            .map(|d| dec_from_words(d))
+            .collect()
+    };
     let before = decs(take(rows * DEC_WORDS));
     let after = decs(take(rows * DEC_WORDS));
     let modes = has(THINK_MODES).then(|| {
         take(rows * MODE_WORDS)
-            .chunks_exact(MODE_WORDS)
+            .as_chunks::<MODE_WORDS>()
+            .0
+            .iter()
             .map(|m| ModeState {
                 mode_id: m[0],
                 mode_age_pulses: m[1],
@@ -2459,7 +2468,9 @@ impl ReplayFile {
                     }
                     let mut v = vec![0u32; rows * LIFE_ROW_WORDS];
                     for (dst, src) in v
-                        .chunks_exact_mut(LIFE_ROW_WORDS)
+                        .as_chunks_mut::<LIFE_ROW_WORDS>()
+                        .0
+                        .iter_mut()
                         .zip(words.chunks_exact(lrw))
                     {
                         dst[..lrw].copy_from_slice(src);

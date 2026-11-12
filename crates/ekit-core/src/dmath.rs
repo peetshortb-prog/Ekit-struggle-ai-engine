@@ -216,6 +216,10 @@ fn pow2_64(k: i32) -> f64 {
 mod tests {
     use super::*;
 
+    /// Miri interprets far slower than native code and never finished the
+    /// full sweeps in CI: under Miri each sweep takes every 256th point.
+    const SWEEP: u16 = if cfg!(miri) { 256 } else { 1 };
+
     #[test]
     fn close_to_the_true_exp() {
         // Sweep the whole useful range against f64's exp, rounded to f32.
@@ -227,7 +231,7 @@ mod tests {
             let ulp = f64::from(f32::EPSILON) * want;
             let err = (got - want).abs() / ulp;
             worst = worst.max(err);
-            x += 0.00731;
+            x += 0.00731 * f32::from(SWEEP);
         }
         assert!(worst <= 2.0, "worst error {worst} ulp");
         assert_eq!(exp(0.0), 1.0);
@@ -275,7 +279,7 @@ mod tests {
         let mut prev = exp(-20.0);
         let mut x = -20.0f32;
         while x < 20.0 {
-            x += 0.0001;
+            x += 0.0001 * f32::from(SWEEP);
             let e = exp(x);
             assert!(e >= prev, "exp not monotonic at {x}");
             prev = e;
@@ -318,7 +322,7 @@ mod tests {
             let got = exp64(x);
             let want = x.exp();
             worst_e = worst_e.max((got - want).abs() / (f64::EPSILON * want));
-            x += 0.137_31;
+            x += 0.137_31 * f64::from(SWEEP);
         }
         let mut x = 1e-300f64;
         while x < 1e300 {
@@ -326,9 +330,9 @@ mod tests {
             let want = x.ln();
             let ulp = f64::EPSILON * want.abs().max(f64::MIN_POSITIVE);
             worst_l = worst_l.max((got - want).abs() / ulp);
-            x *= 1.000_731_3;
+            x *= 1.000_731_3f64.powi(i32::from(SWEEP));
             if x > 0.5 && x < 2.0 {
-                x *= 1.000_01;
+                x *= 1.000_01f64.powi(i32::from(SWEEP));
             }
         }
         // Near 1, where ln is small: absolute error.
@@ -338,7 +342,7 @@ mod tests {
                 (ln64(x) - x.ln()).abs() <= 4.0 * f64::EPSILON * x.ln().abs(),
                 "ln64({x})"
             );
-            x += 0.000_377;
+            x += 0.000_377 * f64::from(SWEEP);
         }
         assert!(worst_e <= 4.0, "exp64 worst {worst_e} ulp");
         assert!(worst_l <= 4.0, "ln64 worst {worst_l} ulp");
