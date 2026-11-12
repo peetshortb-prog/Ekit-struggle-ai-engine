@@ -363,6 +363,55 @@ batch; only the reports are per chunk.
 
 ## 5. Budgets and crowds
 
+### Bounding a frame (1.0 core)
+
+`ekt_think` has no per-frame cap and reads no clock: a call costs what its
+rows cost. To bound a frame, decide fewer rows per frame. Keep the whole
+population in one set of args and a cursor of your own (the next row to
+decide; it is game state, so a rollback game saves it with the frame), and
+each frame call `ekt_think_range` for the next `rows_per_frame` rows from
+the cursor, in two calls when the slice wraps past the end:
+
+```c
+uint32_t left = rows_per_frame;
+while (left > 0) {
+    uint32_t first = cursor, count = min(n - first, left);
+    ekt_think_range(thinker, &a, first, count);  /* a: the whole batch */
+    left -= count;
+    cursor = (first + count) % n;
+}
+```
+
+- **The tick is the frame.** `state_version` advances every frame; the two
+  calls of a wrapping frame share it (a range call accepts the tick of the
+  last call, so one frame's ranges may share a thinker). The checks stay
+  on: each range checks its rows' `npc_id` order and the row before them.
+- **Same bits as a whole batch.** A row decided this frame gets the bits a
+  call over the whole batch would write this frame (decision, row status,
+  why snapshot); a row outside the slice keeps its decision. Tested across
+  25 frames with checks on, the cursor wrapping
+  (`crates/ekit-ffi/tests/think_args.rs`,
+  `cross_tick_range_slicing_decides_as_whole_batches`), and shown in C by
+  `examples/c/frame_budget.c` (`ekt_core.h` only).
+- **Sizing.** The thinker is created for the slice (`max_batch =
+  rows_per_frame`), not for the population. Pick `rows_per_frame =
+  budget_ns / worst_ns_per_row` with the worst cost of a row of your
+  brain's shape on your hardware: `cargo run --release -p ekit-core
+  --example frame_cost` prints the median and the slowest slice per shape
+  ([MEASUREMENTS.md](../MEASUREMENTS.md) section 1.5 has one machine's
+  numbers). Which NPC is decided on which frame depends only on the frame
+  number, so every lockstep peer slices the same way.
+- **A life batch is sliced as sub-batches.** `ekt_think_range` refuses a
+  life table (residents share one table). Slice a life batch by giving each
+  `ekt_think` call a sub-batch (its rows and their `residents`) with a
+  `pulse` that advances on every call, as the tick check requires: for
+  example one sub-batch per frame with `pulse` = the frame number. Goal
+  deadlines and the goal clock count those pulses.
+
+The rest of this section is experimental (`ekt_experimental.h`): a crowd
+cursor that the library keeps, a wall-clock budget, priorities, shares and
+squads.
+
 - **Frame budget.** `ekt_crowd_create(population, &crowd)` makes a
   round-robin cursor over a population of any size (no cap: the population
   is whatever the game sized its arrays for). Each frame
@@ -721,6 +770,8 @@ macOS (Clang) and Windows (MSVC `/W4 /WX`):
 | file | shows |
 |---|---|
 | `console_smoke.c` | the console hooks: the game's allocator, log sink and clock, files read by the game and handed over as buffers, zero allocations per frame after warm-up, a replay written and re-decided in memory |
+| `core_smoke.c`, `core_life.c`, `core_modes.c`, `core_fixed_point.c`, `core_memory_load.c`, `core_rollback.c` | the 1.0 core with `ekt_core.h` alone: one call with its why snapshot and replay; life events and a recorded life replay; modes carried by the game; fixed-point rows; brain and adapter from memory; rollback with the AI state in the game's frames |
+| `frame_budget.c` | bounding a frame with `ekt_core.h` alone: a cursor over `ekt_think_range`, 1,500 of 10,000 NPCs per frame, each slice the whole batch's bits |
 | `think_cpu.c` | text brain + adapter on the CPU thinker, no GPU: lint, names, traces, compact rows, explain, stale apply, life, hot-swap, replay, styles, threads, budgets, priority, shares, squads |
 | `smoke.c` | sync GPU engine, plus the row ops |
 | `async_smoke.c` | async GPU tickets |

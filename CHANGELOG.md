@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **Docs: bounding a frame with the 1.0 core.** `docs/integration.md`
+  ("Bounding a frame") shows a cursor of the game's own over
+  `ekt_think_range`: a fixed number of NPCs per frame, the tick advancing
+  every frame, the checks on, and each decided row the bits a whole-batch
+  call writes that frame (new test
+  `cross_tick_range_slicing_decides_as_whole_batches`, new core-only C
+  program `frame_budget.c`, run in CI). A life batch is sliced as
+  sub-batches on advancing pulses. New example `frame_cost` prints the
+  median and the slowest slice per row for seven shapes of call; one
+  machine's numbers are in `MEASUREMENTS.md` section 1.5.
 - New specification `spec/sync-v1.md`: the `.ekitsync` sync trace file
   (`ekt_sync_write`), its record kinds, every check a reader makes, and
   EKIT-SYNCHASH v1 with a worked example. It describes the file as it has

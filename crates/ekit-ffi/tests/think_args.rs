@@ -1122,3 +1122,97 @@ fn inputs_must_be_exactly_the_batch() {
     // SAFETY: live handle, destroyed once.
     unsafe { ekt_thinker_destroy(th) };
 }
+
+/// Bounding a frame: a game that decides a slice of its NPCs each frame (a
+/// cursor over `ekt_think_range`, the tick advancing with every frame,
+/// the checks on) gets, for every row it decides, the bits one call over
+/// the whole batch writes that frame, and leaves every other row alone.
+#[test]
+fn cross_tick_range_slicing_decides_as_whole_batches() {
+    const N: usize = 300;
+    const SLICE: usize = 77;
+    let h = load();
+    let slicer = thinker(&h, SLICE as u32);
+    let whole = thinker(&h, N as u32);
+    // SAFETY: plain integers and floats; all zero is valid.
+    let zero_why = || unsafe { std::mem::zeroed::<EktWhy>() };
+    // SAFETY: `EktWhy` is `u32` and `f32` fields with no padding.
+    let bytes = |w: &EktWhy| unsafe {
+        std::slice::from_raw_parts(
+            (w as *const EktWhy).cast::<u8>(),
+            std::mem::size_of::<EktWhy>(),
+        )
+        .to_vec()
+    };
+    let mut dec = vec![EktDecision::default(); N];
+    let mut why = vec![zero_why(); N];
+    let mut row_status = vec![u32::MAX; N];
+    let mut cursor = 0usize;
+    let mut decided = vec![0u32; N];
+    for frame in 1..=25u64 {
+        let (raw, mut cands) = batch(frame, N);
+        for (c, d) in cands.iter_mut().zip(&dec) {
+            c.last_verb_id = d.action_id;
+            c.verb_age_pulses = (frame % 3) as u32;
+        }
+        let outcomes: Vec<u32> = (0..N).map(|r| ((r as u64 + frame) % 4) as u32).collect();
+        let with_options = |a: &mut EktThinkArgs, why: &mut [EktWhy], status: &mut [u32]| {
+            a.state_version = frame;
+            a.outcomes = outcomes.as_ptr();
+            a.out_why = why.as_mut_ptr();
+            a.why_size = std::mem::size_of::<EktWhy>() as u32;
+            a.out_row_status = status.as_mut_ptr();
+        };
+
+        // One call over everybody, from the same decisions.
+        let mut want = dec.clone();
+        let mut want_why = vec![zero_why(); N];
+        let mut want_status = vec![u32::MAX; N];
+        let mut a = args(&h, &raw, &cands, &mut want);
+        with_options(&mut a, &mut want_why, &mut want_status);
+        assert_eq!(status(whole, &a), EktStatus::Ok);
+
+        // This frame's slice: `SLICE` rows from the cursor, wrapping.
+        let before = dec.clone();
+        let mut a = args(&h, &raw, &cands, &mut dec);
+        with_options(&mut a, &mut why, &mut row_status);
+        let mut in_slice = vec![false; N];
+        let mut left = SLICE;
+        while left > 0 {
+            let count = left.min(N - cursor);
+            // SAFETY: live thinker; the range is inside the batch.
+            assert_eq!(
+                unsafe { ekt_think_range(slicer, &a, cursor as u32, count as u32) },
+                EktStatus::Ok,
+                "frame {frame}, rows {cursor}..{}",
+                cursor + count
+            );
+            in_slice[cursor..cursor + count].fill(true);
+            cursor = (cursor + count) % N;
+            left -= count;
+        }
+        for r in 0..N {
+            if in_slice[r] {
+                assert_eq!(dec[r], want[r], "frame {frame}, row {r}");
+                assert_eq!(row_status[r], want_status[r], "frame {frame}, row {r}");
+                assert!(
+                    bytes(&why[r]) == bytes(&want_why[r]),
+                    "frame {frame}, row {r}: why"
+                );
+                decided[r] += 1;
+            } else {
+                assert_eq!(
+                    dec[r], before[r],
+                    "frame {frame}, row {r} was not in the slice"
+                );
+            }
+        }
+    }
+    // 25 frames of 77 rows over 300: every row 6 or 7 times.
+    assert!(decided.iter().all(|&n| n == 6 || n == 7), "{decided:?}");
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        ekt_thinker_destroy(whole);
+        ekt_thinker_destroy(slicer);
+    }
+}
