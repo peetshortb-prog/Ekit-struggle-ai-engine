@@ -2069,12 +2069,9 @@ impl Brain {
             if g.bias != 0.0 {
                 s.push_str(&format!("  bias {:?}\n", g.bias));
             }
-            for k in 0..e {
-                if g.weights[k] != 0.0 {
-                    s.push_str(&format!(
-                        "  feature {}\n",
-                        self.input_text(k as u32, g.weights[k])
-                    ));
+            for (k, &w) in g.weights[..e].iter().enumerate() {
+                if w != 0.0 {
+                    s.push_str(&format!("  feature {}\n", self.input_text(k as u32, w)));
                 }
             }
             for (o, act) in self.action_names.iter().enumerate() {
