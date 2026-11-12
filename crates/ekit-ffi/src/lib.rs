@@ -5089,6 +5089,64 @@ unsafe fn think_with_args(
     args: *const EktThinkArgs,
     range: Option<(u32, u32)>,
 ) -> Result<(), EktStatus> {
+    // SAFETY: forwarded caller contract.
+    let p = unsafe { prepare_think(thinker, args, range) }?;
+    let rep = match range {
+        None => p.th.think(p.brain, p.args, p.out),
+        Some((first, count)) => p.th.think_range(p.brain, p.args, p.out, first, count),
+    }
+    .map_err(map_err)?;
+    let traces = p.th.traces();
+    let n_copy = traces.len().min(p.max_traces_out);
+    if n_copy > 0 {
+        // SAFETY: non-null, aligned, valid for `max_traces_out` writes.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                traces.as_ptr().cast::<EktTraceEntry>(),
+                p.out_traces,
+                n_copy,
+            );
+        }
+    }
+    if !p.out_report.is_null() {
+        let r = EktThinkReport {
+            reserved_tail2: Default::default(),
+            used_threads: rep.used_threads,
+            think_options: rep.think_options,
+            rows_processed: rep.rows_processed,
+            rows_failed: rep.rows_failed,
+            rows_no_legal: rep.rows_no_legal,
+            trace_count: n_copy as u32,
+            used_gpu: rep.used_gpu,
+            reserved: 0,
+            measured_cpu_ns: rep.measured_cpu_ns,
+            state_version: rep.state_version,
+        };
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { p.out_report.write(r) };
+    }
+    Ok(())
+}
+
+/// A checked `EktThinkArgs`, ready for the core call.
+struct PreparedThink<'a> {
+    th: &'a mut CpuThinker,
+    brain: &'a Brain,
+    args: ThinkArgs<'a>,
+    out: ThinkOut<'a>,
+    out_traces: *mut EktTraceEntry,
+    max_traces_out: usize,
+    out_report: *mut EktThinkReport,
+}
+
+/// `think_with_args`'s checks. Its own function so that its locals are off
+/// the stack while the thinker decides (unoptimized builds give every
+/// temporary its own slot, and a console job thread's stack is small).
+unsafe fn prepare_think<'a>(
+    thinker: *mut EktThinker,
+    args: *const EktThinkArgs,
+    range: Option<(u32, u32)>,
+) -> Result<PreparedThink<'a>, EktStatus> {
     // SAFETY: caller contract on `args`.
     let a = unsafe { read_think_args(args) }?;
     if !a.out_report.is_null() {
@@ -5317,41 +5375,15 @@ unsafe fn think_with_args(
         candidate: out_candidate,
         why,
     };
-    let rep = match range {
-        None => th.inner.think(&br.inner, targs, out),
-        Some((first, count)) => th.inner.think_range(&br.inner, targs, out, first, count),
-    }
-    .map_err(map_err)?;
-    let traces = th.inner.traces();
-    let n_copy = traces.len().min(a.max_traces_out);
-    if n_copy > 0 {
-        // SAFETY: non-null, aligned, valid for `max_traces_out` writes.
-        unsafe {
-            ptr::copy_nonoverlapping(
-                traces.as_ptr().cast::<EktTraceEntry>(),
-                a.out_traces,
-                n_copy,
-            );
-        }
-    }
-    if !a.out_report.is_null() {
-        let r = EktThinkReport {
-            reserved_tail2: Default::default(),
-            used_threads: rep.used_threads,
-            think_options: rep.think_options,
-            rows_processed: rep.rows_processed,
-            rows_failed: rep.rows_failed,
-            rows_no_legal: rep.rows_no_legal,
-            trace_count: n_copy as u32,
-            used_gpu: rep.used_gpu,
-            reserved: 0,
-            measured_cpu_ns: rep.measured_cpu_ns,
-            state_version: rep.state_version,
-        };
-        // SAFETY: non-null, aligned and writable by contract.
-        unsafe { a.out_report.write(r) };
-    }
-    Ok(())
+    Ok(PreparedThink {
+        th: &mut th.inner,
+        brain: &br.inner,
+        args: targs,
+        out,
+        out_traces: a.out_traces,
+        max_traces_out: a.max_traces_out,
+        out_report: a.out_report,
+    })
 }
 
 /// Deprecated: use `ekt_think` (the same decisions, bit for bit; this call
@@ -5762,6 +5794,23 @@ enum ThinkPath {
     Gpu(*mut EktEngine, *mut EktGpuThinker),
 }
 
+/// The `ThinkArgs` of a deprecated think call. Its own function so that
+/// `think_common`'s stack frame, live for the whole decision, does not
+/// hold each builder step's copy (unoptimized builds give every temporary
+/// its own slot).
+fn deprecated_args<'a>(
+    cands: &'a [NpcCandidates],
+    input: &'a [f32],
+    ad: Option<&'a ObservationAdapter>,
+    row_stride: usize,
+    state_version: u64,
+) -> ThinkArgs<'a> {
+    ThinkArgs::new(cands, input)
+        .maybe_adapter(ad, row_stride)
+        .state_version(state_version)
+        .timed(true)
+}
+
 /// Shared body of the think entry points (checks, then the core call).
 #[allow(clippy::too_many_arguments)]
 unsafe fn think_common(
@@ -5914,10 +5963,7 @@ unsafe fn think_common(
             // The deprecated calls run the `ekt_think` path.
             ThinkPath::Cpu => th.inner.think(
                 &br.inner,
-                ThinkArgs::new(cands, ins[0])
-                    .maybe_adapter(ad, row_stride)
-                    .state_version(state_version)
-                    .timed(true),
+                deprecated_args(cands, ins[0], ad, row_stride, state_version),
                 ThinkOut::new(decs),
             ),
             #[cfg(feature = "gpu")]
@@ -5961,11 +6007,11 @@ unsafe fn think_common(
                 let res = unsafe { aligned_slice(residents, b, "residents")? };
                 th.inner.think(
                     &br.inner,
-                    ThinkArgs::new(cands, ins[0])
-                        .maybe_adapter(ad, row_stride)
-                        .state_version(state_version)
-                        .life(&mut lt.inner, res, pulse)
-                        .timed(true),
+                    deprecated_args(cands, ins[0], ad, row_stride, state_version).life(
+                        &mut lt.inner,
+                        res,
+                        pulse,
+                    ),
                     ThinkOut::new(decs),
                 )
             }

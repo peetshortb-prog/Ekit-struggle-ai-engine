@@ -2266,104 +2266,10 @@ impl CpuThinker {
         }
         // Routines: the schedule block (every call) and the group's active
         // order (routine calls) narrow the legal verbs (see `crate::routine`).
-        let reads_orders = !rt.order_rules.is_empty() || rt.ignore.is_some();
-        let rt_rows = if rt.is_empty() && routine.is_none() {
-            0
-        } else {
-            b
-        };
-        for (r, cand) in candidates.iter().enumerate().take(rt_rows) {
-            self.rt_block[r] = NO_ID;
-            self.rt_code[r] = NO_ORDER;
-            self.rt_issuer[r] = NO_ID;
-            self.rt_rule[r] = NO_ID;
-            self.rt_ignored[r] = false;
-            if !self.row_valid[r] {
-                continue;
-            }
-            let feats = &self.feat_buf[r * f..r * f + fc];
-            if let Some(sc) = &rt.schedule {
-                let blk = sc.block_at(feats, u32::from(self.row_style[r]));
-                self.rt_block[r] = blk;
-                if let Some(l) = sc
-                    .blocks
-                    .get(blk as usize)
-                    .and_then(|x| x.effect.legal.as_ref())
-                {
-                    for (m, &ok) in self.mask_buf[r * a..(r + 1) * a].iter_mut().zip(l) {
-                        if !ok {
-                            *m = 0.0;
-                        }
-                    }
-                }
-            }
-            let Some((rows, board, pulse)) = routine.as_ref() else {
-                continue;
-            };
-            if let Some(slot) = board
-                .as_ref()
-                .and_then(|bd| bd.active(rows[r].group_id, *pulse))
-            {
-                self.rt_code[r] = slot.order_code;
-                self.rt_issuer[r] = slot.issuer;
-            }
-            if !reads_orders {
-                continue;
-            }
-            let ignored = self.rt_code[r] != NO_ORDER
-                && rt
-                    .ignore
-                    .as_ref()
-                    .is_some_and(|o| o.when.iter().all(|c| c.holds(feats, cand.interrupt != 0)));
-            self.rt_ignored[r] = ignored;
-            if let Some(ri) = rt.rule_for(self.rt_code[r]) {
-                self.rt_rule[r] = ri as u32;
-                if let (Some(l), false) = (rt.order_rules[ri].effect.legal.as_ref(), ignored) {
-                    for (m, &ok) in self.mask_buf[r * a..(r + 1) * a].iter_mut().zip(l) {
-                        if !ok {
-                            *m = 0.0;
-                        }
-                    }
-                }
-            }
-        }
+        self.routine_masks(brain, candidates, routine.as_ref(), b, f, fc, a);
         // Squad calls: roles, and each row's last target for the hysteresis.
         let co = brain.coordination();
-        self.hyst[..b].fill(u8::MAX);
-        if let Some(sq) = squad.as_deref() {
-            if co.has_roles() {
-                let feats = &self.feat_buf;
-                crate::coord::assign_roles(
-                    co,
-                    sq,
-                    |r| candidates[r].npc_id,
-                    |r, k| feats[r * f + k as usize],
-                    &self.row_valid[..b],
-                    &mut self.co_idx[..b],
-                    &mut self.co_role[..b],
-                );
-            } else {
-                self.co_role[..b].fill(NO_ID);
-            }
-            if co.has_target_hysteresis() {
-                for (r, (cand, s)) in candidates.iter().zip(sq.iter()).enumerate() {
-                    if !self.row_valid[r] || s.target_id == NO_ID {
-                        continue;
-                    }
-                    let mut bits = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
-                    while bits != 0 {
-                        let t = bits.trailing_zeros() as usize;
-                        bits &= bits - 1;
-                        if cand.target_ids[t] == s.target_id {
-                            let hold =
-                                cand.interrupt == 0 && s.target_age_pulses < co.target_min_commit;
-                            self.hyst[r] = t as u8 | if hold { 0x80 } else { 0 };
-                            break;
-                        }
-                    }
-                }
-            }
-        }
+        self.squad_pre(brain, candidates, squad.as_deref(), b, f);
         let keep_t = co.target_keep_bonus + co.target_switch_cost;
 
         let num_layers = brain.num_layers();
@@ -2408,56 +2314,8 @@ impl CpuThinker {
             self.mlp_logits(brain, b)?;
         }
         // Life clocks (step 3): due goal passes, then the goal term on every verb.
-        if let Some((table, residents, pulse)) = life.as_mut() {
-            let has_goals = !brain.goals().is_empty();
-            let has_plan = brain.has_planner();
-            if has_plan {
-                // A hot-swapped brain may need a larger scratch: allocate once.
-                self.planner.ensure(brain.planner())?;
-            }
-            if has_goals || !brain.remembers().is_empty() {
-                for r in 0..b {
-                    if !self.row_valid[r] {
-                        continue;
-                    }
-                    // A row with no legal verb returns no decision, so it must not
-                    // run its resident's goal clock or consume an interrupt edge.
-                    if !self.mask_buf[r * a..(r + 1) * a]
-                        .iter()
-                        .any(|&m| m.is_finite() && m > 0.0)
-                    {
-                        continue;
-                    }
-                    let i = residents[r] as usize;
-                    let cand = &candidates[r];
-                    if has_goals {
-                        table.goal_pass_one(
-                            brain,
-                            i,
-                            &self.feat_buf[r * f..(r + 1) * f],
-                            cand.interrupt != 0,
-                            cand,
-                            *pulse,
-                        );
-                        if has_plan {
-                            table.plan_pass_one(
-                                brain,
-                                i,
-                                &self.feat_buf[r * f..(r + 1) * f],
-                                &mut self.planner,
-                                &mut self.plan_report,
-                                *pulse,
-                            );
-                        }
-                        table.skip_illegal_steps(brain, i, &self.mask_buf[r * a..(r + 1) * a]);
-                        for (col, l) in self.logits[r * a..(r + 1) * a].iter_mut().enumerate() {
-                            *l += table.goal_bonus(brain, i, col);
-                        }
-                    }
-                    // What the resident remembers (`remember` lines).
-                    table.add_memory(brain, i, &mut self.logits[r * a..(r + 1) * a]);
-                }
-            }
+        if let Some(lf) = life.as_mut() {
+            self.life_terms(brain, candidates, lf, b, f, a)?;
         }
         // The mode's `bias` lines.
         if has_modes {
@@ -2475,45 +2333,7 @@ impl CpuThinker {
         // of breaking an ignored order, and each need term on the need
         // values sent (0 on a plain call). In this order, per row.
         if !rt.is_empty() {
-            for r in 0..b {
-                if !self.row_valid[r] {
-                    continue;
-                }
-                let row = &mut self.logits[r * a..(r + 1) * a];
-                if let Some(blk) = rt
-                    .schedule
-                    .as_ref()
-                    .and_then(|sc| sc.blocks.get(self.rt_block[r] as usize))
-                {
-                    for &(v, bv) in &blk.effect.bias {
-                        row[v as usize] += bv;
-                    }
-                }
-                if let Some(rule) = rt.order_rules.get(self.rt_rule[r] as usize) {
-                    for &(v, bv) in &rule.effect.bias {
-                        row[v as usize] += bv;
-                    }
-                    if let (Some(l), true, Some(o)) = (
-                        rule.effect.legal.as_ref(),
-                        self.rt_ignored[r],
-                        rt.ignore.as_ref(),
-                    ) {
-                        if o.cost > 0.0 {
-                            for (x, &ok) in row.iter_mut().zip(l) {
-                                if !ok {
-                                    *x -= o.cost;
-                                }
-                            }
-                        }
-                    }
-                }
-                for t in &rt.need_terms {
-                    let v = routine
-                        .as_ref()
-                        .map_or(0.0, |(rows, _, _)| rows[r].needs[t.need as usize]);
-                    row[t.action as usize] += t.term(v);
-                }
-            }
+            self.routine_terms(brain, routine.as_ref(), b, a);
         }
         // Switch cost: every verb except the one the NPC is doing pays what
         // switching to it costs (its own `switch_cost` line, else the global
@@ -2567,20 +2387,7 @@ impl CpuThinker {
         // * only the legal slots (set bits of `target_mask`) are visited.
         // Under considerations the targets were scored with the verbs.
         if let (false, Some(cs)) = (cons, cset.as_ref()) {
-            for r in 0..b {
-                let sbase = self.row_style[r] as usize * a;
-                let list = cs.row(r);
-                for v in 0..a {
-                    let n = self.tw_len[sbase + v] as usize;
-                    let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
-                    let pcurves = &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..n];
-                    let (slot, best) = best_candidate(brain, list, v, pairs, pcurves);
-                    self.best_c[r * a + v] = slot;
-                    if best.is_finite() {
-                        self.logits[r * a + v] += best;
-                    }
-                }
-            }
+            self.candidate_terms(brain, cs, b, a);
         } else if !cons {
             for (r, cand) in candidates.iter().enumerate() {
                 let sbase = self.row_style[r] as usize * a;
@@ -2762,19 +2569,8 @@ impl CpuThinker {
         }
         // A failed action is not retried at once: its verb is not legal this
         // pulse unless it is the only one (never under interrupt).
-        if outcomes.is_some() {
-            for (r, cand) in candidates.iter().enumerate().take(b) {
-                let (_, _, _, failed) = eff_clock(cand, outcome(r));
-                if !self.row_valid[r] || cand.interrupt != 0 || failed as usize >= a {
-                    continue;
-                }
-                let m = &mut self.mask_buf[r * a..(r + 1) * a];
-                let legal = |m: &[f32], v: usize| m[v].is_finite() && m[v] > 0.0;
-                let fv = failed as usize;
-                if legal(m, fv) && (0..a).any(|v| v != fv && legal(m, v)) {
-                    m[fv] = 0.0;
-                }
-            }
+        if let Some(o) = outcomes {
+            self.mask_failed(candidates, o, b, a);
         }
         // Remember the brain's own favourite, then take masked verbs out of the
         // softmax entirely (logit -inf), so a masked verb far ahead cannot
@@ -2998,92 +2794,23 @@ impl CpuThinker {
 
         // The why snapshots, after every row is written.
         if let Some(why) = ext.why.as_deref_mut() {
-            for (r, (cand, out)) in candidates.iter().zip(why.iter_mut()).enumerate() {
-                let decided = self.pick_state[r] == 2;
-                let d = out_decisions[r];
-                let ci = if decided && cset.is_some() {
-                    self.best_c[r * a + d.action_id as usize]
-                } else {
-                    u16::MAX
-                };
-                let ctx = why::RowCtx {
-                    cand,
-                    outcome: outcome(r),
-                    cset: cset.as_ref(),
-                    decided,
-                    action_id: d.action_id,
-                    target_id: d.target_id,
-                    candidate_index: if ci == u16::MAX { NO_ID } else { u32::from(ci) },
-                    reason: self.pick_reason[r],
-                };
-                self.fill_why(brain, r, &ctx, out);
-            }
+            self.fill_whys(
+                brain,
+                candidates,
+                out_decisions,
+                cset.as_ref(),
+                outcomes,
+                why,
+            );
         }
         // Routines: out fields, need steps and order posts, then the board
         // takes this call's orders (visible from the next pulse).
-        if let Some((rows, board, pulse)) = routine.as_mut() {
-            let pulse = *pulse;
-            for r in 0..b {
-                let rr = &mut rows[r];
-                rr.block_id = self.rt_block[r];
-                rr.order_code = self.rt_code[r];
-                rr.order_issuer = self.rt_issuer[r];
-                rr.order_ignored = u32::from(self.rt_ignored[r]);
-                rr.issued_code = NO_ORDER;
-                if !self.row_valid[r] {
-                    continue;
-                }
-                let v = out_decisions[r].action_id;
-                for (n, val) in rt.needs.iter().zip(rr.needs.iter_mut()) {
-                    *val = n.step(*val, v);
-                }
-                if let (Some(is), Some(bd)) = (rt.issue_of(v), board.as_mut()) {
-                    if rr.lead_group_id != NO_ID {
-                        bd.post(
-                            rr.lead_group_id,
-                            OrderSlot {
-                                order_code: is.code,
-                                priority: is.priority,
-                                issuer: candidates[r].npc_id,
-                                reserved: 0,
-                                issued_pulse: pulse,
-                                expires_pulse: pulse.saturating_add(u64::from(is.expires)),
-                            },
-                        );
-                        rr.issued_code = is.code;
-                    }
-                }
-            }
-            if let Some(bd) = board.as_mut() {
-                bd.commit(pulse);
-            }
+        if let Some(io) = routine.as_mut() {
+            self.routine_post(brain, candidates, out_decisions, io, b);
         }
         // 3d. Squad calls: each row's role, token and target for next pulse.
         if let Some(sq) = squad {
-            for r in 0..b {
-                let st = self.pick_state[r];
-                if st == 0 {
-                    continue;
-                }
-                let s = &mut sq[r];
-                let role = self.co_role[r];
-                s.role_age_pulses = if role != NO_ID && role == s.role_id {
-                    s.role_age_pulses.saturating_add(1)
-                } else {
-                    0
-                };
-                s.role_id = role;
-                s.token_id = self.co_tok[r];
-                if st == 2 {
-                    let t = out_decisions[r].target_id;
-                    s.target_age_pulses = if t != NO_ID && t == s.target_id {
-                        s.target_age_pulses.saturating_add(1)
-                    } else {
-                        0
-                    };
-                    s.target_id = t;
-                }
-            }
+            self.squad_post(out_decisions, sq, b);
         }
         let measured_cpu_ns = t0.map_or(0, |t| t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         self.mode_rows = batch_rows;
@@ -3100,6 +2827,395 @@ impl CpuThinker {
             measured_cpu_ns,
             state_version,
         })
+    }
+
+    /// Life clocks (step 3) of a life call: due goal passes, then the goal
+    /// term on every verb.
+    fn life_terms(
+        &mut self,
+        brain: &Brain,
+        candidates: &[NpcCandidates],
+        life: &mut (&mut LifeTable, &[u32], u64),
+        b: usize,
+        f: usize,
+        a: usize,
+    ) -> Result<()> {
+        let (table, residents, pulse) = life;
+        let has_goals = !brain.goals().is_empty();
+        let has_plan = brain.has_planner();
+        if has_plan {
+            // A hot-swapped brain may need a larger scratch: allocate once.
+            self.planner.ensure(brain.planner())?;
+        }
+        if has_goals || !brain.remembers().is_empty() {
+            for r in 0..b {
+                if !self.row_valid[r] {
+                    continue;
+                }
+                // A row with no legal verb returns no decision, so it must not
+                // run its resident's goal clock or consume an interrupt edge.
+                if !self.mask_buf[r * a..(r + 1) * a]
+                    .iter()
+                    .any(|&m| m.is_finite() && m > 0.0)
+                {
+                    continue;
+                }
+                let i = residents[r] as usize;
+                let cand = &candidates[r];
+                if has_goals {
+                    table.goal_pass_one(
+                        brain,
+                        i,
+                        &self.feat_buf[r * f..(r + 1) * f],
+                        cand.interrupt != 0,
+                        cand,
+                        *pulse,
+                    );
+                    if has_plan {
+                        table.plan_pass_one(
+                            brain,
+                            i,
+                            &self.feat_buf[r * f..(r + 1) * f],
+                            &mut self.planner,
+                            &mut self.plan_report,
+                            *pulse,
+                        );
+                    }
+                    table.skip_illegal_steps(brain, i, &self.mask_buf[r * a..(r + 1) * a]);
+                    for (col, l) in self.logits[r * a..(r + 1) * a].iter_mut().enumerate() {
+                        *l += table.goal_bonus(brain, i, col);
+                    }
+                }
+                // What the resident remembers (`remember` lines).
+                table.add_memory(brain, i, &mut self.logits[r * a..(r + 1) * a]);
+            }
+        }
+        Ok(())
+    }
+
+    /// Routine terms: the block's and the order's `bias` lines, the cost
+    /// of breaking an ignored order, and each need term on the need
+    /// values sent (0 on a plain call). In this order, per row.
+    fn routine_terms(
+        &mut self,
+        brain: &Brain,
+        routine: Option<&RoutineIo<'_>>,
+        b: usize,
+        a: usize,
+    ) {
+        let rt = brain.routine();
+        for r in 0..b {
+            if !self.row_valid[r] {
+                continue;
+            }
+            let row = &mut self.logits[r * a..(r + 1) * a];
+            if let Some(blk) = rt
+                .schedule
+                .as_ref()
+                .and_then(|sc| sc.blocks.get(self.rt_block[r] as usize))
+            {
+                for &(v, bv) in &blk.effect.bias {
+                    row[v as usize] += bv;
+                }
+            }
+            if let Some(rule) = rt.order_rules.get(self.rt_rule[r] as usize) {
+                for &(v, bv) in &rule.effect.bias {
+                    row[v as usize] += bv;
+                }
+                if let (Some(l), true, Some(o)) = (
+                    rule.effect.legal.as_ref(),
+                    self.rt_ignored[r],
+                    rt.ignore.as_ref(),
+                ) {
+                    if o.cost > 0.0 {
+                        for (x, &ok) in row.iter_mut().zip(l) {
+                            if !ok {
+                                *x -= o.cost;
+                            }
+                        }
+                    }
+                }
+            }
+            for t in &rt.need_terms {
+                let v = routine.map_or(0.0, |(rows, _, _)| rows[r].needs[t.need as usize]);
+                row[t.action as usize] += t.term(v);
+            }
+        }
+    }
+
+    /// Routines: the schedule block (every call) and the group's active
+    /// order (routine calls) narrow the legal verbs (see `crate::routine`).
+    #[allow(clippy::too_many_arguments)]
+    fn routine_masks(
+        &mut self,
+        brain: &Brain,
+        candidates: &[NpcCandidates],
+        routine: Option<&RoutineIo<'_>>,
+        b: usize,
+        f: usize,
+        fc: usize,
+        a: usize,
+    ) {
+        let rt = brain.routine();
+        let reads_orders = !rt.order_rules.is_empty() || rt.ignore.is_some();
+        let rt_rows = if rt.is_empty() && routine.is_none() {
+            0
+        } else {
+            b
+        };
+        for (r, cand) in candidates.iter().enumerate().take(rt_rows) {
+            self.rt_block[r] = NO_ID;
+            self.rt_code[r] = NO_ORDER;
+            self.rt_issuer[r] = NO_ID;
+            self.rt_rule[r] = NO_ID;
+            self.rt_ignored[r] = false;
+            if !self.row_valid[r] {
+                continue;
+            }
+            let feats = &self.feat_buf[r * f..r * f + fc];
+            if let Some(sc) = &rt.schedule {
+                let blk = sc.block_at(feats, u32::from(self.row_style[r]));
+                self.rt_block[r] = blk;
+                if let Some(l) = sc
+                    .blocks
+                    .get(blk as usize)
+                    .and_then(|x| x.effect.legal.as_ref())
+                {
+                    for (m, &ok) in self.mask_buf[r * a..(r + 1) * a].iter_mut().zip(l) {
+                        if !ok {
+                            *m = 0.0;
+                        }
+                    }
+                }
+            }
+            let Some((rows, board, pulse)) = routine else {
+                continue;
+            };
+            if let Some(slot) = board
+                .as_ref()
+                .and_then(|bd| bd.active(rows[r].group_id, *pulse))
+            {
+                self.rt_code[r] = slot.order_code;
+                self.rt_issuer[r] = slot.issuer;
+            }
+            if !reads_orders {
+                continue;
+            }
+            let ignored = self.rt_code[r] != NO_ORDER
+                && rt
+                    .ignore
+                    .as_ref()
+                    .is_some_and(|o| o.when.iter().all(|c| c.holds(feats, cand.interrupt != 0)));
+            self.rt_ignored[r] = ignored;
+            if let Some(ri) = rt.rule_for(self.rt_code[r]) {
+                self.rt_rule[r] = ri as u32;
+                if let (Some(l), false) = (rt.order_rules[ri].effect.legal.as_ref(), ignored) {
+                    for (m, &ok) in self.mask_buf[r * a..(r + 1) * a].iter_mut().zip(l) {
+                        if !ok {
+                            *m = 0.0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Squad calls: roles, and each row's last target for the hysteresis.
+    fn squad_pre(
+        &mut self,
+        brain: &Brain,
+        candidates: &[NpcCandidates],
+        squad: Option<&[SquadRow]>,
+        b: usize,
+        f: usize,
+    ) {
+        let co = brain.coordination();
+        self.hyst[..b].fill(u8::MAX);
+        if let Some(sq) = squad {
+            if co.has_roles() {
+                let feats = &self.feat_buf;
+                crate::coord::assign_roles(
+                    co,
+                    sq,
+                    |r| candidates[r].npc_id,
+                    |r, k| feats[r * f + k as usize],
+                    &self.row_valid[..b],
+                    &mut self.co_idx[..b],
+                    &mut self.co_role[..b],
+                );
+            } else {
+                self.co_role[..b].fill(NO_ID);
+            }
+            if co.has_target_hysteresis() {
+                for (r, (cand, s)) in candidates.iter().zip(sq.iter()).enumerate() {
+                    if !self.row_valid[r] || s.target_id == NO_ID {
+                        continue;
+                    }
+                    let mut bits = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
+                    while bits != 0 {
+                        let t = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        if cand.target_ids[t] == s.target_id {
+                            let hold =
+                                cand.interrupt == 0 && s.target_age_pulses < co.target_min_commit;
+                            self.hyst[r] = t as u8 | if hold { 0x80 } else { 0 };
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Routines: out fields, need steps and order posts, then the board
+    /// takes this call's orders (visible from the next pulse).
+    fn routine_post(
+        &mut self,
+        brain: &Brain,
+        candidates: &[NpcCandidates],
+        out_decisions: &[Decision],
+        io: &mut RoutineIo<'_>,
+        b: usize,
+    ) {
+        let rt = brain.routine();
+        let (rows, board, pulse) = io;
+        let pulse = *pulse;
+        for r in 0..b {
+            let rr = &mut rows[r];
+            rr.block_id = self.rt_block[r];
+            rr.order_code = self.rt_code[r];
+            rr.order_issuer = self.rt_issuer[r];
+            rr.order_ignored = u32::from(self.rt_ignored[r]);
+            rr.issued_code = NO_ORDER;
+            if !self.row_valid[r] {
+                continue;
+            }
+            let v = out_decisions[r].action_id;
+            for (n, val) in rt.needs.iter().zip(rr.needs.iter_mut()) {
+                *val = n.step(*val, v);
+            }
+            if let (Some(is), Some(bd)) = (rt.issue_of(v), board.as_mut()) {
+                if rr.lead_group_id != NO_ID {
+                    bd.post(
+                        rr.lead_group_id,
+                        OrderSlot {
+                            order_code: is.code,
+                            priority: is.priority,
+                            issuer: candidates[r].npc_id,
+                            reserved: 0,
+                            issued_pulse: pulse,
+                            expires_pulse: pulse.saturating_add(u64::from(is.expires)),
+                        },
+                    );
+                    rr.issued_code = is.code;
+                }
+            }
+        }
+        if let Some(bd) = board.as_mut() {
+            bd.commit(pulse);
+        }
+    }
+
+    /// 3d. Squad calls: each row's role, token and target for next pulse.
+    fn squad_post(&self, out_decisions: &[Decision], sq: &mut [SquadRow], b: usize) {
+        for r in 0..b {
+            let st = self.pick_state[r];
+            if st == 0 {
+                continue;
+            }
+            let s = &mut sq[r];
+            let role = self.co_role[r];
+            s.role_age_pulses = if role != NO_ID && role == s.role_id {
+                s.role_age_pulses.saturating_add(1)
+            } else {
+                0
+            };
+            s.role_id = role;
+            s.token_id = self.co_tok[r];
+            if st == 2 {
+                let t = out_decisions[r].target_id;
+                s.target_age_pulses = if t != NO_ID && t == s.target_id {
+                    s.target_age_pulses.saturating_add(1)
+                } else {
+                    0
+                };
+                s.target_id = t;
+            }
+        }
+    }
+
+    // `think_impl`'s option steps live in their own functions: the frame of
+    // `think_impl` is on the stack for the whole decision, and unoptimized
+    // builds give every temporary its own slot there.
+
+    /// Verb x candidate scoring of a candidate-set call: each verb's best
+    /// candidate of row `r` into `best_c`, its term added to the verb's logit.
+    fn candidate_terms(&mut self, brain: &Brain, cs: &CandidateSet<'_>, b: usize, a: usize) {
+        for r in 0..b {
+            let sbase = self.row_style[r] as usize * a;
+            let list = cs.row(r);
+            for v in 0..a {
+                let n = self.tw_len[sbase + v] as usize;
+                let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                let pcurves = &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                let (slot, best) = best_candidate(brain, list, v, pairs, pcurves);
+                self.best_c[r * a + v] = slot;
+                if best.is_finite() {
+                    self.logits[r * a + v] += best;
+                }
+            }
+        }
+    }
+
+    /// A failed action is not retried at once: its verb is not legal this
+    /// pulse unless it is the only one (never under interrupt).
+    fn mask_failed(&mut self, candidates: &[NpcCandidates], outcomes: &[u32], b: usize, a: usize) {
+        for (r, cand) in candidates.iter().enumerate().take(b) {
+            let (_, _, _, failed) = eff_clock(cand, outcomes[r]);
+            if !self.row_valid[r] || cand.interrupt != 0 || failed as usize >= a {
+                continue;
+            }
+            let m = &mut self.mask_buf[r * a..(r + 1) * a];
+            let legal = |m: &[f32], v: usize| m[v].is_finite() && m[v] > 0.0;
+            let fv = failed as usize;
+            if legal(m, fv) && (0..a).any(|v| v != fv && legal(m, v)) {
+                m[fv] = 0.0;
+            }
+        }
+    }
+
+    /// The why snapshots, after every row is written.
+    fn fill_whys(
+        &self,
+        brain: &Brain,
+        candidates: &[NpcCandidates],
+        out_decisions: &[Decision],
+        cset: Option<&CandidateSet<'_>>,
+        outcomes: Option<&[u32]>,
+        why: &mut [Why],
+    ) {
+        let a = brain.action_count() as usize;
+        let outcome = |r: usize| outcomes.map_or(OUTCOME_NONE, |o| o[r]);
+        for (r, (cand, out)) in candidates.iter().zip(why.iter_mut()).enumerate() {
+            let decided = self.pick_state[r] == 2;
+            let d = out_decisions[r];
+            let ci = if decided && cset.is_some() {
+                self.best_c[r * a + d.action_id as usize]
+            } else {
+                u16::MAX
+            };
+            let ctx = why::RowCtx {
+                cand,
+                outcome: outcome(r),
+                cset,
+                decided,
+                action_id: d.action_id,
+                target_id: d.target_id,
+                candidate_index: if ci == u16::MAX { NO_ID } else { u32::from(ci) },
+                reason: self.pick_reason[r],
+            };
+            self.fill_why(brain, r, &ctx, out);
+        }
     }
 }
 

@@ -281,8 +281,12 @@ fn decision_calls_allocate_nothing_after_warm_up() {
 /// (the whole C ABI path) runs on `EKT_TEST_STACK_KIB` (default 64) KiB.
 /// Loading stays on the main thread: it happens once, off the pulse.
 /// The guarantee is for the profile this test is built with. `cargo test`
-/// is the unoptimized build, the deepest one: the call used about 26 KiB
-/// of stack there and about 3 KiB in a release build (x86_64 Windows).
+/// is the unoptimized build, the deepest one: the call used about 24 KiB
+/// of stack there and about 3.5 KiB in a release build (x86_64 Windows).
+/// There a 64 KiB thread has only about 32 KiB free for the call (std
+/// keeps 20 KiB for its overflow handler, plus the guard page and a
+/// random start offset), so the unoptimized path keeps its big
+/// functions' rarely used steps in functions of their own.
 fn a_think_call_fits_a_small_stack() {
     let kib: usize = std::env::var("EKT_TEST_STACK_KIB")
         .ok()
