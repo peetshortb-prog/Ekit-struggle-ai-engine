@@ -1,20 +1,29 @@
 name: CI
 
-# Once per change: on pull requests, and on merges to main. Pushes to other
-# branches run nothing until they have a pull request (each push used to run
-# everything twice: once for the push, once for the pull request).
+# Once per change: on pull requests into main, and on merges to main. Pushes
+# to other branches run nothing until they have a pull request (each push
+# used to run everything twice: once for the push, once for the pull request).
+# A pull request stacked on another branch runs nothing until it is retargeted
+# to main. Stacked pull requests used to re-run the full matrix on every
+# push; the Windows job alone was billed 8,458 minutes on 1-3 November 2026.
 # Run by hand from the Actions tab (or `gh workflow run CI`), with "macos"
-# ticked to include the macOS jobs and the Windows lockstep and desync jobs
-# on a branch; a "macos" label on a pull request does the same.
+# ticked to include the macOS jobs, the full Windows job and the Windows
+# lockstep and desync jobs on a branch; a "macos" label on a pull request
+# does the same.
+# The full Windows job runs on the owner's self-hosted runner. Before this
+# repository is made public, remove that runner or require approval for
+# outside contributors' workflows: a fork's pull request must never run on
+# the owner's PC.
 on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
     types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
     inputs:
       macos:
-        description: "Also run the macOS jobs and the Windows lockstep/desync jobs"
+        description: "Also run the macOS jobs, the full Windows job and the Windows lockstep/desync jobs"
         type: boolean
         default: false
 
@@ -684,18 +693,51 @@ jobs:
             if [ "$EKT_REQUIRE_GPU" = "1" ]; then grep -q '^ok: ' "$ex.log"; fi
           done
 
+  golden-windows:
+    # The determinism promise on Windows for every pull request: only the
+    # golden-battle test (ekit-core, CPU-only), not the whole Windows job.
+    # Skipped where the Windows job runs: its full test run includes it.
+    name: golden battles (windows-latest)
+    if: >-
+      !(github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.macos) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos')))
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Re-decide the golden battles
+        run: cargo test --locked -p ekit-core --test golden -- --nocapture
+
   windows:
     name: Windows (DX12) build/test + C smoke (MSVC)
-    runs-on: windows-latest
-    # Measured about 30 minutes with a warm cache.
+    # The full build and every test: run on merges to main, or when asked
+    # (same switch as the macOS job).
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.macos) ||
+      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
+    # The owner's PC (runner `suah-pc-engine`): on hosted runners this job is
+    # about 30 minutes at Windows rates, the PC runs it for free and on a
+    # real GPU. While the PC is off the job waits in the queue.
+    runs-on: [self-hosted, Windows, engine]
     timeout-minutes: 60
     env:
+      # DX12 on the machine's real adapter (a hosted runner has only WARP,
+      # the software one).
       EKT_REQUIRE_GPU: "1"
       WGPU_BACKEND: dx12
-      # wgpu's `Auto` uses FXC unless a dxcompiler.dll is found (the runner
-      # has none). Pin it so the tested compiler can't change with the image.
+      # wgpu's `Auto` uses FXC unless it finds a dxcompiler.dll. Pin it so
+      # the tested compiler can't change with what the machine has installed.
       WGPU_DX12_COMPILER: fxc
     steps:
+      - name: Git Bash ahead of WSL's bash.exe
+        # `shell: bash` takes the first bash on PATH; on a plain Windows
+        # install that is System32's WSL launcher, not Git Bash.
+        shell: powershell
+        run: Add-Content -Path $env:GITHUB_PATH -Value "$env:ProgramFiles\Git\bin"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -753,7 +795,9 @@ jobs:
         run: cargo build --locked -p ekit-remote --bin ekt-host
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Build and run C smoke tests (MSVC cl /W4 /WX)
-        shell: pwsh
+        # Windows PowerShell: it ships with Windows; PowerShell 7 (`pwsh`) is
+        # not installed on the runner.
+        shell: powershell
         env:
           EKT_HOST_PATH: target\debug\ekt-host.exe
         run: |
@@ -782,8 +826,8 @@ jobs:
     # kit against the CPU-only release library, and the Rust kit. The summary
     # line goes into the run's annotations. Windows and macOS only where the
     # macOS job runs (merges to main, workflow_dispatch with "macos", a
-    # "macos" label): each builds the library from scratch, and the Windows
-    # job already re-decides the golden battles on every pull request.
+    # "macos" label): each builds the library from scratch, and the golden
+    # jobs already re-decide the golden battles there on every pull request.
     name: desync check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30

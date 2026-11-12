@@ -8,6 +8,7 @@ name: Release dry run
 # no tag, no release, no attestation.
 on:
   pull_request:
+    branches: [main]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
