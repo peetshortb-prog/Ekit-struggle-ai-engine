@@ -27,7 +27,7 @@ The cloud build machine has ~7 GB RAM: use `-j 1` or `-j 2` and delete `target/`
 - **Feature freeze (master plan step 4):** no new `ekt_` function or format bump without a spec, vectors, an upgrader and a customer request.
 - No `HashMap` iteration, wall clock (`Instant`), or allocation in the per-tick decision path (`tests/thinker_alloc.rs` enforces allocation-free ticks). `think_budget` still reads the clock — known issue, do not copy it.
 - Format numbers stack across open PRs; check the newest open PR before picking a brain/replay format version.
-- **Do not regenerate `ekt.h` with cbindgen on Windows:** it orders a few items differently from CI's Linux run, and the "header in sync" job fails. After a merge, regenerate only the split headers: `EKT_WRITE_CORE_HEADER=1 cargo test -p ekit-ffi --no-default-features --test core_header`.
+- **After merging branches, regenerate headers, never hand-merge them:** `cd crates/ekit-ffi && cbindgen --config cbindgen.toml --crate ekit-ffi --output include/ekt.h`, then the split headers: `EKT_WRITE_CORE_HEADER=1 cargo test -p ekit-ffi --no-default-features --test core_header`.
 - **Line endings:** tests compare `.md` guides and gallery pages with `.brain` files line for line; `.gitattributes` keeps both LF. A test that reads repository text must not depend on the checkout's line endings.
 
 ## Workflow
