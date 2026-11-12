@@ -224,8 +224,8 @@ until this change), `ekt_thinker_think_budget` and
 
 - **`ekt_sync_first_divergence`** (compare two sync files): a tool-side call,
   not something a game calls every tick. The Workbench and the `ekit-sync`
-  crate do the comparison. It can join the core when the `.ekitsync` file
-  spec is frozen and a slot is freed.
+  crate do the comparison. The file it reads is specified
+  (`spec/sync-v1.md`), so another tool can do the same.
 - **`ekt_brain_hash`, `ekt_brain_rule_span`** (brain hash and source
   spans) and the attribution calls **`ekt_npc_hashes`**,
   **`ekt_thinker_row_inputs`**: tool-side, so experimental for now; the

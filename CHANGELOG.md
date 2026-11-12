@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New specification `spec/sync-v1.md`: the `.ekitsync` sync trace file
+  (`ekt_sync_write`), its record kinds, every check a reader makes, and
+  EKIT-SYNCHASH v1 with a worked example. It describes the file as it has
+  always been written; nothing about the format changes.
 - **`EKT_THINK_RESET_TICK` (flag bit 2 of `EktThinkArgs::flags`): the
   first call after a loaded save or a new match may have any tick.** The
   tick check refused a game that went back in time on purpose

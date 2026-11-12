@@ -168,6 +168,9 @@ recomputes the hash from this text and pins one value.
 
 ## The `.ekitsync` file, version 1
 
+The normative description, with every check a reader makes, is
+[`spec/sync-v1.md`](../spec/sync-v1.md); this section is its summary.
+
 Its own container with its own magic, unrelated to the `.ekreplay` replay
 format (which this does not change). Every integer is little-endian; there
 is no padding. A reader refuses another magic, another version, a bad
