@@ -4196,8 +4196,11 @@ void ekt_replay_destroy(struct EktReplay *replay);
 // given (`state_version`, `raw_or_features` with `row_stride` floats per
 // row, `candidates` = the call's `npcs`, and `before`, the decisions it
 // started from) and what it returned (`after`, `report`); all row arrays
-// are `batch_rows` long. Drops the oldest records to make room; a call
-// larger than the whole ring is refused with
+// are `batch_rows` long. `row_stride` must be the adapter's field count
+// (`EKT_STATUS_SHAPE_MISMATCH` otherwise, nothing recorded);
+// `raw_or_features` is stored as given (rows it does not cover failed in
+// the call and fail again when re-decided). Drops the oldest records to
+// make room; a call larger than the whole ring is refused with
 // `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 //
 // It does not store the candidate, outcome or fixed-point options: a call
@@ -4316,8 +4319,11 @@ enum EktStatus ekt_replay_record_life(struct EktReplay *replay,
 // the file keeps its older format. `args->adapter` must be the replay's
 // adapter (the one given to `ekt_replay_create`, or one equal to it):
 // `EKT_STATUS_INVALID_ARGUMENT` otherwise (also for NULL), since the
-// replay re-decides every call with its own adapter. The inputs must be
-// exactly `batch_rows * row_stride` values. A batch decided with
+// replay re-decides every call with its own adapter. `row_stride` must be
+// the adapter's field count and the inputs (`inputs.len`, or
+// `fixed_input_len` for fixed-point rows) exactly `batch_rows *
+// row_stride` values: `EKT_STATUS_SHAPE_MISMATCH` otherwise, nothing
+// recorded. A batch decided with
 // `ekt_think_range` is recorded once, whole, after every range returned:
 // the whole batch's `args` (as given to the ranges), `before` copied
 // before the first range ran, `modes` gathered from each worker's
@@ -5408,9 +5414,11 @@ enum EktStatus ekt_remote_slots_live(const struct EktRemoteSlots *slots,
 
 // Open a sync log: a recorder of the game's own per-tick state (positions,
 // RNG, entity counts, physics), independent of brains and thinkers.
-// `capacity_bytes` (at least 256) of storage is allocated here and nothing
-// is allocated per tick afterwards. A tick takes 32 bytes, 16 per channel
-// it touched and, unless `EKT_SYNC_HASH_ONLY`, 20 per record plus its data.
+// `capacity_bytes` (at least 256, at most 1 GiB) of storage is allocated
+// here and nothing is allocated per tick afterwards; over 1 GiB, or more
+// than the allocator can give, is `EKT_STATUS_CAPACITY_EXCEEDED`. A tick
+// takes 32 bytes, 16 per channel it touched and, unless
+// `EKT_SYNC_HASH_ONLY`, 20 per record plus its data.
 // `ring_ticks` 0 keeps the first ticks until the storage is full (then
 // keeps hashing without storing); N > 0 keeps the last N ticks (fewer if
 // the storage fills first), for always-on desync and crash capture.

@@ -1024,3 +1024,143 @@ fn a_life_call_with_options_records_with_its_resident_states() {
         ekt_thinker_destroy(th);
     }
 }
+
+/// Records held by `replay`.
+fn records(replay: *mut EktReplay) -> u64 {
+    let mut n = u64::MAX;
+    // SAFETY: live replay, valid out-pointer.
+    assert_eq!(
+        unsafe { ekt_replay_state(replay, &mut n, ptr::null_mut()) },
+        EktStatus::Ok
+    );
+    n
+}
+
+/// A recorded call whose stated view lengths do not fit its `batch_rows`
+/// and `row_stride` is refused with `EKT_STATUS_SHAPE_MISMATCH` before
+/// anything is read or written (round-3 tester: `inputs.len = 3` with 2,000
+/// rows was recorded), with and without think options, as its contract
+/// says; `ekt_replay_record` refuses a wrong stride. A
+/// call larger than the ring is `EKT_STATUS_CAPACITY_EXCEEDED`, also with
+/// nothing written.
+#[test]
+fn a_record_whose_views_do_not_fit_its_rows_is_refused() {
+    let h = load();
+    let (raw, cands) = batch(61, 40);
+    let n = cands.len();
+    let th = thinker(&h, 64);
+    let mut replay = ptr::null_mut();
+    // SAFETY: live handles, valid out-pointer.
+    assert_eq!(
+        unsafe { ekt_replay_create(h.brain, h.adapter, 1 << 20, 64, &mut replay) },
+        EktStatus::Ok
+    );
+    let mut d = vec![EktDecision::default(); n];
+    let before = d.clone();
+    let mut rep = EktThinkReport::default();
+    let mut a = args(&h, &raw, &cands, &mut d);
+    a.out_report = &mut rep;
+    assert_eq!(status(th, &a), EktStatus::Ok);
+    let (runs, list) = candidate_list(n);
+    let q16: Vec<i32> = raw.iter().map(|x| (x * 65536.0) as i32).collect();
+    let record = |a: &EktThinkArgs| {
+        // SAFETY: every array a stated length points at is at least that
+        // long (`raw`, `q16`, `list`) and every row array is `n` long.
+        unsafe { ekt_replay_record_think(replay, a, before.as_ptr(), ptr::null(), ptr::null()) }
+    };
+    let view = |len: usize| EktTensorView {
+        data: raw.as_ptr(),
+        len,
+    };
+    for opts in [false, true] {
+        let mut a = a;
+        if opts {
+            a.candidate_runs = runs.as_ptr().cast();
+            a.candidate_list = list.as_ptr().cast();
+            a.candidate_count = list.len();
+        }
+        for (what, b) in [
+            ("inputs.len 3", {
+                let mut b = a;
+                b.inputs = view(3);
+                b
+            }),
+            ("inputs one value short", {
+                let mut b = a;
+                b.inputs = view(raw.len() - 1);
+                b
+            }),
+            ("row_stride not the adapter's fields", {
+                let mut b = a;
+                b.row_stride = FIELDS - 1;
+                b.inputs = view(n * (FIELDS - 1));
+                b
+            }),
+            ("fixed-point rows short", {
+                let mut b = a;
+                b.inputs = view(0);
+                b.input_format = EKT_INPUT_Q16_16;
+                b.fixed_inputs = q16.as_ptr().cast();
+                b.fixed_input_len = q16.len() - FIELDS;
+                b
+            }),
+            ("row_stride * batch_rows overflows", {
+                let mut b = a;
+                b.row_stride = usize::MAX / 2;
+                b
+            }),
+        ] {
+            assert_eq!(
+                record(&b),
+                EktStatus::ShapeMismatch,
+                "{what}, options {opts}"
+            );
+            assert_eq!(records(replay), 0, "{what}, options {opts}");
+        }
+    }
+    // The older record call: a stride other than the adapter's is refused
+    // too; its inputs are stored as given (as `ekt_thinker_think_cpu`
+    // takes them, failing the rows they do not cover).
+    // SAFETY: `raw` holds `n * (FIELDS - 1)` values and more; every row
+    // array is `n` long.
+    let s = unsafe {
+        ekt_replay_record(
+            replay,
+            0,
+            view(n * (FIELDS - 1)),
+            FIELDS - 1,
+            cands.as_ptr().cast(),
+            n as u32,
+            before.as_ptr(),
+            d.as_ptr(),
+            &rep,
+        )
+    };
+    assert_eq!(s, EktStatus::ShapeMismatch, "ekt_replay_record: row_stride");
+    assert_eq!(records(replay), 0, "ekt_replay_record: row_stride");
+    // A well-formed call still records.
+    assert_eq!(record(&a), EktStatus::Ok);
+    assert_eq!(records(replay), 1);
+    // SAFETY: live handle, destroyed once.
+    unsafe { ekt_replay_destroy(replay) };
+
+    // A ring that holds one record of 4 rows, given a call of 40 rows: a
+    // clean refusal, nothing written.
+    let mut small = ptr::null_mut();
+    let mut cap = 0usize;
+    // SAFETY: live handles, valid out-pointer; destroyed below.
+    while unsafe { ekt_replay_create(h.brain, h.adapter, cap, 4, &mut small) } != EktStatus::Ok {
+        cap += 64;
+    }
+    assert_eq!(
+        // SAFETY: as `record`.
+        unsafe { ekt_replay_record_think(small, &a, before.as_ptr(), ptr::null(), ptr::null()) },
+        EktStatus::CapacityExceeded
+    );
+    assert_eq!(records(small), 0);
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        ekt_replay_destroy(small);
+        ekt_thinker_destroy(th);
+    }
+}
