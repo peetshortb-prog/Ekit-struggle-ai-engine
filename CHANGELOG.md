@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Docs: when to record.** `docs/integration.md` section 7 describes
+  three recording workflows: hash every tick and record only a
+  deterministic re-run after a mismatch; record the next N ticks on
+  demand; record only some NPCs by re-thinking them on a spare thinker
+  (not with a life table). Its replay bullet now records `ekt_think`
+  calls with `ekt_replay_record_think`.
 - **Docs: `docs/lockstep.md` agrees with the 1.0 core.** Its rollback
   table said the thinker needs no snapshot and copied the life table with
   `ekt_life_copy` (experimental); the thinker's last checked tick is

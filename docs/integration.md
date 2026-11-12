@@ -604,11 +604,41 @@ brains of one chain together.
 
 ## 7. Replays and training logs
 
+**When to record.** Recording copies every row of a call (1,156 bytes of
+candidates plus its inputs) into the log's ring; hashing reads the
+decisions only. Because the same inputs give the same bits, a recording
+does not have to be made the first time:
+
+- **Hash always, record on demand.** Every tick, hash the decisions and
+  the life table (`ekt_decisions_hash`, `ekt_life_hash`) and keep what the
+  game needs to re-run a stretch of the match (its saves and inputs, as
+  for a lockstep or replay system). After a mismatch, or with a bug
+  report, re-run that stretch with recording on: the re-run decides the
+  same bits, so its recording is the recording of the bug, and
+  `ekt_replay_check_file` re-decides it anywhere.
+- **Record the next N ticks.** Create the log once, off the tick. When
+  asked (a console command, a test), set a counter to N; while it is above
+  0, copy `out_decisions` before each `ekt_think`, call
+  `ekt_replay_record_think(log, &a, before, ...)` after it, and count down.
+  At 0, `ekt_replay_write` the log off the tick. The ring keeps the newest
+  calls if N outgrows it.
+- **Only these NPCs.** Leave the game's call unrecorded and, the same tick,
+  give the NPCs to watch to a spare thinker (created once, `max_batch` the
+  size of the subset): gather their rows, candidates and last decisions
+  into small arrays in `npc_id` order, call `ekt_think` on the spare
+  thinker with the same tick, and record that call. Rows are decided
+  independently, so the subset gets the bits the full batch gave them
+  (compare to be sure). Not with a life table: the spare call would run
+  the residents' goal clock a second time; record the whole life call
+  instead.
+
 - **Replay log: the bug-report path.** `ekt_replay_create(brain, adapter,
   capacity_bytes, max_rows, &log)` makes a fixed ring; after each
-  `ekt_thinker_think_cpu` call, `ekt_replay_record(log, state_version, raw,
-  stride, candidates, rows, before, after, &report)` copies the call's inputs
-  and outputs into it (no allocation; the oldest calls go when it is full;
+  `ekt_think` call, `ekt_replay_record_think(log, &args, before, modes,
+  life_before)` (section 3, "Replays") copies the call's inputs and outputs
+  into it (the experimental `ekt_replay_record(log, state_version, raw,
+  stride, candidates, rows, before, after, &report)` does the same for the
+  deprecated `ekt_thinker_think_cpu`; no allocation; the oldest calls go when it is full;
   `ekt_replay_state` reports records and drops). Off the pulse,
   `ekt_replay_write(log, path)` saves one self-contained `.ekreplay` file:
   the brain, the adapter and the calls. Files named `.uaereplay` (the
