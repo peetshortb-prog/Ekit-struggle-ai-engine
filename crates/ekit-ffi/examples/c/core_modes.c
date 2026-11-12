@@ -148,6 +148,11 @@ int main(int argc, char **argv) {
         a.out_modes = mode;
         a.out_row_status = status;
         CHECK(ekt_think(thinker, &a));
+        if (rep.rows_failed != 0) {
+            fprintf(stderr, "pulse %u: %u rows failed\n", (unsigned)pulse,
+                    (unsigned)rep.rows_failed);
+            return 1;
+        }
         for (g = 0; g < GUARDS; ++g) {
             if (status[g] != EKT_ROW_STATUS_OK) {
                 fprintf(stderr, "pulse %u, guard %u: row status %u\n", (unsigned)pulse,

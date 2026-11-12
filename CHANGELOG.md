@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Docs and samples check every row, not only the call.** The
+  quickstart program, `core_smoke.c`, `core_modes.c` and `think_args.c`
+  now check the report's `rows_failed` and read `out_row_status`: a call
+  that returns `EKT_STATUS_OK` can still have a row that failed (an
+  infinite input, a reserved word set) and kept its last decision.
 - **Docs: when to record.** `docs/integration.md` section 7 describes
   three recording workflows: hash every tick and record only a
   deterministic re-run after a mismatch; record the next N ticks on

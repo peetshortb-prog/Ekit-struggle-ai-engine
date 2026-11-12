@@ -53,6 +53,8 @@ int main(int argc, char **argv) {
     EktThinker *thinker = NULL;
     EktNpcCandidates npc;
     EktDecision decision;
+    EktThinkReport report;
+    uint32_t row_status = 0;
     EktThinkArgs args = EKT_THINK_ARGS_INIT; /* every option off */
     uint32_t v;
     char name[64];
@@ -87,7 +89,15 @@ int main(int argc, char **argv) {
     args.npcs = &npc;
     args.out_decisions = &decision;
     args.state_version = 1;                /* the game's tick: it must advance */
+    args.out_report = &report;             /* counts: decided, failed, ... */
+    args.out_row_status = &row_status;     /* per row: decided, or why not */
     if (ekt_think(thinker, &args)) return fail("think");
+    /* A call can succeed while a row fails (an infinite input, a reserved
+       word set): that row keeps its last decision. Check every call. */
+    if (report.rows_failed != 0 || row_status != EKT_ROW_STATUS_OK) {
+        fprintf(stderr, "npc 1 not decided: row status %u\n", (unsigned)row_status);
+        return 1;
+    }
     if (ekt_brain_name(brain, EKT_NAME_VERB, decision.action_id, name,
                        sizeof name, &name_len))
         return fail("name");

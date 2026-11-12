@@ -1,6 +1,7 @@
 /* The 1.0 core from C: everything here comes from ekt_core.h alone (the
  * functions covered by the ABI freeze, docs/api-1.0.md), not the full ekt.h.
- * Load the sample brain and adapter, decide three NPCs, name the result,
+ * Load the sample brain and adapter, decide three NPCs (checking every
+ * row's status: a call can succeed while a row fails), name the result,
  * hash the decisions, read why one row decided what it did (the why
  * snapshot of the same call), put the tick on a sync trace, then record the
  * call into a replay, write it and check it re-decides bit for bit. No GPU
@@ -56,6 +57,7 @@ int main(int argc, char **argv) {
     EktThinkReport rep;
     EktThinkArgs args;
     EktWhy why[ROWS];
+    uint32_t row_status[ROWS];
     uint64_t hash = 0, again = 0, tick_hash = 0;
     size_t sync_len = 0;
     EktReplayReport rrep;
@@ -112,13 +114,22 @@ int main(int argc, char **argv) {
     /* Why each row decided what it did, written by the same call. */
     args.out_why = why;
     args.why_size = (uint32_t)sizeof why[0];
+    /* What happened to each row: decided, or why it kept its last decision. */
+    args.out_row_status = row_status;
     CHECK(ekt_think(thinker, &args));
-    if (rep.rows_processed != ROWS) {
-        fprintf(stderr, "expected %u decided rows, got %u\n", ROWS,
-                (unsigned)rep.rows_processed);
+    /* EKT_STATUS_OK says the call ran; a row with an infinite input or a
+     * reserved word set still fails alone and keeps its last decision. */
+    if (rep.rows_processed != ROWS || rep.rows_failed != 0) {
+        fprintf(stderr, "expected %u decided rows, got %u (%u failed)\n", ROWS,
+                (unsigned)rep.rows_processed, (unsigned)rep.rows_failed);
         return 1;
     }
     for (r = 0; r < ROWS; ++r) {
+        if (row_status[r] != EKT_ROW_STATUS_OK) {
+            fprintf(stderr, "npc %u: row status %u\n", (unsigned)cand[r].npc_id,
+                    (unsigned)row_status[r]);
+            return 1;
+        }
         if (fresh[r].action_id >= verb_count ||
             cand[r].legal_verbs[fresh[r].verb_id] != fresh[r].action_id) {
             fprintf(stderr, "row %u: bad decision\n", (unsigned)r);
