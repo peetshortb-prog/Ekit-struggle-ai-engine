@@ -778,6 +778,22 @@ pub const MIN_ROWS_PER_THREAD: u32 = 256;
 /// (SIGKILL) instead of returning `CapacityExceeded`.
 pub const MAX_THINKER_BATCH: u32 = 1 << 24;
 
+/// Largest per-NPC table (1 048 576 entries): `max_residents` of a
+/// [`LifeTable`], `rows` of a
+/// [`MemoryTable`](crate::perception::MemoryTable), `population` of
+/// [`Squads`](crate::Squads) and of a priority [`CrowdCursor`], `max_groups`
+/// of an [`OrderBoard`].
+///
+/// Checked before anything is allocated; a larger size is
+/// [`CoreError::CapacityExceeded`]. For the reason [`MAX_THINKER_BATCH`]
+/// gives: `u32::MAX` asked for up to 2.9 TiB in one fallible reservation,
+/// which an overcommitting OS may grant and then kill the process filling,
+/// and a sanitizer's allocator aborts on. At this bound the largest single
+/// array is a priority crowd's candidates (1.13 GiB at one frame of every
+/// NPC) and a memory table's rows (744 MiB). It is above the census's own
+/// largest population (1 000 000).
+pub const MAX_POPULATION: u32 = 1 << 20;
+
 impl CpuThinker {
     /// Allocate a fixed [`CpuThinker`] workspace for `brain` supporting up to
     /// `max_batch` rows per call and up to `max_trace` sampled traces per call.

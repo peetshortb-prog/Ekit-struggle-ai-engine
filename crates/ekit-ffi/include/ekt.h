@@ -3496,7 +3496,9 @@ enum EktStatus ekt_brain_goal_id(const struct EktBrain *brain,
                                  uint32_t *out_goal_id);
 
 // Create the fixed resident table for `max_residents` residents (sized from
-// the game's own RAM budget; nothing grows later).
+// the game's own RAM budget; nothing grows later). At most 1048576
+// (`1 << 20`); a larger value returns `EKT_STATUS_CAPACITY_EXCEEDED` without
+// allocating.
 //
 // # Safety
 // `out` valid for a pointer write.
@@ -3877,7 +3879,10 @@ enum EktStatus ekt_crowd_create(uint32_t population, struct EktCrowd **out);
 // same rows: fixed-rows mode stays repeatable. `ekt_thinker_think_budget`
 // and `ekt_remote_think_budget` take it unchanged; the report's `first_row`
 // is `UINT32_MAX`, and the frame is applied with `ekt_budget_apply_rows` and
-// `ekt_crowd_decided_rows`. Allocates here only.
+// `ekt_crowd_decided_rows`. Allocates here only. `population` is at most
+// 1048576 (`1 << 20`) and the scratch at most 1 GiB
+// (`min(max_rows, population) * row_stride` floats); more returns
+// `EKT_STATUS_CAPACITY_EXCEEDED` without allocating.
 //
 // # Safety
 // `out` must be valid for a pointer write.
@@ -4115,7 +4120,9 @@ enum EktStatus ekt_shares_report(const struct EktShares *shares, struct EktShare
 // Create a squad table for `population` NPCs (at least 1), nobody following
 // anyone. A follower copies its leader's decision and takes no row of
 // thinking, on the CPU or the GPU: the visible crowd can be larger than the
-// think list. Sized here; never grows.
+// think list. Sized here; never grows. `population` is at most 1048576
+// (`1 << 20`); a larger value returns `EKT_STATUS_CAPACITY_EXCEEDED` without
+// allocating.
 //
 // # Safety
 // `out` valid for a pointer write.
@@ -4519,8 +4526,10 @@ enum EktStatus ekt_memory_config_default(struct EktMemoryConfig *out);
 // `*_decay` fields of `EktMemoryConfig`.
 float ekt_memory_half_life_decay(uint32_t pulses);
 
-// Create a memory table of `rows` NPC rows (`>= 1`), every row fresh.
-// The only allocation the table makes; nothing allocates per pulse.
+// Create a memory table of `rows` NPC rows (`1..=1048576`, `1 << 20`), every
+// row fresh. A larger `rows` returns `EKT_STATUS_CAPACITY_EXCEEDED` without
+// allocating. The only allocation the table makes; nothing allocates per
+// pulse.
 //
 // # Safety
 // `config` valid for a read; `out` valid for a write.
@@ -4796,7 +4805,9 @@ enum EktStatus ekt_order_code(const char *name, uint32_t *out_code);
 
 // Create an order board for groups `0..max_groups` (at least 1), all
 // empty. One board serves one chain of command (or one side); pass it to
-// every `ekt_thinker_think_routine` call of that chain.
+// every `ekt_thinker_think_routine` call of that chain. `max_groups` is at
+// most 1048576 (`1 << 20`); a larger value returns
+// `EKT_STATUS_CAPACITY_EXCEEDED` without allocating.
 //
 // # Safety
 // `out` valid for a pointer write.
