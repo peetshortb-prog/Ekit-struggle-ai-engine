@@ -48,13 +48,22 @@ games must not mix versions.
   `ekt_core.h`; `CHANGELOG.md` has `## Unreleased` (pull requests) or a
   dated `## X.Y.Z` section that is not empty (release); the tag is exactly
   `v` + the workspace version.
-- `scripts/check-abi.py` (every pull request, `c-abi` job): compares the
-  pull request's `ekt.h` with the base branch's: every function keeps its
+- `scripts/check-abi.py` compares `ekt.h` with two references:
+  the base branch's (every pull request, `c-abi` job), which catches a
+  change to a value added since the last release, and the latest release
+  tag's (every pull request and every push to `main`, `c-abi-release` job),
+  which is the release promise itself. In both: every function keeps its
   return and parameter types, every `EKT_*` constant and enumerator keeps its
   value, every struct keeps its size and alignment and every field that keeps
   its name keeps its offset and type (sizes and offsets are compiled, not
   guessed). Additions pass. Renaming a reserved field passes (that is how
   ABI 1 grows). Anything else fails unless `EKT_ABI_VERSION` went up.
+  Two enumerators of one enum with the same value always fail, ABI bump or
+  not, and so does a new header that does not compile. When the base branch's
+  header does not compile, the base comparison is skipped with a warning
+  (the script exits 3 and only the `c-abi` job turns that into a pass, so
+  the pull request that repairs `main` can merge); the release-tag
+  comparison and the duplicate-value check still apply.
   Naming rule: when new fields take words from a reserved array, the array
   that is left gets the next number (`reserved` -> `reserved2`,
   `reserved_tail` -> `reserved_tail2`, then `reserved_tail3`, ...), in the
@@ -92,7 +101,9 @@ on pull requests.
      format moved since the last release, say so in the first lines of the
      section.
    - `scripts/check-version.sh vX.Y.Z` passes locally.
-4. **Merge it**, then tag the merge commit and push the tag:
+4. **Merge it**, check that the C ABI jobs (`c-abi-release` on `main`) are
+   green on the commit being tagged, then tag the merge commit and push the
+   tag:
    `git tag -a vX.Y.Z -m "Ekit X.Y.Z" && git push origin vX.Y.Z`.
    A pre-release is `vX.Y.Z-rc.1` (the release is marked pre-release).
 5. **The Release workflow** builds every target, signs where the secrets are
