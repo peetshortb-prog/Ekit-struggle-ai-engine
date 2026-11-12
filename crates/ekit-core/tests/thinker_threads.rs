@@ -48,8 +48,8 @@ fn cands(rows: usize, a: usize, rng: &mut Lcg) -> Vec<NpcCandidates> {
             // Some rows have no legal verb at all.
             let lc = (rng.next() as usize % (a.min(16) + 1)).min(a);
             c.legal_count = lc as u32;
-            for v in 0..lc {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..lc].iter_mut().enumerate() {
+                *slot = v as u32;
             }
             c
         })

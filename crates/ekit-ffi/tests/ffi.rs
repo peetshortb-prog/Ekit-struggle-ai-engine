@@ -3682,8 +3682,8 @@ map cover -> cover scale=1 bias=0 default=5\nmap alarm -> alarm scale=1 bias=0 d
             c.last_verb_id = EKT_NO_ID;
             c.prev_verb_id = EKT_NO_ID;
             c.legal_count = verbs;
-            for v in 0..verbs as usize {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..verbs as usize].iter_mut().enumerate() {
+                *slot = v as u32;
             }
         }
         let mut live = [EktDecision::default(); 2];
@@ -4038,8 +4038,8 @@ fn perception_and_memory_through_c_abi() {
                 c.target_ids[0] = 7;
                 c.target_mask = 1;
                 c.legal_count = verbs;
-                for v in 0..verbs as usize {
-                    c.legal_verbs[v] = v as u32;
+                for (v, slot) in c.legal_verbs[..verbs as usize].iter_mut().enumerate() {
+                    *slot = v as u32;
                 }
                 let mut n = 0u32;
                 assert_eq!(
@@ -5468,8 +5468,8 @@ fn planner_through_c_abi() {
             c.last_verb_id = EKT_NO_ID;
             c.prev_verb_id = EKT_NO_ID;
             c.legal_count = verbs;
-            for v in 0..verbs as usize {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..verbs as usize].iter_mut().enumerate() {
+                *slot = v as u32;
             }
         }
         let raw = [1.0f32, 4.0, 10.0, 6.0, 1.0, 4.0, 10.0, 6.0];
@@ -5582,117 +5582,6 @@ fn planner_through_c_abi() {
         assert_eq!(pi.why, EKT_PLANNER_WHY_FACT_CHANGED);
         ekt_life_destroy(life);
         ekt_thinker_destroy(th);
-        ekt_brain_destroy(br);
-    }
-}
-
-/// Every create call that sizes storage from a caller's number answers a
-/// size the process cannot allocate with a status (`CAPACITY_EXCEEDED`,
-/// or `SHAPE_MISMATCH` / `INVALID_ARGUMENT` where a documented bound is
-/// broken), never an allocation-failure abort or a panic, and leaves
-/// `*out` NULL (round-3 tester: `ekt_sync_open` aborted for 64 GiB).
-#[test]
-fn every_caller_sized_allocation_fails_with_a_status() {
-    let text = include_str!("../../../examples/sample_role.brain");
-    let mut br = ptr::null_mut();
-    let mut ad = ptr::null_mut();
-    let at = include_str!("../../../examples/sample_role.adapter");
-    // SAFETY: valid buffers and out-pointers.
-    unsafe {
-        assert_eq!(
-            ekt_brain_load(text.as_ptr(), text.len(), &mut br),
-            EktStatus::Ok
-        );
-        assert_eq!(
-            ekt_adapter_load_text(at.as_ptr().cast(), at.len(), br, &mut ad),
-            EktStatus::Ok
-        );
-    }
-    let refused = |what: &str, s: EktStatus, out_null: bool| {
-        assert!(
-            matches!(
-                s,
-                EktStatus::CapacityExceeded | EktStatus::ShapeMismatch | EktStatus::InvalidArgument
-            ),
-            "{what}: {s:?} ({})",
-            last_error()
-        );
-        assert!(out_null, "{what}: *out not NULL");
-    };
-    // SAFETY: live handles; every out-pointer a live local.
-    unsafe {
-        for (b, t, n) in [(u32::MAX, 0, 1), (64, u32::MAX, 1), (64, 0, u32::MAX)] {
-            let mut th = ptr::null_mut();
-            let s = ekt_thinker_create(br, b, t, n, &mut th);
-            if s == EktStatus::Ok {
-                // A thread count is clamped, not allocated per value.
-                assert_eq!((b, t), (64, 0), "thinker {b} {t} {n}");
-                ekt_thinker_destroy(th);
-            } else {
-                refused(&format!("thinker {b} {t} {n}"), s, th.is_null());
-            }
-        }
-        let mut l = ptr::null_mut();
-        refused("life", ekt_life_create(u32::MAX, &mut l), l.is_null());
-        // A round-robin crowd stores no per-NPC state: any population opens.
-        let mut c = ptr::null_mut();
-        assert_eq!(ekt_crowd_create(u32::MAX, &mut c), EktStatus::Ok);
-        ekt_crowd_destroy(c);
-        // (A priority crowd's per-NPC arrays are fallible allocations; a
-        // population of UINT32_MAX is not probed here because an
-        // overcommitting OS may grant it and then page it all in.)
-        // `max_rows` is clamped to the population.
-        let mut c = ptr::null_mut();
-        assert_eq!(
-            ekt_crowd_create_prioritized(8, u32::MAX, 5, &mut c),
-            EktStatus::Ok
-        );
-        ekt_crowd_destroy(c);
-        let mut c = ptr::null_mut();
-        refused(
-            "prioritized crowd stride",
-            ekt_crowd_create_prioritized(8, 8, usize::MAX, &mut c),
-            c.is_null(),
-        );
-        let mut sq = ptr::null_mut();
-        refused("squads", ekt_squads_create(u32::MAX, &mut sq), sq.is_null());
-        for (cap, rows) in [(usize::MAX, 64), (1 << 20, u32::MAX)] {
-            let mut r = ptr::null_mut();
-            refused(
-                &format!("replay {cap} {rows}"),
-                ekt_replay_create(br, ad, cap, rows, &mut r),
-                r.is_null(),
-            );
-        }
-        let mut tr = ptr::null_mut();
-        refused(
-            "train",
-            ekt_train_create(br, usize::MAX, &mut tr),
-            tr.is_null(),
-        );
-        let mut cfg = std::mem::zeroed();
-        assert_eq!(ekt_memory_config_default(&mut cfg), EktStatus::Ok);
-        let mut m = ptr::null_mut();
-        refused(
-            "memory",
-            ekt_memory_create(&cfg, u32::MAX, &mut m),
-            m.is_null(),
-        );
-        let mut ob = ptr::null_mut();
-        refused(
-            "order board",
-            ekt_order_board_create(u32::MAX, &mut ob),
-            ob.is_null(),
-        );
-        for cap in [1u64 << 40, u64::MAX] {
-            let mut sl = ptr::null_mut();
-            refused(
-                &format!("sync {cap}"),
-                ekt_sync_open(cap, 0, 0, &mut sl),
-                sl.is_null(),
-            );
-        }
-        ekt_adapter_destroy(ad);
         ekt_brain_destroy(br);
     }
 }

@@ -37,7 +37,7 @@
 
 use crate::brain::{Brain, MAX_TARGETS, MAX_TARGET_FEATURES, NO_ID, PLAN_LEN};
 use crate::plan::{PlanInfo, PlanReport, PlanStatus, PlanWhy, Planner};
-use crate::thinker::NpcCandidates;
+use crate::thinker::{NpcCandidates, MAX_POPULATION};
 
 /// The target goal `g` is aimed at when it is picked: the nominated legal
 /// target with the highest finite `game score + sum(target feature *
@@ -186,10 +186,17 @@ fn filled<T: Clone>(n: usize, v: T) -> Result<Vec<T>> {
 }
 
 impl LifeTable {
-    /// Allocate the table for `max_residents` residents. Nothing grows later.
+    /// Allocate the table for `max_residents` residents (`1..=`
+    /// [`MAX_POPULATION`]; more is `CapacityExceeded` before anything is
+    /// allocated). Nothing grows later.
     pub fn new(max_residents: u32) -> Result<Self> {
         if max_residents == 0 {
             return Err(CoreError::InvalidShape("max_residents must be >= 1"));
+        }
+        if max_residents > MAX_POPULATION {
+            return Err(CoreError::CapacityExceeded(
+                "max_residents above MAX_POPULATION (1048576)",
+            ));
         }
         let n = max_residents as usize;
         Ok(Self {

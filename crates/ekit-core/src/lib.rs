@@ -153,7 +153,7 @@ pub use thinker::{
     apply_decisions, legal_slot, q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun,
     CandidateSet, CpuThinker, Decision, FieldMapping, Inputs, NpcCandidates, ObservationAdapter,
     RowStatus, SourceSpan, ThinkArgs, ThinkOut, ThinkReport, TraceEntry, TraceReason, Why, WhyTerm,
-    WhyVerb, WhyVeto, MAX_RUN_CANDIDATES, MAX_THINKER_BATCH, MAX_THINKER_THREADS,
+    WhyVerb, WhyVeto, MAX_POPULATION, MAX_RUN_CANDIDATES, MAX_THINKER_BATCH, MAX_THINKER_THREADS,
     MIN_ROWS_PER_THREAD, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
     TARGET_FEATURE_SLOTS, THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES,
     WHY_VERSION,

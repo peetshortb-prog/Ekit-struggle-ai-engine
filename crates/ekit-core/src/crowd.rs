@@ -38,7 +38,11 @@
 //! rows: fixed-rows mode stays repeatable.
 
 use crate::error::{CoreError, Result};
-use crate::thinker::{Decision, NpcCandidates};
+use crate::thinker::{Decision, NpcCandidates, MAX_POPULATION};
+
+/// Most raw floats in a priority crowd's scratch (`rows * row_stride`): 1 GiB,
+/// the replay ring's bound. Checked before anything is allocated.
+const MAX_PRIORITY_SCRATCH_FLOATS: usize = (1 << 30) / std::mem::size_of::<f32>();
 
 /// Default starvation boost per frame waited (priority units).
 pub const DEFAULT_STARVATION_BOOST: f32 = 1.0;
@@ -282,6 +286,9 @@ impl CrowdCursor {
     /// the brain's features are passed directly is not allowed, pass the
     /// feature count). Every priority starts at `0`, every age at `0`, the
     /// starvation boost at [`DEFAULT_STARVATION_BOOST`]. Allocates here only.
+    /// `population` is at most [`MAX_POPULATION`] and the scratch at most
+    /// 1 GiB (`min(max_rows, population) * row_stride` floats); more is
+    /// `CapacityExceeded` before anything is allocated.
     /// A waiting NPC is reached within about `(highest priority - its
     /// priority) / boost` frames plus the drain (see the module docs).
     pub fn with_priority(population: u32, max_rows: u32, row_stride: usize) -> Result<Self> {
@@ -291,12 +298,22 @@ impl CrowdCursor {
                 "priority crowd needs max_rows >= 1 and row_stride >= 1",
             ));
         }
+        if population > MAX_POPULATION {
+            return Err(CoreError::CapacityExceeded(
+                "priority crowd population above MAX_POPULATION (1048576)",
+            ));
+        }
         let rows = (max_rows.min(population)) as usize;
         let raw_len = rows
             .checked_mul(row_stride)
             .ok_or(CoreError::CapacityExceeded(
                 "priority scratch size overflow",
             ))?;
+        if raw_len > MAX_PRIORITY_SCRATCH_FLOATS {
+            return Err(CoreError::CapacityExceeded(
+                "priority scratch (rows * row_stride floats) over 1 GiB",
+            ));
+        }
         let oom = || CoreError::CapacityExceeded("not enough memory for the priority crowd");
         let n = population as usize;
         c.priority = Some(Priority {
