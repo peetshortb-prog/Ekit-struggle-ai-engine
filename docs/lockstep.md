@@ -70,7 +70,7 @@ hash log, and a final job checks that every log is identical.
 uint64_t h;
 ekt_decisions_hash(live, n, tick, &h);  /* this tick's decisions */
 ekt_life_hash(life, h, &h);             /* + goals, plans, memory (if you use life) */
-ekt_memory_hash(memory, h, &h);         /* + perception memory (if you use it) */
+ekt_memory_hash(memory, h, &h);         /* + perception memory (experimental) */
 ```
 
 Rust: `ekit_core::decisions_hash(&decisions, tick)`,
@@ -164,13 +164,14 @@ fresh 3-row table with the default config, seed 0: `0xb5804fb9a3c5457b`.
 2. **Same order.** Fill rows in a fixed order (unit id, not a hash map's
    iteration order). Pick the nominated targets with a deterministic
    tie-break (the demo sorts by `(distance, unit id)`).
-3. **Same calls.** The same brain and adapter files (check
-   `ekt_brain_version` / a file hash in the lobby), the same per-tick call
-   sequence, `pulse` = the simulation tick. Swap brains only at a tick all
+3. **Same calls.** The same brain and adapter files (compare a hash of
+   each file in the lobby; `ekt_brain_version` is experimental), the same
+   per-tick call sequence, `pulse` = the simulation tick. Swap brains only at a tick all
    peers agreed on.
 4. **Hash after the decision call, every tick.** Hash the live decision
-   buffer after `ekt_thinker_think_cpu` / `ekt_thinker_think_life` (and
-   `ekt_decisions_apply` if you use it), then the life table. Seed with the
+   buffer after `ekt_think` (after the last `ekt_think_range` of the tick
+   when you split it, and after `ekt_decisions_apply` if you use it), then
+   the life table. Seed with the
    tick number so a mismatch names the tick, and send the hash in the next
    input message. Hashing your own game state too is good practice; the AI
    hash then tells you whether the AI or the rest of the game diverged
@@ -180,7 +181,14 @@ fresh 3-row table with the default config, seed 0: `0xb5804fb9a3c5457b`.
    `--perturb` output is that report. Record the match with `ekt_replay_*`
    and the developer can re-decide the exact rows offline.
 
-**Crowds and budgets.** A crowd decides a fixed number of rows per frame by
+**Bounding a frame.** Decide a fixed number of rows per frame with a
+cursor of your own over `ekt_think_range` ([integration.md, "Bounding a
+frame"](integration.md#bounding-a-frame-10-core)): which NPC is decided on
+which frame then depends only on the frame number, the same on every peer.
+The cursor is game state: send it nowhere, but save it with each rollback
+frame.
+
+**Crowds and budgets (experimental).** A crowd decides a fixed number of rows per frame by
 default (`ekt_crowd_set_fixed_rows` changes it), regardless of time. Do not
 opt in to the wall-clock budget (`ekt_crowd_set_fixed_rows(crowd, 0)`) in a
 lockstep game: it adapts its row cap to the time each frame took, and time
@@ -199,7 +207,18 @@ for crowds that only one machine simulates.
   up) over worker threads. The decisions are bit for bit what one thread
   gives (`tests/thinker_threads.rs`), so the thread count may differ between
   peers.
-- `ekt_thinker_think_life` always runs on the calling thread.
+- A call with a life table or any `ekt_think` option runs on the calling
+  thread; split it yourself with `ekt_think_range`, one thinker per worker
+  (a life batch is not split: it is one call).
+- **Each worker's thinker checks its own ticks.** A range call accepts the
+  tick of that thinker's last call, so one tick's ranges may share a
+  thinker, and every thinker must see the tick advance from one tick to
+  the next. After a loaded save or a new match, set `EKT_THINK_RESET_TICK`
+  on each worker thinker's first call, not only the first worker's. In a
+  rollback, restore each worker's thinker too: `ekt_snapshot(worker,
+  NULL, NULL, ...)` holds only its last tick (48 bytes,
+  `spec/snapshot-v1.md`), or set `EKT_THINK_RESET_TICK` on each worker's
+  first call after the rollback.
 - The hash functions are pure; call them from any thread.
 
 ## Float modes (flush-to-zero, rounding)
@@ -229,15 +248,31 @@ decision depends on:
 |---|---|---|
 | your game state (positions, health, ...) | yes | your own copy |
 | the verb clock you send in candidates (`last_verb_id`, `prev_verb_id`, `verb_age_pulses`) | yes | it is game state |
+| the NPCs' modes (`mode_id`, `mode_age_pulses`) | yes, for a brain with modes | they are game state: the row fields you send back from `out_modes` |
 | the live decision buffer | yes | `memcpy` of the `EktDecision` array: it is in/out, a row that fails or has no legal verb keeps last tick's decision |
-| the resident table (goals, plans, memory) | yes, if you use life | `ekt_life_copy(snapshot, live)`; restore with `ekt_life_copy(live, snapshot)` (Rust: `LifeTable::copy_from`); no allocation |
-| a crowd cursor (`EktCrowd`) | yes, if you use budgets | fixed rows: its position, restored with `ekt_crowd_seek` |
-| the thinker (`EktThinker`) | no | scratch only, nothing carries over between calls |
+| the thinker's last checked tick | yes | `ekt_snapshot(thinker, life, NULL, buf, len, &n)` into the frame, `ekt_restore` from it; one buffer holds the thinker's tick and the resident table. Nothing else carries over between calls |
+| the resident table (goals, plans, memory) | yes, if you use life | in the same `ekt_snapshot` buffer (the experimental `ekt_life_copy` copies a table into a spare `EktLife` instead) |
+| your frame cursor ("Bounding a frame") | yes, if you slice frames | it is game state |
+| an experimental crowd cursor (`EktCrowd`) | yes, if you use one | fixed rows: its position, restored with `ekt_crowd_seek` |
 | brain and adapter | no | read-only; just re-simulate with the brain that was live at that tick |
 
-Keep one spare `EktLife` per saved tick (created once at match start, all
-with the same `max_residents`), so a snapshot is a copy, never an
-allocation. The demo keeps `max latency + 2` snapshots in a ring
+**The AI state in your frame.** Keep the snapshot in the game's own saved
+frame and make every step
+
+```text
+ekt_restore(from the previous frame)  ->  ekt_think  ->  ekt_snapshot(into this frame)
+```
+
+so a rollback is not a special case: re-run the steps from an older frame.
+The restore puts back the thinker's last tick with the resident table,
+which is why the older tick is accepted without `EKT_THINK_RESET_TICK`.
+`crates/ekit-ffi/examples/c/core_rollback.c` does this with `ekt_core.h`
+alone (16 NPCs with a life table, rolled back 7 ticks: the same hashes;
+again with a late input: that tick's hash differs).
+
+Size each frame's AI buffer once, at match start (`ekt_snapshot` with
+`buf` NULL reports the bytes), so a snapshot is a copy into memory you
+own, never an allocation. The demo keeps `max latency + 2` snapshots in a ring
 (`Snapshot` in `examples/lockstep/main.rs`), and the hash it records for a
 re-simulated tick replaces the predicted one; once every input of a tick is
 confirmed, that tick's hash and every decision row equal the plain run's.

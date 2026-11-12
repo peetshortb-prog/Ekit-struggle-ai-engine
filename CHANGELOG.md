@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Docs: `docs/lockstep.md` agrees with the 1.0 core.** Its rollback
+  table said the thinker needs no snapshot and copied the life table with
+  `ekt_life_copy` (experimental); the thinker's last checked tick is
+  state, and `ekt_snapshot` / `ekt_restore` hold it with the life table.
+  The page now shows the "state in your frame" step (restore from the
+  previous frame, think, snapshot into this frame; `core_rollback.c`),
+  the rule that each worker's thinker checks its own ticks (reset or
+  restore each one), the frame cursor as game state, and hashes after
+  `ekt_think` instead of the deprecated calls.
 - **Docs: what a call reads from a row, and what `EKT_THINK_UNCHECKED`
   gives up.** `docs/integration.md` lists every field a call reads per
   row, says the rows are caller-owned and may be updated in place, and
