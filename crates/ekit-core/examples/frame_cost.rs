@@ -71,8 +71,8 @@ fn rows(brain: &Brain, targets: usize, trace_every: u32) -> Vec<NpcCandidates> {
             }
             let legal = a.min(64);
             c.legal_count = legal as u32;
-            for v in 0..legal {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..legal].iter_mut().enumerate() {
+                *slot = v as u32;
             }
             c.last_verb_id = (r % a) as u32;
             c
