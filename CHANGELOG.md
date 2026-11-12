@@ -18,6 +18,10 @@
   assert the 32-bit layout of `EktThinkArgs` too. A layout check for
   another pointer width no longer leaves a stray `;` (strict C refused
   the header on a 32-bit compiler).
+- `ekt.h` compiles as C11 with 32-bit pointers: the layout checks of
+  `EktCensusBuffers` and `EktAllocator` (both hold pointers) asserted
+  their 64-bit sizes on every target. Found by building the header with
+  32-bit MSVC; the layout tests now pass on `i686-pc-windows-msvc`.
 - **The 1.0 core list is final: 39 functions and one reserved slot.**
   `ekt_core.h` was never in a release, so this is the last time functions
   can move without breaking anyone. Five leave it (they stay in `ekt.h`

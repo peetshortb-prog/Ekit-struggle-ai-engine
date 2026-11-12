@@ -430,7 +430,8 @@ fn malformed_args_are_refused_before_anything_is_decided() {
         EktStatus::InvalidArgument,
         "struct_size inside the reserved words",
     );
-    a.struct_size = std::mem::offset_of!(EktThinkArgs, out_traces) as u32 + 4;
+    // Two bytes in: inside the pointer whatever its width.
+    a.struct_size = std::mem::offset_of!(EktThinkArgs, out_traces) as u32 + 2;
     check(&a, EktStatus::InvalidArgument, "struct_size inside a field");
     a.struct_size = std::mem::offset_of!(EktThinkArgs, out_traces) as u32 - 8;
     check(

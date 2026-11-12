@@ -224,6 +224,8 @@ const POINTER_SIZED: &[&str] = &[
     "EktTensorViewMut",
     "EktThinkArgs",
     "EktRemoteOptions",
+    "EktCensusBuffers",
+    "EktAllocator",
 ];
 
 /// The layout checks for the end of `ekt.h`: size and every field offset of
@@ -376,6 +378,9 @@ fn pointer_sized_types_are_listed() {
     for src in [
         include_str!("../src/lib.rs"),
         include_str!("../src/remote.rs"),
+        include_str!("../src/sync.rs"),
+        include_str!("../src/census.rs"),
+        include_str!("../src/console.rs"),
     ] {
         let mut current: Option<&str> = None;
         let mut after_repr = false;
