@@ -2918,8 +2918,11 @@ enum EktStatus ekt_replay_record_squad(struct EktReplay *replay,
 // the file keeps its older format. `args->adapter` must be the replay's
 // adapter (the one given to `ekt_replay_create`, or one equal to it):
 // `EKT_STATUS_INVALID_ARGUMENT` otherwise (also for NULL), since the
-// replay re-decides every call with its own adapter. The inputs must be
-// exactly `batch_rows * row_stride` values. A batch decided with
+// replay re-decides every call with its own adapter. `row_stride` must be
+// the adapter's field count and the inputs (`inputs.len`, or
+// `fixed_input_len` for fixed-point rows) exactly `batch_rows *
+// row_stride` values: `EKT_STATUS_SHAPE_MISMATCH` otherwise, nothing
+// recorded. A batch decided with
 // `ekt_think_range` is recorded once, whole, after every range returned:
 // the whole batch's `args` (as given to the ranges), `before` copied
 // before the first range ran, `modes` gathered from each worker's

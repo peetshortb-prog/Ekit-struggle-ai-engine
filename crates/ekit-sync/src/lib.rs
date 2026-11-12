@@ -112,6 +112,8 @@ pub const NO_ENTITY: u64 = u64::MAX;
 
 /// The most channels one log holds.
 pub const MAX_CHANNELS: usize = 256;
+/// The largest [`SyncOptions::capacity_bytes`]: 1 GiB.
+pub const MAX_CAPACITY_BYTES: usize = 1 << 30;
 /// The longest channel name, in UTF-8 bytes.
 pub const MAX_NAME_LEN: usize = 63;
 
@@ -250,6 +252,9 @@ pub enum SyncError {
     /// A record longer than `u32::MAX` bytes, or a typed record whose length
     /// is not a whole number of elements.
     BadLength,
+    /// [`SyncOptions::capacity_bytes`] over [`MAX_CAPACITY_BYTES`], or
+    /// more memory than the allocator can give (the message says which).
+    TooLarge(&'static str),
     /// `write` into a buffer smaller than [`SyncLog::encoded_len`].
     BufferTooSmall {
         /// The bytes the file needs.
@@ -273,6 +278,7 @@ impl fmt::Display for SyncError {
                 f,
                 "record length is over u32::MAX or not a whole number of elements"
             ),
+            Self::TooLarge(m) => write!(f, "sync log storage too large: {m}"),
             Self::BufferTooSmall { needed } => write!(f, "the file needs {needed} bytes"),
         }
     }

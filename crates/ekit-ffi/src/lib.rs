@@ -8485,9 +8485,13 @@ pub unsafe extern "C" fn ekt_replay_destroy(replay: *mut EktReplay) {
 /// Record one `ekt_thinker_think_cpu` call: the arguments it was given
 /// (`state_version`, `raw_or_features` with `row_stride` floats per row,
 /// `candidates`, and `before`, the decisions it started from) and what it
-/// returned (`after`, `report`); all row arrays are `batch_rows` long. Drops
-/// the oldest records to make room; a call larger than the whole ring is
-/// refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
+/// returned (`after`, `report`); all row arrays are `batch_rows` long.
+/// `row_stride` must be the adapter's field count
+/// (`EKT_STATUS_SHAPE_MISMATCH` otherwise, nothing recorded);
+/// `raw_or_features` is stored as given, as `ekt_thinker_think_cpu` took
+/// it (rows it does not cover failed and fail again when re-decided).
+/// Drops the oldest records to make room; a call larger than the whole
+/// ring is refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 ///
 /// Records an `ekt_think` call too, but not its candidate, outcome or
 /// fixed-point options: a call that used one (`report->think_options` not
@@ -8845,8 +8849,11 @@ pub unsafe extern "C" fn ekt_replay_record_life(
 /// the file keeps its older format. `args->adapter` must be the replay's
 /// adapter (the one given to `ekt_replay_create`, or one equal to it):
 /// `EKT_STATUS_INVALID_ARGUMENT` otherwise (also for NULL), since the
-/// replay re-decides every call with its own adapter. The inputs must be
-/// exactly `batch_rows * row_stride` values. A batch decided with
+/// replay re-decides every call with its own adapter. `row_stride` must be
+/// the adapter's field count and the inputs (`inputs.len`, or
+/// `fixed_input_len` for fixed-point rows) exactly `batch_rows *
+/// row_stride` values: `EKT_STATUS_SHAPE_MISMATCH` otherwise, nothing
+/// recorded. A batch decided with
 /// `ekt_think_range` is recorded once, whole, after every range returned:
 /// the whole batch's `args` (as given to the ranges), `before` copied
 /// before the first range ran, `modes` gathered from each worker's
@@ -11265,7 +11272,16 @@ pub unsafe extern "C" fn ekt_replay_record_routine(
         // SAFETY: valid 1-element stack array; caller contract on the input view.
         let ins = unsafe { bind_inputs(one.as_ptr(), 1) }?;
         let n = batch_rows as usize;
-        let zero_modes = vec![ekit_core::ModeState::default(); if modes.is_null() { n } else { 0 }];
+        // Fallible: `batch_rows` is the caller's number (no abort on failure).
+        let mut zero_modes = Vec::new();
+        let zn = if modes.is_null() { n } else { 0 };
+        zero_modes.try_reserve_exact(zn).map_err(|_| {
+            fail(
+                EktStatus::CapacityExceeded,
+                "not enough memory for batch_rows default modes",
+            )
+        })?;
+        zero_modes.resize(zn, ekit_core::ModeState::default());
         // SAFETY: non-null, aligned, valid for their counts by contract; the C
         // and core structs share their `#[repr(C)]` layout.
         let (cands, bef, aft, rep, ms, ri, ro, bd) = unsafe {
@@ -11334,7 +11350,13 @@ pub unsafe extern "C" fn ekt_lint_orders(
         if brains.is_null() && count > 0 {
             return Err(fail(EktStatus::NullPointer, "brains is NULL"));
         }
-        let mut list: Vec<&Brain> = Vec::with_capacity(count as usize);
+        let mut list: Vec<&Brain> = Vec::new();
+        list.try_reserve_exact(count as usize).map_err(|_| {
+            fail(
+                EktStatus::CapacityExceeded,
+                "not enough memory for count brains",
+            )
+        })?;
         for i in 0..count as usize {
             // SAFETY: valid for `count` reads by contract.
             let p = unsafe { *brains.add(i) };
