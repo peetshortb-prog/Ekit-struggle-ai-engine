@@ -10,6 +10,45 @@ use ekit_core::{
     ThinkReport, Why, NO_ID, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
 };
 
+/// Records the largest single allocation of each thread, so a test can
+/// check that a malformed file makes no huge one (CI's fuzz job runs with
+/// `-malloc_limit_mb=512`: one allocation past that is an out-of-memory).
+struct Largest;
+
+thread_local! {
+    static LARGEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn note_alloc(size: usize) {
+    let _ = LARGEST.try_with(|c| c.set(c.get().max(size)));
+}
+
+// SAFETY: forwards to `System`; only records sizes.
+unsafe impl std::alloc::GlobalAlloc for Largest {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        note_alloc(l.size());
+        // SAFETY: forwarded GlobalAlloc contract.
+        unsafe { std::alloc::System.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
+        note_alloc(l.size());
+        // SAFETY: forwarded GlobalAlloc contract.
+        unsafe { std::alloc::System.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        // SAFETY: forwarded GlobalAlloc contract.
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
+        note_alloc(n);
+        // SAFETY: forwarded GlobalAlloc contract.
+        unsafe { std::alloc::System.realloc(p, l, n) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Largest = Largest;
+
 const BRAIN: &str = include_str!("../../../examples/sample_role.brain");
 const ADAPTER: &str = include_str!("../../../examples/sample_role.adapter");
 const FIELDS: usize = 5;
@@ -450,4 +489,137 @@ fn a_think_record_whose_inputs_are_not_rows_times_row_stride_is_refused() {
         .outcomes(&k.outcomes);
     let err = log.record_think(&call).unwrap_err();
     assert!(err.to_string().contains("rows * row_stride"), "{err}");
+}
+
+/// A small valid format-12 file: one think record with every part
+/// (Q48.16 rows, candidates, outcomes, chosen candidates, modes).
+fn tiny_think_file() -> Vec<u8> {
+    let brain = Brain::from_text(
+        "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\n\
+         safe_action = hold\nsurvive_action = hold\nfeatures = hp\n\n\
+         action hold\n  feature hp 1.0\n\naction go\n  feature hp -1.0\n",
+    )
+    .unwrap();
+    let ad = ObservationAdapter::from_text(
+        "schema_version = 1\nmap h -> hp scale=1.0 bias=0.0 default=0.0\n",
+        &brain,
+    )
+    .unwrap();
+    let mut npc = NpcCandidates {
+        npc_id: 1,
+        legal_count: 2,
+        ..NpcCandidates::default()
+    };
+    npc.legal_verbs[..2].copy_from_slice(&[0, 1]);
+    let npcs = [npc];
+    let runs = [CandidateRun { first: 0, count: 1 }];
+    let list = [Candidate {
+        id: 9,
+        action_id: NO_ID,
+        score: 0.25,
+        features: [0.5, 0.0, 0.0, 0.0],
+        reserved: 0,
+    }];
+    let outcomes = [OUTCOME_RUNNING];
+    let ints = [3i64 << 16];
+    let before = [Decision::default()];
+    let mut live = before;
+    let mut chosen = [0u32];
+    let mut th = CpuThinker::new(&brain, 1, 0).unwrap();
+    let args = ThinkArgs::new(&npcs, Inputs::Q48_16(&ints))
+        .adapter(&ad, 1)
+        .state_version(5)
+        .candidates(&runs, &list)
+        .outcomes(&outcomes);
+    let rep = th
+        .think(
+            &brain,
+            args,
+            ThinkOut::new(&mut live).candidate(&mut chosen),
+        )
+        .unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 16, 1).unwrap();
+    let call = ThinkCall::new(5, Inputs::Q48_16(&ints), 1, &npcs, &before, &live, &rep)
+        .candidates(&runs, &list)
+        .outcomes(&outcomes)
+        .out_candidate(&chosen)
+        .modes(th.row_modes());
+    log.record_think(&call).unwrap();
+    log.to_bytes()
+}
+
+/// Decode `bytes` (and replay it when it decodes) on this thread; the
+/// largest single allocation that made.
+fn largest_alloc_reading(bytes: &[u8]) -> (bool, usize) {
+    LARGEST.with(|c| c.set(0));
+    let ok = match ReplayFile::from_bytes(bytes) {
+        Ok(f) => {
+            let _ = f.replay();
+            true
+        }
+        Err(_) => false,
+    };
+    (ok, LARGEST.with(|c| c.get()))
+}
+
+#[test]
+fn a_huge_count_in_a_small_file_is_refused_without_a_huge_allocation() {
+    // Far below the fuzz job's 512 MiB, far above what the tiny file needs.
+    const LIMIT: usize = 16 << 20;
+    let bytes = tiny_think_file();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 12);
+    let (ok, base) = largest_alloc_reading(&bytes);
+    assert!(ok && base < LIMIT, "{base}");
+    let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let body = bytes.len() - word(&bytes, 32) as usize * 4;
+    let set = |at: usize, v: u32| {
+        let mut b = bytes.clone();
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        b
+    };
+    const HUGE: [u32; 4] = [u32::MAX, 0x8000_0000, 0x0100_0000, 0x0010_0000];
+    // Header: record count, dropped, body words; then the think record's
+    // rows, row stride, in_len, flags, input format, candidate list length
+    // and node budget words.
+    let named = [
+        (24, "record count"),
+        (28, "dropped"),
+        (32, "body words"),
+        (body + 4, "rows"),
+        (body + 8, "row_stride"),
+        (body + 12, "in_len"),
+        (body + 24, "flags"),
+        (body + 28, "input format"),
+        (body + 32, "candidate list"),
+        (body + 44, "node budget"),
+    ];
+    for (at, what) in named {
+        for v in HUGE {
+            let (ok, got) = largest_alloc_reading(&set(at, v));
+            assert!(
+                got < LIMIT,
+                "{what} = {v:#x}: one allocation of {got} bytes"
+            );
+            if what != "dropped" && what != "node budget" {
+                assert!(!ok, "{what} = {v:#x} was accepted");
+            }
+        }
+    }
+    // Every other body word too (candidate runs, legal counts, ...): an
+    // error or a replay, never a huge allocation.
+    for at in (body..bytes.len()).step_by(4) {
+        for v in HUGE {
+            let (_, got) = largest_alloc_reading(&set(at, v));
+            assert!(
+                got < LIMIT,
+                "body word {} = {v:#x}: {got} bytes",
+                (at - body) / 4
+            );
+        }
+    }
+    // Cut short anywhere.
+    for cut in 0..bytes.len() {
+        let (ok, got) = largest_alloc_reading(&bytes[..cut]);
+        assert!(!ok && got < LIMIT, "cut at {cut}: {got} bytes");
+    }
 }
