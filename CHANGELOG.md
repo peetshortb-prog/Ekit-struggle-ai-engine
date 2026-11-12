@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Recording a tick is about 25x faster.** Each record call pushed its
+  words into the replay ring one at a time with a `% capacity` per word,
+  a hardware division, and that division was most of the cost (a probe
+  that only changes the division into a compare drops a 3 M-word push
+  from about 30 ms to 4 ms). Records are now copied in slices, wrapping
+  at the end of the ring in at most two pieces. The bytes are identical:
+  the logs of the three record calls below, written before and after,
+  have the same SHA-256, and every golden replay passes. Measured with
+  `cargo run --release -p ekit-core --example replay_record_bench`
+  (new; 10,000 rows of the sample role into a 256 MiB ring, median of 40
+  ticks, three runs before and three after) on the laptop of
+  `MEASUREMENTS.md` section 1.3, not idle: `record` 34.9-45.6 ms ->
+  1.4-1.6 ms per tick, `record_life` 46.1-46.7 -> 2.4-3.3 ms,
+  `record_think` with candidates and outcomes 37.4-43.4 -> 1.7-2.2 ms.
+  The format, the files and `ekt_replay_write` are unchanged.
 - **Docs and samples check every row, not only the call.** The
   quickstart program, `core_smoke.c`, `core_modes.c` and `think_args.c`
   now check the report's `rows_failed` and read `out_row_status`: a call

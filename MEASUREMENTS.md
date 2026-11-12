@@ -10,6 +10,7 @@ the programs on your own.
 | `think_bench` | CPU thinker: ns per NPC row at several batch sizes and thread counts. Needs no GPU build. | `cargo run --release -p ekit-core --example think_bench` |
 | `measure` | A Markdown report: CPU thinker (ns per decision, 1 thread and one per core), GPU warmup, measured CPU/GPU cutoff. | `cargo run --release -p ekit-core --features gpu --example measure` |
 | `crowd_vs_script` | One batch against one script per NPC (section 1.4). | `cargo run --release -p ekit-core --features gpu --example crowd_vs_script` |
+| `replay_record_bench` | What recording one 10,000-row tick costs, per record call (plain, life, format 12); with `EKT_RECORD_OUT=<dir>` it also writes the logs, to compare two builds byte for byte. | `cargo run --release -p ekit-core --example replay_record_bench` |
 | `frame_cost` | Per shape of call, ns per row of the median and of the slowest 256-row `think_range` slice: what sizes a frame's slice (section 1.5). Needs no GPU build. | `cargo run --release -p ekit-core --example frame_cost` |
 
 `measure` and `crowd_vs_script` drive the GPU engine, so they need the
