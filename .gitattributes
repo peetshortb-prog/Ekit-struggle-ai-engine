@@ -13,3 +13,7 @@ fuzz/corpus/** -text
 
 # Conformance vectors are compared with what the reference engine generates.
 conformance/**/*.json text eol=lf
+
+# Tests compare the guides and gallery pages with brain files and measured tables
+# line for line; keep them LF so a Windows checkout cannot mix line endings.
+*.md text eol=lf
