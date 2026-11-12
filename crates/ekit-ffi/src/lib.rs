@@ -5317,21 +5317,83 @@ fn check_outputs_apart(outs: &[(usize, usize)], ins: &[(usize, usize)]) -> Resul
     Ok(())
 }
 
-/// `EktThinkArgs::out_row_status`: the thinker keeps a status per row of
-/// the call it just decided (a range call: per row of the range).
+/// The pointer checks of `args` that need no slice: no output overlaps an
+/// input or another output, and the two per-row status arrays are aligned.
+/// `b` is `batch_rows`; `in_range` the input rows' bytes; `runs`,
+/// `outcomes` and `residents` what the call reads of those arrays.
 #[inline(never)]
-fn copy_row_status(thinker: &CpuThinker, out: Option<&mut [u32]>) {
-    if let Some(out) = out {
+fn check_args_apart(
+    a: &EktThinkArgs,
+    b: usize,
+    in_range: (usize, usize),
+    runs: bool,
+    outcomes: bool,
+    residents: usize,
+) -> Result<(), EktStatus> {
+    let rows_if = |set: bool| if set { b } else { 0 };
+    let outs = [
+        range_of(a.out_decisions, b)?,
+        range_of(a.out_candidate, rows_if(!a.out_candidate.is_null()))?,
+        range_of(a.out_why, rows_if(!a.out_why.is_null()))?,
+        range_of(a.out_traces, a.max_traces_out)?,
+        range_of(a.out_report, usize::from(!a.out_report.is_null()))?,
+        range_of(a.out_row_status, rows_if(!a.out_row_status.is_null()))?,
+        range_of(a.out_modes, rows_if(!a.out_modes.is_null()))?,
+    ];
+    let ins = [
+        in_range,
+        range_of(a.npcs, b)?,
+        range_of(a.candidate_runs, rows_if(runs))?,
+        range_of(a.candidate_list, a.candidate_count)?,
+        range_of(a.outcomes, rows_if(outcomes))?,
+        range_of(a.residents, residents)?,
+    ];
+    check_outputs_apart(&outs, &ins)?;
+    if !a.out_row_status.is_aligned() {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "out_row_status is misaligned for its element type",
+        ));
+    }
+    if !a.out_modes.is_aligned() {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "out_modes is misaligned for its element type",
+        ));
+    }
+    Ok(())
+}
+
+/// `EktThinkArgs::out_row_status` and `out_modes` after the call: the
+/// thinker keeps a status and a mode per row of the call it just decided
+/// (a range call: per row of the range), written at `lo..lo + n` of the
+/// caller's arrays. The slices are made here, after the think call, so they
+/// are not in `think_with_args`'s frame while it runs.
+///
+/// # Safety
+/// Each pointer NULL, or aligned ([`check_args_apart`]) and valid for
+/// `lo + n` writes that nothing else uses during the call.
+#[inline(never)]
+unsafe fn copy_row_status_and_modes(
+    thinker: &CpuThinker,
+    status: *mut u32,
+    modes: *mut EktModeState,
+    lo: usize,
+    n: usize,
+) {
+    if !status.is_null() {
+        // SAFETY: the function's contract.
+        let out = unsafe { std::slice::from_raw_parts_mut(status.add(lo), n) };
         for (d, &s) in out.iter_mut().zip(thinker.row_status()) {
             *d = s as u32;
         }
     }
-}
-
-/// `EktThinkArgs::out_modes`: as [`copy_row_status`], each row's mode.
-#[inline(never)]
-fn copy_row_modes(thinker: &CpuThinker, out: Option<&mut [ekit_core::ModeState]>) {
-    if let Some(out) = out {
+    if !modes.is_null() {
+        // SAFETY: the function's contract; `EktModeState` mirrors the core
+        // type.
+        let out = unsafe {
+            std::slice::from_raw_parts_mut(modes.cast::<ekit_core::ModeState>().add(lo), n)
+        };
         for (d, &m) in out.iter_mut().zip(thinker.row_modes()) {
             *d = m;
         }
@@ -5493,30 +5555,14 @@ unsafe fn think_with_args(
         return Err(fail(EktStatus::InvalidArgument, "out_traces is misaligned"));
     }
     // No output may overlap an input or another output.
-    let outs = [
-        range_of(a.out_decisions, b)?,
-        range_of(
-            a.out_candidate,
-            if a.out_candidate.is_null() { 0 } else { b },
-        )?,
-        range_of(a.out_why, if a.out_why.is_null() { 0 } else { b })?,
-        range_of(a.out_traces, a.max_traces_out)?,
-        range_of(a.out_report, usize::from(!a.out_report.is_null()))?,
-        range_of(
-            a.out_row_status,
-            if a.out_row_status.is_null() { 0 } else { b },
-        )?,
-        range_of(a.out_modes, if a.out_modes.is_null() { 0 } else { b })?,
-    ];
-    let ins_r = [
+    check_args_apart(
+        &a,
+        b,
         in_range,
-        range_of(a.npcs, b)?,
-        range_of(a.candidate_runs, if runs.is_some() { b } else { 0 })?,
-        range_of(a.candidate_list, a.candidate_count)?,
-        range_of(a.outcomes, if outcomes.is_some() { b } else { 0 })?,
-        range_of(a.residents, residents.len())?,
-    ];
-    check_outputs_apart(&outs, &ins_r)?;
+        runs.is_some(),
+        outcomes.is_some(),
+        residents.len(),
+    )?;
     // The `&mut` output slices cover only the rows this call writes
     // (`first..first + count`): `ekt_think_range` workers share the
     // caller's output arrays, so a slice over the whole batch would alias
@@ -5545,24 +5591,6 @@ unsafe fn think_with_args(
             aligned_slice_mut(a.out_why.cast::<ekit_core::Why>().add(lo), n, "out_why")?
         })
     };
-    let out_row_status: Option<&mut [u32]> = if a.out_row_status.is_null() {
-        None
-    } else {
-        // SAFETY: as above.
-        Some(unsafe { aligned_slice_mut(a.out_row_status.add(lo), n, "out_row_status")? })
-    };
-    let out_modes: Option<&mut [ekit_core::ModeState]> = if a.out_modes.is_null() {
-        None
-    } else {
-        // SAFETY: as above; `EktModeState` mirrors the core type.
-        Some(unsafe {
-            aligned_slice_mut(
-                a.out_modes.cast::<ekit_core::ModeState>().add(lo),
-                n,
-                "out_modes",
-            )?
-        })
-    };
     let mut targs = ThinkArgs::new(npcs, inputs)
         .maybe_adapter(ad, a.row_stride)
         .state_version(a.state_version)
@@ -5589,8 +5617,9 @@ unsafe fn think_with_args(
         Some((first, count)) => th.inner.think_range(&br.inner, targs, out, first, count),
     }
     .map_err(map_err)?;
-    copy_row_status(&th.inner, out_row_status);
-    copy_row_modes(&th.inner, out_modes);
+    // SAFETY: checked by `check_args_apart`; `lo + n <= b` entries valid
+    // by contract, apart from every other array.
+    unsafe { copy_row_status_and_modes(&th.inner, a.out_row_status, a.out_modes, lo, n) };
     let traces = th.inner.traces();
     let n_copy = traces.len().min(a.max_traces_out);
     if n_copy > 0 {
