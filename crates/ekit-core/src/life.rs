@@ -783,7 +783,7 @@ impl LifeTable {
         let legal = |v: u32| {
             row_mask
                 .get(v as usize)
-                .is_some_and(|&m| m.is_finite() && m > 0.0)
+                .is_some_and(|&m| crate::thinker::is_legal(m))
         };
         let len = self.plan[i].iter().take_while(|&&p| p != NO_ID).count();
         if len == 0 || !self.plan[i][..len].iter().any(|&p| legal(p)) {

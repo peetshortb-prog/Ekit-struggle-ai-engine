@@ -2512,7 +2512,7 @@ impl CpuThinker {
                         // run its resident's goal clock or consume an interrupt edge.
                         if !self.mask_buf[r * a..(r + 1) * a]
                             .iter()
-                            .any(|&m| m.is_finite() && m > 0.0)
+                            .any(|&m| is_legal(m))
                         {
                             continue;
                         }
@@ -2826,7 +2826,7 @@ impl CpuThinker {
                         continue;
                     }
                     let m = &mut self.mask_buf[r * a..(r + 1) * a];
-                    let legal = |m: &[f32], v: usize| m[v].is_finite() && m[v] > 0.0;
+                    let legal = |m: &[f32], v: usize| is_legal(m[v]);
                     let (last_id, prev_id, age, _) = eff_clock(cand, outcome(r));
                     let prev = prev_id as usize;
                     if prev_id != NO_ID
@@ -2861,7 +2861,7 @@ impl CpuThinker {
                         continue;
                     }
                     let m = &mut self.mask_buf[r * a..(r + 1) * a];
-                    let legal = |m: &[f32], v: usize| m[v].is_finite() && m[v] > 0.0;
+                    let legal = |m: &[f32], v: usize| is_legal(m[v]);
                     let fv = failed as usize;
                     if legal(m, fv) && (0..a).any(|v| v != fv && legal(m, v)) {
                         m[fv] = 0.0;
@@ -2881,7 +2881,7 @@ impl CpuThinker {
                 }
                 self.raw_top[r] = top as u32;
                 for (l, &m) in row.iter_mut().zip(&self.mask_buf[r * a..(r + 1) * a]) {
-                    if !(m.is_finite() && m > 0.0) {
+                    if !is_legal(m) {
                         *l = f32::NEG_INFINITY;
                     }
                 }
@@ -3194,6 +3194,14 @@ impl CpuThinker {
     }
 }
 
+/// Whether a row's mask entry says the verb is legal. The thinker fills the
+/// mask with `0.0` and `1.0` only; the test is written so that any other
+/// value (a NaN, a negative, an infinity) reads as not legal.
+#[inline]
+pub(crate) fn is_legal(mask: f32) -> bool {
+    mask.is_finite() && mask > 0.0
+}
+
 /// The verb clock a row decides with, `(last, prev, age, failed)`: an
 /// outcome of succeeded or failed ends the current verb this pulse (it
 /// becomes the previous verb, aged 0, and no verb is current); `failed` is
@@ -3394,7 +3402,7 @@ impl CpuThinker {
                 0.0
             };
             let m = row_mask[col];
-            if m.is_finite() && m > 0.0 {
+            if is_legal(m) {
                 nonfinite |= !row_rank[col].is_finite();
                 legal_sum += p;
                 if legal_best_verb.is_none() || p > legal_best_prob {
@@ -3418,9 +3426,9 @@ impl CpuThinker {
 
         // The supervisor's own verbs only need to be legal: a forced
         // survive or safe action with no target nominated gets no target.
-        let safe_legal = row_mask[safe_id].is_finite() && row_mask[safe_id] > 0.0;
+        let safe_legal = is_legal(row_mask[safe_id]);
         let decided = if cand.interrupt != 0 {
-            let surv_legal = row_mask[survive_id].is_finite() && row_mask[survive_id] > 0.0;
+            let surv_legal = is_legal(row_mask[survive_id]);
             if surv_legal {
                 Some((
                     survive_id as u32,
@@ -3646,7 +3654,7 @@ fn pick_varied(probs: &[f32], mask: &[f32], n: usize, cand: &NpcCandidates) -> u
     let mut top = [(0.0f32, usize::MAX); crate::brain::MAX_VARIETY as usize];
     let n = n.min(top.len());
     for (v, (&p, &m)) in probs.iter().zip(mask).enumerate() {
-        if !(m.is_finite() && m > 0.0 && p.is_finite() && p > 0.0) {
+        if !(is_legal(m) && p.is_finite() && p > 0.0) {
             continue;
         }
         // Insert into the sorted top list (higher first, lower id on ties).
@@ -3765,7 +3773,7 @@ fn top_feature_utility(
     let mut runner: Option<usize> = None;
     let mut runner_u = f32::NEG_INFINITY;
     for col in 0..a {
-        if col == verb || !(row_mask[col].is_finite() && row_mask[col] > 0.0) {
+        if col == verb || !is_legal(row_mask[col]) {
             continue;
         }
         let u = b[col]

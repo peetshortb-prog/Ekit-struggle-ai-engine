@@ -297,7 +297,7 @@ impl CpuThinker {
         let cons = brain.scoring() == crate::brain::Scoring::Considerations;
         let map = brain.source_map();
         let mask = &self.mask_buf[r * a..(r + 1) * a];
-        let legal = |v: usize| mask[v].is_finite() && mask[v] > 0.0;
+        let legal = |v: usize| super::is_legal(mask[v]);
         let rank_row = if cons {
             &self.logits[r * a..(r + 1) * a]
         } else {
