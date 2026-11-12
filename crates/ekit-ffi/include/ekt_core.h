@@ -177,6 +177,18 @@
 // not need it: `ekt_restore` puts the thinker's last tick back.)
 #define EKT_THINK_RESET_TICK 2
 
+// `EktThinkArgs::flags`: refuse the call before anything is decided if a
+// row would fail or names a legal verb outside the brain (row status 1 to
+// 6; a row with no legal verb, 7, is not a failure): `EKT_STATUS_BAD_ROW`,
+// and the message names the first such row, its `npc_id` and the reason.
+// Decisions, the life table and the thinker's last tick are left as they
+// were; `out_row_status`, when set, is still filled (a row that is not
+// bad reads 0 there: "no legal verb" is known only once a call decides).
+// On `ekt_think_range`
+// it refuses that range only. Changes no decision of a call it lets
+// through and is not recorded. For development builds.
+#define EKT_THINK_STRICT 4
+
 // `threads` of `ekt_thinker_create`: one thread per available core, at
 // most 64.
 #define EKT_THREADS_PER_CORE 4294967295u
@@ -399,6 +411,11 @@ typedef enum EktStatus {
   // cut short or corrupt, or was taken of tables of another size or
   // tuning. Nothing was restored.
   EKT_STATUS_BAD_SNAPSHOT = 19,
+  // `ekt_think` with `EKT_THINK_STRICT`: a row would fail or names a
+  // legal verb outside the brain. Nothing was decided; the message names
+  // the row, its `npc_id` and the reason, and `out_row_status` (when
+  // set) has every row's code.
+  EKT_STATUS_BAD_ROW = 20,
   // Never returned. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit; treat any
   // code you do not know as an error.

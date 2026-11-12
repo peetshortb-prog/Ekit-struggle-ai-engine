@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`EKT_THINK_STRICT` (flag bit 4 of `EktThinkArgs::flags`) and
+  `EKT_STATUS_BAD_ROW` (20): refuse a call with a bad row.** A row that
+  would fail (status 1 to 5) or names a legal verb outside the brain (6)
+  refuses the whole call before anything is decided; the message names
+  the row, its `npc_id` and the reason, and decisions, the life table and
+  the tick are left as they were. `out_row_status` is still filled. A row
+  with no legal verb is not a failure; on `ekt_think_range` the flag
+  refuses that range only. For development builds: until now only the
+  experimental `ekt_thinker_set_strict` did this. Rust:
+  `ThinkArgs::strict(true)` and `CoreError::BadRow`. Without the flag
+  nothing changes.
 - **Recording a tick is about 25x faster.** Each record call pushed its
   words into the replay ring one at a time with a `% capacity` per word,
   a hardware division, and that division was most of the cost (a probe

@@ -192,6 +192,18 @@ pub const EKT_THINK_UNCHECKED: u64 = 1;
 /// not need it: `ekt_restore` puts the thinker's last tick back.)
 pub const EKT_THINK_RESET_TICK: u64 = 2;
 
+/// `EktThinkArgs::flags`: refuse the call before anything is decided if a
+/// row would fail or names a legal verb outside the brain (row status 1 to
+/// 6; a row with no legal verb, 7, is not a failure): `EKT_STATUS_BAD_ROW`,
+/// and the message names the first such row, its `npc_id` and the reason.
+/// Decisions, the life table and the thinker's last tick are left as they
+/// were; `out_row_status`, when set, is still filled (a row that is not
+/// bad reads 0 there: "no legal verb" is known only once a call decides).
+/// On `ekt_think_range`
+/// it refuses that range only. Changes no decision of a call it lets
+/// through and is not recorded. For development builds.
+pub const EKT_THINK_STRICT: u64 = 4;
+
 /// `threads` of `ekt_thinker_create`: one thread per available core, at
 /// most 64.
 pub const EKT_THREADS_PER_CORE: u32 = 0xFFFF_FFFFu32;
@@ -528,6 +540,11 @@ pub enum EktStatus {
     /// cut short or corrupt, or was taken of tables of another size or
     /// tuning. Nothing was restored.
     BadSnapshot = 19,
+    /// `ekt_think` with `EKT_THINK_STRICT`: a row would fail or names a
+    /// legal verb outside the brain. Nothing was decided; the message names
+    /// the row, its `npc_id` and the reason, and `out_row_status` (when
+    /// set) has every row's code.
+    BadRow = 20,
     /// Never returned. It fixes the enum at 32 bits on every compiler (even
     /// with `-fshort-enums`), so codes added after the freeze fit; treat any
     /// code you do not know as an error.
@@ -2031,6 +2048,7 @@ fn map_err(e: CoreError) -> EktStatus {
         | CoreError::Replay(_) => EktStatus::InvalidArgument,
         CoreError::StaleState { .. } => EktStatus::StaleState,
         CoreError::InvalidRow { .. } => EktStatus::InvalidArgument,
+        CoreError::BadRow { .. } => EktStatus::BadRow,
         CoreError::NpcOrder { .. } => EktStatus::NpcOrder,
         CoreError::TickNotAdvancing { .. } => EktStatus::TickNotAdvancing,
         #[cfg(feature = "gpu")]
@@ -2191,6 +2209,7 @@ pub extern "C" fn ekt_status_str(status: i32) -> *const c_char {
         17 => b"npc ids not strictly increasing\0",
         18 => b"tick does not advance\0",
         19 => b"bad snapshot\0",
+        20 => b"bad row (EKT_THINK_STRICT): nothing decided\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()
@@ -5255,7 +5274,7 @@ unsafe fn read_think_args(args: *const EktThinkArgs) -> Result<EktThinkArgs, Ekt
             "args: the pad word after out_row_status or out_modes is not 0",
         ));
     }
-    if a.flags & !(EKT_THINK_UNCHECKED | EKT_THINK_RESET_TICK) != 0 {
+    if a.flags & !(EKT_THINK_UNCHECKED | EKT_THINK_RESET_TICK | EKT_THINK_STRICT) != 0 {
         return Err(fail(
             EktStatus::InvalidArgument,
             "args->flags has an unknown bit",
@@ -5595,7 +5614,8 @@ unsafe fn think_with_args(
         .maybe_adapter(ad, a.row_stride)
         .state_version(a.state_version)
         .checked(a.flags & EKT_THINK_UNCHECKED == 0)
-        .reset_tick(a.flags & EKT_THINK_RESET_TICK != 0);
+        .reset_tick(a.flags & EKT_THINK_RESET_TICK != 0)
+        .strict(a.flags & EKT_THINK_STRICT != 0);
     if let Some(r) = runs {
         targs = targs.candidates(r, list);
     }
@@ -5615,8 +5635,20 @@ unsafe fn think_with_args(
     let rep = match range {
         None => th.inner.think(&br.inner, targs, out),
         Some((first, count)) => th.inner.think_range(&br.inner, targs, out, first, count),
-    }
-    .map_err(map_err)?;
+    };
+    let rep = match rep {
+        Ok(rep) => rep,
+        Err(e) => {
+            if matches!(e, CoreError::BadRow { .. }) {
+                // The rows were looked at: every row's status is known.
+                // SAFETY: as below.
+                unsafe {
+                    copy_row_status_and_modes(&th.inner, a.out_row_status, ptr::null_mut(), lo, n)
+                };
+            }
+            return Err(map_err(e));
+        }
+    };
     // SAFETY: checked by `check_args_apart`; `lo + n <= b` entries valid
     // by contract, apart from every other array.
     unsafe { copy_row_status_and_modes(&th.inner, a.out_row_status, a.out_modes, lo, n) };

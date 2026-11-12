@@ -262,6 +262,8 @@ pub struct ThinkArgs<'a> {
     pub reset_tick: bool,
     /// Measure the call's time ([`Self::timed`]); off unless set.
     pub timed: bool,
+    /// Refuse the call on a bad row ([`Self::strict`]); off unless set.
+    pub strict: bool,
 }
 
 impl<'a> ThinkArgs<'a> {
@@ -280,6 +282,7 @@ impl<'a> ThinkArgs<'a> {
             checked: false,
             reset_tick: false,
             timed: false,
+            strict: false,
         }
     }
 
@@ -323,6 +326,20 @@ impl<'a> ThinkArgs<'a> {
     /// an unchecked call, and changes no decision.
     pub fn reset_tick(mut self, on: bool) -> Self {
         self.reset_tick = on;
+        self
+    }
+
+    /// Refuse the whole call (a range call: its range) before anything is
+    /// decided when a row would fail or names a legal verb outside the
+    /// brain ([`crate::thinker::RowStatus::is_bad`]: codes 1 to 6; a row with no legal verb
+    /// is not bad): [`CoreError::BadRow`] names the first such row and its
+    /// `npc_id`. Decisions, the life table and the thinker's last tick are
+    /// left as they were; [`CpuThinker::row_status`] holds every row's
+    /// status. Changes no decision of a call it lets through, and is not
+    /// recorded. [`CpuThinker::set_strict`] does the same for every call
+    /// of a thinker, with [`CoreError::InvalidRow`].
+    pub fn strict(mut self, on: bool) -> Self {
+        self.strict = on;
         self
     }
 
@@ -515,11 +532,13 @@ impl CpuThinker {
                 self.check_tick(tick, false)?;
             }
         }
+        self.call_first_row = 0;
         self.think_body(brain, args, out, checked)
     }
 
     /// [`Self::think`] after its checks; `tick` is a checked call's, set
-    /// as the thinker's last tick when the call succeeds.
+    /// as the thinker's last tick when the call succeeds. The caller sets
+    /// `call_first_row` (a range call's first batch row, else 0).
     fn think_body(
         &mut self,
         brain: &Brain,
@@ -528,7 +547,15 @@ impl CpuThinker {
         tick: Option<u64>,
     ) -> Result<ThinkReport> {
         self.no_clock = !args.timed;
+        // A strict call turns the thinker's strict mode on for itself only.
+        // Kept in fields: in an unoptimised build a local of this function
+        // stays on the stack for the whole think call.
+        self.call_strict = args.strict;
+        self.thinker_strict = self.strict;
+        self.strict |= args.strict;
         let r = self.think_unclocked(brain, args, out);
+        self.strict = self.thinker_strict;
+        self.call_strict = false;
         self.no_clock = false;
         if let (Ok(_), Some(t)) = (&r, tick) {
             self.last_tick = Some(t);
@@ -707,7 +734,9 @@ impl CpuThinker {
             checked: false,
             reset_tick: false,
             timed: args.timed,
+            strict: args.strict,
         };
+        self.call_first_row = first_row;
         self.think_body(brain, sub, out, checked)
     }
 }

@@ -191,6 +191,21 @@ which gives up the `npc_id` order check as `EKT_THINK_UNCHECKED` would:
 
 The message of `EKT_STATUS_TICK_NOT_ADVANCING` names both.
 
+**Refusing bad rows (development builds).** Without flags a bad row fails
+alone: it keeps its last decision, `rows_failed` counts it and
+`out_row_status` says why. `EKT_THINK_STRICT` (flag bit 4) makes a bad
+row refuse the whole call instead, before anything is decided: a row with
+status 1 to 6 (it would fail, or names a legal verb outside the brain)
+returns `EKT_STATUS_BAD_ROW` (20), and the message names the first such
+row, its `npc_id` and the reason. Decisions, the life table and the
+thinker's last tick are left as they were; `out_row_status`, when set, is
+still filled (rows that are not bad read 0: "no legal verb" is known only
+once a call decides). A row with no legal verb (7) is not a failure. On
+`ekt_think_range` the flag refuses that range only. It changes no
+decision of a call it lets through and is not recorded. The experimental
+`ekt_thinker_set_strict` does the same for every call of a thinker, with
+`EKT_STATUS_INVALID_ARGUMENT`.
+
 `ekt_think_range(thinker, &args, first_row, row_count)` decides only that
 range of the same args; any split, decided in any order on one thinker per
 worker, writes the same bits as one call (tested with several splits in a

@@ -670,3 +670,140 @@ fn an_older_struct_size_reads_both_arrays_as_off() {
         ekt_brain_destroy(brain);
     }
 }
+
+fn last_error() -> String {
+    let mut msg = [0u8; 512];
+    // SAFETY: `msg` holds 512 bytes.
+    let len = unsafe { ekt_last_error_message(msg.as_mut_ptr().cast(), msg.len()) };
+    String::from_utf8_lossy(&msg[..len.min(msg.len() - 1)]).into_owned()
+}
+
+/// `EKT_THINK_STRICT`: a row with status 1 to 6 refuses the call before
+/// anything is decided (decisions, life table and tick untouched), the
+/// message names the row, its `npc_id` and the reason, `out_row_status` is
+/// still filled; no legal verb (7) is not a failure; a range call refuses
+/// its own range only; and a call it lets through decides as without it.
+#[test]
+fn strict_refuses_a_bad_row_and_decides_nothing() {
+    const N: usize = 24;
+    let brain = load(BRAIN);
+    let th = thinker(brain, N as u32, 1);
+    let plain = thinker(brain, N as u32, 1);
+    let (feats, mut rows, want) = hostile(N);
+    for (r, c) in rows.iter_mut().enumerate() {
+        c.npc_id = 100 + r as u32;
+    }
+    let mut life: *mut EktLife = ptr::null_mut();
+    let residents: Vec<u32> = (0..N as u32).collect();
+    // SAFETY (every call below): live handles; the arrays of `a` are live
+    // and `N` long.
+    unsafe {
+        assert_eq!(ekt_life_create(N as u32, &mut life), EktStatus::Ok);
+        let sentinel = EktDecision {
+            verb_id: 7,
+            action_id: 7,
+            target_id: 7,
+            waypoint_id: 7,
+            score: 0.5,
+        };
+        let mut d = vec![sentinel; N];
+        let mut rep = EktThinkReport::default();
+        let mut status = vec![UNWRITTEN; N];
+        let mut a = args(brain, &feats, &rows, &mut d, &mut rep);
+        a.out_row_status = status.as_mut_ptr();
+        a.flags = EKT_THINK_STRICT;
+        a.state_version = 5;
+        a.life = life;
+        a.residents = residents.as_ptr();
+        a.pulse = 5;
+        let mut life_hash = 0u64;
+        assert_eq!(ekt_life_hash(life, 0, &mut life_hash), EktStatus::Ok);
+
+        // Row 1 (npc 101) has an infinite input: refused, nothing decided,
+        // every status written.
+        assert_eq!(ekt_think(th, &a), EktStatus::BadRow);
+        let msg = last_error();
+        assert!(
+            msg.contains("row 1") && msg.contains("npc_id 101") && msg.contains("bad observation"),
+            "{msg}"
+        );
+        assert!(d.iter().all(|x| *x == sentinel), "a refused call decided");
+        // Every bad row's code; "no legal verb" is known only once a call
+        // decides, so a refused call reports those rows as 0.
+        let no_legal = EktRowStatus::NoLegalVerb as u32;
+        let refused: Vec<u32> = codes(&want)
+            .into_iter()
+            .map(|c| if c == no_legal { 0 } else { c })
+            .collect();
+        assert_eq!(status, refused);
+        let mut after = 0u64;
+        assert_eq!(ekt_life_hash(life, 0, &mut after), EktStatus::Ok);
+        assert_eq!(after, life_hash, "a refused call changed the life table");
+        // The tick did not advance: the same tick is accepted next.
+        a.flags = 0;
+        assert_eq!(ekt_think(th, &a), EktStatus::Ok);
+        assert_eq!(rep.rows_failed, 14);
+
+        // Rows that only lack a legal verb (and good rows) pass, and decide
+        // as without the flag.
+        let keep: Vec<usize> = (0..N).filter(|r| matches!(r % 12, 0 | 7 | 10)).collect();
+        let sub_feats: Vec<f32> = keep
+            .iter()
+            .flat_map(|&r| feats[r * FEATURES..(r + 1) * FEATURES].to_vec())
+            .collect();
+        let sub_rows: Vec<EktNpcCandidates> = keep.iter().map(|&r| rows[r]).collect();
+        let mut strict_d = vec![sentinel; keep.len()];
+        let mut plain_d = vec![sentinel; keep.len()];
+        let mut rep2 = EktThinkReport::default();
+        let mut b = args(brain, &sub_feats, &sub_rows, &mut strict_d, &mut rep2);
+        b.flags = EKT_THINK_STRICT;
+        b.state_version = 9;
+        assert_eq!(ekt_think(th, &b), EktStatus::Ok, "{}", last_error());
+        assert_eq!(rep2.rows_no_legal, 2);
+        b.flags = 0;
+        b.out_decisions = plain_d.as_mut_ptr();
+        assert_eq!(ekt_think(plain, &b), EktStatus::Ok);
+        let bits = |v: &[EktDecision]| -> Vec<u32> {
+            v.iter()
+                .flat_map(|x| {
+                    [
+                        x.verb_id,
+                        x.action_id,
+                        x.target_id,
+                        x.waypoint_id,
+                        x.score.to_bits(),
+                    ]
+                })
+                .collect()
+        };
+        assert_eq!(bits(&strict_d), bits(&plain_d));
+
+        // A range call refuses its own range only. Row 6 (npc 106) names a
+        // verb outside the brain: decided without the flag, refused with it.
+        let mut d = vec![sentinel; N];
+        let mut a = args(brain, &feats, &rows, &mut d, &mut rep);
+        status.fill(UNWRITTEN);
+        a.out_row_status = status.as_mut_ptr();
+        a.flags = EKT_THINK_STRICT;
+        a.state_version = 20;
+        assert_eq!(ekt_think_range(th, &a, 0, 1), EktStatus::Ok);
+        assert_eq!(ekt_think_range(th, &a, 6, 1), EktStatus::BadRow);
+        let msg = last_error();
+        assert!(msg.contains("row 6") && msg.contains("npc_id 106"), "{msg}");
+        assert_eq!(d[6], sentinel);
+        assert_ne!(d[0], sentinel);
+        assert_eq!(status[6], EktRowStatus::UnknownVerb as u32);
+        assert!(status[1..6]
+            .iter()
+            .chain(&status[7..])
+            .all(|&s| s == UNWRITTEN));
+        a.flags = 0;
+        assert_eq!(ekt_think_range(th, &a, 6, 1), EktStatus::Ok);
+        assert_ne!(d[6], sentinel);
+
+        ekt_life_destroy(life);
+        ekt_thinker_destroy(plain);
+        ekt_thinker_destroy(th);
+        ekt_brain_destroy(brain);
+    }
+}

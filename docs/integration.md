@@ -350,9 +350,11 @@ as it is.
   `legal_count` above 64, unknown mode or style (these fail the row), a
   legal verb id outside the brain (decided; the id is ignored) or no legal
   verb. `ekt_thinker_first_bad_row` names the first bad one. With
-  `ekt_thinker_set_strict(thinker, 1)` a batch with a bad row decides
-  nothing and returns `EKT_STATUS_INVALID_ARGUMENT` naming that row; use it
-  in development builds to catch mistakes early.
+  `EKT_THINK_STRICT` in `flags` a call with a bad row decides nothing and
+  returns `EKT_STATUS_BAD_ROW`, naming that row and its `npc_id`
+  (`ekt_thinker_set_strict(thinker, 1)`, experimental, does it for every
+  call with `EKT_STATUS_INVALID_ARGUMENT`); use it in development builds
+  to catch mistakes early.
 - **Stale results.** The call takes the game's `state_version` and echoes it
   in the report. `ekt_decisions_apply` copies the result into the live
   decisions only while the versions still match; otherwise it returns

@@ -662,8 +662,18 @@ pub struct CpuThinker {
     row_status: Vec<RowStatus>,
     /// Rows of `row_status` the last call filled.
     status_rows: u32,
-    /// Refuse a batch with a bad row instead of failing just that row.
+    /// Refuse a batch with a bad row instead of failing just that row (a
+    /// strict thinker, or while a strict call runs).
     strict: bool,
+    /// [`Self::set_strict`]'s setting, kept while a strict call turns
+    /// `strict` on.
+    thinker_strict: bool,
+    /// Set while a strict call ([`ThinkArgs::strict`]) runs: its refusal
+    /// is [`CoreError::BadRow`].
+    call_strict: bool,
+    /// The batch row of the running call's first row (a range call's), for
+    /// [`CoreError::BadRow`].
+    call_first_row: u32,
     /// The tick of the last checked think call ([`ThinkArgs::checked`]),
     /// `None` before the first. Part of [`crate::snapshot`].
     last_tick: Option<u64>,
@@ -875,6 +885,9 @@ impl CpuThinker {
             row_status: try_filled(b, RowStatus::Ok)?,
             status_rows: 0,
             strict: false,
+            thinker_strict: false,
+            call_strict: false,
+            call_first_row: 0,
             last_tick: None,
             no_clock: false,
             pool: None,
@@ -1758,8 +1771,23 @@ impl CpuThinker {
         }
         self.status_rows = candidates.len() as u32;
         match self.first_bad_row() {
-            Some((row, status)) => Err(CoreError::InvalidRow { row, status }),
+            Some((row, status)) => Err(self.bad_row(row, status, candidates)),
             None => Ok(()),
+        }
+    }
+
+    /// The refusal at `row` of `candidates`: [`CoreError::BadRow`] for a
+    /// strict call (with the batch row and its `npc_id`), else
+    /// [`CoreError::InvalidRow`] (a strict thinker).
+    #[inline(never)]
+    fn bad_row(&self, row: u32, status: RowStatus, candidates: &[NpcCandidates]) -> CoreError {
+        match self.call_strict {
+            true => CoreError::BadRow {
+                row: self.call_first_row + row,
+                npc_id: candidates.get(row as usize).map_or(NO_ID, |c| c.npc_id),
+                status,
+            },
+            false => CoreError::InvalidRow { row, status },
         }
     }
 
@@ -2363,7 +2391,7 @@ impl CpuThinker {
             self.status_rows = hi as u32;
             if self.strict {
                 if let Some((row, status)) = self.first_bad_row() {
-                    return Err(CoreError::InvalidRow { row, status });
+                    return Err(self.bad_row(row, status, candidates));
                 }
             }
             // Modes: one step of each valid row's mode machine, before scoring
