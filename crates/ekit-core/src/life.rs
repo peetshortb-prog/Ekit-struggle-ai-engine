@@ -28,7 +28,7 @@
 //! **Planned goals** (`plan auto`, see [`crate::plan`]): the table also
 //! keeps each resident's facts (the game's 64-bit word, [`LifeTable::set_facts`])
 //! and its plan state. On the life path, after the goal clock, a resident
-//! whose goal is `plan auto` checks its plan ([`LifeTable::plan_pass_one`]):
+//! whose goal is `plan auto` checks its plan (`LifeTable::plan_pass_one`):
 //! a step whose effects now hold is done; the plan is made again when there
 //! is none, when the next step's `pre` fails, or when a fact a remaining
 //! step or a `want` reads differs from what the plan expected at this step.
@@ -76,7 +76,6 @@ use crate::error::{CoreError, Result};
 /// Fixed number of remembered events per resident.
 pub const MEMORY_LEN: usize = 8;
 
-/// Why a resident's goal was (re)picked in the last `LifeTable::goal_pass`.
 /// `u32` words of one resident's state ([`LifeTable::row_words`]): goal,
 /// target, the plan, 13 words of clocks and the saved goal, the event ring,
 /// its count and head, the last goal change, then the planner state.
@@ -90,7 +89,7 @@ pub const LIFE_ROW_WORDS_V8: usize = 2 + PLAN_LEN + 13 + MEMORY_LEN + 3;
 /// planned pulse (2).
 const PLAN_STATE_WORDS: usize = 11;
 
-/// Why a resident's goal was (re)picked in the last [`LifeTable::goal_pass`].
+/// Why a resident's goal was (re)picked in the last `LifeTable::goal_pass`.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GoalChange {

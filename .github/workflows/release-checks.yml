@@ -4,7 +4,17 @@ name: Release checks
 #   version   the crate version, Cargo.lock, EKT_ABI_VERSION (lib.rs, ekt.h,
 #             ekt_core.h) and CHANGELOG.md agree (scripts/check-version.sh)
 #   c-abi     the pull request's ekt.h is ABI-compatible with the base
-#             branch's, or EKT_ABI_VERSION went up (scripts/check-abi.py)
+#             branch's, or EKT_ABI_VERSION went up (scripts/check-abi.py).
+#             Catches a change to a value added since the last release.
+#             A base branch whose ekt.h does not compile cannot be compared
+#             with: that comparison is skipped with a warning, so the pull
+#             request that repairs main is not blocked by main
+#   c-abi-release
+#             the same check against the latest release tag's ekt.h: the
+#             promise made to games already shipped. Never skipped: no tag,
+#             or a tag whose header does not compile, fails
+#             Both jobs fail on two enumerators of one enum with the same
+#             value, whatever the base looks like
 #   deny      cargo deny: licences, bans and sources block; RustSec
 #             advisories warn here (a new advisory must not fail unrelated
 #             pull requests) and block in the release workflow
@@ -47,7 +57,33 @@ jobs:
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           git show "$BASE_SHA:crates/ekit-ffi/include/ekt.h" > "$RUNNER_TEMP/ekt-base.h"
       - name: Compare (functions, constants, enumerators, struct layouts)
-        run: python3 scripts/check-abi.py "$RUNNER_TEMP/ekt-base.h" crates/ekit-ffi/include/ekt.h
+        run: |
+          status=0
+          python3 scripts/check-abi.py "$RUNNER_TEMP/ekt-base.h" crates/ekit-ffi/include/ekt.h || status=$?
+          # 3: the base branch's header does not compile, nothing was compared.
+          if [ "$status" -eq 3 ]; then
+            echo "::warning title=C ABI check::base branch's ekt.h does not compile; base comparison skipped (release-tag comparison and duplicate-value check still apply)"
+            exit 0
+          fi
+          exit "$status"
+
+  c-abi-release:
+    name: C ABI compatible with the latest release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Latest release tag's ekt.h
+        run: |
+          git fetch --no-tags --depth=1 origin 'refs/tags/v*:refs/tags/v*'
+          tag=$(git tag --list 'v*' --sort=-version:refname | head -n 1)
+          if [ -z "$tag" ]; then
+            echo "::error::no release tag found"
+            exit 1
+          fi
+          echo "comparing with $tag"
+          git show "$tag:crates/ekit-ffi/include/ekt.h" > "$RUNNER_TEMP/ekt-release.h"
+      - name: Compare (functions, constants, enumerators, struct layouts)
+        run: python3 scripts/check-abi.py "$RUNNER_TEMP/ekt-release.h" crates/ekit-ffi/include/ekt.h
 
   deny:
     name: cargo deny

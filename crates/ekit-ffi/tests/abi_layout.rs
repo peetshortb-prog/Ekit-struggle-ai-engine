@@ -60,11 +60,8 @@ macro_rules! layouts {
     }};
 }
 
-/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, remote.rs, sync.rs).
-/// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, then
-/// remote.rs, then census.rs).
 /// Every `#[repr(C)]` type in `src/`, in source order (lib.rs, remote.rs,
-/// then console.rs).
+/// sync.rs, census.rs, then console.rs).
 fn items() -> Vec<Item> {
     layouts! {
         enum EktStatus;
@@ -79,18 +76,18 @@ fn items() -> Vec<Item> {
         struct EktResidentInfo { goal_id, goal_target_id, plan, plan_step, interrupted, progress, pulses_on_goal, deadline_pulse, memory, memory_len, reserved }
         struct EktStageReport { replay_rows, changed_rows, brain_version, reserved, reserved_tail }
         struct EktWarmupReport { graphs, dispatches, wall_ns, first_run_ns, second_run_ns, reserved_tail }
-        struct EktBudgetReport { rows_decided, rows_processed, rows_failed, rows_no_legal, trace_count, first_row, next_row, next_row_cap, chunks, overrun, budget_ns, spent_ns, state_version, wall_clock, reserved_tail }
+        struct EktBudgetReport { rows_decided, rows_processed, rows_failed, rows_no_legal, trace_count, first_row, next_row, next_row_cap, chunks, overrun, budget_ns, spent_ns, state_version, wall_clock, reserved_tail2 }
         struct EktCutoffReport { sizes_measured, cutoff_rows, gpu_max_batch, runs, wall_ns, rows, cpu_ns, gpu_ns, reserved_tail }
         struct EktSharesReport { budget_ns, spent_ns, remaining_ns, brains_done, overrun, frames, overruns, reserved_tail }
         struct EktFollowReport { followers, copied, kept, reserved, reserved_tail }
         struct EktSquadRow { squad_id, role_id, role_age_pulses, token_id, target_id, target_age_pulses, reserved }
-        struct EktReplayReport { records, rows, mismatched_records, first_mismatch_record, first_mismatch_row, dropped_before, wall_ns, first_mismatch_kind, life_records, unrecorded_life_records, first_unrecorded_life_record, reserved_tail }
+        struct EktReplayReport { records, rows, mismatched_records, first_mismatch_record, first_mismatch_row, dropped_before, wall_ns, first_mismatch_kind, life_records, unrecorded_life_records, first_unrecorded_life_record, reserved_tail2 }
         struct EktTrainReport { rows, rows_used, rows_skipped, passes, weights_changed, dropped_before, mean_reward, max_abs_change, reserved_tail }
         enum EktTraceReason;
         enum EktRowStatus;
         struct EktDecision { verb_id, action_id, target_id, waypoint_id, score }
-        struct EktTraceEntry { npc_id, goal_id, plan_step, action_id, target_id, waypoint_id, score, top_feature_id, reason, goal_age_pulses, style_id, mode_id, mode_from_id, mode_transition, reserved_tail }
-        struct EktNpcCandidates { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, target_ids, target_scores, target_mask, waypoint_ids, waypoint_costs, waypoint_mask, legal_count, legal_verbs, target_features, verb_age_pulses, prev_verb_id, variety_seed, mode_id, mode_age_pulses, reserved }
+        struct EktTraceEntry { npc_id, goal_id, plan_step, action_id, target_id, waypoint_id, score, top_feature_id, reason, goal_age_pulses, style_id, mode_id, mode_from_id, mode_transition, reserved_tail2 }
+        struct EktNpcCandidates { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, target_ids, target_scores, target_mask, waypoint_ids, waypoint_costs, waypoint_mask, legal_count, legal_verbs, target_features, verb_age_pulses, prev_verb_id, variety_seed, mode_id, mode_age_pulses, reserved2 }
         struct EktCompactRow { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, verb_age_pulses, prev_verb_id, variety_seed, first_target, target_count, first_waypoint, waypoint_count, first_legal, legal_count, mode_id, mode_age_pulses, reserved }
         struct EktCompactTarget { id, score, features }
         struct EktCompactWaypoint { id, cost }
@@ -112,6 +109,8 @@ fn items() -> Vec<Item> {
         struct EktRoutineRow { needs, group_id, lead_group_id, block_id, order_code, order_issuer, order_ignored, issued_code, reserved }
         struct EktOrderSlot { order_code, priority, issuer, reserved, issued_pulse, expires_pulse }
         struct EktRemoteOptions { ring, engine, data_bytes, tick_budget_ns, startup_timeout_ns, request_timeout_ns, heartbeat_timeout_ns, host_path, gpu_mode, reserved_tail }
+        struct EktSyncStats { ticks_begun, ticks_stored, ticks_dropped, ticks_truncated, bytes_used, capacity_bytes, channels, tick_open, reserved_tail }
+        struct EktSyncDivergence { found, what, tick, channel_id, record_index, entity_a, entity_b, kind_a, kind_b, byte_offset, element_index, bits_a, bits_b, count_a, count_b, common_ticks, ticks_agreeing, only_a, only_b, channels_differing, reserved, reserved_tail }
         struct EktCensusBuffers { npc_ids, style_ids, archetype_ids, params, param_feature_ids, names, names_capacity, row_capacity, param_stride, reserved_tail }
         struct EktCensusInfo { population, param_count, style_count, archetype_count, seed, digest, names_bytes, unfilled_rules, unfilled_npcs, reserved_tail }
         struct EktAllocator { malloc_fn, realloc_fn, free_fn, user, reserved_tail }
@@ -119,17 +118,20 @@ fn items() -> Vec<Item> {
     }
 }
 
+/// The files of `src/` that declare `#[repr(C)]` types, in table order.
+const SOURCES: [&str; 5] = [
+    include_str!("../src/lib.rs"),
+    include_str!("../src/remote.rs"),
+    include_str!("../src/sync.rs"),
+    include_str!("../src/census.rs"),
+    include_str!("../src/console.rs"),
+];
+
 /// The `#[repr(C)]` types and their `pub` fields as `src/` declares them,
 /// read from the source text: `(name, None)` for an enum.
 fn declared() -> Vec<(String, Option<Vec<String>>)> {
     let mut out = Vec::new();
-    for src in [
-        include_str!("../src/lib.rs"),
-        include_str!("../src/remote.rs"),
-        include_str!("../src/sync.rs"),
-        include_str!("../src/census.rs"),
-        include_str!("../src/console.rs"),
-    ] {
+    for src in SOURCES {
         let lines: Vec<&str> = src.lines().collect();
         let mut i = 0;
         while i < lines.len() {
@@ -187,7 +189,13 @@ fn render(items: &[Item]) -> String {
 
 /// Types with pointer or `size_t` fields: their size and offsets differ on
 /// 32-bit targets. Every other struct has the same size and offsets there.
-const POINTER_SIZED: &[&str] = &["EktTensorView", "EktTensorViewMut", "EktRemoteOptions"];
+const POINTER_SIZED: &[&str] = &[
+    "EktTensorView",
+    "EktTensorViewMut",
+    "EktRemoteOptions",
+    "EktCensusBuffers",
+    "EktAllocator",
+];
 
 /// The layout checks for the end of `ekt.h`: size and every field offset of
 /// each struct (64-bit only for `POINTER_SIZED`), alignment on 64-bit
@@ -323,10 +331,7 @@ fn portable(layout: &str) -> String {
 #[test]
 fn pointer_sized_types_are_listed() {
     let mut found = Vec::new();
-    for src in [
-        include_str!("../src/lib.rs"),
-        include_str!("../src/remote.rs"),
-    ] {
+    for src in SOURCES {
         let mut current: Option<&str> = None;
         let mut after_repr = false;
         for line in src.lines() {
@@ -388,11 +393,8 @@ fn header_layout_checks_match_the_table() {
         std::fs::write(&toml_path, toml).unwrap();
         let h = match span(&h) {
             Some((a, b)) => format!("{}{checks}{}", &h[..a], &h[b..]),
-            None => {
-                let guard = "\n#endif  /* EKT_H */";
-                let at = h.rfind(guard).expect("include guard end");
-                format!("{}\n{checks}\n{}", &h[..at], &h[at..])
-            }
+            // Where cbindgen writes the trailer: after the include guard.
+            None => format!("{h}\n{checks}\n"),
         };
         std::fs::write(&h_path, h).unwrap();
         return;

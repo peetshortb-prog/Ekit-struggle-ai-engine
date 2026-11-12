@@ -19,7 +19,28 @@ docs/releasing.md). Checked:
     so they are the host compiler's real layout.
 
 Additions (new functions, structs, constants, enumerators) are fine: that is
-a minor release. Exits 0 when compatible, 1 when not, 2 on usage errors.
+a minor release.
+
+Two things fail whatever EKT_ABI_VERSION says, because they are faults of the
+new header alone:
+
+  * two enumerators of one enum with the same value (read from the text,
+    before anything is compiled, so it is reported for a header that does
+    not compile too);
+  * a new header that does not compile.
+
+The new header is compiled first. If it compiles and the old one does not,
+nothing is compared (a header that does not compile has no layout to compare
+with) and the exit code says so, for a caller that has another reference to
+check against.
+
+Exit codes:
+  0  compatible
+  1  not compatible, a duplicate enumerator value, or the new header does
+     not compile
+  2  usage error
+  3  the old header does not compile (and the new header has no fault of its
+     own): no comparison was made
 """
 
 import argparse
@@ -75,8 +96,10 @@ def parse(path):
     body = re.sub(r"^\s*#.*$", " ", text, flags=re.M)
 
     enums = {}
+    enum_members = {}
     for m in re.finditer(r"typedef\s+enum\s+(\w+)\s*\{(.*?)\}\s*\w+\s*;", body, flags=re.S):
         nxt = 0
+        members = enum_members.setdefault(m.group(1), [])
         for item in m.group(2).split(","):
             item = item.strip()
             if not item:
@@ -87,6 +110,7 @@ def parse(path):
             else:
                 name = item
             enums[name] = nxt
+            members.append((name, nxt))
             nxt += 1
 
     structs = {}
@@ -117,14 +141,34 @@ def parse(path):
     return {
         "defines": defines,
         "enums": enums,
+        "enum_members": enum_members,
         "structs": structs,
         "funcs": funcs,
         "abi": int(abi.rstrip("uU")) if abi else None,
     }
 
 
+def duplicate_values(enum_members):
+    """Enumerators that share a value with an earlier one of the same enum."""
+    out = []
+    for enum, members in enum_members.items():
+        first = {}
+        for name, val in members:
+            if val in first:
+                out.append(f"duplicate enumerator value: {first[val]} and {name} are both {val} in {enum}")
+            else:
+                first[val] = name
+    return out
+
+
+class DoesNotCompile(Exception):
+    """The probe did not build against a header; the message is the compiler's stderr."""
+
+
 def layout(header, structs, cc):
-    """Compile a probe against `header`; return {struct: (size, align, {field: offset})}."""
+    """Compile a probe against `header`; return {struct: (size, align, {field: offset})}.
+
+    Raises DoesNotCompile when the compiler rejects the header."""
     with open(header, encoding="utf-8") as f:
         header_text = f.read()
     lines = [
@@ -146,7 +190,9 @@ def layout(header, structs, cc):
         exe = os.path.join(d, "probe")
         with open(src, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
-        subprocess.run([cc, "-std=c11", "-w", src, "-o", exe], check=True)
+        built = subprocess.run([cc, "-std=c11", "-w", src, "-o", exe], capture_output=True, text=True)
+        if built.returncode != 0:
+            raise DoesNotCompile(built.stderr.strip())
         out = subprocess.run([exe], check=True, capture_output=True, text=True).stdout
     res = {}
     for line in out.splitlines():
@@ -181,6 +227,26 @@ def main():
     old, new = parse(a.old), parse(a.new)
     breaks, adds = [], []
 
+    duplicates = duplicate_values(new["enum_members"])
+    for x in duplicates:
+        print("::error title=C ABI break::" + x)
+
+    shared = {s: f for s, f in old["structs"].items() if s in new["structs"]}
+    try:
+        ln = layout(a.new, {s: [f for f in shared[s] if f in new["structs"][s]] for s in shared}, a.cc)
+    except DoesNotCompile as e:
+        print(f"the NEW header does not compile ({shown['new']}):")
+        print(e)
+        return 1
+    try:
+        lo = layout(a.old, shared, a.cc)
+    except DoesNotCompile as e:
+        if duplicates:
+            return 1
+        print(f"the OLD header does not compile ({shown['old']}):")
+        print(e)
+        return 3
+
     for name, proto in sorted(old["funcs"].items()):
         if name not in new["funcs"]:
             breaks.append(f"function removed: {proto}")
@@ -204,27 +270,23 @@ def main():
             breaks.append(f"enumerator changed: {name} {val} -> {new['enums'][name]}")
     adds += [f"enumerator added: {n}" for n in sorted(set(new["enums"]) - set(old["enums"]))]
 
-    shared = {s: f for s, f in old["structs"].items() if s in new["structs"]}
     for s in sorted(set(old["structs"]) - set(new["structs"])):
         breaks.append(f"struct removed: {s}")
     adds += [f"struct added: {n}" for n in sorted(set(new["structs"]) - set(old["structs"]))]
-    if shared:
-        lo = layout(a.old, shared, a.cc)
-        ln = layout(a.new, {s: [f for f in shared[s] if f in new["structs"][s]] for s in shared}, a.cc)
-        for s in sorted(shared):
-            (os_, oa, ooff), (ns, na, noff) = lo[s], ln[s]
-            if (os_, oa) != (ns, na):
-                breaks.append(f"struct {s}: size/align {os_}/{oa} -> {ns}/{na}")
-            for fld, off in ooff.items():
-                if fld in noff and noff[fld] != off:
-                    breaks.append(f"struct {s}: field {fld} moved from offset {off} to {noff[fld]}")
-            for fld, ty in shared[s].items():
-                nty = new["structs"][s].get(fld)
-                if nty is not None and nty != ty:
-                    breaks.append(f"struct {s}: field {fld} type {ty} -> {nty}")
-            renamed = [f for f in shared[s] if f not in new["structs"][s]]
-            if renamed:
-                adds.append(f"struct {s}: field(s) renamed or removed: {', '.join(renamed)} (layout unchanged)")
+    for s in sorted(shared):
+        (os_, oa, ooff), (ns, na, noff) = lo[s], ln[s]
+        if (os_, oa) != (ns, na):
+            breaks.append(f"struct {s}: size/align {os_}/{oa} -> {ns}/{na}")
+        for fld, off in ooff.items():
+            if fld in noff and noff[fld] != off:
+                breaks.append(f"struct {s}: field {fld} moved from offset {off} to {noff[fld]}")
+        for fld, ty in shared[s].items():
+            nty = new["structs"][s].get(fld)
+            if nty is not None and nty != ty:
+                breaks.append(f"struct {s}: field {fld} type {ty} -> {nty}")
+        renamed = [f for f in shared[s] if f not in new["structs"][s]]
+        if renamed:
+            adds.append(f"struct {s}: field(s) renamed or removed: {', '.join(renamed)} (layout unchanged)")
 
     print(
         f"old: {shown['old']} (EKT_ABI_VERSION {old['abi']}, {len(old['funcs'])} functions, {len(old['structs'])} structs)"
@@ -237,6 +299,12 @@ def main():
     for x in breaks:
         print(f"  ! {x}")
 
+    if duplicates:
+        print(
+            f"{len(duplicates)} duplicate enumerator value(s) in the new header: "
+            "give each enumerator its own value (an EKT_ABI_VERSION bump does not excuse this)"
+        )
+        return 1
     if not breaks:
         print("ok: the new header is ABI-compatible with the old one")
         return 0

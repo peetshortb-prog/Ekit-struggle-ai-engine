@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Renamed reserved fields that shrank; layout unchanged.
+  `EktBudgetReport.reserved_tail` -> `reserved_tail2` (`[7]`),
+  `EktNpcCandidates.reserved` -> `reserved2` (`[1]`),
+  `EktReplayReport.reserved_tail` -> `reserved_tail2` (`[4]`),
+  `EktTraceEntry.reserved_tail` -> `reserved_tail2` (`[1]`), and the same
+  fields of the `ekit-core` mirrors. Sizes and offsets are unchanged; C code
+  that wrote these words by name needs the new name. `check-abi.py` against
+  v0.1.0 passes again. The conformance vectors keep their `"reserved"` key.
+
+- Conformance suite 2.2.0: vectors re-recorded for brain format 18 / replay
+  format 11; decisions unchanged. Binary brains and the brain inside each
+  replay vector are format 18 bytes; `brain_reject/min-format-too-new` uses
+  `min_format = 19` and `binary-format-16` is now `binary-format-19`.
 - The handles `ekt_slots_live` returns are documented as borrowed (owned by
   the slots, never destroyed). A debug build of the library refuses
   `ekt_brain_destroy` / `ekt_adapter_destroy` on them and sets the last
@@ -13,11 +26,11 @@
   misaligned pointer returns `EKT_STATUS_INVALID_ARGUMENT` ("<arg> is
   misaligned") instead of undefined behaviour. The header's conventions say
   so.
-- New status `EKT_STATUS_UNSUPPORTED` (15): a CPU-only library (built without
+- New status `EKT_STATUS_UNSUPPORTED` (16): a CPU-only library (built without
   the `gpu` or `remote` feature) now answers its compiled-out entry points
   with it, instead of `EKT_STATUS_NO_ADAPTER` / `EKT_STATUS_HOST_SPAWN_FAILED`,
   which suggested a missing device or file. A game that tested for those two
-  on the CPU-only library tests for 15 as well.
+  on the CPU-only library tests for 16 as well.
 - `ekt.h` and `ekt_core.h` can be included together in either order: in
   `ekt.h` the core types are wrapped in `#if !defined(EKT_CORE_H)`. Before,
   `ekt.h` after `ekt_core.h` redefined every core type. Checked in CI as

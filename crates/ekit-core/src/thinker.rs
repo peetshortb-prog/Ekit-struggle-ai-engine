@@ -395,7 +395,7 @@ pub struct TraceEntry {
     /// 0 = none.
     pub mode_transition: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 1],
+    pub reserved_tail2: [u32; 1],
 }
 
 /// Per-NPC candidate targets (up to 32), candidate waypoints (up to 8), and supervisor flags.
@@ -474,7 +474,7 @@ pub struct NpcCandidates {
     /// Reserved for fields added after the ABI freeze. Must be 0: a row with
     /// a non-zero word fails (it keeps its last decision), so a game built
     /// for a later version is never silently misread.
-    pub reserved: [u32; 1],
+    pub reserved2: [u32; 1],
 }
 
 impl Default for NpcCandidates {
@@ -502,7 +502,7 @@ impl Default for NpcCandidates {
             variety_seed: 0,
             mode_id: 0,
             mode_age_pulses: 0,
-            reserved: [0; 1],
+            reserved2: [0; 1],
         }
     }
 }
@@ -1627,6 +1627,8 @@ impl CpuThinker {
                 batch_rows,
                 None,
                 None,
+                None,
+                None,
             );
         };
         // Rows past the first chunk are scored in the workers' workspaces.
@@ -2035,61 +2037,33 @@ impl CpuThinker {
             let raw = row_slice(raw_or_features, adapter, row_stride, fc, r);
             let style_ok = self.row_style[r] != u8::MAX;
             let dst = &mut self.feat_buf[r * f..(r + 1) * f];
-            let status = check_row(brain, adapter, raw, cand, style_ok, a, &mut dst[..fc]);
-            let ok = !status.fails_row();
-            let ok = match adapter {
-                Some(ad) => {
-                    if let Some(raw_row) = raw_or_features.get(r * row_stride..(r + 1) * row_stride)
-                    {
-                        ad.adapt_row(raw_row, &mut dst[..fc]).is_ok()
-                    } else {
-                        false
-                    }
-                }
-                None => {
-                    if let Some(src) = raw_or_features.get(r * fc..(r + 1) * fc) {
-                        if src.iter().all(|x| x.is_finite()) {
-                            dst[..fc].copy_from_slice(src);
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                }
-            };
-            if ok {
-                brain.expand_inputs(dst);
-            }
-            let lc = candidates[r].legal_count as usize;
-            let c = &candidates[r];
-            // A mode brain needs a mode it has; any other brain, zeros.
-            let mode_ok = if has_modes {
-                c.mode_id < brain.modes().count()
-            } else {
-                c.mode_id == 0 && c.mode_age_pulses == 0
-            };
-            let rt_ok = match routine.as_ref() {
-                None => true,
-                Some((rows, board, _)) => {
-                    let rr = &rows[r];
-                    let groups = board.as_ref().map_or(u32::MAX, |b| b.max_groups());
-                    let group_ok = |g: u32| g == NO_ID || board.is_none() || g < groups;
-                    rr.reserved == [0; 5]
-                        && rr.needs[..need_count]
+            let mut status = check_row(brain, adapter, raw, cand, style_ok, a, &mut dst[..fc]);
+            // The routine and squad rows of this call fail the row too.
+            if !status.fails_row() {
+                let reserved_ok = routine
+                    .as_ref()
+                    .is_none_or(|(rows, _, _)| rows[r].reserved == [0; 5])
+                    && squad.as_ref().is_none_or(|sq| sq[r].reserved == [0; 2]);
+                let rt_ok = match routine.as_ref() {
+                    None => true,
+                    Some((rows, board, _)) => {
+                        let rr = &rows[r];
+                        let groups = board.as_ref().map_or(u32::MAX, |b| b.max_groups());
+                        let group_ok = |g: u32| g == NO_ID || board.is_none() || g < groups;
+                        rr.needs[..need_count]
                             .iter()
                             .all(|v| (0.0..=1.0).contains(v))
-                        && group_ok(rr.group_id)
-                        && group_ok(rr.lead_group_id)
+                            && group_ok(rr.group_id)
+                            && group_ok(rr.lead_group_id)
+                    }
+                };
+                if !reserved_ok {
+                    status = RowStatus::ReservedSet;
+                } else if !rt_ok {
+                    status = RowStatus::BadObservation;
                 }
-            };
-            let ok = ok
-                && lc <= MAX_LEGAL_VERBS
-                && c.reserved == [0; 1]
-                && mode_ok
-                && rt_ok
-                && squad.as_ref().is_none_or(|sq| sq[r].reserved == [0; 2]);
+            }
+            let ok = !status.fails_row();
             // Build the dense mask from the legal list (ids outside the brain are ignored).
             let mrow = &mut self.mask_buf[r * a..(r + 1) * a];
             mrow.fill(0.0);
@@ -2816,7 +2790,7 @@ impl CpuThinker {
                 };
                 let ms = self.modes_out[r];
                 self.traces.push(TraceEntry {
-                    reserved_tail: Default::default(),
+                    reserved_tail2: Default::default(),
                     mode_id: ms.mode_id,
                     mode_from_id: ms.from_mode_id,
                     mode_transition: ms.transition,
@@ -2958,7 +2932,7 @@ fn check_row(
     if lc > MAX_LEGAL_VERBS {
         return RowStatus::TooManyLegal;
     }
-    if cand.reserved != [0; 1] {
+    if cand.reserved2 != [0; 1] {
         return RowStatus::ReservedSet;
     }
     // A mode brain needs a mode it has; any other brain, zeros.
@@ -4343,7 +4317,7 @@ mod tests {
         let brain = Brain::from_text(BRAIN).unwrap();
         let raw = [100.0, 10.0, 5.0, 0.0, 0.5, 100.0, 10.0, 5.0, 0.0, 0.5];
         let mut future = cand(2);
-        future.reserved[0] = 1;
+        future.reserved2[0] = 1;
         let kept = Decision {
             verb_id: 9,
             action_id: 9,
@@ -4375,7 +4349,7 @@ mod tests {
         let mut raw = good.repeat(8);
         raw[good.len()] = f32::INFINITY;
         let mut rows: Vec<NpcCandidates> = (0..8).map(cand).collect();
-        rows[2].reserved[0] = 1;
+        rows[2].reserved2[0] = 1;
         rows[3].legal_count = MAX_LEGAL_VERBS as u32 + 1;
         rows[4].mode_id = 1;
         rows[5].style_id = 7;
@@ -4451,7 +4425,7 @@ mod tests {
         let n = 1024usize;
         let raw = [100.0, 10.0, 5.0, 0.0, 0.5].repeat(n);
         let mut rows: Vec<NpcCandidates> = (0..n as u32).map(cand).collect();
-        rows[900].reserved[0] = 1;
+        rows[900].reserved2[0] = 1;
         let mut th = CpuThinker::with_threads(&brain, n as u32, 8, 4).unwrap();
         assert!(th.threads() > 1);
         let mut dec = vec![Decision::default(); n];

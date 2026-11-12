@@ -24,7 +24,7 @@ use super::json::{f32_hex, hex_bytes, hex_f32, Json};
 /// Version of the suite (the vector format and the vector set). A vector
 /// that changes meaning bumps the minor version; a format change bumps the
 /// major version.
-pub const SUITE_VERSION: &str = "2.1.0";
+pub const SUITE_VERSION: &str = "2.2.0";
 /// Name written into every manifest and report.
 pub const SUITE_NAME: &str = "ekit-conformance";
 
@@ -476,7 +476,7 @@ pub fn cand_json(c: &NpcCandidates) -> Json {
                 f32_hex(f32::from_bits(b))
             }),
         ),
-        ("reserved", prefix(&c.reserved, 0, ju)),
+        ("reserved", prefix(&c.reserved2, 0, ju)),
     ];
     for (k, v) in arrays {
         if v.as_arr().is_some_and(|a| !a.is_empty()) {
@@ -549,7 +549,7 @@ pub fn json_cand(j: &Json) -> Result<NpcCandidates, String> {
     fill_f32(j, "waypoint_costs", &mut c.waypoint_costs)?;
     fill_u32(j, "legal_verbs", &mut c.legal_verbs)?;
     fill_f32(j, "target_features", &mut c.target_features)?;
-    fill_u32(j, "reserved", &mut c.reserved)?;
+    fill_u32(j, "reserved", &mut c.reserved2)?;
     Ok(c)
 }
 

@@ -176,16 +176,12 @@ crates/
                (full) and include/ekt_core.h (the core tier)
   ekit-remote/ optional helper process: ekt-host binary + client over shared memory
   ekit-sync/   sync tracer: per-tick hashes of any game state, .ekitsync files, first divergence
-examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/)
 examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/),
-               and the runnable samples (samples/stealth, samples/companion)
+               the runnable samples (samples/stealth, samples/companion,
+               samples/director: the AI director sample) and genres/ (the
+               genre guides' starter brains)
 gallery/       ready-to-use role brains with adapters and READMEs, and the
                personalities showcase
-examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/;
-               samples/director: the AI director sample)
-examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/,
-               genres/: the genre guides' starter brains)
-gallery/       ten ready-to-use role brains with adapters and READMEs
 docs/          the guides above
 ```
 

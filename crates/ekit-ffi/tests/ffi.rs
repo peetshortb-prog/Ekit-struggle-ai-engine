@@ -177,7 +177,16 @@ fn null_and_bad_arguments_are_reported() {
             ekt_ticket_release(ptr::null_mut(), t),
             EktStatus::NullPointer
         );
-        for (code, text) in [(8, "ring busy"), (9, "not ready"), (10, "invalid ticket")] {
+        for (code, text) in [
+            (8, "ring busy"),
+            (9, "not ready"),
+            (10, "invalid ticket"),
+            (
+                15,
+                "allocator locked: ekt_set_allocator must come first, once",
+            ),
+            (16, "not supported by this build"),
+        ] {
             assert_eq!(CStr::from_ptr(ekt_status_str(code)).to_str().unwrap(), text);
         }
 
@@ -1326,7 +1335,7 @@ fn cpu_thinker_and_text_files_through_c_abi() {
             variety_seed: 0,
             mode_id: 0,
             mode_age_pulses: 0,
-            reserved: [0; 1],
+            reserved2: [0; 1],
         };
         let mut c1 = base_cand;
         c1.legal_count = 4;
@@ -1522,7 +1531,7 @@ fn hot_swap_through_c_abi() {
         variety_seed: 0,
         mode_id: 0,
         mode_age_pulses: 0,
-        reserved: [0; 1],
+        reserved2: [0; 1],
     };
     c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
 
@@ -3084,7 +3093,7 @@ fn a_cpu_only_build_answers_gpu_calls_with_unsupported() {
     let mut engine: *mut EktEngine = std::ptr::NonNull::dangling().as_ptr();
     let st = unsafe { ekt_engine_create(std::ptr::null(), ptr::null(), &mut engine) };
     assert_eq!(st, EktStatus::Unsupported);
-    assert_eq!(st as u32, 15);
+    assert_eq!(st as u32, 16);
     assert!(engine.is_null(), "the out handle is nulled");
     let msg = last_error();
     assert!(msg.contains("without GPU support"), "{msg}");
@@ -4219,7 +4228,7 @@ fn plain_cand(npc_id: u32) -> EktNpcCandidates {
         variety_seed: 0,
         mode_id: 0,
         mode_age_pulses: 0,
-        reserved: [0],
+        reserved2: [0],
     }
 }
 
@@ -4240,7 +4249,7 @@ fn row_status_and_strict_mode_through_c_abi() {
         let mut feats = [1.0f32, 0.5, 0.2, 0.0, 0.0].repeat(8);
         feats[5] = f32::INFINITY;
         let mut rows: Vec<EktNpcCandidates> = (0..8).map(plain_cand).collect();
-        rows[2].reserved[0] = 1;
+        rows[2].reserved2[0] = 1;
         rows[3].legal_count = EKT_MAX_LEGAL_VERBS as u32 + 1;
         rows[4].mode_id = 1;
         rows[5].style_id = 7;
@@ -4334,6 +4343,11 @@ fn row_status_and_strict_mode_through_c_abi() {
             ekt_thinker_set_strict(ptr::null_mut(), 1),
             EktStatus::NullPointer
         );
+        ekt_thinker_destroy(th);
+        ekt_brain_destroy(br);
+    }
+}
+
 #[test]
 fn census_generates_into_caller_buffers_and_checks_against_a_brain() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/census/");

@@ -988,8 +988,8 @@ fn think_vectors(out: &mut Out) {
         vec![lc],
     );
     let mut rc = abc_call(22, &ABC_ROWS[..3], &[0, 1, 2]);
-    rc.cands[1].reserved = [1];
-    rc.cands[2].reserved = [0x8000_0000];
+    rc.cands[1].reserved2 = [1];
+    rc.cands[2].reserved2 = [0x8000_0000];
     think(
         out,
         "think/reserved-words",
@@ -2521,7 +2521,10 @@ fn reject_vectors(out: &mut Out) {
         ),
         (
             "min-format-too-new",
-            ok.replace("min_format = 13", "min_format = 16"),
+            ok.replace(
+                "min_format = 13",
+                &format!("min_format = {}", BRAIN_FORMAT_VERSION + 1),
+            ),
             "min_format",
         ),
         (
@@ -2915,7 +2918,8 @@ fn reject_vectors(out: &mut Out) {
     let mut bad_version = good.clone();
     bad_version[8..12].copy_from_slice(&8u32.to_le_bytes());
     let mut too_new = good.clone();
-    too_new[8..12].copy_from_slice(&16u32.to_le_bytes());
+    // One past the current format, so the vector stays "too new".
+    too_new[8..12].copy_from_slice(&(BRAIN_FORMAT_VERSION + 1).to_le_bytes());
     let truncated = good[..good.len() - 4].to_vec();
     let mut trailing = good.clone();
     trailing.push(0);
@@ -2925,7 +2929,7 @@ fn reject_vectors(out: &mut Out) {
     for (name, bytes) in [
         ("binary-bad-magic", bad_magic),
         ("binary-format-8", bad_version),
-        ("binary-format-16", too_new),
+        ("binary-format-19", too_new),
         ("binary-truncated", truncated),
         ("binary-trailing-byte", trailing),
         ("binary-nan-weight", nan_weight),
@@ -3298,7 +3302,7 @@ fn cand_words(c: &NpcCandidates, format: u32) -> Vec<u32> {
         w.push(c.variety_seed);
         w.push(c.mode_id);
         w.push(c.mode_age_pulses);
-        w.extend_from_slice(&c.reserved);
+        w.extend_from_slice(&c.reserved2);
     }
     w
 }
@@ -3889,8 +3893,10 @@ fn check_memory_rows(table: &MemoryTable, inputs: &[PerceiveInput]) {
     // The record holds the rows before the call: compare with `table`.
     let bytes = log.to_bytes();
     let words: Vec<u32> = bytes
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
         .collect();
     let n = words.len();
     let rec_words = 4 + 32 + 16 + inputs.len() * (MEMORY_ROW_WORDS + 56);

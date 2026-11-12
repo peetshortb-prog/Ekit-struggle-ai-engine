@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.1.0",
+  "suite_version": "2.2.0",
   "id": "think/overflow-and-underflow",
   "kind": "think",
   "description": "Huge feature values: an infinite logit makes the softmax NaN, NaN probabilities count as 0 (confidence 0, the first legal verb, safe_action under a threshold); a 1e6 lead underflows the others to exactly 0.",

@@ -31,9 +31,8 @@ use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, Th
 
 /// File magic: the eight bytes `UAEREPL1` (from the engine's first name,
 /// kept so every recorded file still opens). Replay files use the
-/// `.ekreplay` extension; older ones `.uaereplay`.
-/// File magic: `UAEREPL1`. Frozen: the pre-rename name stays so every
-/// recorded file still opens; format changes bump the version, not this.
+/// `.ekreplay` extension; older ones `.uaereplay`. Format changes bump
+/// the version, not the magic.
 pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// Format version of the replay file. Version 2 added the decision-math
 /// version ([`crate::dmath::DECISION_MATH_VERSION`]) after the format
@@ -337,7 +336,7 @@ pub struct ReplayReport {
     /// The first such record (`u32::MAX` if none).
     pub first_unrecorded_life_record: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail: [u32; 4],
+    pub reserved_tail2: [u32; 4],
 }
 
 impl ReplayLog {
@@ -1773,7 +1772,9 @@ impl ReplayFile {
                     }
                     let mut v = vec![0u32; rows * LIFE_ROW_WORDS];
                     for (dst, src) in v
-                        .chunks_exact_mut(LIFE_ROW_WORDS)
+                        .as_chunks_mut::<LIFE_ROW_WORDS>()
+                        .0
+                        .iter_mut()
                         .zip(words.chunks_exact(lrw))
                     {
                         dst[..lrw].copy_from_slice(src);

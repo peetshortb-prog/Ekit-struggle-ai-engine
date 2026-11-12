@@ -6,9 +6,12 @@ from) and the exact outputs the reference engine produced (decision bits,
 report counts, traces, statuses). An implementation of Ekit, in any
 language, conforms to a suite version when it passes every vector of it.
 
-Suite 2.1.0: **211 vectors**, for brain feature level 15, decision math 3,
-replay format 7, perception 1 and AIHASH 1 (the
-[specifications](../spec/README.md) at revision 2).
+Suite 2.2.0: **211 vectors**, for brain feature level 18 (binary brain
+format 18), decision math 3, replay formats 1 to 7, perception 1 and
+AIHASH 1, as the reference engine writes them at brain format 18 / replay
+format 11. The [specifications](../spec/README.md) are at revision 2 and do
+not yet describe brain formats 16 to 18 or replay formats 8 to 11 (squad,
+routine and planner lines, life records).
 
 | Kind | Vectors | Checks | Reachable through the C ABI |
 |---|---|---|---|
@@ -21,7 +24,17 @@ replay format 7, perception 1 and AIHASH 1 (the
 | `perception` | 9 (249 steps) | The memory helpers: `ekt_memory_create`, `_perceive`, `_view`, `_known_target`, `_stimulus`, `_write_features`, `_write_target_features`, `_mark_searched`, `_reset_row`, `_propose_search` | yes |
 | `exp` | 1 (2,306 cases) | The engine's `exp`, bit for bit | no (reference-only) |
 | `curve` | 1 (12 curves x 24 inputs) | Every curve kind on edge inputs | no (reference-only) |
-| `brain_binary` | 5 | A text brain's binary form (format 15), byte for byte | no (reference-only) |
+| `brain_binary` | 5 | A text brain's binary form (format 18), byte for byte | no (reference-only) |
+
+2.2.0 re-recorded the vectors for brain format 18 / replay format 11 (the
+engine's formats after the squad, schedules and planner changes); no
+expected decision, report, trace, hash or status changed. The binary
+brains (`brain_binary/*`, the binary twins of `think/*`, the binary
+refusals) and the brain embedded in every replay file are now format 18
+bytes; `brain_reject/min-format-too-new` declares `min_format = 19` and
+`brain_reject/binary-format-16` became `binary-format-19` (16 to 18 are
+valid formats now), and the `min_format` refusal messages name 18 as the
+highest level.
 
 2.1.0 removed the `checks` kind (22 vectors of the Workbench's `.checks`
 language): the checks vectors moved to the Workbench, which is a separate
@@ -210,7 +223,7 @@ points below, `certify` runs everything for you:
 ```sh
 cargo run --release -p ekit-ffi --example certify -- \
     --lib /path/to/libyourekt.so \
-    --implementation "Your Engine 2.1.0" \
+    --implementation "Your Engine 2.2.0" \
     --compiler "clang 18.1.8 -O2 -ffp-contract=off" \
     --out report.json
 ```
@@ -263,7 +276,7 @@ apply the rules of the section above. The reference harness is
   "platform": {"os": "linux", "arch": "x86_64", "family": "unix", "endian": "little"},
   "compiler": "...",
   "suite": "ekit-conformance",
-  "suite_version": "2.1.0",
+  "suite_version": "2.2.0",
   "suite_manifest_sha256": "...",
   "generated_unix": 1793000000,
   "summary": {"vectors": 211, "passed": 204, "failed": 0, "skipped": 7,
@@ -311,7 +324,7 @@ with a retired key stay valid for the suite version they name.
 "**Ekit Verified**" (to become "Fatelock Verified") may be used for an
 implementation, on a named platform, for a named suite version, when Ekit
 has signed a report for it whose `verdict` is `pass`. The mark names what was
-verified: "Ekit Verified: suite 2.1.0, linux/x86_64, clang 18". It is not
+verified: "Ekit Verified: suite 2.2.0, linux/x86_64, clang 18". It is not
 transferable to other platforms, compilers or suite versions; a new suite
 version requires a new report. Ekit maintains the specifications and the
 suite, and decides what the mark means; implementing the specifications needs

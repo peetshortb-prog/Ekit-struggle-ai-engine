@@ -48,14 +48,9 @@ and the trainer need no GPU and no `wgpu`. The features:
 - `ekit-ffi`: features `gpu` and `remote`, both on by default so the
   workspace build and the C examples are unchanged. `cargo build -p ekit-ffi
   --no-default-features` is the CPU-only library: the **same header and the
-  same 145 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
+  same 242 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
   with `ekt_last_error_message` saying "built without GPU support", and a
   `ekt_remote_*` entry point returns `EKT_STATUS_UNSUPPORTED` too. A C
-  program links against either library without changing a line. The release
-  `.so` is about 1 MB; the debug static library 38 MB instead of 280 MB.
-  same 186 symbols**; a GPU entry point then returns `EKT_STATUS_NO_ADAPTER`
-  with `ekt_last_error_message` saying "built without GPU support", and a
-  `ekt_remote_*` entry point returns `EKT_STATUS_HOST_SPAWN_FAILED`. A C
   program links against either library without changing a line.
 - `ekit-remote`: feature `gpu` (on by default); the helper is still built
   with the GPU engine for now.
@@ -562,12 +557,16 @@ functions, and new meanings for reserved words (0 = the old behaviour), keep
 it at 1; only a breaking change would make it 2.
 
 - **Room to grow.** Every struct a game fills ends in reserved words that
-  must be 0 (`EktNpcCandidates.reserved[1]`, `reserved_tail[4]` on
+  must be 0 (`EktNpcCandidates.reserved2[1]`, `reserved_tail[4]` on
   `EktRingConfig`, `EktEngineOptions`, `EktSliceOptions`,
   `EktRemoteOptions`); every report the library fills ends in reserved
-  words it writes as 0 (`reserved_tail[8]` on the reports,
-  `reserved_tail[1]` on `EktTraceEntry`; modes took the rest, see
+  words it writes as 0 (`reserved_tail[8]` on most reports,
+  `reserved_tail2[1]` on `EktTraceEntry`; modes took the rest, see
   [modes](designer-guide.md#9-modes-alert-levels-and-other-states)). A
+  reserved field that gives up words is renamed (`reserved` becomes
+  `reserved2`, `reserved_tail` becomes `reserved_tail2`, and so on) while
+  its end offset and the struct size stay put, so code that touched the
+  old words stops compiling instead of reading a moved field. A
   later version gives a reserved word a meaning, with 0 meaning the old
   behaviour. A non-zero input word is
   refused (`EKT_STATUS_INVALID_ARGUMENT` for options; for a candidate row,
@@ -587,15 +586,12 @@ it at 1; only a breaking change would make it 2.
   look-alike value); `ekt_remote_slots_destroy` returns the host's unload
   error. Boolean outputs are `uint32_t`.
 
-Format versions in brief: brain format 15 (older binary brains still load),
-replay format 7 (6 when a log holds no perception records; older files are widened on read), training format 2,
-helper protocol 10, decision-math version 3.
 Format versions in brief: brain format 18 (older binary brains still load),
 replay format 11 (written only when a log holds life records or events; 10
 with routine records, 9 with squad records, 7 with perception records,
 otherwise 6; older files, format 8 life records among them, are widened on
 read), training format 2,
-helper protocol 7, decision-math version 3.
+helper protocol 10, decision-math version 3.
 
 ## 10. C examples
 
