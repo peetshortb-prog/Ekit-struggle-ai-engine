@@ -879,7 +879,9 @@ typedef struct EktThinkArgs {
   const struct EktAdapter *adapter;
   // `float` rows (`input_format` `EKT_INPUT_F32`): `row_stride` raw
   // fields per row with an adapter, `feature_count` features without.
-  // Empty for fixed-point rows.
+  // `inputs.len` must be exactly `batch_rows` times that
+  // (`EKT_STATUS_SHAPE_MISMATCH` otherwise; nothing is decided). Empty
+  // for fixed-point rows.
   struct EktTensorView inputs;
   // Raw fields per row with an adapter (its field count); ignored without.
   size_t row_stride;
@@ -913,7 +915,7 @@ typedef struct EktThinkArgs {
   // Fixed-point rows (`int32_t` or `int64_t` by `input_format`), laid out
   // as `inputs`. NULL for float rows.
   const void *fixed_inputs;
-  // Values in `fixed_inputs`.
+  // Values in `fixed_inputs`: exactly `batch_rows` rows, as `inputs.len`.
   size_t fixed_input_len;
   // NULL, or `batch_rows` runs: candidate scoring. Each row's verbs are
   // scored against its run of `candidate_list` instead of its target
@@ -1191,7 +1193,8 @@ void ekt_thinker_destroy(struct EktThinker *thinker);
 // Refused before anything is decided: a `struct_size` that is not a size
 // of `EktThinkArgs` (see its Versioning note), or bytes past this
 // library's struct that are not 0, a non-zero `reserved` word, an unknown
-// `flags` bit, an unknown `input_format`, a `why_size` that is not a
+// `flags` bit, an unknown `input_format`, rows that are not exactly
+// `batch_rows` rows long (`EKT_STATUS_SHAPE_MISMATCH`), a `why_size` that is not a
 // published `EktWhy` size, a candidate run past the end of
 // `candidate_list` or longer than `EKT_MAX_RUN_CANDIDATES`, a candidate's
 // reserved word set. A row with an outcome above `EKT_OUTCOME_FAILED`

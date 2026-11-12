@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`ekt_think` and `ekt_think_range` take exactly `batch_rows` rows of
+  input.** `inputs.len` (or `fixed_input_len`) must equal `batch_rows *
+  row_stride` (`* feature_count` without an adapter); any other length is
+  `EKT_STATUS_SHAPE_MISMATCH` and nothing is decided. A longer buffer was
+  accepted and its tail ignored, and a shorter one failed only the rows it
+  missed: both usually mean the game's row width and the brain's disagree,
+  which the call now says. The deprecated think calls and replay
+  re-decision are unchanged. The conformance vectors are unchanged too:
+  the second call of `think/args-fixed-q16` and `-q48` gives a short
+  buffer, and a runner on the C ABI now checks that it is refused
+  (`conformance/README.md`).
 - **Behaviour change: `ekt_thinker_create` with `threads = 0` now means
   the calling thread only**, as `1` does (no thread is started, one
   workspace). It meant one thread per core, so a zeroed setting or a

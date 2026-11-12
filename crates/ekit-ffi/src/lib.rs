@@ -1655,7 +1655,9 @@ pub struct EktThinkArgs {
     pub adapter: *const EktAdapter,
     /// `float` rows (`input_format` `EKT_INPUT_F32`): `row_stride` raw
     /// fields per row with an adapter, `feature_count` features without.
-    /// Empty for fixed-point rows.
+    /// `inputs.len` must be exactly `batch_rows` times that
+    /// (`EKT_STATUS_SHAPE_MISMATCH` otherwise; nothing is decided). Empty
+    /// for fixed-point rows.
     pub inputs: EktTensorView,
     /// Raw fields per row with an adapter (its field count); ignored without.
     pub row_stride: usize,
@@ -1689,7 +1691,7 @@ pub struct EktThinkArgs {
     /// Fixed-point rows (`int32_t` or `int64_t` by `input_format`), laid out
     /// as `inputs`. NULL for float rows.
     pub fixed_inputs: *const c_void,
-    /// Values in `fixed_inputs`.
+    /// Values in `fixed_inputs`: exactly `batch_rows` rows, as `inputs.len`.
     pub fixed_input_len: usize,
     /// NULL, or `batch_rows` runs: candidate scoring. Each row's verbs are
     /// scored against its run of `candidate_list` instead of its target
@@ -4985,7 +4987,8 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 /// Refused before anything is decided: a `struct_size` that is not a size
 /// of `EktThinkArgs` (see its Versioning note), or bytes past this
 /// library's struct that are not 0, a non-zero `reserved` word, an unknown
-/// `flags` bit, an unknown `input_format`, a `why_size` that is not a
+/// `flags` bit, an unknown `input_format`, rows that are not exactly
+/// `batch_rows` rows long (`EKT_STATUS_SHAPE_MISMATCH`), a `why_size` that is not a
 /// published `EktWhy` size, a candidate run past the end of
 /// `candidate_list` or longer than `EKT_MAX_RUN_CANDIDATES`, a candidate's
 /// reserved word set. A row with an outcome above `EKT_OUTCOME_FAILED`
@@ -5333,6 +5336,28 @@ unsafe fn think_with_args(
         }
     };
     debug_assert!(float_rows == matches!(inputs, Inputs::F32(_)));
+    // The rows are exactly the batch. A buffer of another length means the
+    // caller's row width and the brain's disagree (or its row count and
+    // `batch_rows` do): deciding the rows that happen to fit would hide it.
+    let width = match ad {
+        Some(_) => a.row_stride,
+        None => br.inner.feature_count() as usize,
+    };
+    if b.checked_mul(width) != Some(inputs.len()) {
+        return Err(fail_fmt(
+            EktStatus::ShapeMismatch,
+            format_args!(
+                "{} is {} values; batch_rows {b} rows of {width} need exactly {}",
+                if float_rows {
+                    "inputs.len"
+                } else {
+                    "fixed_input_len"
+                },
+                inputs.len(),
+                b as u128 * width as u128,
+            ),
+        ));
+    }
     let npcs: &[NpcCandidates] =
         unsafe { aligned_slice(a.npcs.cast::<NpcCandidates>(), b, "npcs")? };
     let runs: Option<&[ekit_core::CandidateRun]> = if a.candidate_runs.is_null() {

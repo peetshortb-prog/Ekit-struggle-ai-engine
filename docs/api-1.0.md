@@ -139,6 +139,15 @@ neither. `ekt_think_range` writes only its range's entries, so workers
 fill one shared array each. Neither changes a decision or sets a
 `think_options` bit.
 
+**Exact input length.** `inputs.len` (or `fixed_input_len` for
+fixed-point rows) must be exactly `batch_rows * row_stride` values, or
+`batch_rows * feature_count` without an adapter: any other length is
+`EKT_STATUS_SHAPE_MISMATCH` and nothing is decided. A buffer of another
+length means the game's row width and the brain's disagree, and deciding
+the rows that happen to fit would hide it. `ekt_think_range` checks the
+whole batch's length the same way. The deprecated think calls keep their
+older rule (a row the buffer misses fails alone).
+
 **Layout.** `EktThinkArgs` is 256 bytes where pointers are 64 bits and 176
 where they are 32 bits, and stays that size: a new field takes reserved
 words. The two pointers above took the first two (offsets 200 and 208; 120

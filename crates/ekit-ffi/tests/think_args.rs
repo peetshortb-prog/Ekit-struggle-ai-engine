@@ -1025,3 +1025,100 @@ fn a_life_call_with_options_records_with_its_resident_states() {
         ekt_thinker_destroy(th);
     }
 }
+
+/// `ekt_think` and `ekt_think_range` take exactly `batch_rows` rows of
+/// input: a buffer one value short or long is refused before anything is
+/// decided, with floats or fixed point, with or without an adapter.
+#[test]
+fn inputs_must_be_exactly_the_batch() {
+    let h = load();
+    let (raw, cands) = batch(9, 12);
+    let n = cands.len();
+    let th = thinker(&h, 16);
+    let kept = EktDecision {
+        action_id: 3,
+        ..Default::default()
+    };
+    let mut d = vec![kept; n];
+    let mut tick = 0u64;
+    let mut check = |what: &str, a: &mut EktThinkArgs, exact: usize| {
+        let len = |a: &mut EktThinkArgs, v: usize| {
+            if a.input_format == EKT_INPUT_F32 {
+                a.inputs.len = v;
+            } else {
+                a.fixed_input_len = v;
+            }
+        };
+        // SAFETY: a refused call reads no row; the accepted ones are given
+        // buffers at least `exact` values long; `out_decisions` is a live
+        // array of `batch_rows` that nothing else borrows meanwhile.
+        unsafe {
+            for wrong in [exact - 1, exact + 1, exact - FIELDS, exact + FIELDS, 0] {
+                len(a, wrong);
+                assert_eq!(
+                    ekt_think(th, a),
+                    EktStatus::ShapeMismatch,
+                    "{what}: {wrong}"
+                );
+                assert_eq!(
+                    ekt_think_range(th, a, 2, 5),
+                    EktStatus::ShapeMismatch,
+                    "{what}: range, {wrong}"
+                );
+            }
+            // The batch's decisions, through the pointer the call was given.
+            let d = std::slice::from_raw_parts_mut(a.out_decisions, a.batch_rows as usize);
+            assert!(
+                d.iter().all(|x| *x == kept),
+                "{what}: a refused call decided"
+            );
+            len(a, exact);
+            tick += 1;
+            a.state_version = tick;
+            assert_eq!(ekt_think_range(th, a, 2, 5), EktStatus::Ok, "{what}: range");
+            tick += 1;
+            a.state_version = tick;
+            assert_eq!(ekt_think(th, a), EktStatus::Ok, "{what}");
+            std::slice::from_raw_parts_mut(a.out_decisions, a.batch_rows as usize).fill(kept);
+        }
+    };
+
+    // One more value than the batch needs, so "one long" reads owned memory.
+    let mut floats = raw.clone();
+    floats.extend([0.0; FIELDS]);
+    let mut a = args(&h, &floats, &cands, &mut d);
+    check("float rows through the adapter", &mut a, n * FIELDS);
+
+    // Without an adapter the width is the brain's feature count (5 too).
+    let feats: Vec<f32> = floats.iter().map(|x| x / 100.0).collect();
+    let mut a = args(&h, &feats, &cands, &mut d);
+    a.adapter = ptr::null();
+    a.row_stride = 0;
+    check("feature rows", &mut a, n * FIELDS);
+
+    let q16: Vec<i32> = floats.iter().map(|&x| (x * 65536.0) as i32).collect();
+    let mut a = args(&h, &[], &cands, &mut d);
+    a.input_format = EKT_INPUT_Q16_16;
+    a.fixed_inputs = q16.as_ptr().cast();
+    check("Q16.16 rows", &mut a, n * FIELDS);
+
+    let q48: Vec<i64> = q16.iter().map(|&x| i64::from(x)).collect();
+    let mut a = args(&h, &[], &cands, &mut d);
+    a.input_format = EKT_INPUT_Q48_16;
+    a.fixed_inputs = q48.as_ptr().cast();
+    check("Q48.16 rows", &mut a, n * FIELDS);
+
+    // The message names the field and the three numbers.
+    let mut a = args(&h, &floats, &cands, &mut d);
+    a.inputs.len = n * FIELDS + 3;
+    assert_eq!(status(th, &a), EktStatus::ShapeMismatch);
+    let mut msg = [0u8; 160];
+    // SAFETY: a live buffer of the given length.
+    let len = unsafe { ekt_last_error_message(msg.as_mut_ptr().cast(), msg.len()) };
+    assert_eq!(
+        std::str::from_utf8(&msg[..len]).unwrap(),
+        "inputs.len is 63 values; batch_rows 12 rows of 5 need exactly 60"
+    );
+    // SAFETY: live handle, destroyed once.
+    unsafe { ekt_thinker_destroy(th) };
+}
