@@ -156,6 +156,16 @@
 // check.
 #define EKT_THINK_UNCHECKED 1
 
+// `EktThinkArgs::flags`: this call's tick is accepted whatever the
+// thinker's last tick was, and becomes its last tick. Set it on the first
+// call after the game went back on purpose (a loaded save, a new match),
+// on each thinker that decides (each worker's first `ekt_think_range`
+// too); never on every call, which would turn the tick check off. The
+// `npc_id` order check still runs. No effect with `EKT_THINK_UNCHECKED`.
+// Changes no decision and is not recorded in a replay. (A rollback does
+// not need it: `ekt_restore` puts the thinker's last tick back.)
+#define EKT_THINK_RESET_TICK 2
+
 // `threads` of `ekt_thinker_create`: one thread per available core, at
 // most 64.
 #define EKT_THREADS_PER_CORE 4294967295u
@@ -636,7 +646,12 @@ typedef enum EktStatus {
   EKT_STATUS_NPC_ORDER = 17,
   // `ekt_think` (checks on): the call's tick (`pulse` with a life table,
   // else `state_version`) is not past the last checked call's on this
-  // thinker (`ekt_think_range`: not before it). Nothing was decided.
+  // thinker (`ekt_think_range`: not before it). Nothing was decided. If
+  // the game went back on purpose there are two fixes. After a loaded
+  // save or a new match: `EKT_THINK_RESET_TICK` on the first call. In a
+  // rollback: `ekt_restore` the snapshot of the frame gone back to (a
+  // snapshot of the thinker taken right after `ekt_thinker_create`,
+  // before any tick, puts back "no tick yet").
   EKT_STATUS_TICK_NOT_ADVANCING = 18,
   // `ekt_restore`: the buffer is not a snapshot this library wrote, is
   // cut short or corrupt, or was taken of tables of another size or
@@ -3248,7 +3263,11 @@ void ekt_thinker_destroy(struct EktThinker *thinker);
 // (`EKT_STATUS_NPC_ORDER`), and a tick (`pulse` with a life table, else
 // `state_version`) not greater than the last checked call's on this
 // thinker (`EKT_STATUS_TICK_NOT_ADVANCING`). `ekt_restore` puts the
-// thinker's last tick back with the rest of a snapshot.
+// thinker's last tick back with the rest of a snapshot. A game that goes
+// back without a snapshot (a loaded save, a new match) sets
+// `EKT_THINK_RESET_TICK` on the first call after it: that call's tick is
+// accepted and becomes the last tick. Not on every call: that is the tick
+// check turned off.
 //
 // Threads: a thinker with worker threads splits only a call with no
 // option set (the report says `used_threads = 1`); a call with any option

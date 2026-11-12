@@ -171,6 +171,26 @@ it gets the checks too; the deprecated think
 calls never check. `ekt_think` reads no clock (its report's
 `measured_cpu_ns` is 0).
 
+**Going back in time on purpose.** The tick check refuses a game that
+loads a save or starts a new match with the same thinker: its ticks start
+again below the last one. Two ways to say it is deliberate, neither of
+which gives up the `npc_id` order check as `EKT_THINK_UNCHECKED` would:
+
+- `EKT_THINK_RESET_TICK` (flag bit 2) on the **first call** after the load
+  or the new match: that call's tick is accepted whatever the last tick
+  was, and becomes the last tick. Each thinker needs it once, so with
+  `ekt_think_range` each worker's thinker gets it on its first call. Never
+  set it on every call: that is the tick check turned off. It has no
+  effect with `EKT_THINK_UNCHECKED`, changes no decision and is not
+  recorded in a replay.
+- A snapshot from before any tick: `ekt_snapshot(thinker, NULL, NULL, buf,
+  len, NULL)` right after `ekt_thinker_create` holds "no tick yet", and
+  `ekt_restore` of it puts that back. A rollback game needs neither: it
+  restores the snapshot of the frame it goes back to, which carries that
+  frame's tick.
+
+The message of `EKT_STATUS_TICK_NOT_ADVANCING` names both.
+
 `ekt_think_range(thinker, &args, first_row, row_count)` decides only that
 range of the same args; any split, decided in any order on one thinker per
 worker, writes the same bits as one call (tested with several splits in a

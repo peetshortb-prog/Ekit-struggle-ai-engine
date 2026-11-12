@@ -257,6 +257,9 @@ pub struct ThinkArgs<'a> {
     pub outcomes: Option<&'a [u32]>,
     /// The determinism checks ([`Self::checked`]); off unless set.
     pub checked: bool,
+    /// Accept this call's tick whatever the last one was
+    /// ([`Self::reset_tick`]); off unless set.
+    pub reset_tick: bool,
     /// Measure the call's time ([`Self::timed`]); off unless set.
     pub timed: bool,
 }
@@ -275,6 +278,7 @@ impl<'a> ThinkArgs<'a> {
             candidates: None,
             outcomes: None,
             checked: false,
+            reset_tick: false,
             timed: false,
         }
     }
@@ -304,9 +308,21 @@ impl<'a> ThinkArgs<'a> {
     ///   therefore not detected): [`CoreError::TickNotAdvancing`].
     ///
     /// The first checked call on a thinker (or after
-    /// [`CpuThinker::reset_tick`]) may have any tick.
+    /// [`CpuThinker::reset_tick`], or with [`Self::reset_tick`]) may have
+    /// any tick.
     pub fn checked(mut self, on: bool) -> Self {
         self.checked = on;
+        self
+    }
+
+    /// With [`Self::checked`]: accept this call's tick whatever the
+    /// thinker's last tick was, and make it the last tick (when the call
+    /// succeeds). For the first call after the game went back on purpose (a
+    /// loaded save, a new match), never for every call: that would turn the
+    /// tick check off. The `npc_id` order check still runs. Does nothing on
+    /// an unchecked call, and changes no decision.
+    pub fn reset_tick(mut self, on: bool) -> Self {
+        self.reset_tick = on;
         self
     }
 
@@ -495,7 +511,9 @@ impl CpuThinker {
         let checked = args.checked.then(|| args.tick());
         if let Some(tick) = checked {
             check_order(args.npcs, 0)?;
-            self.check_tick(tick, false)?;
+            if !args.reset_tick {
+                self.check_tick(tick, false)?;
+            }
         }
         self.think_body(brain, args, out, checked)
     }
@@ -644,7 +662,9 @@ impl CpuThinker {
             // over a split batch every adjacent pair is checked once.
             let from = lo.saturating_sub(1);
             check_order(&args.npcs[from..hi], from)?;
-            self.check_tick(tick, true)?;
+            if !args.reset_tick {
+                self.check_tick(tick, true)?;
+            }
         }
         let full = [
             args.outcomes.map(<[u32]>::len),
@@ -685,6 +705,7 @@ impl CpuThinker {
             }),
             outcomes: args.outcomes.map(|o| &o[lo..hi]),
             checked: false,
+            reset_tick: false,
             timed: args.timed,
         };
         self.think_body(brain, sub, out, checked)

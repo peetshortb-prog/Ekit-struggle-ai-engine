@@ -182,6 +182,16 @@ pub const EKT_OUTCOME_FAILED: u32 = 3;
 /// check.
 pub const EKT_THINK_UNCHECKED: u64 = 1;
 
+/// `EktThinkArgs::flags`: this call's tick is accepted whatever the
+/// thinker's last tick was, and becomes its last tick. Set it on the first
+/// call after the game went back on purpose (a loaded save, a new match),
+/// on each thinker that decides (each worker's first `ekt_think_range`
+/// too); never on every call, which would turn the tick check off. The
+/// `npc_id` order check still runs. No effect with `EKT_THINK_UNCHECKED`.
+/// Changes no decision and is not recorded in a replay. (A rollback does
+/// not need it: `ekt_restore` puts the thinker's last tick back.)
+pub const EKT_THINK_RESET_TICK: u64 = 2;
+
 /// `threads` of `ekt_thinker_create`: one thread per available core, at
 /// most 64.
 pub const EKT_THREADS_PER_CORE: u32 = 0xFFFF_FFFFu32;
@@ -507,7 +517,12 @@ pub enum EktStatus {
     NpcOrder = 17,
     /// `ekt_think` (checks on): the call's tick (`pulse` with a life table,
     /// else `state_version`) is not past the last checked call's on this
-    /// thinker (`ekt_think_range`: not before it). Nothing was decided.
+    /// thinker (`ekt_think_range`: not before it). Nothing was decided. If
+    /// the game went back on purpose there are two fixes. After a loaded
+    /// save or a new match: `EKT_THINK_RESET_TICK` on the first call. In a
+    /// rollback: `ekt_restore` the snapshot of the frame gone back to (a
+    /// snapshot of the thinker taken right after `ekt_thinker_create`,
+    /// before any tick, puts back "no tick yet").
     TickNotAdvancing = 18,
     /// `ekt_restore`: the buffer is not a snapshot this library wrote, is
     /// cut short or corrupt, or was taken of tables of another size or
@@ -1991,7 +2006,17 @@ fn set_last_error_fmt(msg: std::fmt::Arguments<'_>) {
 }
 
 fn map_err(e: CoreError) -> EktStatus {
-    set_last_error_fmt(format_args!("{e}"));
+    match e {
+        // The refusal a game meets when it goes back in time on purpose:
+        // say what to do, the status alone sends people to
+        // EKT_THINK_UNCHECKED, which also drops the order check.
+        CoreError::TickNotAdvancing { .. } => set_last_error_fmt(format_args!(
+            "{e}. Going back on purpose? After a load or a new match set \
+             EKT_THINK_RESET_TICK on the first call; in a rollback ekt_restore the \
+             frame's snapshot"
+        )),
+        _ => set_last_error_fmt(format_args!("{e}")),
+    }
     match e {
         CoreError::InvalidShape(_)
         | CoreError::ShapeMismatch(_)
@@ -5000,7 +5025,11 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 /// (`EKT_STATUS_NPC_ORDER`), and a tick (`pulse` with a life table, else
 /// `state_version`) not greater than the last checked call's on this
 /// thinker (`EKT_STATUS_TICK_NOT_ADVANCING`). `ekt_restore` puts the
-/// thinker's last tick back with the rest of a snapshot.
+/// thinker's last tick back with the rest of a snapshot. A game that goes
+/// back without a snapshot (a loaded save, a new match) sets
+/// `EKT_THINK_RESET_TICK` on the first call after it: that call's tick is
+/// accepted and becomes the last tick. Not on every call: that is the tick
+/// check turned off.
 ///
 /// Threads: a thinker with worker threads splits only a call with no
 /// option set (the report says `used_threads = 1`); a call with any option
@@ -5226,7 +5255,7 @@ unsafe fn read_think_args(args: *const EktThinkArgs) -> Result<EktThinkArgs, Ekt
             "args: the pad word after out_row_status or out_modes is not 0",
         ));
     }
-    if a.flags & !EKT_THINK_UNCHECKED != 0 {
+    if a.flags & !(EKT_THINK_UNCHECKED | EKT_THINK_RESET_TICK) != 0 {
         return Err(fail(
             EktStatus::InvalidArgument,
             "args->flags has an unknown bit",
@@ -5496,7 +5525,8 @@ unsafe fn think_with_args(
     let mut targs = ThinkArgs::new(npcs, inputs)
         .maybe_adapter(ad, a.row_stride)
         .state_version(a.state_version)
-        .checked(a.flags & EKT_THINK_UNCHECKED == 0);
+        .checked(a.flags & EKT_THINK_UNCHECKED == 0)
+        .reset_tick(a.flags & EKT_THINK_RESET_TICK != 0);
     if let Some(r) = runs {
         targs = targs.candidates(r, list);
     }

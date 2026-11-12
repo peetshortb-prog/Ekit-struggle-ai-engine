@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **`EKT_THINK_RESET_TICK` (flag bit 2 of `EktThinkArgs::flags`): the
+  first call after a loaded save or a new match may have any tick.** The
+  tick check refused a game that went back in time on purpose
+  (`EKT_STATUS_TICK_NOT_ADVANCING`), and the workaround at hand,
+  `EKT_THINK_UNCHECKED`, also drops the `npc_id` order check. With the
+  flag the call's tick is accepted whatever the last tick was and becomes
+  the last tick; the order check still runs. Set it once per thinker (each
+  worker's first `ekt_think_range` too), never every tick. It has no
+  effect with `EKT_THINK_UNCHECKED`, changes no decision and is not
+  recorded. The other way is documented too: a snapshot taken right after
+  `ekt_thinker_create` (`ekt_snapshot(thinker, NULL, NULL, ...)`) holds
+  "no tick yet", and restoring it resets the check. The refusal's message
+  and the status's comment now name both. Rust:
+  `ThinkArgs::reset_tick(true)`.
 - **`ekt_think` and `ekt_think_range` take exactly `batch_rows` rows of
   input.** `inputs.len` (or `fixed_input_len`) must equal `batch_rows *
   row_stride` (`* feature_count` without an adapter); any other length is
