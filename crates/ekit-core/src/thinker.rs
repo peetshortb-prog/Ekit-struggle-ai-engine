@@ -642,6 +642,8 @@ pub struct CpuThinker {
     /// Pre-allocated single-row backward sensitivity ping-pong `[2 * max_dim]` for trace attribution.
     attr_grad: Vec<f32>,
     max_dim: usize,
+    /// Input columns per row `feat_buf` has room for.
+    input_width: usize,
     /// `(in, out)` of every layer of the brain this workspace was sized for.
     layer_sig: [(u32, u32); crate::brain::MAX_BRAIN_LAYERS],
     num_layers: usize,
@@ -793,9 +795,10 @@ impl CpuThinker {
             ));
         }
         let b = max_batch as usize;
-        // Rows are sized for the most response curves a hot-swapped brain
-        // may add, so a brain that gains or loses curves still fits.
-        let f = brain.feature_count() as usize + MAX_CURVES;
+        // Rows are as wide as this brain's inputs (its features and its own
+        // curve columns). A hot-swapped brain with more curves has wider
+        // rows; its first call grows the buffers (`ensure_input_width`).
+        let f = brain.input_count() as usize;
         let a = brain.action_count() as usize;
         let mut max_dim = f.max(a);
         for l in 0..brain.num_layers() {
@@ -832,7 +835,10 @@ impl CpuThinker {
             mask_buf: try_filled(mul(b, a)?, 0.0f32)?,
             best_t: try_filled(mul(b, a)?, u8::MAX)?,
             best_c: try_filled(mul(b, a)?, u16::MAX)?,
-            conv_row: try_filled(f.max(crate::brain::MAX_BRAIN_IO), 0.0f32)?,
+            conv_row: try_filled(
+                (brain.feature_count() as usize + MAX_CURVES).max(crate::brain::MAX_BRAIN_IO),
+                0.0f32,
+            )?,
             tw_pairs: try_filled(
                 mul(mul(MAX_STYLES, a)?, MAX_TARGET_FEATURES)?,
                 (0u8, 0.0f32),
@@ -848,6 +854,7 @@ impl CpuThinker {
             attr_acts: try_filled(mul(crate::brain::MAX_BRAIN_LAYERS, max_dim)?, 0.0f32)?,
             attr_grad: try_filled(mul(2, max_dim)?, 0.0f32)?,
             max_dim,
+            input_width: f,
             layer_sig,
             num_layers: brain.num_layers(),
             traces,
@@ -880,6 +887,48 @@ impl CpuThinker {
             plan_budget: 0,
             plan_report: crate::plan::PlanReport::default(),
         })
+    }
+
+    /// Make room for rows of `f` input columns. The workspace is sized for
+    /// the brain it was created with; a hot-swapped brain of the same shape
+    /// with more response curves has wider rows, and the first call with it
+    /// grows the row buffers here, once (as the planner's scratch grows for
+    /// a swapped brain). Every other call finds the room there and
+    /// allocates nothing.
+    fn ensure_input_width(&mut self, f: usize) -> Result<()> {
+        if f <= self.input_width {
+            return Ok(());
+        }
+        let b = self.max_batch as usize;
+        let max_dim = self.max_dim.max(f);
+        let len = |x: usize, y: usize| {
+            x.checked_mul(y)
+                .ok_or(CoreError::CapacityExceeded("CpuThinker size overflow"))
+        };
+        // Reserve everything before anything is resized: a failed
+        // reservation leaves the workspace as it was.
+        let mut grown = [
+            (&mut self.feat_buf, len(b, f)?),
+            (&mut self.act_a, len(b, max_dim)?),
+            (&mut self.act_b, len(b, max_dim)?),
+            (
+                &mut self.attr_acts,
+                len(crate::brain::MAX_BRAIN_LAYERS, max_dim)?,
+            ),
+            (&mut self.attr_grad, len(2, max_dim)?),
+        ];
+        for (buf, n) in &mut grown {
+            buf.try_reserve_exact(n.saturating_sub(buf.len()))
+                .map_err(|_| CoreError::CapacityExceeded("not enough memory for max_batch"))?;
+        }
+        for (buf, n) in grown {
+            if buf.len() < n {
+                buf.resize(n, 0.0);
+            }
+        }
+        self.max_dim = max_dim;
+        self.input_width = f;
+        Ok(())
     }
 
     /// Cap the planner's node expansions per life call across all rows
@@ -2109,6 +2158,7 @@ impl CpuThinker {
                 "brain shape differs from the brain this thinker was created for",
             ));
         }
+        self.ensure_input_width(f)?;
 
         if candidates.len() != b {
             return Err(CoreError::LengthMismatch {
@@ -3618,9 +3668,10 @@ fn select_waypoint(cand: &NpcCandidates, max_slots: usize) -> u32 {
 /// separated the chosen verb from the best other legal verb. With no other
 /// legal verb, the feature with the largest `|weight * value|` for the chosen verb.
 /// [`NO_ID`] when no feature pushed the chosen verb ahead (its bias decided).
-/// The layer shapes a thinker's workspace is sized for. Layer 0 is keyed by
-/// the game's feature count, not the input count, so a hot-swapped brain
-/// with different response curves (up to [`MAX_CURVES`]) still fits.
+/// The layer shapes a thinker accepts. Layer 0 is keyed by the game's
+/// feature count, not the input count, so a hot-swapped brain with
+/// different response curves is the same shape (its rows may be wider:
+/// `CpuThinker::ensure_input_width`).
 fn shape_sig(brain: &Brain) -> [(u32, u32); crate::brain::MAX_BRAIN_LAYERS] {
     let mut sig = [(0u32, 0u32); crate::brain::MAX_BRAIN_LAYERS];
     for (l, s) in sig.iter_mut().enumerate().take(brain.num_layers()) {
@@ -3860,6 +3911,77 @@ mod tests {
                 c
             })
             .collect()
+    }
+
+    /// The sample brain with response curves on two of its lines: the same
+    /// shape for a thinker, two more input columns per row.
+    fn curved() -> Brain {
+        let text = BRAIN
+            .replacen(
+                "  feature threat_level 1.5",
+                "  feature threat_level 1.5 curve logistic mid=0.7 k=8",
+                1,
+            )
+            .replacen(
+                "  feature threat_level 0.5",
+                "  feature threat_level 0.5 curve clamp lo=0.2 hi=0.8",
+                1,
+            );
+        let brain = Brain::from_text(&text).unwrap();
+        assert_eq!(brain.input_count(), brain.feature_count() + 2);
+        brain
+    }
+
+    /// Review round 1: rows were padded for 64 curve columns the brain did
+    /// not have, about 1 KB per row of `max_batch` for this 5-feature,
+    /// 4-action brain. They are as wide as the brain's own inputs.
+    #[test]
+    fn the_workspace_rows_are_as_wide_as_the_brains_inputs() {
+        let brain = Brain::from_text(BRAIN).unwrap();
+        let b = 1000;
+        let th = CpuThinker::new(&brain, b as u32, 0).unwrap();
+        let f = brain.input_count() as usize;
+        assert_eq!((f, brain.action_count()), (5, 4));
+        assert_eq!(th.feat_buf.len(), b * f);
+        assert_eq!(th.act_a.len(), b * f);
+        assert_eq!(th.act_b.len(), b * f);
+        let curved = curved();
+        let th = CpuThinker::new(&curved, b as u32, 0).unwrap();
+        assert_eq!(th.feat_buf.len(), b * 7);
+    }
+
+    #[test]
+    fn a_swapped_brain_with_more_curves_grows_the_rows_and_decides_as_a_fresh_thinker() {
+        let plain = Brain::from_text(BRAIN).unwrap();
+        let curved = curved();
+        let rows = 40usize;
+        let feats: Vec<f32> = (0..rows * 5).map(|i| (i % 13) as f32 / 12.0).collect();
+        let cands: Vec<NpcCandidates> = (0..rows as u32).map(cand).collect();
+        let decide = |th: &mut CpuThinker, brain: &Brain| {
+            let mut d = vec![Decision::default(); rows];
+            th.think_batch(brain, 1, None, &feats, 5, &cands, &mut d, rows as u32)
+                .unwrap();
+            let scores: Vec<u32> = (0..rows as u32)
+                .flat_map(|r| th.row_scores(r).unwrap().to_vec())
+                .map(f32::to_bits)
+                .collect();
+            let inputs: Vec<u32> = (0..rows as u32)
+                .flat_map(|r| th.row_inputs(r).unwrap().to_vec())
+                .map(f32::to_bits)
+                .collect();
+            (d, scores, inputs)
+        };
+        let mut fresh = CpuThinker::new(&curved, rows as u32, rows as u32).unwrap();
+        let want = decide(&mut fresh, &curved);
+        // Created for the brain without curves, then handed the one with.
+        let mut th = CpuThinker::new(&plain, rows as u32, rows as u32).unwrap();
+        let before = decide(&mut th, &plain);
+        assert_eq!(th.input_width, 5);
+        assert_eq!(decide(&mut th, &curved), want);
+        assert_eq!((th.input_width, th.feat_buf.len()), (7, rows * 7));
+        // And back: the narrower brain decides as it did, in the wider rows.
+        assert_eq!(decide(&mut th, &plain), before);
+        assert_eq!(th.input_width, 7);
     }
 
     struct Run {

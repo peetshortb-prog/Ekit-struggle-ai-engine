@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **A thinker's workspace is 4x smaller for a typical brain.** Each row
+  of `max_batch` was padded for 64 response-curve columns whatever the
+  brain had: 994 bytes per row for the 5-feature, 4-action sample brain
+  (99 MB for `max_batch` 100,000; 185 MB with 6 threads). Rows are now as
+  wide as the brain's own inputs: 226 bytes per row (22.6 MB; 44.6 MB with
+  6 threads). Decisions are bit-identical. One behaviour to know about: a
+  hot-swapped brain with more curve columns than the brain the thinker
+  was created with makes its first think call grow the row buffers (one
+  allocation per buffer, that call only; `docs/integration.md` section 8
+  says how to keep it off the tick). Before, that call allocated nothing.
 - **Docs: the sync tracer page marks the Workbench commands that are not
   in this release.** `docs/sync-tracer.md` described `ekit-check
   --first-divergence a.ekitsync b.ekitsync` and `ekit-view --sync`; the
