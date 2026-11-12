@@ -267,8 +267,53 @@ waypoints (`waypoint_ids`, `waypoint_costs`, `waypoint_mask`);
 brains with `min_commit` / `cooldown`; `interrupt`; `style_id`;
 `variety_seed` (0 keeps the best verb); and `trace_sample`. Only the set
 bits of `target_mask` are visited, so a row with 3 targets costs what it
-did. The row struct is 1,140 bytes; for many NPCs with few targets, use
+did. The row struct is 1,156 bytes; for many NPCs with few targets, use
 compact rows (below).
+
+**What a call reads from a row.** For row `r`: its `row_stride` input
+values from `inputs` (the adapter turns its fields into the brain's
+features; without an adapter the row is the features); from its
+`EktNpcCandidates`, the target slots whose `target_mask` bit is set (id,
+score and features), the waypoint slots whose `waypoint_mask` bit is set,
+the first `legal_count` legal verbs, `last_verb_id`, `prev_verb_id`,
+`verb_age_pulses`, `interrupt`, `style_id`, `mode_id`, `mode_age_pulses`,
+`variety_seed`, `trace_sample`, `npc_id` (the checks, the variety draw,
+traces and why) and the reserved words (which must be 0). `goal_id`,
+`plan_step` and `goal_age_pulses` are only copied into the trace; on the
+life path the resident table holds the goal. Its `out_decisions[r]` is
+read only when the row keeps its last decision (a failed row, or no legal
+verb). The options' arrays are read at `r` too (`candidate_runs[r]` and its
+run, `outcomes[r]`, `residents[r]`). Nothing else: a row's decision does
+not depend on any other row, except through the life table (below).
+
+**The rows are yours.** Every array is caller-owned and read only during
+the call; the library keeps no pointer to it afterwards. Keep one row
+array per population and update the rows in place between calls: only the
+values matter, never the address or how the array was filled.
+
+**What `EKT_THINK_UNCHECKED` gives up.** The flag turns off the two checks
+of `ekt_think` (`npc_id` order, advancing tick); it changes no decision of
+a correct call and saves only the check itself. What goes unnoticed
+instead:
+- *A repeated or rewound tick.* A resent frame, or a loaded save on the
+  same thinker, decides without a refusal. On the life path the goal clock
+  and deadlines run on `pulse`, so a pulse that goes back or repeats
+  changes what the residents do next, and a replay of the match will not
+  match the run.
+- *Rows out of order or listed twice.* Without a life table each row is
+  decided from its own values only (the variety draw is seeded from
+  `variety_seed` and `npc_id`, not the row's position), so order changes
+  no row's decision; but two peers that fill rows in different orders hash
+  different decision arrays and report a desync that is only an ordering
+  bug, and an NPC listed twice gets two independent decisions. With a life
+  table the order is part of the result: a resident in two rows of one
+  call is decided twice, and its second row sees the goal pass of the
+  first (`CpuThinker::think_life` in `crates/ekit-core/src/thinker.rs`), so
+  which row comes first changes its goal, plan and decision.
+
+Keep the checks on unless a profile shows the check itself matters; go back
+in time on purpose with `EKT_THINK_RESET_TICK` or `ekt_restore` instead
+([api-1.0.md](api-1.0.md)).
 
 **Compact rows.** `EktNpcCandidates` is fixed-size (32 target slots with
 their features, 8 waypoints, 64 legal verbs: 1,156 bytes) so a game can fill
@@ -298,8 +343,10 @@ as it is.
   (`rows_no_legal`). A target or waypoint slot with nothing legal returns
   `EKT_NO_ID`. A failed row (wrong length, infinite value, unknown style,
   NaN parameter) keeps its last decision (`rows_failed`).
-- **Why a row failed.** `ekt_thinker_row_status` gives every row of the
-  last call an `EktRowStatus` code: bad observation, reserved word set,
+- **Why a row failed.** `EktThinkArgs::out_row_status` (one `uint32_t`
+  per row, NULL for off) receives, from the same call, every row's
+  `EktRowStatus` code (the experimental `ekt_thinker_row_status` reads the
+  same codes for the last call): bad observation, reserved word set,
   `legal_count` above 64, unknown mode or style (these fail the row), a
   legal verb id outside the brain (decided; the id is ignored) or no legal
   verb. `ekt_thinker_first_bad_row` names the first bad one. With
@@ -695,11 +742,13 @@ apart fail to compile. Structs with pointer or `size_t` fields
 are checked on 64-bit targets only; on 32-bit targets every other struct
 has the same size and offsets (i686 Linux aligns `uint64_t` to 4).
 
-**Start with the 1.0 core.** `include/ekt_core.h` declares the 37
-functions (and only the types they use) covered by the ABI freeze: load and
-check a brain and an adapter, decide a batch (with or without a life
-table), hash decisions, life and memory, explain a row, record, read and
-check a replay, record a sync trace. Most games never need more. The list,
+**Start with the 1.0 core.** `include/ekt_core.h` declares the 39
+functions (and only the types they use) covered by the ABI freeze, with
+one more slot reserved: load a brain and an adapter (from a file or from
+memory), decide a batch or a range of it (with or without a life table;
+why each row decided what it did comes back through `out_why`), tell
+residents about events, hash decisions and life, snapshot and restore,
+record, read and check a replay, record a sync trace. Most games never need more. The list,
 the reasons and what was left out are in [api-1.0.md](api-1.0.md); CI keeps
 `ekt_core.h` equal to `docs/api-1.0-core.txt` and at most 40 functions.
 

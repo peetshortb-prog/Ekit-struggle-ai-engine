@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Docs: what a call reads from a row, and what `EKT_THINK_UNCHECKED`
+  gives up.** `docs/integration.md` lists every field a call reads per
+  row, says the rows are caller-owned and may be updated in place, and
+  names what goes unnoticed without the checks: a repeated or rewound
+  tick, and rows out of order or listed twice (which changes decisions
+  only with a life table, where a resident's second row sees its first
+  row's goal pass). It also gave the row as 1,140 bytes (1,156) and the
+  core as 37 functions with `ekt_explain_row` (39, explanations through
+  `out_why`).
 - **Docs: bounding a frame with the 1.0 core.** `docs/integration.md`
   ("Bounding a frame") shows a cursor of the game's own over
   `ekt_think_range`: a fixed number of NPCs per frame, the tick advancing
