@@ -33,6 +33,7 @@ jobs:
   miri:
     name: Miri (CPU-only core subset)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -49,6 +50,7 @@ jobs:
   sanitizers:
     name: ASan (FFI tests) + ASan/UBSan (C examples)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       # Leak checks stay off: the test binaries keep per-thread state alive.
       ASAN_OPTIONS: detect_leaks=0:abort_on_error=1
@@ -79,6 +81,7 @@ jobs:
   panic_abort:
     name: panic = "abort" build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -91,6 +94,7 @@ jobs:
   i686:
     name: i686 Linux (golden battles, ABI layout)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -111,6 +115,7 @@ jobs:
   headers:
     name: Headers as C11, C++17 and 32-bit C
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Compile ekt.h and ekt_core.h
