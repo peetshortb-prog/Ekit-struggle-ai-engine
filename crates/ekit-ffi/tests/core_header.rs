@@ -42,6 +42,8 @@ const CORE_TYPES: &[&str] = &[
     "EKT_NAME_EVENT",
     "EKT_NAME_GOAL",
     "EKT_NAME_INPUT",
+    "EKT_NAME_MODE",
+    "EKT_LIFE_ROW_WORDS",
     "EKT_REPLAY_MISMATCH_NONE",
     "EKT_REPLAY_MISMATCH_DECISION",
     "EKT_REPLAY_MISMATCH_REPORT",
@@ -87,6 +89,7 @@ const CORE_TYPES: &[&str] = &[
     // Types.
     "EktStatus",
     "EktTraceReason",
+    "EktRowStatus",
     "EktAdapter",
     "EktBrain",
     "EktLife",
@@ -100,9 +103,6 @@ const CORE_TYPES: &[&str] = &[
     "EktTraceEntry",
     "EktThinkReport",
     "EktModeState",
-    "EktExplainVerb",
-    "EktExplainTerm",
-    "EktExplainReport",
     "EktReplayReport",
     "EktCandidate",
     "EktCandidateRun",
@@ -206,10 +206,11 @@ enum Tier {
 const CORE_PREAMBLE: &str = "#ifndef EKT_CORE_H\n#define EKT_CORE_H\n\n\
 /* Generated from include/ekt.h by crates/ekit-ffi/tests/core_header.rs. Do not edit by hand. */\n\n\
 // Ekit 1.0 core: the {n} functions covered by the ABI freeze (docs/api-1.0.md,\n\
-// list in docs/api-1.0-core.txt). Load and check a brain and an adapter,\n\
-// decide a batch (with or without a life table), hash decisions, life and\n\
-// memory, explain a row, record, read and check a replay, record a sync\n\
-// trace, and read errors and the ABI version. Every declaration here is a\n\
+// list in docs/api-1.0-core.txt). Load a brain and an adapter (from files\n\
+// or from memory), decide a batch (with or without a life table) and get\n\
+// each row's why, hash decisions and life, snapshot and restore for\n\
+// rollback, record, read and check a replay, record a sync trace, and\n\
+// read errors and the ABI version. Every declaration here is a\n\
 // byte-for-byte copy of the one in ekt.h (a test enforces it), so the\n\
 // headers describe the same library: link libekt as usual.\n\
 //\n\
@@ -524,4 +525,87 @@ fn ekt_h_skips_exactly_the_core_types_after_ekt_core_h() {
             "{name}: core types (and only they) need #[cfg(not(ekt_core_h))]"
         );
     }
+}
+
+/// The comment text of `header`, one string per run of comment lines.
+fn comment_paragraphs(header: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for line in header.lines() {
+        match line.trim_start().strip_prefix("//") {
+            Some(text) => {
+                current.push_str(text.trim());
+                current.push(' ');
+            }
+            None if !current.is_empty() => out.push(std::mem::take(&mut current)),
+            None => {}
+        }
+    }
+    out.push(current);
+    out
+}
+
+/// A reader of `ekt_core.h` alone must not be sent to a call the freeze
+/// does not cover without being told: every `ekt_*` function its comments
+/// name is a core function, or is followed where it is named by
+/// `(experimental`. A name ending in `*` stands for every function with
+/// that prefix. Header file names (`ekt_core.h`) are not functions.
+#[test]
+fn core_comments_name_core_functions_or_say_experimental() {
+    let all = declarations(&read("ekt.h"));
+    let core = core();
+    let mut untagged = BTreeSet::new();
+    let mut unknown = BTreeSet::new();
+    for text in comment_paragraphs(&read("ekt_core.h")) {
+        let bytes = text.as_bytes();
+        let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        let mut at = 0;
+        while let Some(found) = text[at..].find("ekt_") {
+            let start = at + found;
+            let end = start
+                + bytes[start..]
+                    .iter()
+                    .position(|&c| !is_ident(c))
+                    .unwrap_or(bytes.len() - start);
+            at = end;
+            if start > 0 && is_ident(bytes[start - 1]) {
+                continue;
+            }
+            let name = &text[start..end];
+            let rest = &text[end..];
+            if rest.starts_with(".h") {
+                continue;
+            }
+            let prefix = rest.starts_with('*');
+            let named: Vec<&String> = all
+                .iter()
+                .filter(|f| {
+                    if prefix {
+                        f.starts_with(name)
+                    } else {
+                        f.as_str() == name
+                    }
+                })
+                .collect();
+            if named.is_empty() {
+                unknown.insert(name.to_string());
+                continue;
+            }
+            let tagged = rest
+                .trim_start_matches(['*', '`'])
+                .starts_with(" (experimental");
+            if !tagged && !named.iter().all(|f| core.contains(f.as_str())) {
+                untagged.insert(name.to_string());
+            }
+        }
+    }
+    assert!(
+        unknown.is_empty(),
+        "ekt_core.h comments name functions ekt.h does not declare: {unknown:?}"
+    );
+    assert!(
+        untagged.is_empty(),
+        "ekt_core.h comments name functions outside the core without `(experimental ...)` \
+         right after the name: {untagged:?}"
+    );
 }

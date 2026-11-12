@@ -25,8 +25,9 @@ after_includes = """
 //   read-only once loaded and may be shared by thinkers on several threads.
 // * Ownership: the library never keeps a pointer the caller passed after
 //   the call returns, and never frees caller memory. Pointers it returns
-//   are static (ekt_status_str) or borrowed (the handles of ekt_slots_live,
-//   owned by the slots: never destroy them).
+//   are static (ekt_status_str) or borrowed (the handles of
+//   ekt_slots_live (experimental), owned by the slots: never destroy
+//   them).
 // * Alignment: every pointer must be aligned for its type (a float array
 //   to 4 bytes, an EktDecision array to 4, and so on). A misaligned
 //   pointer is refused with EKT_STATUS_INVALID_ARGUMENT.
@@ -44,8 +45,9 @@ after_includes = """
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
 // * Memory and output: every heap allocation goes through the callbacks
-//   given to ekt_set_allocator (set first, once) when there are any. The
-//   library never prints; messages go to ekt_set_log_callback.
+//   given to ekt_set_allocator (experimental; set first, once) when there
+//   are any. The library never prints; messages go to
+//   ekt_set_log_callback (experimental).
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
 // * Deprecation: calls kept only because v0.1.0 declared them are marked
 //   EKT_DEPRECATED("what to use instead"), so the compiler warns where

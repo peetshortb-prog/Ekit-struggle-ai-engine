@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- **The 1.0 core list is final: 39 functions and one reserved slot.**
+  `ekt_core.h` was never in a release, so this is the last time functions
+  can move without breaking anyone. Five leave it (they stay in `ekt.h`
+  and `ekt_experimental.h`, signatures unchanged): `ekt_replay_record`,
+  `ekt_replay_record_life`, `ekt_memory_hash`, `ekt_brain_check_file` and
+  `ekt_explain_row` with its `EktExplain*` structs. Five existing
+  functions join it: `ekt_replay_record_think` (records an `ekt_think`
+  call with every option), `ekt_adapter_load_text`, `ekt_life_push_event`,
+  `ekt_life_clear` and `ekt_life_save_rows`, with `EktRowStatus`,
+  `EKT_LIFE_ROW_WORDS` and `EKT_NAME_MODE`. The 40th slot is reserved for
+  `ekt_sync_describe_channel`. A program that includes `ekt.h` is not
+  affected; one that includes only `ekt_core.h` and calls a function that
+  left adds `#include "ekt_experimental.h"`. In the core, why a row
+  decided what it did is `EktThinkArgs::out_why`.
+- `EktRowStatus` has a 32-bit `EKT_ROW_STATUS_RESERVED_MAX` (never
+  written) and a rule for codes added later: an unknown code means the row
+  kept its last decision, and a new failing code is 8 or above.
+- `docs/api-1.0.md` says which parts of the brain language have
+  experimental C calls in 1.0: the planner, the perception memory table
+  and the `_recorded` life calls.
+- New core-only C programs, built with `ekt_core.h` alone and run in CI:
+  `core_life.c` (life events and a recorded life replay),
+  `core_fixed_point.c` (Q16.16 rows, recorded), `core_memory_load.c`
+  (brain and adapter from memory) and `core_rollback.c` (the AI snapshot
+  kept in the game's saved frames). `core_smoke.c` reads the why snapshot
+  instead of calling `ekt_explain_row`.
+- New check (`tests/core_header.rs`): every `ekt_*` function a comment in
+  `ekt_core.h` names is a core function or is marked `(experimental)`
+  where it is named. It found one name that never existed
+  (`ekt_thinker_set_threads`).
+
 - **Large batches decide faster.** One call over a large batch walked
   every row once per pass (about fifteen passes), so the rows left the
   cache between passes. A call whose rows are independent (no life table,

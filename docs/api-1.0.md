@@ -36,28 +36,68 @@ regenerates both split headers from `ekt.h` and the list.
 | Group | Functions | Why it is core |
 |---|---|---|
 | Version and errors (3) | `ekt_abi_version`, `ekt_status_str`, `ekt_last_error_message` | Every integration checks the ABI at startup and reports errors. |
-| Brain (7) | `ekt_brain_load`, `ekt_brain_load_file`, `ekt_brain_check_file`, `ekt_brain_destroy`, `ekt_brain_verb_id`, `ekt_brain_name_count`, `ekt_brain_name` | Load, check (for tools and CI) and unload a brain; map names to ids and back. |
-| Adapter (2) | `ekt_adapter_load_file`, `ekt_adapter_destroy` | The game's numbers become the brain's features. |
+| Brain (6) | `ekt_brain_load`, `ekt_brain_load_file`, `ekt_brain_destroy`, `ekt_brain_verb_id`, `ekt_brain_name_count`, `ekt_brain_name` | Load a brain from a file or from memory and unload it; map names to ids and back. |
+| Adapter (3) | `ekt_adapter_load_file`, `ekt_adapter_load_text`, `ekt_adapter_destroy` | The game's numbers become the brain's features. A game whose files live in its own archive loads both from memory. |
 | Thinker (4) | `ekt_thinker_create`, `ekt_thinker_destroy`, `ekt_think`, `ekt_think_range` | The decision itself: one think call taking an args struct (`EktThinkArgs`, see below), and its range form so a game's job system can split a batch. |
-| Life (2) | `ekt_life_create`, `ekt_life_destroy` | Goals, plans and `remember` lines are part of the brain language; `ekt_think` reads the table when given one. |
-| Hashes (3) | `ekt_decisions_hash`, `ekt_life_hash`, `ekt_memory_hash` | The lockstep checksum: peers compare one number per tick. The hash definitions (EKIT-AIHASH v1) are part of the contract, so the perception memory hash is core even though the memory table itself is experimental. |
-| Rollback (2) | `ekt_snapshot` (with `buf` NULL it reports the size), `ekt_restore` | A rollback game rewinds the AI with its own state: the thinker's last tick, the life table and the perception memory table into a caller-owned buffer (`spec/snapshot-v1.md`), restored before a re-simulation that must decide the same bits. |
-| Explain (1) | `ekt_explain_row` | Why a row decided what it did: the data every debugger and the Workbench draw. |
-| Replay (7) | `ekt_replay_create`, `ekt_replay_destroy`, `ekt_replay_record`, `ekt_replay_record_life`, `ekt_replay_write`, `ekt_replay_digest_file`, `ekt_replay_check_file` | Record, write, read and re-check a replay: the proof that decisions are bit-identical everywhere. |
+| Life (5) | `ekt_life_create`, `ekt_life_destroy`, `ekt_life_push_event`, `ekt_life_clear`, `ekt_life_save_rows` | Goals, plans and `remember` lines are part of the brain language; `ekt_think` reads the table when given one. The game tells a resident what happened, resets one that died, and copies rows out for a recorded call. |
+| Hashes (2) | `ekt_decisions_hash`, `ekt_life_hash` | The lockstep checksum: peers compare one number per tick (EKIT-AIHASH v1). |
+| Rollback (2) | `ekt_snapshot` (with `buf` NULL it reports the size), `ekt_restore` | A rollback game rewinds the AI with its own state: the thinker's last tick and the life table into a caller-owned buffer (`spec/snapshot-v1.md`), restored before a re-simulation that must decide the same bits. A core program passes NULL for `memory`. |
+| Replay (6) | `ekt_replay_create`, `ekt_replay_destroy`, `ekt_replay_record_think`, `ekt_replay_write`, `ekt_replay_digest_file`, `ekt_replay_check_file` | Record an `ekt_think` call with every option from its own args, write, read and re-check a replay: the proof that decisions are bit-identical everywhere. |
 | Sync tracer (8) | `ekt_sync_open`, `ekt_sync_close`, `ekt_sync_begin_tick`, `ekt_sync_end_tick`, `ekt_sync_record`, `ekt_sync_record_decisions`, `ekt_sync_write`, `ekt_sync_write_file` | Most desyncs are in the game's own simulation, not the AI. Recording per-tick state next to the decisions is what finds them. |
 
-39 functions, no reserved slot: 39 of 40. The last slot is spoken for
-by `ekt_sync_describe_channel` (PR #106); with it the core is 40 of 40. The core also holds the types
-and constants these functions use (and only those): `EktStatus`,
-`EktTraceReason`, the handles `EktBrain`, `EktAdapter`, `EktThinker`,
-`EktLife`, `EktMemory`, `EktReplay`, `EktSyncLog`, the structs
-`EktTensorView`, `EktNpcCandidates`, `EktDecision`, `EktTraceEntry`,
-`EktThinkReport`, `EktModeState`, `EktExplainVerb`, `EktExplainTerm`,
-`EktExplainReport`, `EktReplayReport`, `EktThinkArgs`, `EktCandidate`,
-`EktCandidateRun`, `EktWhy`, `EktWhyVerb`, `EktWhyTerm`, `EktWhyVeto`,
-`EktSourceSpan`, and the `EKT_MAX_*`, `EKT_NAME_*`, `EKT_REPLAY_MISMATCH_*`,
-`EKT_INPUT_*`, `EKT_OUTCOME_*`, `EKT_WHY_*` and sync flag constants. A test checks the core is
-closed: `ekt_core.h` compiles alone.
+39 functions and one reserved slot: 40 of 40. The reserved slot is
+`ekt_sync_describe_channel` (a sync channel's field schema; it comes with
+`.ekitsync` version 2, after the Workbench reads `.ekitsync` with a sidecar
+schema). Every slot is assigned: a function joins the core only by trading
+with one that leaves, and after the freeze nothing leaves.
+
+Why a row decided what it did is not a function: it is the `out_why`
+option of the think call (`EktWhy`, below), written by the call that made
+the decision, with every option that call used.
+
+The core also holds the types and constants these functions use (and only
+those): `EktStatus`, `EktTraceReason`, `EktRowStatus`, the handles
+`EktBrain`, `EktAdapter`, `EktThinker`, `EktLife`, `EktMemory`, `EktReplay`,
+`EktSyncLog`, the structs `EktTensorView`, `EktNpcCandidates`,
+`EktDecision`, `EktTraceEntry`, `EktThinkReport`, `EktModeState`,
+`EktReplayReport`, `EktThinkArgs`, `EktCandidate`, `EktCandidateRun`,
+`EktWhy`, `EktWhyVerb`, `EktWhyTerm`, `EktWhyVeto`, `EktSourceSpan`, and
+the `EKT_MAX_*` constants, `EKT_NAME_FEATURE` to `EKT_NAME_MODE`,
+`EKT_LIFE_ROW_WORDS`, the `EKT_REPLAY_MISMATCH_*`, `EKT_INPUT_*`,
+`EKT_OUTCOME_*`, `EKT_THINK_*`, `EKT_WHY_*` and sync flag constants. Two
+tests check the core is closed: `ekt_core.h` compiles alone, and every
+`ekt_*` function its comments name is a core function or is marked
+`(experimental)` where it is named.
+
+`EktRowStatus` codes 0 to 7 are frozen. A later library may add codes; a
+code a program does not know means the row kept its last decision, and a
+new code that fails a row is 8 or above (so `status >= 8` reads as a failed
+row, whatever the library version).
+
+### Experimental for 1.0, although the brain language has them
+
+Three parts of the engine work and are tested, but their C calls are not
+in the core, so the freeze does not cover them yet:
+
+- **The planner**: `plan auto` goals, `ekt_life_set_facts`, the planner
+  budgets and reports (`ekt_thinker_set_planner_budget`,
+  `ekt_thinker_planner_report`, `ekt_life_plan_info`,
+  `ekt_life_explain_plan`, `ekt_replay_set_planner_budget`) and
+  `EKT_NAME_FACT`. A brain with `plan auto`
+  loads and decides through the core calls; what is experimental is
+  telling the planner facts and reading its state. `ekt_life_set_facts`
+  joins the core when the planner is ready (that needs a slot trade: all
+  40 are assigned).
+- **The perception memory table**: every `ekt_memory_*` and
+  `ekt_perceive_*` call, `ekt_memory_hash` included. The `EktMemory` handle
+  type is in the core only because `ekt_snapshot` and `ekt_restore` take
+  one: a core program passes NULL for `memory`.
+- **The `_recorded` life calls** (`ekt_life_push_event_recorded`,
+  `ekt_life_clear_recorded`), which write a life event into a replay as it
+  happens. A core program records think calls with
+  `ekt_replay_record_think`, whose `life_before` carries each resident's
+  state, so the replay re-decides every call without them (it reports such
+  records as `unrecorded_life_records`, which is not a mismatch).
 
 ### `ekt_think`: one call, an args struct that can grow
 
@@ -114,9 +154,10 @@ option set (`EktThinkReport::used_threads` says when they did); split any
 other call with `ekt_think_range`.
 
 Replays record `ekt_think` calls with every option through
-`ekt_replay_record_think` (experimental: the core is full; replay format
-12); `ekt_replay_record` and `ekt_replay_record_life` refuse a call whose
-report has `think_options` set (`EKT_STATUS_INVALID_ARGUMENT`).
+`ekt_replay_record_think` (replay format 12 when the call used an option);
+the older record calls (`ekt_replay_record`, `ekt_replay_record_life`,
+experimental) refuse a call whose report has `think_options` set
+(`EKT_STATUS_INVALID_ARGUMENT`).
 `ekt_think`, `ekt_think_range` and the recording are allocation-free with
 every option on (`tests/think_alloc.rs`,
 `ekit-core/tests/thinker_alloc.rs`).
@@ -150,6 +191,17 @@ until this change), `ekt_thinker_think_budget` and
   `think_budget` still reads the clock (a known issue). `ekt_core.h` was
   never in a release, so moving it is not a break; the calls are unchanged
   in `ekt.h` and `ekt_experimental.h`.
+- **`ekt_explain_row`** (re-decide one row alone and list every term): it
+  was in the pre-1.0 core tier, but it cannot explain a call that used a
+  1.0 option (candidates, outcomes, fixed-point rows), and nothing outside
+  tests and examples called the C function. `EktThinkArgs::out_why` is the
+  core explanation; `ekt_explain_row` and its `EktExplain*` structs stay in
+  `ekt_experimental.h`, unchanged.
+- **`ekt_brain_check_file`** (check a brain file without loading it):
+  tool-side; a game loads the brain and reads the error.
+- **`ekt_replay_record`, `ekt_replay_record_life`**: the record calls of
+  the deprecated think calls. `ekt_replay_record_think` records every
+  call they could, in the same file format.
 - **Name lookups beyond verbs** (`ekt_brain_feature_id` and the other
   `ekt_brain_*_id`): `ekt_brain_name_count` + `ekt_brain_name` cover them
   generically.
@@ -168,7 +220,7 @@ Everything in `ekt_experimental.h`, including:
   `ekt_lint_orders`, `ekt_replay_record_squad`, `ekt_replay_record_routine`);
 - the crowd budget and priorities (`ekt_crowd_*`, `ekt_budget_*`);
 - hot-swap slots (`ekt_slots_*`), perception and the memory table
-  (`ekt_perceive_*`, `ekt_memory_*` except the hash);
+  (`ekt_perceive_*`, `ekt_memory_*`), the planner's calls;
 - console hooks (`ekt_set_allocator`, `ekt_set_log_callback`,
   `ekt_set_clock`) and the remaining thinker, brain, life and replay helpers.
 

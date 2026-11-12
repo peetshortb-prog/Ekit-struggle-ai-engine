@@ -1,9 +1,10 @@
 /* The 1.0 core from C: everything here comes from ekt_core.h alone (the
  * functions covered by the ABI freeze, docs/api-1.0.md), not the full ekt.h.
  * Load the sample brain and adapter, decide three NPCs, name the result,
- * hash the decisions, explain one row, put the tick on a sync trace, then
- * record the batch into a replay, write it and check it re-decides bit for
- * bit. No GPU is needed.
+ * hash the decisions, read why one row decided what it did (the why
+ * snapshot of the same call), put the tick on a sync trace, then record the
+ * call into a replay, write it and check it re-decides bit for bit. No GPU
+ * is needed.
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -54,9 +55,7 @@ int main(int argc, char **argv) {
     EktDecision before[ROWS], fresh[ROWS];
     EktThinkReport rep;
     EktThinkArgs args;
-    EktExplainVerb why[4];
-    EktExplainTerm terms[64];
-    EktExplainReport erep;
+    EktWhy why[ROWS];
     uint64_t hash = 0, again = 0, tick_hash = 0;
     size_t sync_len = 0;
     EktReplayReport rrep;
@@ -110,6 +109,9 @@ int main(int argc, char **argv) {
     args.out_decisions = fresh;
     args.out_report = &rep;
     args.state_version = state_version;
+    /* Why each row decided what it did, written by the same call. */
+    args.out_why = why;
+    args.why_size = (uint32_t)sizeof why[0];
     CHECK(ekt_think(thinker, &args));
     if (rep.rows_processed != ROWS) {
         fprintf(stderr, "expected %u decided rows, got %u\n", ROWS,
@@ -136,13 +138,19 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* Why row 0 decided what it did: the explain call re-decides it alone. */
-    CHECK(ekt_explain_row(brain, adapter, fields, FIELDS, &cand[0], before[0], NULL, 0, 0,
-                          why, 4, terms, 64, &erep));
-    if (erep.decision.action_id != fresh[0].action_id || erep.verb_count != verb_count) {
-        fprintf(stderr, "explain differs from the batch\n");
+    /* Row 0's why: its verbs best first, each with its largest terms. */
+    if (why[0].version != EKT_WHY_VERSION || why[0].npc_id != cand[0].npc_id ||
+        why[0].action_id != fresh[0].action_id || why[0].verb_count != verb_count ||
+        why[0].verbs[0].action_id != fresh[0].action_id) {
+        fprintf(stderr, "the why snapshot differs from the decision\n");
         return 1;
     }
+    CHECK(ekt_brain_name(brain, EKT_NAME_VERB, why[0].verbs[1].action_id, name, sizeof name,
+                         NULL));
+    printf("npc %u: %.0f%% sure; next best %s at %.0f%%; %u terms, %u vetoes\n",
+           (unsigned)why[0].npc_id, 100.0 * (double)why[0].verbs[0].probability, name,
+           100.0 * (double)why[0].verbs[1].probability, (unsigned)why[0].term_count,
+           (unsigned)why[0].vetoes_total);
 
     /* The tick on a sync trace, next to the game's own state. */
     CHECK(ekt_sync_open(1u << 16, 0, 0, &sync));
@@ -157,10 +165,10 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    /* Record the batch, write the replay, and check it re-decides. */
+    /* Record the call from its own args (plus the decisions it started
+     * from), write the replay, and check it re-decides. */
     CHECK(ekt_replay_create(brain, adapter, 1u << 20, ROWS, &replay));
-    CHECK(ekt_replay_record(replay, state_version, fv, FIELDS, cand, ROWS, before, fresh,
-                            &rep));
+    CHECK(ekt_replay_record_think(replay, &args, before, NULL, NULL));
     CHECK(ekt_replay_write(replay, replay_path));
     CHECK(ekt_replay_check_file(replay_path, &rrep));
     if (rrep.records != 1 || rrep.mismatched_records != 0) {
@@ -175,7 +183,7 @@ int main(int argc, char **argv) {
     ekt_adapter_destroy(adapter);
     ekt_brain_destroy(brain);
     remove(replay_path);
-    printf("ok: core tier: %u rows decided (hash %016llx), explained, traced "
+    printf("ok: core tier: %u rows decided (hash %016llx), why read, traced "
            "(%u bytes), replay re-decided bit for bit\n",
            (unsigned)ROWS, (unsigned long long)hash, (unsigned)sync_len);
     return 0;
