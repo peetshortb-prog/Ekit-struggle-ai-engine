@@ -1468,6 +1468,8 @@ impl CpuThinker {
     /// without target lines aims at the best game-scored target and its
     /// score is not changed by it; a verb with target lines but no legal
     /// target keeps the product of its other considerations.
+    // `r` is the batch row in every buffer here (see `think_impl`).
+    #[allow(clippy::needless_range_loop)]
     fn consideration_scores(
         &mut self,
         brain: &Brain,
@@ -1483,7 +1485,8 @@ impl CpuThinker {
         }
         let considers = brain.considers();
         let tcurves = brain.target_curves();
-        for (r, cand) in (lo..hi).zip(&candidates[lo..hi]) {
+        for r in lo..hi {
+            let cand = &candidates[r];
             let row = &mut self.logits[r * a..(r + 1) * a];
             let bt = &mut self.best_t[r * a..(r + 1) * a];
             if !self.row_valid[r] {
@@ -2123,6 +2126,9 @@ impl CpuThinker {
     // FpGuard (see fpenv).
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
+    // `r` is the batch row in a dozen row-major buffers, not an index into
+    // `candidates` alone, so every pass reads `for r in lo..hi`.
+    #[allow(clippy::needless_range_loop)]
     fn think_impl(
         &mut self,
         brain: &Brain,
@@ -2295,13 +2301,15 @@ impl CpuThinker {
         let mut lo = 0;
         while lo < b {
             let hi = (lo + tile).min(b);
-            for (r, cand) in (lo..hi).zip(&candidates[lo..hi]) {
+            for r in lo..hi {
+                let cand = &candidates[r];
                 self.row_style[r] = start_style(brain, cand).unwrap_or(u8::MAX);
             }
 
             // 1. Adapt or validate input feature rows into `self.feat_buf[..b * f]`,
             //    then fill the curve columns from the feature columns.
-            for (r, cand) in (lo..hi).zip(&candidates[lo..hi]) {
+            for r in lo..hi {
+                let cand = &candidates[r];
                 let raw = inputs.row(r, row_w, &mut self.conv_row);
                 let style_ok = self.row_style[r] != u8::MAX;
                 let dst = &mut self.feat_buf[r * f..(r + 1) * f];
@@ -2361,7 +2369,8 @@ impl CpuThinker {
             // Modes: one step of each valid row's mode machine, before scoring
             // (see `crate::modes`). The new mode narrows the legal verbs and
             // may choose the row's style; failed rows keep the state they sent.
-            for (r, cand) in (lo..hi).zip(&candidates[lo..hi]) {
+            for r in lo..hi {
+                let cand = &candidates[r];
                 if !self.row_valid[r] {
                     self.modes_out[r] = ModeState::kept(cand.mode_id, cand.mode_age_pulses);
                     continue;
@@ -2391,7 +2400,8 @@ impl CpuThinker {
             // Routines: the schedule block (every call) and the group's active
             // order (routine calls) narrow the legal verbs (see `crate::routine`).
             let rt_hi = if has_routine { hi } else { lo };
-            for (r, cand) in (lo..rt_hi).zip(&candidates[lo..rt_hi]) {
+            for r in lo..rt_hi {
+                let cand = &candidates[r];
                 self.rt_block[r] = NO_ID;
                 self.rt_code[r] = NO_ORDER;
                 self.rt_issuer[r] = NO_ID;
@@ -2607,7 +2617,8 @@ impl CpuThinker {
             // switching to it costs (its own `switch_cost` line, else the global
             // one); the current verb gets its `keep_bonus`.
             if brain.switch_cost() > 0.0 || brain.has_verb_switching() {
-                for (r, cand) in (lo..hi).zip(&candidates[lo..hi]) {
+                for r in lo..hi {
+                    let cand = &candidates[r];
                     let (last_id, _, _, _) = eff_clock(cand, outcome(r));
                     let last = last_id as usize;
                     if last_id == NO_ID || last >= a {
@@ -2670,7 +2681,8 @@ impl CpuThinker {
                     }
                 }
             } else if !cons {
-                for (r, cand) in (lo..hi).zip(&candidates[lo..hi]) {
+                for r in lo..hi {
+                    let cand = &candidates[r];
                     let sbase = self.row_style[r] as usize * a;
                     let row = &mut self.logits[r * a..(r + 1) * a];
                     let bt = &mut self.best_t[r * a..(r + 1) * a];
@@ -2821,7 +2833,8 @@ impl CpuThinker {
             // it is the only legal verb. Neither applies while the interrupt flag
             // is up: survival comes first.
             if brain.has_verb_timing() {
-                for (r, cand) in (lo..hi).zip(&candidates[lo..hi]) {
+                for r in lo..hi {
+                    let cand = &candidates[r];
                     if !self.row_valid[r] || cand.interrupt != 0 {
                         continue;
                     }
@@ -2855,7 +2868,8 @@ impl CpuThinker {
             // A failed action is not retried at once: its verb is not legal this
             // pulse unless it is the only one (never under interrupt).
             if outcomes.is_some() {
-                for (r, cand) in (lo..hi).zip(&candidates[lo..hi]) {
+                for r in lo..hi {
+                    let cand = &candidates[r];
                     let (_, _, _, failed) = eff_clock(cand, outcome(r));
                     if !self.row_valid[r] || cand.interrupt != 0 || failed as usize >= a {
                         continue;
@@ -2933,7 +2947,8 @@ impl CpuThinker {
             }
 
             // 3a. Every row's pick (nothing written yet).
-            for (r, cand) in (lo..hi).zip(&candidates[lo..hi]) {
+            for r in lo..hi {
+                let cand = &candidates[r];
                 if !self.row_valid[r] {
                     self.pick_state[r] = 0;
                     continue;
