@@ -5264,6 +5264,80 @@ unsafe fn read_think_args(args: *const EktThinkArgs) -> Result<EktThinkArgs, Ekt
     Ok(a)
 }
 
+/// The rows of an `ekt_think` call are exactly the batch: `given` values
+/// for `rows` rows of `width`. A buffer of another length means the
+/// caller's row width and the brain's disagree (or its row count and
+/// `batch_rows` do): deciding the rows that happen to fit would hide it.
+///
+/// Out of line, like the two copies below: a think call must fit a small
+/// job-thread stack, and in an unoptimised build every local of
+/// `think_with_args` is in its frame for the whole call.
+#[inline(never)]
+fn check_input_len(
+    float_rows: bool,
+    given: usize,
+    rows: usize,
+    width: usize,
+) -> Result<(), EktStatus> {
+    if rows.checked_mul(width) == Some(given) {
+        return Ok(());
+    }
+    Err(fail_fmt(
+        EktStatus::ShapeMismatch,
+        format_args!(
+            "{} is {given} values; batch_rows {rows} rows of {width} need exactly {}",
+            if float_rows {
+                "inputs.len"
+            } else {
+                "fixed_input_len"
+            },
+            rows as u128 * width as u128,
+        ),
+    ))
+}
+
+/// No output byte range of a think call overlaps an input's or another
+/// output's (empty ranges aside).
+#[inline(never)]
+fn check_outputs_apart(outs: &[(usize, usize)], ins: &[(usize, usize)]) -> Result<(), EktStatus> {
+    let nonempty = |r: &(usize, usize)| r.1 > r.0;
+    for (i, o) in outs.iter().enumerate().filter(|(_, o)| nonempty(o)) {
+        let clash = ins.iter().filter(|r| nonempty(r)).any(|r| overlaps(*o, *r))
+            || outs[i + 1..]
+                .iter()
+                .filter(|r| nonempty(r))
+                .any(|r| overlaps(*o, *r));
+        if clash {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "an output of args overlaps an input or another output",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `EktThinkArgs::out_row_status`: the thinker keeps a status per row of
+/// the call it just decided (a range call: per row of the range).
+#[inline(never)]
+fn copy_row_status(thinker: &CpuThinker, out: Option<&mut [u32]>) {
+    if let Some(out) = out {
+        for (d, &s) in out.iter_mut().zip(thinker.row_status()) {
+            *d = s as u32;
+        }
+    }
+}
+
+/// `EktThinkArgs::out_modes`: as [`copy_row_status`], each row's mode.
+#[inline(never)]
+fn copy_row_modes(thinker: &CpuThinker, out: Option<&mut [ekit_core::ModeState]>) {
+    if let Some(out) = out {
+        for (d, &m) in out.iter_mut().zip(thinker.row_modes()) {
+            *d = m;
+        }
+    }
+}
+
 unsafe fn think_with_args(
     thinker: *mut EktThinker,
     args: *const EktThinkArgs,
@@ -5365,28 +5439,11 @@ unsafe fn think_with_args(
         }
     };
     debug_assert!(float_rows == matches!(inputs, Inputs::F32(_)));
-    // The rows are exactly the batch. A buffer of another length means the
-    // caller's row width and the brain's disagree (or its row count and
-    // `batch_rows` do): deciding the rows that happen to fit would hide it.
     let width = match ad {
         Some(_) => a.row_stride,
         None => br.inner.feature_count() as usize,
     };
-    if b.checked_mul(width) != Some(inputs.len()) {
-        return Err(fail_fmt(
-            EktStatus::ShapeMismatch,
-            format_args!(
-                "{} is {} values; batch_rows {b} rows of {width} need exactly {}",
-                if float_rows {
-                    "inputs.len"
-                } else {
-                    "fixed_input_len"
-                },
-                inputs.len(),
-                b as u128 * width as u128,
-            ),
-        ));
-    }
+    check_input_len(float_rows, inputs.len(), b, width)?;
     let npcs: &[NpcCandidates] =
         unsafe { aligned_slice(a.npcs.cast::<NpcCandidates>(), b, "npcs")? };
     let runs: Option<&[ekit_core::CandidateRun]> = if a.candidate_runs.is_null() {
@@ -5459,23 +5516,7 @@ unsafe fn think_with_args(
         range_of(a.outcomes, if outcomes.is_some() { b } else { 0 })?,
         range_of(a.residents, residents.len())?,
     ];
-    let nonempty = |r: &(usize, usize)| r.1 > r.0;
-    for (i, o) in outs.iter().enumerate().filter(|(_, o)| nonempty(o)) {
-        let clash = ins_r
-            .iter()
-            .filter(|r| nonempty(r))
-            .any(|r| overlaps(*o, *r))
-            || outs[i + 1..]
-                .iter()
-                .filter(|r| nonempty(r))
-                .any(|r| overlaps(*o, *r));
-        if clash {
-            return Err(fail(
-                EktStatus::InvalidArgument,
-                "an output of args overlaps an input or another output",
-            ));
-        }
-    }
+    check_outputs_apart(&outs, &ins_r)?;
     // The `&mut` output slices cover only the rows this call writes
     // (`first..first + count`): `ekt_think_range` workers share the
     // caller's output arrays, so a slice over the whole batch would alias
@@ -5548,18 +5589,8 @@ unsafe fn think_with_args(
         Some((first, count)) => th.inner.think_range(&br.inner, targs, out, first, count),
     }
     .map_err(map_err)?;
-    // The thinker keeps both per row of the call it just decided (range
-    // calls: per row of the range), so these are plain copies.
-    if let Some(dst) = out_row_status {
-        for (d, &s) in dst.iter_mut().zip(th.inner.row_status()) {
-            *d = s as u32;
-        }
-    }
-    if let Some(dst) = out_modes {
-        for (d, &m) in dst.iter_mut().zip(th.inner.row_modes()) {
-            *d = m;
-        }
-    }
+    copy_row_status(&th.inner, out_row_status);
+    copy_row_modes(&th.inner, out_modes);
     let traces = th.inner.traces();
     let n_copy = traces.len().min(a.max_traces_out);
     if n_copy > 0 {
