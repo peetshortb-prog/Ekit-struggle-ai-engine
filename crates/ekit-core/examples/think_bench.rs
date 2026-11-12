@@ -49,8 +49,8 @@ fn bench(
             }
             let lc = a.min(16);
             c.legal_count = lc as u32;
-            for v in 0..lc {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..lc].iter_mut().enumerate() {
+                *slot = v as u32;
             }
             c.last_verb_id = (r % a) as u32;
             c

@@ -1314,7 +1314,9 @@ enum EktStatus ekt_decisions_hash(const struct EktDecision *decisions,
                                   uint64_t *out_hash);
 
 // Create the fixed resident table for `max_residents` residents (sized from
-// the game's own RAM budget; nothing grows later).
+// the game's own RAM budget; nothing grows later). At most 1048576
+// (`1 << 20`); a larger value returns `EKT_STATUS_CAPACITY_EXCEEDED` without
+// allocating.
 //
 // # Safety
 // `out` valid for a pointer write.

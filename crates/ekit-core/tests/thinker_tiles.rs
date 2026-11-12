@@ -87,8 +87,8 @@ fn batch(brain: &Brain, faults: bool) -> (Vec<f32>, Vec<NpcCandidates>, Vec<u32>
         }
         let n = if fault == 2 { 0 } else { 1 + rng.below(a) };
         c.legal_count = n;
-        for i in 0..n as usize {
-            c.legal_verbs[i] = if fault == 3 { a + 1 } else { rng.below(a) };
+        for v in &mut c.legal_verbs[..n as usize] {
+            *v = if fault == 3 { a + 1 } else { rng.below(a) };
         }
         cands.push(c);
         outcomes.push(rng.below(4));

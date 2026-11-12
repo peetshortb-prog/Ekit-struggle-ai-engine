@@ -1572,8 +1572,8 @@ fn cand_from_words(w: &[u32], n: usize) -> NpcCandidates {
     c.waypoint_mask = w[41];
     c.legal_count = w[42];
     c.legal_verbs[..16].copy_from_slice(&w[43..59]);
-    for k in 0..32 {
-        c.target_features[k] = f(59 + k);
+    for (k, x) in c.target_features[..32].iter_mut().enumerate() {
+        *x = f(59 + k);
     }
     if n == CAND_WORDS_V3 {
         c.verb_age_pulses = w[91];

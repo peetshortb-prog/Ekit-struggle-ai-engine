@@ -300,8 +300,8 @@ impl Coordination {
                 bias: f32::from_bits(r.read_u32()?),
             });
         }
-        for v in 0..actions {
-            c.only_roles[v] = r.read_u32()?;
+        for m in &mut c.only_roles[..actions] {
+            *m = r.read_u32()?;
         }
         c.target_switch_cost = f32::from_bits(r.read_u32()?);
         c.target_keep_bonus = f32::from_bits(r.read_u32()?);

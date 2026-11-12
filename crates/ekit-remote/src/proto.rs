@@ -44,9 +44,9 @@ pub const MAX_GRAPH_VALUES: usize = 1 << 16;
 pub const MAX_BRAINS: usize = 16;
 /// Life table slots of the host (life ids are `0..MAX_LIVES`).
 pub const MAX_LIVES: usize = 16;
-/// Largest life table the host creates (`LifeTable::new` would otherwise
-/// allocate whatever a 12-byte message asks for).
-pub const MAX_RESIDENTS: u32 = ekit_core::MAX_THINKER_BATCH;
+/// Largest life table the host creates (`LifeTable::new`'s own bound; checked
+/// here too, so a 12-byte message cannot make the host allocate).
+pub const MAX_RESIDENTS: u32 = ekit_core::MAX_POPULATION;
 
 /// Request kinds (`Header::req_kind`).
 pub mod req {

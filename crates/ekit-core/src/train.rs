@@ -266,8 +266,8 @@ impl TrainLog {
         put(c.legal_count);
         put(reward.to_bits());
         let lc = c.legal_count as usize;
-        for i in 0..MAX_LEGAL_VERBS {
-            put(if i < lc { c.legal_verbs[i] } else { NO_ID });
+        for (i, &v) in c.legal_verbs.iter().enumerate() {
+            put(if i < lc { v } else { NO_ID });
         }
         for &x in &self.feat {
             put(x.to_bits());
