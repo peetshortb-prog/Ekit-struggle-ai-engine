@@ -3060,7 +3060,10 @@ enum EktStatus ekt_replay_state(const struct EktReplay *replay,
 // window, pass that). The calls left out count as dropped before the file
 // was written. Every record re-decides without the ones before it (a life
 // record carries its residents' state), so the window re-decides exactly
-// as the whole recording would. Off the pulse: it allocates the file image.
+// as the whole recording would. Off the pulse: it streams the window's
+// frames from the ring as `ekt_replay_write` does, with the same scratch
+// (sized by the window's largest call) and the same
+// `EKT_STATUS_CAPACITY_EXCEEDED` when the allocator refuses it.
 //
 // # Safety
 // `replay` must be a live handle; `path` a valid NUL-terminated string.
@@ -3545,8 +3548,11 @@ enum EktStatus ekt_lint_orders(const struct EktBrain *const *brains,
 // The image's size goes to `*out_len` (when non-NULL) whether or not it
 // fits; when `buf_len` is too small nothing is written to `buf` and the call
 // returns `EKT_STATUS_CAPACITY_EXCEEDED`, so `buf` NULL with `buf_len` 0
-// asks for the size. Builds the image to answer (an allocation): call it
-// off the pulse.
+// asks for the size. Builds the image to answer: call it off the pulse. It
+// allocates the image and `ekt_replay_write`'s scratch, from the
+// allocator's answer: when the allocator refuses, it returns
+// `EKT_STATUS_CAPACITY_EXCEEDED` ("not enough memory to write the replay
+// file") and writes nothing; it never aborts.
 //
 // # Safety
 // `replay` must be a live handle; `buf` NULL or valid for `buf_len` writes;

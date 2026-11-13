@@ -1515,21 +1515,100 @@ impl ReplayLog {
     /// The file header: format `version`, `words` body words.
     fn head_bytes(&self, version: u32, words: usize) -> Vec<u8> {
         let mut out = Vec::with_capacity(36 + self.brain.len() + self.adapter.len());
+        self.head_into(&mut out, version, words, self.records, self.dropped);
+        out
+    }
+
+    /// The file header, from the allocator's answer: `records` calls and
+    /// `dropped` dropped before them.
+    fn try_head(&self, version: u32, records: u64, dropped: u64) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(36 + self.brain.len() + self.adapter.len())
+            .map_err(|_| out_of_memory())?;
+        self.head_into(&mut out, version, 0, records, dropped);
+        Ok(out)
+    }
+
+    fn head_into(&self, out: &mut Vec<u8>, version: u32, words: usize, records: u64, dropped: u64) {
         out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
         for v in [
             version,
             crate::dmath::DECISION_MATH_VERSION,
             self.brain.len() as u32,
             self.adapter.len() as u32,
-            self.records as u32,
-            self.dropped.min(u64::from(u32::MAX)) as u32,
+            records as u32,
+            dropped.min(u64::from(u32::MAX)) as u32,
             words as u32,
         ] {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out.extend_from_slice(&self.brain);
         out.extend_from_slice(self.adapter.as_bytes());
-        out
+    }
+
+    /// The first [`HEAD_SCAN`] words of the record of `n` words at ring
+    /// word `at` (0 past its end), across the ring's end.
+    fn head_at(&self, at: usize, n: usize) -> [u32; HEAD_SCAN] {
+        let cap = self.ring.len();
+        let mut h = [0; HEAD_SCAN];
+        for (k, x) in h.iter_mut().enumerate().take(n) {
+            *x = self.ring[(at + k) % cap];
+        }
+        h
+    }
+
+    /// The ring's words from `at`, `left` of them: the encoder and the copy
+    /// buffer (for a record across the ring's end) that code them, every
+    /// byte they need reserved now from the allocator's answer, so a
+    /// refusal is an error before anything is written, and coding the
+    /// frames then allocates nothing more. What it holds: per class and
+    /// section the longest such section of the records (about one record of
+    /// each kind), one frame of the longest record (at most about 2.25
+    /// times its bytes) and the longest record that wraps.
+    fn frame_room(&self, mut at: usize, mut left: usize) -> Result<(FrameEncoder, Vec<u32>)> {
+        let cap = self.ring.len();
+        let mut lens = [[0usize; frames::MAX_SECTIONS]; 3];
+        let (mut most, mut wraps) = (0, 0);
+        while left > 0 {
+            let n = self.words_at(at);
+            let head = self.head_at(at, n);
+            let (cuts, k) = split_sections_of(&head[..n.min(HEAD_SCAN)], n);
+            let class = &mut lens[frames::class_of(head[0])];
+            for (l, &c) in class.iter_mut().zip(&cuts[..k]) {
+                *l = (*l).max(c);
+            }
+            most = most.max(n);
+            if at + n > cap {
+                wraps = wraps.max(n);
+            }
+            at = (at + n) % cap;
+            left -= n;
+        }
+        let enc = FrameEncoder::with_room(&lens, most)?;
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(wraps).map_err(|_| out_of_memory())?;
+        Ok((enc, buf))
+    }
+
+    /// Where the window of the last `keep` decision calls starts in the
+    /// ring (with the perception and life events before the first of
+    /// them), and its words: what [`trim_replay`] keeps of the file.
+    fn window(&self, keep: u64) -> (usize, usize) {
+        if keep >= self.records {
+            return (self.head, self.len);
+        }
+        if keep == 0 {
+            return (self.head, 0);
+        }
+        let cap = self.ring.len();
+        let (mut at, mut left, mut seen) = (self.head, self.len, 0u64);
+        while seen < self.records - keep {
+            let n = self.words_at(at);
+            seen += u64::from(frames::is_decision(self.ring[at]));
+            at = (at + n) % cap;
+            left -= n;
+        }
+        (at, left)
     }
 
     /// The words of the record at ring word `at`.
@@ -1564,17 +1643,23 @@ impl ReplayLog {
         }
     }
 
-    /// Code the ring's records, oldest first, as format-13 frames, handing
-    /// each frame to `emit`; the body's bytes. One record at a time: a
-    /// record that wraps the ring's end is copied once into a buffer.
+    /// Code the ring's records from word `at` (`left` words), oldest
+    /// first, as format-13 frames, handing each frame to `emit`; the body's
+    /// bytes. One record at a time: a record that wraps the ring's end is
+    /// copied once into `buf`. With `enc` and `buf` from
+    /// [`Self::frame_room`] for the same words, it allocates nothing.
     fn frames<E>(
         &self,
+        enc: &mut FrameEncoder,
+        buf: &mut Vec<u32>,
+        (mut at, mut left): (usize, usize),
         mut emit: impl FnMut(&[u8]) -> std::result::Result<(), E>,
     ) -> std::result::Result<usize, E> {
         let cap = self.ring.len();
-        let mut enc = FrameEncoder::default();
-        let mut buf = Vec::new();
-        let (mut at, mut left, mut bytes) = (self.head, self.len, 0);
+        let mut bytes = 0;
+        // Reserved by `frame_room` (to_bytes starts from nothing).
+        let room = enc.frame.capacity() > 0;
+        let room_was = (enc.frame.capacity(), enc.bases.capacity(), buf.capacity());
         while left > 0 {
             let n = self.words_at(at);
             let frame = if at + n <= cap {
@@ -1583,12 +1668,16 @@ impl ReplayLog {
                 buf.clear();
                 buf.extend_from_slice(&self.ring[at..]);
                 buf.extend_from_slice(&self.ring[..n - (cap - at)]);
-                enc.frame(&buf)
+                enc.frame(buf)
             };
             emit(frame)?;
             bytes += frame.len();
             at = (at + n) % cap;
             left -= n;
+            debug_assert!(
+                !room || room_was == (enc.frame.capacity(), enc.bases.capacity(), buf.capacity()),
+                "coding a frame grew the scratch frame_room reserved"
+            );
         }
         Ok(bytes)
     }
@@ -1603,7 +1692,9 @@ impl ReplayLog {
             return self.head_bytes(6, 0);
         }
         let mut out = self.head_bytes(COMPACT_FORMAT, 0);
-        let Ok(bytes) = self.frames(|f| {
+        let mut enc = FrameEncoder::default();
+        let mut buf = Vec::new();
+        let Ok(bytes) = self.frames(&mut enc, &mut buf, (self.head, self.len), |f| {
             out.extend_from_slice(f);
             Ok::<(), std::convert::Infallible>(())
         });
@@ -1611,19 +1702,71 @@ impl ReplayLog {
         out
     }
 
+    /// [`Self::to_bytes`], every allocation from the allocator's answer: a
+    /// refusal is [`CoreError::CapacityExceeded`], never an abort.
+    pub fn try_to_bytes(&self) -> Result<Vec<u8>> {
+        if self.len == 0 {
+            return self.try_head(6, self.records, self.dropped);
+        }
+        let mut out = self.try_head(COMPACT_FORMAT, self.records, self.dropped)?;
+        let (mut enc, mut buf) = self.frame_room(self.head, self.len)?;
+        let bytes = self.frames(&mut enc, &mut buf, (self.head, self.len), |f| {
+            out.try_reserve(f.len()).map_err(|_| out_of_memory())?;
+            out.extend_from_slice(f);
+            Ok(())
+        })?;
+        out[32..36].copy_from_slice(&((bytes / 4) as u32).to_le_bytes());
+        Ok(out)
+    }
+
     /// Write [`Self::to_bytes`] to `path`, frame by frame: the file is never
-    /// held whole in memory.
+    /// held whole in memory. What it allocates, all of it before the file is
+    /// opened and from the allocator's answer (a refusal is
+    /// [`CoreError::CapacityExceeded`] and the file is not touched): the
+    /// header, a 64 KiB write buffer and [`Self::frame_room`]'s scratch,
+    /// which scales with the longest recorded call, not with the ring
+    /// (3.3 to 4.3 times its size: 40 to 52 MiB at 10,000 rows).
     pub fn write(&self, path: &Path) -> Result<()> {
+        self.write_window(path, self.records)
+    }
+
+    /// [`Self::write`] of the last `keep` decision calls (all when `keep`
+    /// is at least [`Self::records`]): the bytes of
+    /// [`Self::to_bytes_last`], streamed.
+    fn write_window(&self, path: &Path, keep: u64) -> Result<()> {
         use std::io::{Seek, SeekFrom, Write};
+        const BUF: usize = 64 << 10;
         let fail =
             |e: std::io::Error| CoreError::file("replay file", path, e.kind(), "cannot be written");
+        let keep = keep.min(self.records);
+        let dropped = self.dropped + (self.records - keep);
         if self.len == 0 {
-            return std::fs::write(path, self.to_bytes()).map_err(fail);
+            let head = self.try_head(6, self.records, self.dropped)?;
+            return std::fs::write(path, head).map_err(fail);
         }
-        let mut f = std::io::BufWriter::new(std::fs::File::create(path).map_err(fail)?);
-        f.write_all(&self.head_bytes(COMPACT_FORMAT, 0))
+        let window = self.window(keep);
+        // Everything it needs, before the file is opened.
+        let head = self.try_head(COMPACT_FORMAT, keep, dropped)?;
+        let (mut enc, mut buf) = self.frame_room(window.0, window.1)?;
+        let mut out: Vec<u8> = Vec::new();
+        out.try_reserve_exact(BUF).map_err(|_| out_of_memory())?;
+        let mut f = std::fs::File::create(path).map_err(fail)?;
+        f.write_all(&head).map_err(fail)?;
+        let bytes = self
+            .frames(&mut enc, &mut buf, window, |fr| {
+                if out.len() + fr.len() > BUF {
+                    f.write_all(&out)?;
+                    out.clear();
+                }
+                if fr.len() > BUF {
+                    f.write_all(fr)
+                } else {
+                    out.extend_from_slice(fr);
+                    Ok(())
+                }
+            })
             .map_err(fail)?;
-        let bytes = self.frames(|fr| f.write_all(fr)).map_err(fail)?;
+        f.write_all(&out).map_err(fail)?;
         f.seek(SeekFrom::Start(32)).map_err(fail)?;
         f.write_all(&((bytes / 4) as u32).to_le_bytes())
             .map_err(fail)?;
@@ -1639,10 +1782,12 @@ impl ReplayLog {
         trim_replay(&all, keep_calls).unwrap_or(all)
     }
 
-    /// Write [`Self::to_bytes_last`] to `path`.
+    /// Write [`Self::to_bytes_last`] to `path`, frame by frame from the
+    /// ring (the window starts with a key frame), allocating what
+    /// [`Self::write`] does for the window's calls, from the allocator's
+    /// answer.
     pub fn write_last(&self, path: &Path, keep_calls: u64) -> Result<()> {
-        std::fs::write(path, self.to_bytes_last(keep_calls))
-            .map_err(|e| CoreError::Replay(format!("replay write {}: {e}", path.display())))
+        self.write_window(path, keep_calls)
     }
 }
 
@@ -2654,6 +2799,17 @@ pub fn trim_replay(buf: &[u8], keep_calls: u64) -> Result<Vec<u8>> {
 /// so an upgraded file codes as the log would have. Lengths that do not add
 /// up to `w.len()` (they always do for a decoded record) give one section.
 fn split_sections(w: &[u32]) -> ([usize; frames::MAX_SECTIONS], usize) {
+    split_sections_of(&w[..w.len().min(HEAD_SCAN)], w.len())
+}
+
+/// Words of a record's head that [`split_sections_of`] reads (at most).
+const HEAD_SCAN: usize = 16;
+
+/// [`split_sections`] of a record of `len` words whose first words are
+/// `head` (at least [`HEAD_SCAN`] of them, or all `len`).
+fn split_sections_of(head: &[u32], len: usize) -> ([usize; frames::MAX_SECTIONS], usize) {
+    let w_len = len;
+    let w = head;
     // In u64: the counts are any `u32` a record holds (a word that is not
     // a count for this marker too: the parts of other markers are computed
     // and dropped), and `u32 * 91` does not fit a 32-bit `usize`.
@@ -2719,14 +2875,14 @@ fn split_sections(w: &[u32]) -> ([usize; frames::MAX_SECTIONS], usize) {
             put(at(1) * c(ROW_WORDS + INPUT_WORDS));
             put(at(2) * c(NOISE_WORDS));
         }
-        _ => put(c(w.len())),
+        _ => put(c(w_len)),
     }
     let mut out = [0usize; frames::MAX_SECTIONS];
-    if n > lens.len() || lens[..n].iter().sum::<u64>() != c(w.len()) {
-        out[0] = w.len();
+    if n > lens.len() || lens[..n].iter().sum::<u64>() != c(w_len) {
+        out[0] = w_len;
         return (out, 1);
     }
-    // Each length is at most their sum, `w.len()`: it fits a `usize`.
+    // Each length is at most their sum, `w_len`: it fits a `usize`.
     for (o, &l) in out.iter_mut().zip(&lens[..n]) {
         *o = l as usize;
     }
@@ -2745,6 +2901,18 @@ struct FrameEncoder {
 }
 
 impl FrameEncoder {
+    /// An encoder with room for frames whose sections are at most `lens`
+    /// (by class and section) and whose records are at most `most` words,
+    /// all from the allocator's answer: coding them then allocates nothing.
+    fn with_room(lens: &[[usize; frames::MAX_SECTIONS]; 3], most: usize) -> Result<Self> {
+        let mut enc = Self::default();
+        enc.bases.try_reserve(lens).map_err(|_| out_of_memory())?;
+        enc.frame
+            .try_reserve_exact(frames::max_frame_bytes(most))
+            .map_err(|_| out_of_memory())?;
+        Ok(enc)
+    }
+
     /// The frame of the record `rec` (format-12 words).
     fn frame(&mut self, rec: &[u32]) -> &[u8] {
         let marker = rec[0];
@@ -2767,6 +2935,11 @@ impl FrameEncoder {
         }
         &self.frame
     }
+}
+
+/// The refusal when the allocator has no room for what writing a file needs.
+fn out_of_memory() -> CoreError {
+    CoreError::CapacityExceeded("not enough memory to write the replay file")
 }
 
 /// A record of an older format as format 12 stores it: candidates of

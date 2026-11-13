@@ -55,7 +55,7 @@ pub(crate) fn is_decision(marker: u32) -> bool {
 }
 
 /// The base class of a marker: decision records, perception, life events.
-fn class_of(marker: u32) -> usize {
+pub(crate) fn class_of(marker: u32) -> usize {
     match marker {
         MARKER_PERCEPTION => 1,
         MARKER_LIFE_OP => 2,
@@ -89,6 +89,38 @@ impl Bases {
     pub(crate) fn of(&mut self, marker: u32) -> &mut [Vec<u32>] {
         &mut self.sets[class_of(marker)]
     }
+
+    /// Room for section `s` of class `c` to hold `lens[c][s]` words, from
+    /// the allocator's answer (a refusal is an error, not an abort): coding
+    /// frames whose sections are no longer then allocates nothing.
+    /// Words the bases have room for, all together (a debug build checks
+    /// that coding reserved frames does not grow them).
+    pub(crate) fn capacity(&self) -> usize {
+        self.sets.iter().flatten().map(Vec::capacity).sum()
+    }
+
+    pub(crate) fn try_reserve(
+        &mut self,
+        lens: &[[usize; MAX_SECTIONS]; 3],
+    ) -> Result<(), std::collections::TryReserveError> {
+        for (set, lens) in self.sets.iter_mut().zip(lens) {
+            for (b, &n) in set.iter_mut().zip(lens) {
+                b.try_reserve_exact(n.saturating_sub(b.len()))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Most bytes [`FrameWriter`] writes, padding included, for a record of
+/// `words` words in at most [`MAX_SECTIONS`] sections: per section its
+/// length (5 bytes) and mode, and its code before it gives up on it for raw
+/// words (at most `4 len` bytes, then one token of at most 10 bytes and
+/// 4.5 a word: under `9 len + 26`), and the head.
+pub(crate) fn max_frame_bytes(words: usize) -> usize {
+    words
+        .saturating_mul(9)
+        .saturating_add(MAX_SECTIONS * 32 + FRAME_HEAD + 3)
 }
 
 /// Where a frame's bytes go: a `Vec` (files) or the replay ring.

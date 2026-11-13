@@ -9569,12 +9569,28 @@ pub unsafe extern "C" fn ekt_replay_state(
 }
 
 /// Write the log to `path` as one self-contained file: the brain, the
-/// adapter and the recorded calls, oldest first. Call it off the pulse (it
-/// allocates the file image). This file is the bug report: `ekt_replay_check_file`
-/// re-decides it anywhere. It is replay format 13 (compact frames,
-/// `spec/replay-v13.md`, coded from the ring's records as it is written,
-/// frame by frame) when the log holds a call, and the empty format-6 file
-/// when it holds none.
+/// adapter and the recorded calls, oldest first. This file is the bug
+/// report: `ekt_replay_check_file` re-decides it anywhere. It is replay
+/// format 13 (compact frames, `spec/replay-v13.md`, coded from the ring's
+/// records as it is written, frame by frame: the file never exists whole
+/// in memory) when the log holds a call, and the empty format-6 file when
+/// it holds none.
+///
+/// Call it off the pulse: it codes the whole ring (about 0.3 s for a full
+/// 1 GiB ring of realistic calls) and allocates, before it opens the file,
+/// scratch that scales with the largest recorded call, not with the ring:
+/// the previous record of each kind (about one record), room for one coded
+/// frame of the largest record (2.25 times its size, the most a frame can
+/// take), a copy of a record that wraps the ring's end (when one does) and
+/// a 64 KiB write buffer: 3.3 to 4.3 times the largest record (a record is
+/// about 1,216 bytes a row: 8 to 11 MiB at 2,000 rows, 40 to 52 MiB at
+/// 10,000). Every allocation asks
+/// the allocator (the game's, once `ekt_set_allocator` (experimental)
+/// installed it) and takes
+/// no for an answer: a refusal returns `EKT_STATUS_CAPACITY_EXCEEDED`
+/// ("not enough memory to write the replay file") with the file untouched,
+/// never an abort. A crash handler with no memory to spare writes the sync
+/// log (`ekt_sync_write`) instead, which allocates nothing.
 ///
 /// # Safety
 /// `replay` must be a live handle; `path` a valid NUL-terminated string.
@@ -9604,7 +9620,10 @@ pub unsafe extern "C" fn ekt_replay_write(
 /// window, pass that). The calls left out count as dropped before the file
 /// was written. Every record re-decides without the ones before it (a life
 /// record carries its residents' state), so the window re-decides exactly
-/// as the whole recording would. Off the pulse: it allocates the file image.
+/// as the whole recording would. Off the pulse: it streams the window's
+/// frames from the ring as `ekt_replay_write` does, with the same scratch
+/// (sized by the window's largest call) and the same
+/// `EKT_STATUS_CAPACITY_EXCEEDED` when the allocator refuses it.
 ///
 /// # Safety
 /// `replay` must be a live handle; `path` a valid NUL-terminated string.

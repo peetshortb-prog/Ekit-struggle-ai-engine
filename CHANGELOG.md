@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Writing a replay file never aborts** (review round 4, runtime engineer
+  m3). `ekt_replay_write` allocated its scratch (the previous record of
+  each kind, the coded frame, a write buffer) with the infallible
+  allocation calls, so a game allocator with little room left made the
+  process abort ("memory allocation of 66096 bytes failed") instead of
+  returning a status. It now measures the scratch from the ring's records
+  and reserves all of it from the allocator's answer before it opens the
+  file: a refusal is `EKT_STATUS_CAPACITY_EXCEEDED` ("not enough memory to
+  write the replay file") with the file untouched, and coding the frames
+  then allocates nothing (a debug build checks it). `ekt_replay_write_last`
+  now streams its window from the ring the same way (same bytes as before,
+  no whole-file image) and `ekt_replay_write_memory` reserves as it goes;
+  both return the same status. The header comment says what it allocates:
+  3.3 to 4.3 times the largest recorded call (40 to 52 MiB at 10,000
+  rows), whatever the ring holds. Rust: `ReplayLog::try_to_bytes`.
 - **The release archive stands on its own** (review round 4: tester
   finding 3, buyers finding 3, runtime engineer m8). It now ships the specs
   (`spec/`), `MEASUREMENTS.md`, `CONTRIBUTING.md`, the CLAs, the gallery,
