@@ -315,6 +315,18 @@ Everything in `ekt_experimental.h`, including:
 - console hooks (`ekt_set_allocator`, `ekt_set_log_callback`,
   `ekt_set_clock`) and the remaining thinker, brain, life and replay helpers.
 
+**Exception, the allocator hooks:** `ekt_set_allocator` (with
+`EktAllocator` and its callback types) and `ekt_memory_stats` (with
+`EktMemoryStats`) are declared in `ekt_experimental.h`, but their
+signatures and struct layouts will not change in any 1.x release; a change
+would be a 2.0. The core header's promise that every allocation goes
+through the game's allocator rests on them, so a game can build on them as
+on the core (`tests/abi_layout.rs` pins both structs). The log and clock
+hooks (`ekt_set_log_callback`, `ekt_set_clock`) stay ordinarily
+experimental: the core reads no clock and never prints. A worker-thread
+start hook is not part of 1.0; it can arrive later through a reserved word
+of `EktAllocator`.
+
 "Experimental" is a promise about the future, not a warning about quality:
 these calls are tested like the rest. Until 1.0 ships, `scripts/check-abi.py`
 still compares all of `ekt.h` with the last release, so nothing changes by

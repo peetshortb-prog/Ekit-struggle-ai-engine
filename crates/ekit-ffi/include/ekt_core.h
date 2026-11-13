@@ -57,9 +57,13 @@
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
 // * Memory and output: every heap allocation goes through the callbacks
-//   given to ekt_set_allocator (experimental; set first, once) when there
-//   are any. The library never prints; messages go to
-//   ekt_set_log_callback (experimental).
+//   given to ekt_set_allocator (experimental header; set first, once)
+//   when there are any. ekt_set_allocator (experimental header) and
+//   ekt_memory_stats (experimental header), with EktAllocator and
+//   EktMemoryStats, keep their signatures and struct layouts in every
+//   1.x release (a change would be 2.0): build on them as on the core.
+//   The library never prints; messages go to ekt_set_log_callback
+//   (experimental, without that promise).
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
 // * Deprecation: calls kept only because v0.1.0 declared them are marked
 //   EKT_DEPRECATED("what to use instead"), so the compiler warns where

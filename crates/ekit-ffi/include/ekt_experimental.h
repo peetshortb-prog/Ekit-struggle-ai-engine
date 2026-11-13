@@ -1127,6 +1127,10 @@ typedef void (*EktFreeFn)(void *ptr, size_t size, size_t align, void *user);
 // caller's, and the thinker's own workers when `threads > 1`), so the
 // callbacks must be thread-safe. Sizes and alignments are passed back on
 // `realloc_fn` and `free_fn`, so a sized allocator needs no header.
+//
+// Stability: declared in `ekt_experimental.h`, but this struct's layout
+// will not change in any 1.x release (a change would be a 2.0), like the
+// core.
 typedef struct EktAllocator {
   // Required. (The fields are `*_fn`: a game's `#define malloc ...` cannot
   // reach them.)
@@ -1146,6 +1150,10 @@ typedef struct EktAllocator {
 // whether or not the game's allocator is installed. Covers every Rust
 // allocation of the library; not the game's own memory, and not GPU memory
 // a driver allocates.
+//
+// Stability: declared in `ekt_experimental.h`, but this struct's layout
+// will not change in any 1.x release (a change would be a 2.0), like the
+// core.
 typedef struct EktMemoryStats {
   // Bytes currently allocated.
   uint64_t bytes_live;
@@ -3625,6 +3633,10 @@ enum EktStatus ekt_train_memory(const uint8_t *log,
 // built without the `alloc-hooks` feature always returns
 // `EKT_STATUS_ALLOCATOR_LOCKED`.
 //
+// Stability: declared in `ekt_experimental.h`, but this function's
+// signature will not change in any 1.x release (a change would be a 2.0),
+// like the core.
+//
 // # Safety
 // `allocator` must be NULL or valid for a read; its callbacks must behave
 // as `EktMallocFn`, `EktReallocFn` and `EktFreeFn` document.
@@ -3634,6 +3646,10 @@ enum EktStatus ekt_set_allocator(const struct EktAllocator *allocator);
 // counters only: allocates nothing, and may be called at any time, from any
 // thread, before `ekt_set_allocator` too. All 0 in a library built without
 // the `alloc-hooks` feature.
+//
+// Stability: declared in `ekt_experimental.h`, but this function's
+// signature will not change in any 1.x release (a change would be a 2.0),
+// like the core.
 //
 // # Safety
 // `out` must be NULL or valid for a write.

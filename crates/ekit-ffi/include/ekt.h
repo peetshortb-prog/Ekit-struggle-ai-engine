@@ -42,9 +42,13 @@
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
 // * Memory and output: every heap allocation goes through the callbacks
-//   given to ekt_set_allocator (experimental; set first, once) when there
-//   are any. The library never prints; messages go to
-//   ekt_set_log_callback (experimental).
+//   given to ekt_set_allocator (experimental header; set first, once)
+//   when there are any. ekt_set_allocator (experimental header) and
+//   ekt_memory_stats (experimental header), with EktAllocator and
+//   EktMemoryStats, keep their signatures and struct layouts in every
+//   1.x release (a change would be 2.0): build on them as on the core.
+//   The library never prints; messages go to ekt_set_log_callback
+//   (experimental, without that promise).
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
 // * Deprecation: calls kept only because v0.1.0 declared them are marked
 //   EKT_DEPRECATED("what to use instead"), so the compiler warns where
@@ -2211,6 +2215,10 @@ typedef void (*EktFreeFn)(void *ptr, size_t size, size_t align, void *user);
 // caller's, and the thinker's own workers when `threads > 1`), so the
 // callbacks must be thread-safe. Sizes and alignments are passed back on
 // `realloc_fn` and `free_fn`, so a sized allocator needs no header.
+//
+// Stability: declared in `ekt_experimental.h`, but this struct's layout
+// will not change in any 1.x release (a change would be a 2.0), like the
+// core.
 typedef struct EktAllocator {
   // Required. (The fields are `*_fn`: a game's `#define malloc ...` cannot
   // reach them.)
@@ -2230,6 +2238,10 @@ typedef struct EktAllocator {
 // whether or not the game's allocator is installed. Covers every Rust
 // allocation of the library; not the game's own memory, and not GPU memory
 // a driver allocates.
+//
+// Stability: declared in `ekt_experimental.h`, but this struct's layout
+// will not change in any 1.x release (a change would be a 2.0), like the
+// core.
 typedef struct EktMemoryStats {
   // Bytes currently allocated.
   uint64_t bytes_live;
@@ -5174,6 +5186,10 @@ enum EktStatus ekt_train_memory(const uint8_t *log,
 // built without the `alloc-hooks` feature always returns
 // `EKT_STATUS_ALLOCATOR_LOCKED`.
 //
+// Stability: declared in `ekt_experimental.h`, but this function's
+// signature will not change in any 1.x release (a change would be a 2.0),
+// like the core.
+//
 // # Safety
 // `allocator` must be NULL or valid for a read; its callbacks must behave
 // as `EktMallocFn`, `EktReallocFn` and `EktFreeFn` document.
@@ -5183,6 +5199,10 @@ enum EktStatus ekt_set_allocator(const struct EktAllocator *allocator);
 // counters only: allocates nothing, and may be called at any time, from any
 // thread, before `ekt_set_allocator` too. All 0 in a library built without
 // the `alloc-hooks` feature.
+//
+// Stability: declared in `ekt_experimental.h`, but this function's
+// signature will not change in any 1.x release (a change would be a 2.0),
+// like the core.
 //
 // # Safety
 // `out` must be NULL or valid for a write.
