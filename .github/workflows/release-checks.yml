@@ -15,6 +15,9 @@ name: Release checks
 #             or a tag whose header does not compile, fails
 #             Both jobs fail on two enumerators of one enum with the same
 #             value, whatever the base looks like
+#   c-abi-selftest
+#             scripts/check-abi.py on tiny fixture headers
+#             (scripts/test-check-abi.py)
 #   deny      cargo deny: licences, bans and sources block; RustSec
 #             advisories warn here (a new advisory must not fail unrelated
 #             pull requests) and block in the release workflow
@@ -84,6 +87,13 @@ jobs:
           git show "$tag:crates/ekit-ffi/include/ekt.h" > "$RUNNER_TEMP/ekt-release.h"
       - name: Compare (functions, constants, enumerators, struct layouts)
         run: python3 scripts/check-abi.py "$RUNNER_TEMP/ekt-release.h" crates/ekit-ffi/include/ekt.h
+
+  c-abi-selftest:
+    name: C ABI check self-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/test-check-abi.py
 
   deny:
     name: cargo deny

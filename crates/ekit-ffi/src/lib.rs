@@ -1166,9 +1166,11 @@ pub enum EktTraceReason {
 
 /// What happened to one row of a think call (`EktThinkArgs::out_row_status`,
 /// `EktWhy::status`). Codes 1 to 5 fail the row: it keeps its last decision
-/// and counts in `rows_failed`. A later library may add codes. A code you
-/// do not know means the row kept its last decision, and a new code that
-/// fails a row is 8 or above: read every code of 8 or more as a failed row.
+/// and counts in `rows_failed`. Codes 0, 6 and 8 to 15 are decided rows (6
+/// and 8 to 15 carry a note); 7 kept its decision for want of a legal verb.
+/// A later library may add codes: a new code from 8 to 15 is a decided row
+/// with a note, a new code of 16 or more is a failed row. Read a code you
+/// do not know by that band.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg(not(ekt_core_h))]
@@ -1191,6 +1193,12 @@ pub enum EktRowStatus {
     UnknownVerb = 6,
     /// Valid, but no legal verb was left: it kept its last decision.
     NoLegalVerb = 7,
+    /// Decided, with a note: a legal verb's logit or score was not finite
+    /// (each feature finite, the weighted sum overflowing, as with inputs
+    /// near +-3e38), so the row got the supervisor's fallback with score 0.
+    /// Not a failure: it is not counted in `rows_failed` and
+    /// `EKT_THINK_STRICT` does not refuse it.
+    Nonfinite = 8,
     /// Never written. It fixes the enum at 32 bits on every compiler (even
     /// with `-fshort-enums`), so codes added after the freeze fit.
     ReservedMax = 0x7fff_ffff,
@@ -1679,7 +1687,8 @@ pub struct EktThinkArgs {
     /// `sizeof(EktThinkArgs)` as the caller was compiled (see Versioning
     /// above).
     pub struct_size: u32,
-    /// Rows in the batch (`1..=max_batch` for `ekt_think`).
+    /// Rows in the batch (`0..=max_batch` for `ekt_think`; 0 is an empty
+    /// call that decides nothing, see `ekt_think`).
     pub batch_rows: u32,
     /// The brain the thinker was created for.
     pub brain: *const EktBrain,
@@ -1985,41 +1994,103 @@ pub struct EktPlannerReport {
 }
 
 thread_local! {
+    /// The thread's last message when it fits in `LAST_ERROR_ROOM` bytes
+    /// (every per-tick message does): a fixed array, so neither writing it
+    /// nor the thread's first use allocates (no heap, and no destructor for
+    /// std to register on the thread's first call).
+    static LAST_ERROR_SHORT: RefCell<ShortMessage> = const { RefCell::new(ShortMessage::EMPTY) };
+    /// A longer message (a file error with its context): read when
+    /// `LAST_ERROR_SHORT` says it overflowed. Touched only by such a message.
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
-    /// A static message (`fail_static`): read before `LAST_ERROR`. No heap
+    /// A static message (`fail_static`): read before the others. No heap
     /// and no destructor, so setting it never allocates.
     static LAST_ERROR_STATIC: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// Bytes a thread keeps for its last message without the heap: enough for
+/// the messages of the per-tick calls.
+const LAST_ERROR_ROOM: usize = 256;
+
+/// A message of at most `LAST_ERROR_ROOM` bytes, or the mark that it did
+/// not fit (`long`: the message is in `LAST_ERROR`).
+struct ShortMessage {
+    bytes: [u8; LAST_ERROR_ROOM],
+    len: usize,
+    long: bool,
+}
+
+impl ShortMessage {
+    const EMPTY: Self = Self {
+        bytes: [0; LAST_ERROR_ROOM],
+        len: 0,
+        long: false,
+    };
+
+    fn as_str(&self) -> &str {
+        // Whole `str` pieces are written, so this is always UTF-8.
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for ShortMessage {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        if self.long || end > LAST_ERROR_ROOM {
+            self.long = true;
+            return Err(std::fmt::Error);
+        }
+        self.bytes[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
 }
 
 fn set_last_error(msg: &str) {
     set_last_error_fmt(format_args!("{msg}"));
 }
 
-/// Room the thread's message buffer gets the first time it is written:
-/// enough for the messages of the per-tick calls, so one allocation per
-/// thread is all an error on that path ever costs.
-const LAST_ERROR_ROOM: usize = 256;
-
-/// Format the thread's last error straight into its buffer. The buffer
-/// keeps its capacity between calls, so once it has grown to fit, a failing
-/// call allocates nothing: a game that sends a bad batch every tick must
-/// not pay the allocator every tick.
+/// Format the thread's last error. A message of up to `LAST_ERROR_ROOM`
+/// bytes goes into the thread's fixed array, so a call, failing or not,
+/// allocates nothing, from the first call on a new thread on: a game that
+/// sends a bad batch every tick must not pay the allocator every tick. A
+/// longer message (load-time file errors) goes into a heap buffer that
+/// keeps its capacity.
 fn set_last_error_fmt(msg: std::fmt::Arguments<'_>) {
     use std::fmt::Write as _;
     LAST_ERROR_STATIC.with(|s| s.set(None));
-    // Taken out while it is written and logged: the game's log sink may
-    // call back into the library, which must find the cell free.
-    let mut buf = LAST_ERROR.with(|e| std::mem::take(&mut *e.borrow_mut()));
-    buf.clear();
-    if buf.capacity() == 0 {
-        buf.reserve(LAST_ERROR_ROOM);
+    // A copy for the log sink, taken while the cell is borrowed: the sink
+    // may call back into the library, which must find the cell free.
+    let mut copy = [0u8; LAST_ERROR_ROOM];
+    let short = LAST_ERROR_SHORT.with(|c| {
+        let mut m = c.borrow_mut();
+        m.len = 0;
+        m.long = false;
+        let _ = m.write_fmt(msg);
+        if m.long {
+            m.len = 0;
+            return None;
+        }
+        copy[..m.len].copy_from_slice(&m.bytes[..m.len]);
+        Some(m.len)
+    });
+    match short {
+        Some(0) => {}
+        Some(n) => {
+            // Copied from whole `str` pieces: UTF-8.
+            if let Ok(text) = std::str::from_utf8(&copy[..n]) {
+                console::log_message(EKT_LOG_DEBUG, text);
+            }
+        }
+        None => {
+            // Taken out while it is written and logged, as above.
+            let mut buf = LAST_ERROR.with(|e| std::mem::take(&mut *e.borrow_mut()));
+            buf.clear();
+            // Writing to a `String` cannot fail.
+            let _ = buf.write_fmt(msg);
+            console::log_message(EKT_LOG_DEBUG, &buf);
+            LAST_ERROR.with(|e| *e.borrow_mut() = buf);
+        }
     }
-    // Writing to a `String` cannot fail.
-    let _ = buf.write_fmt(msg);
-    if !buf.is_empty() {
-        console::log_message(EKT_LOG_DEBUG, &buf);
-    }
-    LAST_ERROR.with(|e| *e.borrow_mut() = buf);
 }
 
 fn map_err(e: CoreError) -> EktStatus {
@@ -2032,6 +2103,10 @@ fn map_err(e: CoreError) -> EktStatus {
              EKT_THINK_RESET_TICK on the first call; in a rollback ekt_restore the \
              frame's snapshot"
         )),
+        // The status text already says "shape mismatch" / "capacity
+        // exceeded", and a C caller prints it before the message: the
+        // message is the detail alone, as the library's own messages are.
+        CoreError::ShapeMismatch(m) | CoreError::CapacityExceeded(m) => set_last_error(m),
         _ => set_last_error_fmt(format_args!("{e}")),
     }
     match e {
@@ -2244,23 +2319,27 @@ fn utf8_fit(bytes: &[u8], max: usize) -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn ekt_last_error_message(buf: *mut c_char, buf_len: usize) -> usize {
     catch_unwind(|| {
-        LAST_ERROR.with(|e| {
-            let e = e.borrow();
-            let bytes = LAST_ERROR_STATIC
-                .with(Cell::get)
-                .map_or(e.as_bytes(), str::as_bytes);
+        let copy = |bytes: &[u8]| {
             if !buf.is_null() && buf_len > 0 {
                 let n = utf8_fit(bytes, buf_len - 1);
                 // SAFETY: `buf` is non-null and valid for `buf_len` bytes by
-                // contract; we write `n + 1 <= buf_len` bytes, and `bytes` is a
-                // separate Rust allocation so the ranges cannot overlap.
+                // contract; we write `n + 1 <= buf_len` bytes, and `bytes` is
+                // the library's own storage so the ranges cannot overlap.
                 unsafe {
                     ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), n);
                     buf.add(n).write(0);
                 }
             }
             bytes.len()
-        })
+        };
+        if let Some(s) = LAST_ERROR_STATIC.with(Cell::get) {
+            return copy(s.as_bytes());
+        }
+        let short = LAST_ERROR_SHORT.with(|m| {
+            let m = m.borrow();
+            (!m.long).then(|| copy(m.as_str().as_bytes()))
+        });
+        short.unwrap_or_else(|| LAST_ERROR.with(|e| copy(e.borrow().as_bytes())))
     })
     .unwrap_or(0)
 }
@@ -5050,6 +5129,14 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 /// accepted and becomes the last tick. Not on every call: that is the tick
 /// check turned off.
 ///
+/// An empty batch (`batch_rows == 0`) succeeds and is not a tick: the
+/// report is written zeroed with `state_version` echoed, no other output is
+/// written, every array may be NULL, `inputs.len` and `fixed_input_len`
+/// must be 0 (`EKT_STATUS_SHAPE_MISMATCH` otherwise), and there is no tick
+/// check, no change to the thinker's last tick and no life pulse. With
+/// `EKT_THINK_STRICT` it is refused (`EKT_STATUS_SHAPE_MISMATCH`), so a
+/// development build still catches a count that was never filled.
+///
 /// Threads: a thinker with worker threads splits only a call with no
 /// option set (the report says `used_threads = 1`); a call with any option
 /// runs on the calling thread. Split such a call yourself with
@@ -5088,7 +5175,12 @@ pub unsafe extern "C" fn ekt_think(
 /// `out_traces`.
 ///
 /// `EKT_STATUS_INVALID_ARGUMENT` for a range outside the batch or with
-/// `life` set (a life batch is decided by one `ekt_think` call).
+/// `life` set (a life batch is decided by one `ekt_think` call). An empty
+/// range (`row_count == 0`, `first_row` at most `batch_rows`, so the tail
+/// worker of a split may get `first_row == batch_rows`) succeeds as an
+/// empty `ekt_think` does: report zeroed with `state_version` echoed,
+/// nothing else read or written, not a tick; `EKT_THINK_STRICT` refuses it.
+/// A range that starts past the batch is still outside it.
 ///
 /// Determinism checks (as `ekt_think`, unless `EKT_THINK_UNCHECKED`): the
 /// `npc_id` order check covers the range's rows and the boundary with the
@@ -5425,7 +5517,10 @@ unsafe fn think_with_args(
     range: Option<(u32, u32)>,
 ) -> Result<(), EktStatus> {
     // SAFETY: forwarded caller contract.
-    let p = unsafe { prepare_think(thinker, args, range) }?;
+    let Some(p) = unsafe { prepare_think(thinker, args, range) }? else {
+        // An empty batch or range: done, nothing decided.
+        return Ok(());
+    };
     let rep = match range {
         None => p.th.think(p.brain, p.args, p.out),
         Some((first, count)) => p.th.think_range(p.brain, p.args, p.out, first, count),
@@ -5494,14 +5589,57 @@ struct PreparedThink<'a> {
     n: usize,
 }
 
+/// An empty `ekt_think` (`batch_rows == 0`) or `ekt_think_range`
+/// (`row_count == 0`): not a tick and nothing decided. It succeeds unless
+/// `EKT_THINK_STRICT` is set (a count that was never filled is caught in a
+/// development build), the range starts past the batch, or an empty batch
+/// hands in input values for rows that are not there. The report (zeroed by the
+/// caller) gets the call's `state_version`; no array is read or written,
+/// so each may be NULL.
+///
+/// # Safety
+/// `a.out_report` NULL, or aligned and writable (checked by the caller).
+unsafe fn empty_call(a: &EktThinkArgs, first: u32) -> Result<(), EktStatus> {
+    if a.flags & EKT_THINK_STRICT != 0 {
+        return Err(fail(
+            EktStatus::ShapeMismatch,
+            "batch_rows (or row_count) must be >= 1 with EKT_THINK_STRICT",
+        ));
+    }
+    if first > a.batch_rows {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "row range outside the batch",
+        ));
+    }
+    // A range's arrays cover the whole batch; an empty batch has no rows.
+    if a.batch_rows == 0 && (a.inputs.len != 0 || a.fixed_input_len != 0) {
+        return Err(fail(
+            EktStatus::ShapeMismatch,
+            "an empty batch takes no input values (inputs.len and fixed_input_len must be 0)",
+        ));
+    }
+    if !a.out_report.is_null() {
+        let r = EktThinkReport {
+            state_version: a.state_version,
+            ..EktThinkReport::default()
+        };
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { a.out_report.write(r) };
+    }
+    Ok(())
+}
+
 /// `think_with_args`'s checks. Its own function so that its locals are off
 /// the stack while the thinker decides (unoptimized builds give every
 /// temporary its own slot, and a console job thread's stack is small).
+/// `None`: an empty batch or range, answered here (the report written,
+/// nothing else).
 unsafe fn prepare_think<'a>(
     thinker: *mut EktThinker,
     args: *const EktThinkArgs,
     range: Option<(u32, u32)>,
-) -> Result<PreparedThink<'a>, EktStatus> {
+) -> Result<Option<PreparedThink<'a>>, EktStatus> {
     // SAFETY: caller contract on `args`.
     let a = unsafe { read_think_args(args) }?;
     if !a.out_report.is_null() {
@@ -5521,19 +5659,27 @@ unsafe fn prepare_think<'a>(
     let ad = unsafe { a.adapter.as_ref() }.map(|x| &x.inner);
     let b = a.batch_rows as usize;
     let (first, count) = range.unwrap_or((0, a.batch_rows));
-    if count == 0 || b == 0 {
-        return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+    if count == 0 {
+        // SAFETY: `a.out_report` checked above.
+        unsafe { empty_call(&a, first) }?;
+        return Ok(None);
     }
-    if count > th.inner.max_batch() {
-        return Err(fail(
-            EktStatus::CapacityExceeded,
-            "batch_rows exceeds CpuThinker::max_batch",
-        ));
-    }
+    // The range first: a range past the batch's end (one that wraps u32
+    // too) is a range error whatever `max_batch` is.
     if u64::from(first) + u64::from(count) > u64::from(a.batch_rows) {
         return Err(fail(
             EktStatus::InvalidArgument,
             "row range outside the batch",
+        ));
+    }
+    if count > th.inner.max_batch() {
+        return Err(fail(
+            EktStatus::CapacityExceeded,
+            if range.is_some() {
+                "row_count exceeds the thinker's max_batch"
+            } else {
+                "batch_rows exceeds the thinker's max_batch"
+            },
         ));
     }
     if range.is_some() && !a.life.is_null() {
@@ -5710,7 +5856,7 @@ unsafe fn prepare_think<'a>(
         candidate: out_candidate,
         why,
     };
-    Ok(PreparedThink {
+    Ok(Some(PreparedThink {
         th: &mut th.inner,
         brain: &br.inner,
         args: targs,
@@ -5722,7 +5868,7 @@ unsafe fn prepare_think<'a>(
         out_modes: a.out_modes,
         lo,
         n,
-    })
+    }))
 }
 
 /// Deprecated: use `ekt_think` (the same decisions, bit for bit; this call
@@ -6018,7 +6164,7 @@ pub unsafe extern "C" fn ekt_thinker_think_compact(
         if batch_rows as usize > max {
             return Err(fail(
                 EktStatus::CapacityExceeded,
-                "batch_rows exceeds CpuThinker::max_batch",
+                "batch_rows exceeds the thinker's max_batch",
             ));
         }
         let b = batch_rows as usize;
@@ -6215,7 +6361,7 @@ unsafe fn think_common(
         if batch_rows > th.inner.max_batch() {
             return Err(fail(
                 EktStatus::CapacityExceeded,
-                "batch_rows exceeds CpuThinker::max_batch",
+                "batch_rows exceeds the thinker's max_batch",
             ));
         }
         let one = [raw_or_features];
@@ -9190,7 +9336,9 @@ pub unsafe extern "C" fn ekt_replay_record_life(
 /// `ekt_replay_check_file` re-decides the call with every option and
 /// checks the decisions, the report, the modes, the chosen candidates
 /// (`EKT_REPLAY_MISMATCH_CANDIDATE`) and the resident states bit for bit.
-/// The why snapshot (`out_why`) and traces are not recorded. A call with
+/// The why snapshot (`out_why`) and traces are not recorded. An empty
+/// call (`batch_rows == 0`) decided nothing: it returns OK and records
+/// nothing. A call with
 /// none of candidates, outcomes, chosen candidates or fixed-point rows is
 /// stored in the format the older record calls wrote (replay formats 7 to
 /// 11), so the file keeps its older format. `args->adapter` must be the replay's
@@ -9230,6 +9378,11 @@ pub unsafe extern "C" fn ekt_replay_record_think(
             .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
         // SAFETY: caller contract on `args`.
         let a = unsafe { read_think_args(args) }?;
+        if a.batch_rows == 0 {
+            // An empty `ekt_think` decided nothing and was not a tick:
+            // nothing to record (its arrays may be NULL).
+            return Ok(());
+        }
         // SAFETY: NULL or a live handle by contract.
         let same = unsafe { a.adapter.as_ref() }.is_some_and(|ad| ad.inner == r.adapter);
         if !same {
@@ -9245,9 +9398,6 @@ pub unsafe extern "C" fn ekt_replay_record_think(
             ));
         }
         let b = a.batch_rows as usize;
-        if b == 0 {
-            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
-        }
         // SAFETY (all slices below): non-null where a count is non-zero,
         // aligned (checked), valid for their counts by contract; the Ekt*
         // types share their `#[repr(C)]` layout with the core types.
@@ -11233,6 +11383,7 @@ const _: () = assert!(
         && EktRowStatus::BadStyle as u32 == ekit_core::RowStatus::BadStyle as u32
         && EktRowStatus::UnknownVerb as u32 == ekit_core::RowStatus::UnknownVerb as u32
         && EktRowStatus::NoLegalVerb as u32 == ekit_core::RowStatus::NoLegalVerb as u32
+        && EktRowStatus::Nonfinite as u32 == ekit_core::RowStatus::Nonfinite as u32
 );
 const _: () = assert!(
     EKT_PERCEIVE_MAX_TARGETS == ekit_core::MAX_PERCEIVE_TARGETS
@@ -11804,6 +11955,11 @@ mod tests {
     fn panics_are_caught_at_the_boundary() {
         let s = guard(|| panic!("boom"));
         assert_eq!(s, EktStatus::Panic);
-        LAST_ERROR.with(|e| assert!(e.borrow().contains("boom")));
+        let mut buf = [0 as c_char; 64];
+        // SAFETY: `buf` is valid for its length.
+        unsafe { ekt_last_error_message(buf.as_mut_ptr(), buf.len()) };
+        // SAFETY: NUL-terminated by the call.
+        let got = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+        assert!(got.to_str().unwrap().contains("boom"));
     }
 }

@@ -107,8 +107,8 @@ fn main() {
         let n = allocs() - before;
         assert_eq!(n, 0, "ekt_think with every option allocated {n} times");
 
-        // Calls that fail: each writes its message into the thread's error
-        // buffer, which is allocated by the thread's first error and reused.
+        // Calls that fail: each writes its message into the thread's fixed
+        // error buffer (no heap, the first time on a thread too).
         let sorted = rows[1].npc_id;
         let aligned = a.out_decisions;
         let mut tick = 100u64;
@@ -123,7 +123,7 @@ fn main() {
             a.out_decisions = aligned.cast::<u8>().add(1).cast();
             assert_eq!(ekt_think(th, a), EktStatus::InvalidArgument);
             a.out_decisions = aligned;
-            // A static message.
+            // A static message (an empty batch handing in inputs).
             a.batch_rows = 0;
             assert_eq!(ekt_think(th, a), EktStatus::ShapeMismatch);
             a.batch_rows = N as u32;

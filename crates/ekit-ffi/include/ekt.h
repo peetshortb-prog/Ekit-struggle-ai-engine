@@ -42,9 +42,13 @@
 //   for the same inputs. Not covered: which rows a time-budgeted crowd call
 //   reaches (use fixed rows for lockstep) and the GPU paths.
 // * Memory and output: every heap allocation goes through the callbacks
-//   given to ekt_set_allocator (experimental; set first, once) when there
-//   are any. The library never prints; messages go to
-//   ekt_set_log_callback (experimental).
+//   given to ekt_set_allocator (experimental header; set first, once)
+//   when there are any. ekt_set_allocator (experimental header) and
+//   ekt_memory_stats (experimental header), with EktAllocator and
+//   EktMemoryStats, keep their signatures and struct layouts in every
+//   1.x release (a change would be 2.0): build on them as on the core.
+//   The library never prints; messages go to ekt_set_log_callback
+//   (experimental, without that promise).
 // * No Rust panic crosses the boundary: it becomes EKT_STATUS_PANIC.
 // * Deprecation: calls kept only because v0.1.0 declared them are marked
 //   EKT_DEPRECATED("what to use instead"), so the compiler warns where
@@ -731,9 +735,11 @@ typedef enum EktTraceReason {
 #if !defined(EKT_CORE_H)
 // What happened to one row of a think call (`EktThinkArgs::out_row_status`,
 // `EktWhy::status`). Codes 1 to 5 fail the row: it keeps its last decision
-// and counts in `rows_failed`. A later library may add codes. A code you
-// do not know means the row kept its last decision, and a new code that
-// fails a row is 8 or above: read every code of 8 or more as a failed row.
+// and counts in `rows_failed`. Codes 0, 6 and 8 to 15 are decided rows (6
+// and 8 to 15 carry a note); 7 kept its decision for want of a legal verb.
+// A later library may add codes: a new code from 8 to 15 is a decided row
+// with a note, a new code of 16 or more is a failed row. Read a code you
+// do not know by that band.
 typedef enum EktRowStatus {
   // Decided.
   EKT_ROW_STATUS_OK = 0,
@@ -753,6 +759,12 @@ typedef enum EktRowStatus {
   EKT_ROW_STATUS_UNKNOWN_VERB = 6,
   // Valid, but no legal verb was left: it kept its last decision.
   EKT_ROW_STATUS_NO_LEGAL_VERB = 7,
+  // Decided, with a note: a legal verb's logit or score was not finite
+  // (each feature finite, the weighted sum overflowing, as with inputs
+  // near +-3e38), so the row got the supervisor's fallback with score 0.
+  // Not a failure: it is not counted in `rows_failed` and
+  // `EKT_THINK_STRICT` does not refuse it.
+  EKT_ROW_STATUS_NONFINITE = 8,
   // Never written. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit.
   EKT_ROW_STATUS_RESERVED_MAX = 2147483647,
@@ -1469,7 +1481,8 @@ typedef struct EktThinkArgs {
   // `sizeof(EktThinkArgs)` as the caller was compiled (see Versioning
   // above).
   uint32_t struct_size;
-  // Rows in the batch (`1..=max_batch` for `ekt_think`).
+  // Rows in the batch (`0..=max_batch` for `ekt_think`; 0 is an empty
+  // call that decides nothing, see `ekt_think`).
   uint32_t batch_rows;
   // The brain the thinker was created for.
   const struct EktBrain *brain;
@@ -2202,6 +2215,10 @@ typedef void (*EktFreeFn)(void *ptr, size_t size, size_t align, void *user);
 // caller's, and the thinker's own workers when `threads > 1`), so the
 // callbacks must be thread-safe. Sizes and alignments are passed back on
 // `realloc_fn` and `free_fn`, so a sized allocator needs no header.
+//
+// Stability: declared in `ekt_experimental.h`, but this struct's layout
+// will not change in any 1.x release (a change would be a 2.0), like the
+// core.
 typedef struct EktAllocator {
   // Required. (The fields are `*_fn`: a game's `#define malloc ...` cannot
   // reach them.)
@@ -2221,6 +2238,10 @@ typedef struct EktAllocator {
 // whether or not the game's allocator is installed. Covers every Rust
 // allocation of the library; not the game's own memory, and not GPU memory
 // a driver allocates.
+//
+// Stability: declared in `ekt_experimental.h`, but this struct's layout
+// will not change in any 1.x release (a change would be a 2.0), like the
+// core.
 typedef struct EktMemoryStats {
   // Bytes currently allocated.
   uint64_t bytes_live;
@@ -3286,6 +3307,14 @@ void ekt_thinker_destroy(struct EktThinker *thinker);
 // accepted and becomes the last tick. Not on every call: that is the tick
 // check turned off.
 //
+// An empty batch (`batch_rows == 0`) succeeds and is not a tick: the
+// report is written zeroed with `state_version` echoed, no other output is
+// written, every array may be NULL, `inputs.len` and `fixed_input_len`
+// must be 0 (`EKT_STATUS_SHAPE_MISMATCH` otherwise), and there is no tick
+// check, no change to the thinker's last tick and no life pulse. With
+// `EKT_THINK_STRICT` it is refused (`EKT_STATUS_SHAPE_MISMATCH`), so a
+// development build still catches a count that was never filled.
+//
 // Threads: a thinker with worker threads splits only a call with no
 // option set (the report says `used_threads = 1`); a call with any option
 // runs on the calling thread. Split such a call yourself with
@@ -3317,7 +3346,12 @@ enum EktStatus ekt_think(struct EktThinker *thinker, const struct EktThinkArgs *
 // `out_traces`.
 //
 // `EKT_STATUS_INVALID_ARGUMENT` for a range outside the batch or with
-// `life` set (a life batch is decided by one `ekt_think` call).
+// `life` set (a life batch is decided by one `ekt_think` call). An empty
+// range (`row_count == 0`, `first_row` at most `batch_rows`, so the tail
+// worker of a split may get `first_row == batch_rows`) succeeds as an
+// empty `ekt_think` does: report zeroed with `state_version` echoed,
+// nothing else read or written, not a tick; `EKT_THINK_STRICT` refuses it.
+// A range that starts past the batch is still outside it.
 //
 // Determinism checks (as `ekt_think`, unless `EKT_THINK_UNCHECKED`): the
 // `npc_id` order check covers the range's rows and the boundary with the
@@ -4441,7 +4475,9 @@ enum EktStatus ekt_replay_record_life(struct EktReplay *replay,
 // `ekt_replay_check_file` re-decides the call with every option and
 // checks the decisions, the report, the modes, the chosen candidates
 // (`EKT_REPLAY_MISMATCH_CANDIDATE`) and the resident states bit for bit.
-// The why snapshot (`out_why`) and traces are not recorded. A call with
+// The why snapshot (`out_why`) and traces are not recorded. An empty
+// call (`batch_rows == 0`) decided nothing: it returns OK and records
+// nothing. A call with
 // none of candidates, outcomes, chosen candidates or fixed-point rows is
 // stored in the format the older record calls wrote (replay formats 7 to
 // 11), so the file keeps its older format. `args->adapter` must be the replay's
@@ -5150,6 +5186,10 @@ enum EktStatus ekt_train_memory(const uint8_t *log,
 // built without the `alloc-hooks` feature always returns
 // `EKT_STATUS_ALLOCATOR_LOCKED`.
 //
+// Stability: declared in `ekt_experimental.h`, but this function's
+// signature will not change in any 1.x release (a change would be a 2.0),
+// like the core.
+//
 // # Safety
 // `allocator` must be NULL or valid for a read; its callbacks must behave
 // as `EktMallocFn`, `EktReallocFn` and `EktFreeFn` document.
@@ -5159,6 +5199,10 @@ enum EktStatus ekt_set_allocator(const struct EktAllocator *allocator);
 // counters only: allocates nothing, and may be called at any time, from any
 // thread, before `ekt_set_allocator` too. All 0 in a library built without
 // the `alloc-hooks` feature.
+//
+// Stability: declared in `ekt_experimental.h`, but this function's
+// signature will not change in any 1.x release (a change would be a 2.0),
+// like the core.
 //
 // # Safety
 // `out` must be NULL or valid for a write.

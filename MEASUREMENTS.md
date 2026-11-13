@@ -20,8 +20,14 @@ Linux (lavapipe, software GPU) and macOS (Apple GPU) runners on every run.
 Measurements beside a real game are in
 [docs/case-study-bannerlord.md](docs/case-study-bannerlord.md).
 
-There is no number here yet for an idle x86_64 desktop, Windows or Linux.
-Section 1.3 is the only x86_64 measurement, taken on a busy laptop.
+The published figures are for an otherwise idle machine, except where a
+section says the machine was busy: there is no number here yet for an idle
+x86_64 desktop, Windows or Linux, and section 1.3 is the only x86_64
+measurement, taken on a busy laptop. Expect a loaded or shared machine to
+be much slower: the round-3 runtime review, re-running section 1.5's
+per-slice measurement on a shared machine under load, saw the figures move
+by about 2.5 times. Budget
+a frame from your own measurements on the target machine, idle and loaded.
 
 ## 1. CPU thinker
 

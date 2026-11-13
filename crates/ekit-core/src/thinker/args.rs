@@ -579,8 +579,9 @@ impl CpuThinker {
     ) -> Result<ThinkReport> {
         // IEEE-default float modes for the whole call (see fpenv).
         let _fp = crate::fpenv::FpGuard::new();
-        let batch_rows = u32::try_from(args.npcs.len())
-            .map_err(|_| CoreError::CapacityExceeded("batch_rows exceeds CpuThinker::max_batch"))?;
+        let batch_rows = u32::try_from(args.npcs.len()).map_err(|_| {
+            CoreError::CapacityExceeded("batch_rows exceeds the thinker's max_batch")
+        })?;
         if args.plain() && out.candidate.is_none() && out.why.is_none() {
             let Inputs::F32(raw) = args.inputs else {
                 unreachable!("plain() checked the inputs are f32");

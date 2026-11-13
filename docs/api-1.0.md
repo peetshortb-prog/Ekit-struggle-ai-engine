@@ -70,10 +70,17 @@ tests check the core is closed: `ekt_core.h` compiles alone, and every
 `ekt_*` function its comments name is a core function or is marked
 `(experimental)` where it is named.
 
-`EktRowStatus` codes 0 to 7 are frozen. A later library may add codes; a
-code a program does not know means the row kept its last decision, and a
-new code that fails a row is 8 or above (so `status >= 8` reads as a failed
-row, whatever the library version).
+`EktRowStatus` codes 0 to 8 are frozen. Codes 8 to 15 are decided rows
+carrying a note; codes 16 and above are failed rows (the row kept its last
+decision). A later library may add codes in either band, so a program
+reads a code it does not know by its band: `status >= 16` (or 1 to 5) is
+a failed row, whatever the library version. Code 8,
+`EKT_ROW_STATUS_NONFINITE`, marks a row that was decided although a legal
+verb's logit or score was not finite (finite inputs whose weighted sum
+overflows, such as values near +-3e38): it got the supervisor's fallback
+with score 0. It is not counted in `rows_failed`, `EKT_THINK_STRICT` does
+not refuse it, and it changes no decision (the thinker already counted
+such rows; it now also says which).
 
 ### Experimental for 1.0, although the brain language has them
 
@@ -130,7 +137,7 @@ bit for bit:
 | `outcomes` | **Action outcome feedback**: per row, `EKT_OUTCOME_RUNNING`, `_SUCCEEDED` or `_FAILED` for its current action. Succeeded or failed ends the verb (no `min_commit` hold, no switch cost, its `cooldown` starts); a failed verb is not legal for that one pulse unless it is the only legal one (it is legal again the next pulse: give it a `cooldown` to keep the NPC from retrying it every other pulse). |
 | `input_format`, `fixed_inputs`, `fixed_input_len` | **Fixed-point rows**: Q16.16 `int32` or raw Q48.16 `int64` (Photon Quantum `FP.RawValue`), converted the same on every machine (round to nearest even, then `* 2^-16`): exact for `|x| <= 256`; above that the nearest float (24 significant bits), never clamped. |
 | `out_why`, `why_size` | **Why snapshot**: per row a fixed-size, versioned `EktWhy`: the top 4 verbs with probability, logit and its parts (bias, target, switch, mode, the rest), each verb's largest terms, the vetoes that fired and why, mode, style, reason. Each verb carries the `rule_id` of its `action` line (no span); each term and veto carries the `rule_id` and the line and column of the brain line behind it (a style's line when the row's style set the weight; `ekt_brain_rule_span` gives the file). Rule ids are positional: valid only with the brain hash of the brain that produced them (brain-v1 section 18.2). |
-| `out_row_status` | **Row status**: per row an `EktRowStatus` code (`uint32_t`): decided, failed and why (bad observation, reserved word set, too many legal verbs, a mode or style the brain lacks), decided with unknown verb ids ignored, or no legal verb. A game reads it instead of guessing from `rows_failed` which NPC kept its last decision. |
+| `out_row_status` | **Row status**: per row an `EktRowStatus` code (`uint32_t`): decided, failed and why (bad observation, reserved word set, too many legal verbs, a mode or style the brain lacks), decided with unknown verb ids ignored, decided although its scores were not finite (`EKT_ROW_STATUS_NONFINITE`), or no legal verb. A game reads it instead of guessing from `rows_failed` which NPC kept its last decision. |
 | `out_modes` | **Modes**: per row the `EktModeState` after the call, for a brain with `modes = ...`. The game stores it with the NPC and sends `mode_id` and `mode_age_pulses` back in the NPC's next row. |
 
 `out_row_status` and `out_modes` are written when the call returns
@@ -148,10 +155,38 @@ the rows that happen to fit would hide it. `ekt_think_range` checks the
 whole batch's length the same way. The deprecated think calls keep their
 older rule (a row the buffer misses fails alone).
 
+**Empty batch or range.** `ekt_think` with `batch_rows == 0` and
+`ekt_think_range` with `row_count == 0` (including `first_row ==
+batch_rows`, the tail worker of a split) return `EKT_STATUS_OK`. The report
+is written zeroed with `state_version` echoed; no other output is written;
+every array may be NULL; for an empty batch `inputs.len` (and
+`fixed_input_len`) must be 0. The call is not a tick: no tick check, the
+thinker's last tick unchanged, no life pulse, and `ekt_replay_record_think`
+records nothing for it. A range that starts past the batch is still
+"row range outside the batch" (`EKT_STATUS_INVALID_ARGUMENT`). With
+`EKT_THINK_STRICT` an empty call is refused (`EKT_STATUS_SHAPE_MISMATCH`)
+as before, so a development build still catches a count that was never
+filled. The deprecated think calls keep refusing an empty batch.
+
+**Bounding a tick.** The core takes no time or cost budget: `ekt_think`
+decides every row it is given, and what a row costs depends on the brain's
+shape (measured from about 0.3 to 19 microseconds per row). A game that
+must bound a frame does it from its own side with a row budget it owns:
+decide `ekt_think_range(thinker, &args, first, n)` slices of a batch,
+`n` rows at a time, as many slices as the frame allows, and carry
+`first` over to the next frame (an empty slice at the end of the batch
+is fine, see above). Size `n` per brain from your own measurements on
+the target machine (`frame_cost`, `MEASUREMENTS.md` section 1.5), with
+room for load. The rows decided are then the game's decision, so the
+same split replays the same; a deterministic cost cap in the core may
+come later through a reserved word, with 0 meaning none.
+
 **Layout.** `EktThinkArgs` is 256 bytes where pointers are 64 bits and 176
 where they are 32 bits, and stays that size: a new field takes reserved
 words. The two pointers above took the first two (offsets 200 and 208; 120
-and 128 with 32-bit pointers), and five remain. With 32-bit pointers
+and 128 with 32-bit pointers), and five remain. A columnar input path (slimmer
+rows than the 1,156-byte `EktNpcCandidates`, as parallel arrays) is
+planned through one of them, with 0 meaning today's rows. With 32-bit pointers
 (`EKT_POINTER_32`, which the header defines from `UINTPTR_MAX`) each of
 them is followed by a `uint32_t` pad that must be 0, so a pointer takes
 the eight bytes of the word it replaced on every target. The header
@@ -218,6 +253,9 @@ split only a call with no
 option set (`EktThinkReport::used_threads` says when they did); split any
 other call with `ekt_think_range`.
 
+A replay file's size and layout are not part of the ABI: only the
+format number and the reader are (a later format, such as a compact
+recording, is read by the same `ekt_replay_check_file`).
 Replays record `ekt_think` calls with every option through
 `ekt_replay_record_think` (replay format 12 when the call used an option);
 the older record calls (`ekt_replay_record`, `ekt_replay_record_life`,
@@ -266,7 +304,13 @@ until this change), `ekt_thinker_think_budget` and
   tool-side; a game loads the brain and reads the error.
 - **`ekt_replay_record`, `ekt_replay_record_life`**: the record calls of
   the deprecated think calls. `ekt_replay_record_think` records every
-  call they could, in the same file format.
+  call they could, in the same file format. A program that includes only
+  `ekt_core.h` does not see them (an implicit-declaration error in C):
+  `ekt_replay_record(rp, tick, raw, stride, npcs, n, before, after, &rep)`
+  after an `ekt_think` call becomes
+  `ekt_replay_record_think(rp, &args, before, NULL, NULL)` with the same
+  `args` (its `out_decisions` and `out_report` are the `after` and the
+  report).
 - **Name lookups beyond verbs** (`ekt_brain_feature_id` and the other
   `ekt_brain_*_id`): `ekt_brain_name_count` + `ekt_brain_name` cover them
   generically.
@@ -288,6 +332,18 @@ Everything in `ekt_experimental.h`, including:
   (`ekt_perceive_*`, `ekt_memory_*`), the planner's calls;
 - console hooks (`ekt_set_allocator`, `ekt_set_log_callback`,
   `ekt_set_clock`) and the remaining thinker, brain, life and replay helpers.
+
+**Exception, the allocator hooks:** `ekt_set_allocator` (with
+`EktAllocator` and its callback types) and `ekt_memory_stats` (with
+`EktMemoryStats`) are declared in `ekt_experimental.h`, but their
+signatures and struct layouts will not change in any 1.x release; a change
+would be a 2.0. The core header's promise that every allocation goes
+through the game's allocator rests on them, so a game can build on them as
+on the core (`tests/abi_layout.rs` pins both structs). The log and clock
+hooks (`ekt_set_log_callback`, `ekt_set_clock`) stay ordinarily
+experimental: the core reads no clock and never prints. A worker-thread
+start hook is not part of 1.0; it can arrive later through a reserved word
+of `EktAllocator`.
 
 "Experimental" is a promise about the future, not a warning about quality:
 these calls are tested like the rest. Until 1.0 ships, `scripts/check-abi.py`
@@ -324,6 +380,14 @@ and helper paths are tested as before.
 Training is not a feature: `ekt_train_*` has no dependency to cut, and
 compiling it out would turn calls that work in today's CPU-only library into
 `EKT_STATUS_UNSUPPORTED`. It is experimental in the header only.
+
+## Minimum Rust version
+
+The minimum supported Rust version, 1.88, is for the CPU-only build of
+`ekit-core`, `ekit-ffi` and `ekit-sync` (`--no-default-features --features
+alloc-hooks`, what a game links; CI's MSRV job checks exactly that). The
+GPU feature and `ekit-remote` (which always builds the GPU engine) need
+Rust 1.90, which `ekit-remote` states as its `rust-version`.
 
 ## Changing the core
 

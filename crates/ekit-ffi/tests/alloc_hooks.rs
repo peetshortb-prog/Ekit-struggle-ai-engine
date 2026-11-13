@@ -81,10 +81,11 @@ fn main() {
     allocator_is_refused_after_the_first_allocation();
     decision_calls_allocate_nothing_after_warm_up();
     a_think_call_fits_a_small_stack();
+    first_calls_on_a_fresh_thread_allocate_nothing();
     zero_threads_is_one_thread_and_one_workspace();
     println!(
         "alloc_hooks: ekt_set_allocator refused once allocated; think_cpu (1 and 4 threads), \
-         think_budget and replay_record allocate nothing after warm-up; think_cpu runs on a small stack; threads = 0 allocates what threads = 1 does"
+         think_budget and replay_record allocate nothing after warm-up; ekt_think and ekt_think_range allocate nothing from the first call on a fresh thread on (a failing call too); think_cpu runs on a small stack; threads = 0 allocates what threads = 1 does"
     );
 }
 
@@ -396,4 +397,95 @@ fn zero_threads_is_one_thread_and_one_workspace() {
         assert!(two.1 > one.1, "{two:?} against {one:?}");
         ekt_brain_destroy(br);
     }
+}
+
+/// A game's job thread that never called the library before: its first
+/// `ekt_think` and `ekt_think_range` (and its first failing call) allocate
+/// nothing, so "ticks never allocate" holds from the first tick of every
+/// thread. Counted inside the thread, after std's own thread start-up; the
+/// spawning thread waits in `join` meanwhile.
+fn first_calls_on_a_fresh_thread_allocate_nothing() {
+    let brain_text = include_str!("../../../examples/sample_role.brain");
+    let adapter_text = include_str!("../../../examples/sample_role.adapter");
+    const N: usize = 64;
+    let (raw, cands) = rows(N);
+    let mut out = vec![EktDecision::default(); N];
+    struct Call(*mut EktThinker, EktThinkArgs);
+    // SAFETY: the thread uses the thinker and the buffers alone, and is
+    // joined before they are freed.
+    unsafe impl Send for Call {}
+    // SAFETY: every pointer below references a live local of the right size.
+    let (br, ad, call) = unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(brain_text.as_ptr(), brain_text.len(), &mut br),
+            EktStatus::Ok
+        );
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        assert_eq!(
+            ekt_adapter_load_text(
+                adapter_text.as_ptr().cast(),
+                adapter_text.len(),
+                br,
+                &mut ad
+            ),
+            EktStatus::Ok
+        );
+        let mut th: *mut EktThinker = ptr::null_mut();
+        assert_eq!(
+            ekt_thinker_create(br, N as u32, 0, 1, &mut th),
+            EktStatus::Ok
+        );
+        let mut a: EktThinkArgs = std::mem::zeroed();
+        a.struct_size = std::mem::size_of::<EktThinkArgs>() as u32;
+        a.batch_rows = N as u32;
+        a.brain = br;
+        a.adapter = ad;
+        a.inputs = view(&raw);
+        a.row_stride = FIELDS;
+        a.npcs = cands.as_ptr();
+        a.out_decisions = out.as_mut_ptr();
+        (br, ad, Call(th, a))
+    };
+    {
+        let thread_calls = |name: &str, body: fn(&mut Call)| {
+            let mut c = Call(call.0, call.1);
+            let n = std::thread::scope(|s| {
+                s.spawn(move || {
+                    let before = stats().allocations;
+                    body(&mut c);
+                    stats().allocations - before
+                })
+                .join()
+                .unwrap()
+            });
+            assert_eq!(n, 0, "{name} on a fresh thread allocated {n} times");
+        };
+        thread_calls("the first ekt_think", |c| {
+            c.1.state_version = 1;
+            // SAFETY: as above.
+            assert_eq!(unsafe { ekt_think(c.0, &c.1) }, EktStatus::Ok);
+        });
+        thread_calls("the first ekt_think_range", |c| {
+            c.1.state_version = 2;
+            // SAFETY: as above.
+            assert_eq!(unsafe { ekt_think_range(c.0, &c.1, 0, 20) }, EktStatus::Ok);
+        });
+        thread_calls("the first, failing, ekt_think", |c| {
+            // The tick goes back: a formatted message.
+            c.1.state_version = 0;
+            // SAFETY: as above.
+            assert_eq!(unsafe { ekt_think(c.0, &c.1) }, EktStatus::TickNotAdvancing);
+            let mut buf = [0 as std::ffi::c_char; 64];
+            // SAFETY: `buf` is valid for its length.
+            assert!(unsafe { ekt_last_error_message(buf.as_mut_ptr(), buf.len()) } > 0);
+        });
+    }
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        ekt_thinker_destroy(call.0);
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(br);
+    }
+    drop((out, raw, cands));
 }

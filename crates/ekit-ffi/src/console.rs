@@ -64,6 +64,10 @@ pub type EktFreeFn =
 /// caller's, and the thinker's own workers when `threads > 1`), so the
 /// callbacks must be thread-safe. Sizes and alignments are passed back on
 /// `realloc_fn` and `free_fn`, so a sized allocator needs no header.
+///
+/// Stability: declared in `ekt_experimental.h`, but this struct's layout
+/// will not change in any 1.x release (a change would be a 2.0), like the
+/// core.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EktAllocator {
@@ -85,6 +89,10 @@ pub struct EktAllocator {
 /// whether or not the game's allocator is installed. Covers every Rust
 /// allocation of the library; not the game's own memory, and not GPU memory
 /// a driver allocates.
+///
+/// Stability: declared in `ekt_experimental.h`, but this struct's layout
+/// will not change in any 1.x release (a change would be a 2.0), like the
+/// core.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EktMemoryStats {
@@ -315,6 +323,10 @@ unsafe impl GlobalAlloc for EktGlobalAlloc {
 /// built without the `alloc-hooks` feature always returns
 /// `EKT_STATUS_ALLOCATOR_LOCKED`.
 ///
+/// Stability: declared in `ekt_experimental.h`, but this function's
+/// signature will not change in any 1.x release (a change would be a 2.0),
+/// like the core.
+///
 /// # Safety
 /// `allocator` must be NULL or valid for a read; its callbacks must behave
 /// as `EktMallocFn`, `EktReallocFn` and `EktFreeFn` document.
@@ -378,6 +390,10 @@ pub unsafe extern "C" fn ekt_set_allocator(allocator: *const EktAllocator) -> Ek
 /// counters only: allocates nothing, and may be called at any time, from any
 /// thread, before `ekt_set_allocator` too. All 0 in a library built without
 /// the `alloc-hooks` feature.
+///
+/// Stability: declared in `ekt_experimental.h`, but this function's
+/// signature will not change in any 1.x release (a change would be a 2.0),
+/// like the core.
 ///
 /// # Safety
 /// `out` must be NULL or valid for a write.

@@ -1,6 +1,6 @@
 # Quickstart: your first decision in 10 minutes
 
-You will build the Ekit library, compile a 66-line C program that asks the
+You will build the Ekit library, compile a 78-line C program that asks the
 sample rifleman brain what one soldier should do, then change one weight in
 the brain and watch the decision change. No GPU, no game, no engine plugin.
 
@@ -92,10 +92,12 @@ int main(int argc, char **argv) {
     args.out_report = &report;             /* counts: decided, failed, ... */
     args.out_row_status = &row_status;     /* per row: decided, or why not */
     if (ekt_think(thinker, &args)) return fail("think");
-    /* A call can succeed while a row fails (an infinite input, a reserved
-       word set): that row keeps its last decision. Check every call. */
-    if (report.rows_failed != 0 || row_status != EKT_ROW_STATUS_OK) {
-        fprintf(stderr, "npc 1 not decided: row status %u\n", (unsigned)row_status);
+    /* A call can succeed while rows fail (an infinite input, a reserved
+       word set): a failed row keeps its last decision. Check every call;
+       rows_failed == batch_rows means nothing at all was decided. */
+    if (report.rows_failed == args.batch_rows) {
+        fprintf(stderr, "all %u rows failed (row status %u)\n",
+                (unsigned)report.rows_failed, (unsigned)row_status);
         return 1;
     }
     if (ekt_brain_name(brain, EKT_NAME_VERB, decision.action_id, name,
@@ -232,6 +234,16 @@ Errors name the line.
   option of `ekt_think` (fixed-point rows, candidates, outcomes, why
   snapshots, ranges); `think_cpu.c` walks the experimental calls (life,
   hot-swap, budgets, squads) through the older, deprecated think calls.
+- Record calls for a replay: `ekt_replay_create`, then after each
+  `ekt_think` that returned OK, `ekt_replay_record_think(replay, &args,
+  before, NULL, NULL)` (`before` = the decisions the call started from),
+  and `ekt_replay_write` (see `core_fixed_point.c`). Porting a host written
+  for an earlier release: `ekt_replay_record` is **not** in `ekt_core.h`
+  (it records only the deprecated think calls and is declared in `ekt.h` /
+  `ekt_experimental.h`); a program that includes `ekt_core.h` gets an
+  implicit-declaration error for it. Replace the call with
+  `ekt_replay_record_think`, which takes the same `EktThinkArgs` you gave
+  `ekt_think` and writes the same file format.
 - Start from your genre: [genres/README.md](genres/README.md) has a guide
   per kind of game (stealth, squad shooter, lockstep RTS, colony or life
   sim, companions, rollback fighting game, open-world crowds), each with a

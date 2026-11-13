@@ -493,11 +493,17 @@ fn malformed_args_are_refused_before_anything_is_decided() {
     check(&a, EktStatus::CapacityExceeded, "over max_batch");
     a = base;
     a.batch_rows = 0;
-    check(&a, EktStatus::ShapeMismatch, "no rows");
+    // An empty batch is a success, but not with input values for rows it
+    // does not have.
+    check(&a, EktStatus::ShapeMismatch, "no rows, inputs given");
     // SAFETY: live thinker; `a` is valid apart from the range.
     unsafe {
         assert_eq!(ekt_think_range(th, &base, 3, 2), EktStatus::InvalidArgument);
-        assert_eq!(ekt_think_range(th, &base, 0, 0), EktStatus::ShapeMismatch);
+        // An empty range succeeds (tests/empty_batch.rs); STRICT refuses it.
+        assert_eq!(ekt_think_range(th, &base, 0, 0), EktStatus::Ok);
+        let mut strict = base;
+        strict.flags = EKT_THINK_STRICT;
+        assert_eq!(ekt_think_range(th, &strict, 0, 0), EktStatus::ShapeMismatch);
         let mut life = ptr::null_mut();
         assert_eq!(ekt_life_create(4, &mut life), EktStatus::Ok);
         let residents = [0u32, 1, 2, 3];
