@@ -58,7 +58,8 @@ for f in include/ekt.h include/ekt_core.h include/ekt_experimental.h \
          LICENSE-MIT LICENSE-APACHE NOTICE README.md CHANGELOG.md BUILD-INFO.txt \
          docs/quickstart.md examples/c/first_decision.c examples/c/core_smoke.c \
          examples/cpp/lockstep.cpp examples/sample_role.brain examples/sample_role.adapter \
-         MEASUREMENTS.md spec/README.md spec/replay-v13.md golden/digests.txt; do
+         MEASUREMENTS.md spec/README.md spec/replay-v13.md golden/digests.txt \
+         THIRD-PARTY-LICENSES.txt; do
   [ -f "$f" ] || fail "missing $f"
 done
 grep -q '^signing: ' BUILD-INFO.txt || fail "BUILD-INFO.txt does not say how it is signed"

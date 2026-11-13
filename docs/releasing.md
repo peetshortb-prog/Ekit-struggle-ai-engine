@@ -306,3 +306,19 @@ file). It starts working, with no change, when the repository goes public.
 **Permissions.** The workflow uses only `GITHUB_TOKEN` (contents: write,
 id-token: write and attestations: write on the last job only). No personal
 token is needed.
+
+## Not in the archive yet
+
+- **A version resource in `ekt.dll`** (VERSIONINFO: the file and product
+  version Explorer, installers and WACK show). Not added: `link.exe` takes
+  a compiled `.res`, and making one needs either the Windows SDK's `rc.exe`
+  at build time (absent on the cross and MinGW builds and on a machine
+  with only the Build Tools' linker) or a hand-written `.res` encoder in a
+  build script. Either works without a new crate and can be reproducible
+  (a `.res` holds no time stamp), but neither has been built and checked
+  across the release matrix yet, and the version would then have to agree
+  with the archive's (a dev build's `0.1.0-dev.<commit>` has no numeric
+  form). Until then the version is in `BUILD-INFO.txt` and the archive's
+  name, and `ekt_abi_version()` gives the C ABI.
+- PDB or symbol map, Control Flow Guard, CMake / pkg-config descriptors:
+  open (runtime engineer, review round 4, m9).

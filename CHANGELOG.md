@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Third-party licence texts in the archive; build-only crates scoped
+  out of the SBOM** (review round 4, runtime engineer m9, m10). The archive
+  now holds `THIRD-PARTY-LICENSES.txt` (the licence and notice files of
+  every crate whose code is linked into the library, read from the
+  crates' own sources in the cargo registry: `bytemuck` and `thiserror` for
+  the CPU-only build) and `THIRD-PARTY-LICENSES-rust-std.html` (the
+  toolchain's notices for the statically linked Rust standard library),
+  written by `scripts/third-party-licenses.py` from `cargo tree` and
+  `cargo metadata` (no new tool); `check-archive.sh` requires them. The
+  SBOM marks proc-macro crates and what only they use (`bytemuck_derive`,
+  `thiserror-impl`, `syn`, `quote`, `proc-macro2`, `unicode-ident`) as
+  CycloneDX scope `excluded`, "build time only", and lists the Rust
+  standard library as a required component. The Windows DLL still has no
+  version resource: see `docs/releasing.md` ("Not in the archive yet").
 - **Writing a replay file never aborts** (review round 4, runtime engineer
   m3). `ekt_replay_write` allocated its scratch (the previous record of
   each kind, the coded frame, a write buffer) with the infallible

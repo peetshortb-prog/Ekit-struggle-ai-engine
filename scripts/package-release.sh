@@ -26,6 +26,10 @@
 #   CHANGELOG.md                 the section for VERSION (else Unreleased)
 #   spec/*.md                    the file formats and the decision math
 #   gallery/, examples/census/   the brain gallery and the census examples
+#   THIRD-PARTY-LICENSES.txt     the licence texts of the crates linked into
+#                                the library, and
+#   THIRD-PARTY-LICENSES-rust-std.html  the Rust standard library's notices
+#                                (scripts/third-party-licenses.py)
 #   golden/                      the golden battles and digests.txt (what
 #                                examples/c/desync_check.c re-decides)
 #   BUILD-INFO.txt               provenance: version, commit and its date,
@@ -159,6 +163,11 @@ cp "$root"/examples/*.brain "$root"/examples/*.adapter "$d/examples/" 2>/dev/nul
     || echo "(no changelog section for $version)"
 } > "$d/CHANGELOG.md"
 py "$root/scripts/package-links.py" rewrite "$d" >&2
+# The licences of what is linked in: the archive's features and target.
+lic=(--out "$d")
+case "$target" in *-cpu) ;; *) lic+=(--full) ;; esac
+if [ -n "${EKT_TRIPLE:-}" ]; then lic+=(--triple "${EKT_TRIPLE%% *}"); fi
+py "$root/scripts/third-party-licenses.py" "${lic[@]}" >&2
 
 const() { sed -n "s/^pub const $2: u32 = \([0-9]*\);/\1/p" "$root/$1"; }
 # [profile.release] of Cargo.toml as key=value pairs.
