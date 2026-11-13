@@ -20,10 +20,22 @@ struct Largest;
 
 thread_local! {
     static LARGEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Bytes this thread holds (allocated minus freed here), and the most
+    /// it held since `PEAK` was last reset.
+    static LIVE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static PEAK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn note_alloc(size: usize) {
     let _ = LARGEST.try_with(|c| c.set(c.get().max(size)));
+    note_live(size as isize);
+}
+
+fn note_live(delta: isize) {
+    let _ = LIVE.try_with(|l| {
+        l.set(l.get() + delta);
+        let _ = PEAK.try_with(|p| p.set(p.get().max(l.get().max(0) as usize)));
+    });
 }
 
 // SAFETY: forwards to the system allocator, only noting sizes.
@@ -39,10 +51,12 @@ unsafe impl std::alloc::GlobalAlloc for Largest {
         unsafe { std::alloc::System.alloc_zeroed(l) }
     }
     unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        note_live(-(l.size() as isize));
         // SAFETY: forwarded GlobalAlloc contract.
         unsafe { std::alloc::System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
+        note_live(-(l.size() as isize));
         note_alloc(n);
         // SAFETY: forwarded GlobalAlloc contract.
         unsafe { std::alloc::System.realloc(p, l, n) }
@@ -370,4 +384,159 @@ fn a_damaged_compact_file_is_refused_without_a_large_allocation() {
     no_key[24..28].copy_from_slice(&35u32.to_le_bytes());
     assert!(err(&no_key).contains("not a key frame"));
     assert!(err(&set(body + 12, u32::MAX)).contains("cut short"));
+}
+
+/// `head` (a file's header, brain and adapter) with `frames` as its body
+/// and `records` in the header's record count.
+fn with_body(head: &[u8], frames: &[Vec<u8>], records: u32) -> Vec<u8> {
+    let mut b = head.to_vec();
+    frames.iter().for_each(|f| b.extend_from_slice(f));
+    let words = ((b.len() - head.len()) / 4) as u32;
+    b[24..28].copy_from_slice(&records.to_le_bytes());
+    b[32..36].copy_from_slice(&words.to_le_bytes());
+    b
+}
+
+/// A frame of `marker` (a key frame when `key`) holding `payload`.
+fn frame_of(marker: u32, key: bool, payload: &[u8]) -> Vec<u8> {
+    let mut f = Vec::new();
+    for w in [0x5245_435a, marker, u32::from(key), payload.len() as u32] {
+        f.extend_from_slice(&w.to_le_bytes());
+    }
+    f.extend_from_slice(payload);
+    while f.len() % 4 != 0 {
+        f.push(0);
+    }
+    f
+}
+
+fn varint(out: &mut Vec<u8>, mut v: u32) {
+    while v >= 0x80 {
+        out.push(v as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+/// A section of `len` words, mode 0, `tokens` tokens `z = 64, k = 0` (the
+/// two bytes that expand furthest: 64 zero words past an empty base).
+fn zero_flood(len: u32, tokens: usize) -> Vec<u8> {
+    let mut p = Vec::new();
+    varint(&mut p, len);
+    p.push(0);
+    for _ in 0..tokens {
+        p.extend_from_slice(&[64, 0]);
+    }
+    p
+}
+
+/// A raw section (mode 1) of `words`.
+fn raw_section(words: &[u32]) -> Vec<u8> {
+    let mut p = Vec::new();
+    varint(&mut p, words.len() as u32);
+    p.push(1);
+    words
+        .iter()
+        .for_each(|w| p.extend_from_slice(&w.to_le_bytes()));
+    p
+}
+
+/// The tester's hostile shapes (review round 4, finding 1): a key frame
+/// whose one section claims far more words than its bytes can hold, made
+/// of the 2-byte token that expands furthest. The reader used to decode it
+/// token by token (a 1 MB file asked for 130 MB) and refuse it only when
+/// the payload ran out; it now refuses before it decodes, and nothing it
+/// allocates is larger than the bytes can hold (`spec/replay-v13.md`,
+/// section 3, "Bounds").
+#[test]
+fn hostile_frames_are_refused_before_they_allocate() {
+    const RECD: u32 = 0x5245_4344;
+    let good = battle(3, 2, 1, 1 << 20).to_bytes();
+    let head =
+        &good[..good.len() - u32::from_le_bytes(good[32..36].try_into().unwrap()) as usize * 4];
+    let tokens = 500_000; // a 1 MB file
+    let refused = |b: &[u8]| {
+        let (ok, got) = largest_alloc_reading(b, false);
+        let msg = ReplayFile::from_bytes(b).err().map(|e| e.to_string());
+        (ok, got, msg.unwrap_or_default())
+    };
+    // The reader's own buffers stay a small multiple of the file (the file
+    // is copied once by the tests' own `to_vec`s at most).
+    let small = |file: &[u8]| 2 * file.len() + (1 << 20);
+    for (what, len) in [
+        ("len 0xFFFFFFFF", u32::MAX),
+        ("len 0x0FFFFFFF", 0x0fff_ffff),
+        ("len matching the tokens", 64 * tokens as u32),
+    ] {
+        let file = with_body(head, &[frame_of(RECD, true, &zero_flood(len, tokens))], 1);
+        let (ok, got, msg) = refused(&file);
+        assert!(!ok, "{what}");
+        assert!(
+            got < small(&file),
+            "{what}: {got} bytes for a {} byte file ({msg})",
+            file.len()
+        );
+    }
+    // A record head that says more words than the frame can hold: refused
+    // when the head is decoded, before the rest is.
+    let rows = 1_000_000u32;
+    let mut payload = raw_section(&[RECD, rows, 0, 0, 0, 0]);
+    payload.extend(zero_flood(u32::MAX, 1000));
+    let file = with_body(head, &[frame_of(RECD, true, &payload)], 1);
+    let (ok, got, msg) = refused(&file);
+    assert!(!ok && got < small(&file), "{got} ({msg})");
+    assert!(msg.contains("more words than its bytes"), "{msg}");
+    // A valid record of 1,000 zero rows (299,016 words), then 200 delta
+    // frames of 32 bytes that each repeat it, under a header that says one
+    // record: refused at the second record, not after decoding 200 of them
+    // (240 MB held at once before).
+    let rest = 1_000 * 299 + 10;
+    let mut key = raw_section(&[RECD, 1_000, 0, 0, 0, 0]);
+    varint(&mut key, rest);
+    key.push(0);
+    let mut left = rest;
+    while left > 0 {
+        let z = left.min(64);
+        varint(&mut key, z);
+        varint(&mut key, 0);
+        left -= z;
+    }
+    let mut delta = Vec::new();
+    for len in [6u32, rest] {
+        varint(&mut delta, len);
+        delta.push(0);
+        varint(&mut delta, len);
+        varint(&mut delta, 0);
+    }
+    let mut frames = vec![frame_of(RECD, true, &key)];
+    let one = with_body(head, &frames, 1);
+    assert!(
+        ReplayFile::from_bytes(&one).is_ok(),
+        "the key frame alone is a valid file"
+    );
+    frames.extend(std::iter::repeat_n(frame_of(RECD, false, &delta), 200));
+    let file = with_body(head, &frames, 1);
+    PEAK.with(|c| c.set(0));
+    LIVE.with(|c| c.set(0));
+    let msg = ReplayFile::from_bytes(&file).unwrap_err().to_string();
+    let peak = PEAK.with(|c| c.get());
+    assert!(msg.contains("record count"), "{msg}");
+    assert!(peak < 16 << 20, "{peak} bytes held at once ({msg})");
+    // The same shapes, small, are fuzz seeds.
+    for (seed, says) in [
+        ("token-flood", "more words than its bytes"),
+        ("zero-flood-no-marker", "start with its marker"),
+        ("head-past-bytes", "more words than its bytes"),
+        ("delta-flood", "record count"),
+    ] {
+        let b = std::fs::read(repo(&format!(
+            "../../fuzz/corpus/replay/compact13-{seed}.ekreplay"
+        )))
+        .unwrap();
+        let (ok, got, msg) = refused(&b);
+        assert!(
+            !ok && got < small(&b) && msg.contains(says),
+            "{seed}: {got} {msg}"
+        );
+    }
 }

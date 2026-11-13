@@ -223,6 +223,76 @@ fn think_record_words(
         .checked_add(THINK_HEAD_WORDS + REPORT_WORDS)
 }
 
+/// The words of the format-12 record that `w` starts, once `w` holds the
+/// record's head (`None` before, and for a marker that is not a record's).
+/// For every record the parser accepts this is its exact length (the same
+/// sums), so a frame reader refuses a frame that would decode past it before
+/// it decodes it (`spec/replay-v13.md` section 3, "Bounds"). In `u64`: the
+/// counts are any `u32`; a sum that overflows a `usize` is one the parser
+/// refuses too.
+fn head_record_words(w: &[u32]) -> Option<u64> {
+    let at = |k: usize| w.get(k).map(|&x| u64::from(x));
+    let c = |k: usize| k as u64;
+    let marker = *w.first()?;
+    match marker {
+        RECORD_MARKER_LIFE_OP => Some(c(op_words(*w.get(1)?))),
+        RECORD_MARKER_PERCEPTION => {
+            let h = w.get(..PHEAD_WORDS)?;
+            Some(
+                u64::from(h[1]) * c(ROW_WORDS + INPUT_WORDS)
+                    + u64::from(h[2]) * c(NOISE_WORDS)
+                    + c(PHEAD_WORDS + CONFIG_WORDS + BINDING_WORDS),
+            )
+        }
+        RECORD_MARKER_THINK => {
+            let h = w.get(..THINK_HEAD_WORDS)?;
+            let n = think_record_words(h[1] as usize, h[3] as usize, h[6], h[7], h[8] as usize);
+            Some(n.map_or(u64::MAX, |n| n as u64))
+        }
+        RECORD_MARKER
+        | RECORD_MARKER_MODES
+        | RECORD_MARKER_SQUAD
+        | RECORD_MARKER_LIFE
+        | RECORD_MARKER_ROUTINE => {
+            let life = marker == RECORD_MARKER_LIFE;
+            let routine = marker == RECORD_MARKER_ROUTINE;
+            let head = if routine {
+                HEAD_WORDS + ROUTINE_HEAD_WORDS
+            } else if life {
+                LHEAD_WORDS
+            } else {
+                HEAD_WORDS
+            };
+            let h = w.get(..head)?;
+            let modes = marker == RECORD_MARKER_MODES
+                || routine
+                || (life && h[HEAD_WORDS] & LIFE_FLAG_MODES != 0);
+            let mw = if modes {
+                MODE_WORDS
+            } else if marker == RECORD_MARKER_SQUAD {
+                2 * SQUAD_WORDS
+            } else {
+                0
+            };
+            let lw = if life {
+                1 + 2 * LIFE_ROW_WORDS
+            } else if routine {
+                2 * RROW_WORDS
+            } else {
+                0
+            };
+            let groups = if routine { at(HEAD_WORDS + 2)? } else { 0 };
+            Some(
+                at(1)? * c(CAND_WORDS + 2 * DEC_WORDS + mw + lw)
+                    + c(head + REPORT_WORDS)
+                    + at(3)?
+                    + groups * c(SLOT_WORDS),
+            )
+        }
+        _ => None,
+    }
+}
+
 /// Words of a life event with op `op`.
 fn op_words(op: u32) -> usize {
     if op == OP_SET_FACTS {
@@ -2531,6 +2601,8 @@ struct Layout {
     version: u32,
     /// Candidate words per row of its records.
     cw: usize,
+    /// Record words in the body (format 13: decoded from its frames).
+    decoded: usize,
 }
 
 /// A replay file without its oldest decision calls: the last `keep_calls`
@@ -2785,13 +2857,23 @@ pub fn upgrade_replay(buf: &[u8]) -> Result<Vec<u8>> {
         .iter()
         .map(|c| u32::from_le_bytes(*c))
         .collect();
+    let math = file.math_version;
+    drop(file);
     let mut body = Vec::with_capacity(words.len());
     let mut enc = FrameEncoder::default();
+    // A reader decodes at most this many record words from a format-13
+    // file (`spec/replay-v13.md` section 3, "Bounds"): the writer keeps it.
+    let mut left = frames::MAX_FILE_WORDS;
     for &(p, n) in &lay.spans {
         let rec = widen_record(lay.version, lay.cw, &words[p..p + n]);
+        left = left.checked_sub(rec.len()).ok_or_else(|| {
+            CoreError::Replay(
+                "replay file: more than 1 GiB of records, which format 13 does not hold".into(),
+            )
+        })?;
         body.extend_from_slice(enc.frame(&rec));
     }
-    let mut out = file_head(buf, &lay, COMPACT_FORMAT, file.math_version, body.len() / 4)?;
+    let mut out = file_head(buf, &lay, COMPACT_FORMAT, math, body.len() / 4)?;
     out.extend_from_slice(&body);
     Ok(out)
 }
@@ -2808,8 +2890,14 @@ pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
     if lay.version != COMPACT_FORMAT {
         return Ok(buf.to_vec());
     }
-    let mut frames = FrameReader::default();
-    let mut words = Vec::new();
+    let math = file.math_version;
+    // The decoded records are not needed again: only one copy of the
+    // records is held at a time, and the output is reserved once at its
+    // size (the decode counted it). The format number is set at the end.
+    drop(file);
+    let mut out = file_head(buf, &lay, 0, math, lay.decoded)?;
+    out.reserve_exact(lay.decoded * 4);
+    let mut frames = FrameReader::new(head_record_words);
     let mut seen = [false; 6];
     let mut at = lay.body;
     while at < buf.len() {
@@ -2830,7 +2918,9 @@ pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
         {
             seen[k] |= f.marker == m;
         }
-        words.extend_from_slice(&f.words);
+        f.words
+            .iter()
+            .for_each(|w| out.extend_from_slice(&w.to_le_bytes()));
         at += f.size;
     }
     let version = if seen[0] {
@@ -2846,11 +2936,7 @@ pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
     } else {
         6
     };
-    let mut out = file_head(buf, &lay, version, file.math_version, words.len())?;
-    out.reserve(words.len() * 4);
-    words
-        .iter()
-        .for_each(|w| out.extend_from_slice(&w.to_le_bytes()));
+    out[8..12].copy_from_slice(&version.to_le_bytes());
     Ok(out)
 }
 
@@ -2944,15 +3030,25 @@ impl ReplayFile {
         let mut starts = Vec::with_capacity(cap);
         let mut spans = Vec::new();
         let mut group = 0usize;
+        let mut decoded = words;
+        // Checked record by record, not once all are decoded: a format-13
+        // file of small delta frames that repeat a large base must not be
+        // decoded past its count.
+        let count_bad = || bad("record count does not match the header");
         if version == COMPACT_FORMAT {
-            let mut frames = FrameReader::default();
+            let mut frames = FrameReader::new(head_record_words);
             let mut at = 0;
+            decoded = 0;
             while at < body.len() {
                 let f = frames.next(&body[at..]).map_err(bad)?;
                 let (n, decision) = st.one(&f.words)?;
                 if n != f.words.len() {
                     return Err(bad("a frame holds more than one record"));
                 }
+                if st.records.len() > n_records {
+                    return Err(count_bad());
+                }
+                decoded += n;
                 spans.push((at / 4, f.size / 4));
                 at += f.size;
                 if decision {
@@ -2980,7 +3076,7 @@ impl ReplayFile {
         }
         let records = st.records;
         if records.len() != n_records {
-            return Err(bad("record count does not match the header"));
+            return Err(count_bad());
         }
         Ok((
             Self {
@@ -2997,6 +3093,7 @@ impl ReplayFile {
                 spans,
                 version,
                 cw,
+                decoded,
             },
         ))
     }

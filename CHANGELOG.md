@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **The format-13 reader no longer allocates for words a file cannot hold**
+  (review round 4, tester finding 1; `spec/replay-v13.md` section 3,
+  "Bounds"). A hostile key frame whose section claimed `0xFFFFFFFF` words
+  made of 2-byte zero-run tokens was decoded token by token and refused
+  only when the payload ran out: 134 MB for a 1 MB file, 4.3 GB for
+  32 MB. Each section's `len` is now checked against what the rest of the
+  payload can hold (its base plus 32 words a byte) before a word is
+  decoded, a frame's first word against its marker, the record's length
+  (from its head) against the frame's bytes, all frames against a 1 GiB
+  cap (the largest ring, which `upgrade_replay` also keeps), and the
+  record count frame by frame. The tester's files are refused with no
+  allocation over 1 KB. `expand_replay` holds one copy of the records
+  and reserves its output once. Files the writer wrote read as before.
 - **Replay format 13: compact recordings** (buyer 1's request, "under 100
   bytes a row"; `spec/replay-v13.md`). A replay file stores each record as
   a frame: XORed with the previous record of its kind and coded sparsely,

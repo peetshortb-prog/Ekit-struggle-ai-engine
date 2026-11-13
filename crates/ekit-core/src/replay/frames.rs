@@ -17,6 +17,15 @@ pub(crate) const FLAG_KEY: u32 = 1;
 pub(crate) const MAX_SECTIONS: usize = 16;
 /// A zero run may reach at most this many words past its base section.
 const RUN_PAST_BASE: usize = 64;
+/// Most words a payload byte can yield past its base (`spec/replay-v13.md`
+/// section 3, "Bounds"): a token is at least 2 bytes and adds at most 64
+/// zero words past the base and its coded words, which take a tag byte a
+/// pair; a raw word takes 4 bytes.
+pub(crate) const WORDS_PER_BYTE: usize = RUN_PAST_BASE / 2;
+/// Most record words a format-13 file may decode to, all frames together:
+/// the largest ring a log may have ([`super::MAX_REPLAY_BYTES`]), which is
+/// all a log can write; the upgrader refuses to write more.
+pub(crate) const MAX_FILE_WORDS: usize = super::MAX_REPLAY_BYTES / 4;
 /// The writer ends a literal run at this many unchanged words.
 const MIN_RUN: usize = 4;
 
@@ -384,11 +393,17 @@ fn put_raw_words<S: Sink>(out: &mut S, new: &[u32]) {
     }
 }
 
+/// The words of the record that a frame's first words start, once they
+/// hold its head (`None` before): the frame may hold no more.
+pub(crate) type RecordLen = fn(&[u32]) -> Option<u64>;
+
 /// Reads frames in order and gives back each record's words.
-#[derive(Default)]
 pub(crate) struct FrameReader {
     bases: Bases,
     seen_key: bool,
+    /// Record words the file may still decode to.
+    budget: usize,
+    record_len: RecordLen,
 }
 
 /// One decoded frame.
@@ -422,15 +437,79 @@ fn take<'b>(src: &mut &'b [u8], n: usize) -> Result<&'b [u8], &'static str> {
     Ok(a)
 }
 
+/// What the frame being decoded may still grow to (`spec/replay-v13.md`
+/// section 3, "Bounds"), checked before words are decoded.
+struct Room {
+    marker: u32,
+    /// Most words the frame may hold: the file's budget, then its record's
+    /// length once the head is decoded.
+    max: usize,
+    /// Most words the frame's bytes can hold: its bases' words and
+    /// [`WORDS_PER_BYTE`] a payload byte.
+    fits: usize,
+    /// Until the record's length is known.
+    record_len: Option<RecordLen>,
+}
+
+impl Room {
+    /// The refusal for a section that would end past `max`.
+    fn too_long(&self) -> &'static str {
+        if self.record_len.is_some() {
+            "replay file decodes to more than 1 GiB of records"
+        } else {
+            "frame section runs past the end of its record"
+        }
+    }
+
+    /// After words were added to `out` (a section ends at `sec_end`): the
+    /// first word must be the frame's marker; once the record's head is
+    /// out, its length caps the frame, which is reserved once.
+    fn learn(&mut self, out: &mut Vec<u32>, sec_end: usize) -> Result<(), &'static str> {
+        let Some(len_of) = self.record_len else {
+            return Ok(());
+        };
+        if out.first().is_some_and(|&w| w != self.marker) {
+            return Err("frame words do not start with its marker");
+        }
+        let Some(len) = len_of(out) else {
+            return Ok(());
+        };
+        if len > self.fits as u64 {
+            return Err("frame's record has more words than its bytes can hold");
+        }
+        // `len <= fits`, a `usize`.
+        let len = len as usize;
+        if len > self.max {
+            return Err(self.too_long());
+        }
+        self.record_len = None;
+        self.max = len;
+        if sec_end > len {
+            return Err(self.too_long());
+        }
+        out.reserve_exact(len - out.len());
+        Ok(())
+    }
+}
+
 fn decode_section(
     src: &mut &[u8],
     base: &mut Vec<u32>,
     out: &mut Vec<u32>,
+    room: &mut Room,
 ) -> Result<(), &'static str> {
     let n = take_varint(src)? as usize;
     let mode = take(src, 1)?[0];
     let start = out.len();
     let bl = base.len();
+    // Before a word is decoded: no more than the rest of the payload can
+    // hold, no more than the frame may (checked: a hostile `len` is any
+    // `u32`, and a 32-bit `usize` overflows).
+    if n > bl.saturating_add(src.len().saturating_mul(WORDS_PER_BYTE)) {
+        return Err("frame section has more words than its bytes can hold");
+    }
+    let end = start.checked_add(n).filter(|&e| e <= room.max);
+    let end = end.ok_or_else(|| room.too_long())?;
     let at = |i: usize| if i < bl { base[i] } else { 0 };
     match mode {
         1 => {
@@ -442,6 +521,7 @@ fn decode_section(
                     .iter()
                     .map(|c| u32::from_le_bytes(*c)),
             );
+            room.learn(out, end)?;
         }
         0 => {
             let mut pos = 0usize;
@@ -458,6 +538,7 @@ fn decode_section(
                 }
                 out.extend((pos..zend).map(at));
                 pos = zend;
+                room.learn(out, end)?;
                 let mut j = 0;
                 while j < k {
                     let tag = take(src, 1)?[0];
@@ -489,6 +570,7 @@ fn decode_section(
                     }
                     j += pair;
                 }
+                room.learn(out, end)?;
             }
         }
         _ => return Err("unknown frame section mode"),
@@ -499,6 +581,17 @@ fn decode_section(
 }
 
 impl FrameReader {
+    /// A reader of a file's frames; `record_len` gives a record's words from
+    /// its head (format 12's count).
+    pub(crate) fn new(record_len: RecordLen) -> Self {
+        Self {
+            bases: Bases::default(),
+            seen_key: false,
+            budget: MAX_FILE_WORDS,
+            record_len,
+        }
+    }
+
     /// Decode the frame at the start of `body`.
     pub(crate) fn next(&mut self, body: &[u8]) -> Result<Frame, &'static str> {
         const SHORT: &str = "frame cut short";
@@ -537,6 +630,13 @@ impl FrameReader {
             return Err("the first frame is not a key frame");
         }
         let bases = self.bases.of(marker);
+        let base_words = bases.iter().map(Vec::len).sum::<usize>();
+        let mut room = Room {
+            marker,
+            max: self.budget,
+            fits: base_words.saturating_add(n.saturating_mul(WORDS_PER_BYTE)),
+            record_len: Some(self.record_len),
+        };
         let mut src = &body[FRAME_HEAD..FRAME_HEAD + n];
         let mut words = Vec::new();
         let mut s = 0;
@@ -544,12 +644,13 @@ impl FrameReader {
             if s == MAX_SECTIONS {
                 return Err("frame has more than 16 sections");
             }
-            decode_section(&mut src, &mut bases[s], &mut words)?;
+            decode_section(&mut src, &mut bases[s], &mut words, &mut room)?;
             s += 1;
         }
         if words.first() != Some(&marker) {
             return Err("frame words do not start with its marker");
         }
+        self.budget -= words.len();
         Ok(Frame {
             marker,
             words,
@@ -610,7 +711,7 @@ mod tests {
     #[test]
     fn frames_round_trip_against_their_bases() {
         let mut wb = Bases::default();
-        let mut rb = FrameReader::default();
+        let mut rb = FrameReader::new(|_| None);
         let mut prev: Vec<u32> = Vec::new();
         let mut rng = 7u64;
         for t in 0..40u32 {
@@ -643,7 +744,7 @@ mod tests {
     /// (two of them overflow a 32-bit `usize`).
     #[test]
     fn huge_run_counts_are_refused() {
-        let mut fr = FrameReader::default();
+        let mut fr = FrameReader::new(|_| None);
         // One section of 4 words: z = k = u32::MAX (varints of 5 bytes).
         let mut payload = vec![4u8, 0];
         for _ in 0..2 {
@@ -658,5 +759,75 @@ mod tests {
             frame.push(0);
         }
         assert_eq!(fr.next(&frame).err(), Some("frame run past its section"));
+    }
+
+    /// The writer's furthest expansion (zeros past an empty base, the
+    /// tokens `z = 64, k = 0`) is exactly [`WORDS_PER_BYTE`] a byte, which the
+    /// reader accepts; one word more than the bytes can hold is refused
+    /// before it is decoded.
+    #[test]
+    fn the_writer_stays_within_the_bound_the_reader_checks() {
+        let mut wb = Bases::default();
+        let mut words = vec![0x5245_4344u32];
+        words.extend(std::iter::repeat_n(0, 64 * 1000));
+        let bytes = frame(&[&words[..1], &words[1..]], true, &mut wb);
+        let payload = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        // Raw section 1 + 1 + 4 bytes; the zeros: 3 bytes of len, a mode
+        // byte and 1000 tokens of 2 bytes.
+        assert_eq!(payload, 6 + 4 + 2000);
+        let f = FrameReader::new(|_| None).next(&bytes).unwrap();
+        assert_eq!(f.words, words);
+        // The zero section claims one word past what its 2000 bytes hold.
+        let mut p = vec![1u8, 1];
+        p.extend(0x5245_4344u32.to_le_bytes());
+        let mut v = (64 * 1000 + 1) as u32;
+        while v >= 0x80 {
+            p.push(v as u8 | 0x80);
+            v >>= 7;
+        }
+        p.push(v as u8);
+        p.push(0);
+        let len_at = p.len();
+        p.extend(std::iter::repeat_n([64u8, 0], 1000).flatten());
+        let fr = |p: &[u8], budget: usize, len: RecordLen| {
+            let mut f = Vec::new();
+            for w in [FRAME_MARKER, 0x5245_4344, FLAG_KEY, p.len() as u32] {
+                f.extend(w.to_le_bytes());
+            }
+            f.extend(p);
+            while !f.len().is_multiple_of(4) {
+                f.push(0);
+            }
+            let mut r = FrameReader::new(len);
+            r.budget = budget;
+            r.next(&f).map(|f| f.words.len())
+        };
+        // 2000 token bytes hold 64,000 words past the base: 64,001 claimed.
+        assert_eq!(p.len() - len_at, 2000);
+        assert_eq!(
+            fr(&p, MAX_FILE_WORDS, |_| None),
+            Err("frame section has more words than its bytes can hold")
+        );
+        // The file's budget, and the record's own length once its head is
+        // out, cap the frame before it is decoded.
+        let ok = {
+            let mut q = p[..len_at - 4].to_vec();
+            q.extend([0x80, 0xf4, 0x03, 0]); // len 64,000
+            q.extend(&p[len_at..]);
+            q
+        };
+        assert_eq!(fr(&ok, MAX_FILE_WORDS, |_| None), Ok(64_001));
+        assert_eq!(
+            fr(&ok, 64_000, |_| None),
+            Err("replay file decodes to more than 1 GiB of records")
+        );
+        assert_eq!(
+            fr(&ok, MAX_FILE_WORDS, |w| (!w.is_empty()).then_some(100)),
+            Err("frame section runs past the end of its record")
+        );
+        assert_eq!(
+            fr(&ok, MAX_FILE_WORDS, |w| (!w.is_empty()).then_some(1 << 30)),
+            Err("frame's record has more words than its bytes can hold")
+        );
     }
 }

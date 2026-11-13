@@ -1,6 +1,6 @@
 # Ekit replay file, format 13: compact recordings
 
-Status: normative. Document revision 1 of this addendum. It extends the
+Status: normative. Document revision 2 of this addendum. It extends the
 replay file of formats 1 to 12 (`replay-v7.md`, `replay-v12.md`) with a
 compact body; every record keeps the layout format 12 gives it. Reference:
 `ekit-core` `replay.rs` (`ReplayLog`, `ReplayFile`, `upgrade_replay`,
@@ -9,8 +9,8 @@ compact body; every record keeps the layout format 12 gives it. Reference:
 
 As before, everything is little-endian, there is no padding unless stated,
 and a reader MUST refuse (an error, never a crash and never an allocation
-larger than the file justifies) a file that is truncated, has bytes after
-its end or breaks a rule below. Through the C ABI a refused file returns
+larger than the file justifies: section 3, "Bounds") a file that is
+truncated, has bytes after its end or breaks a rule below. Through the C ABI a refused file returns
 `EKT_STATUS_INVALID_ARGUMENT` (2).
 
 ## 0. Why, and the one-page check
@@ -180,9 +180,45 @@ each word's bytes; a word is `base ^ x` where `x` is given by its class:
 A varint is LEB128 (7 bits a byte, low first) of at most 5 bytes and at
 most `u32::MAX`. The payload MUST end exactly at a section's end.
 
-A reader allocates for what it has decoded, never for a `len` it has not
-yet seen words for, so a frame of `n` payload bytes yields at most its
-base's words plus 64 words a byte.
+**Bounds (what a file justifies).** A mode-0 token is at least 2 bytes
+and yields, past the end of its base section, at most 64 zero words plus
+its `k` coded words, which take a tag byte a pair; a raw word takes 4
+bytes. So a section yields at most its base section's words plus **32
+words for each payload byte** that follows its `mode` byte, and a frame
+of `n` payload bytes whose class's bases hold `B` words yields at most
+`B + 32 n` words: 128 bytes of record a payload byte is the worst-case
+expansion past the bases (a key frame of zero words; the reference writer
+reaches it and never passes it, because its zero runs past the base are
+at most 64 words and every token it writes is at least 2 bytes). A frame
+that repeats its bases costs a few bytes a section, so a whole file's
+records have no fixed ratio to its size; they are capped instead: all
+frames of a file together decode to at most **2^28 words (1 GiB)**, the
+largest ring a log may have (`MAX_REPLAY_BYTES`). Every file written
+from a log holds at most what its ring held, and `upgrade_replay` refuses
+to write a file over the cap. A reader MUST refuse, **before decoding the
+words concerned**:
+
+* a section whose `len` is more than its base section's words plus 32
+  times the payload bytes left after its `mode` byte;
+* a frame whose first decoded word is not its `marker`;
+* once the record's head is decoded (its counts), a frame whose record,
+  as format 12 counts its words, is longer than `B + 32 n`, longer than
+  the words the file may still decode to, or shorter than a section that
+  is already open;
+* a section that would take the file past 2^28 decoded words;
+* a decision frame past the header's `record_count` (checked frame by
+  frame, not once every frame is decoded).
+
+A reader that keeps these rules allocates at most: one frame's words,
+reserved once their record's length is known (at most `B + 32 n` words);
+the bases (the previous frame of each class); and the decoded records (at
+most 1 GiB of words in all). The tester's hostile files of review round 4
+(one key frame of 1 to 32 MB, a section `len` of `0x0FFFFFFF` or
+`0xFFFFFFFF`, the token `z = 64, k = 0` repeated) asked the reference
+reader for 134 MB to 4.3 GB before this rule and are refused now with no
+allocation over 1 KB; the fuzz seeds `compact13-token-flood`,
+`-zero-flood-no-marker`, `-head-past-bytes` and `-delta-flood` keep the
+shapes.
 
 **What the reference writer chooses** (informative; any choice decodes):
 the sections follow the record's parts in format-12 order (`RECT`: header,
@@ -358,3 +394,4 @@ not meetable, for the worst case (1,210).
 | Revision | Suite | Changes |
 |---|---|---|
 | 1 | 2.6.0 | Replay format 13: compact frames, `upgrade_replay` and `expand_replay`. |
+| 2 | 2.6.0 | Section 3 "Bounds": a section, a frame and a file are refused before they decode more words than their bytes, their record's head or the 1 GiB cap allow; the decision-frame count is checked frame by frame (review round 4, tester finding 1). No file the writer wrote changes. |
