@@ -134,14 +134,8 @@ build() {
   esac
 }
 # native_libs KIND TARGET_DIR: the system libraries a program that links the
-# static library needs (rustc --print native-static-libs; a debug build of
-# the library in a folder of its own, so the release build is not redone).
-native_libs() {
-  local f=(--no-default-features --features alloc-hooks)
-  if [ "$1" = full ]; then f=(--features gpu,remote); fi
-  cargo rustc --locked --color never -p ekit-ffi "${f[@]}" --lib --target "$triple" --target-dir "$2" \
-    -- --print native-static-libs 2>&1 | tr -d '\r' | sed -n 's/.*native-static-libs: //p' | tail -n 1
-}
+# static library needs (scripts/native-libs.sh, as release.yml does it).
+native_libs() { scripts/native-libs.sh "$1" "$triple" "$2"; }
 # package KIND TARGET_DIR OUTDIR: prints the archive's path.
 package() {
   local r="$2/$triple/release"

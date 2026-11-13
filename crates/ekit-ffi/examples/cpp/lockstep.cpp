@@ -12,6 +12,15 @@
  * integers by one IEEE operation each (exact on every conforming compiler:
  * do not build with -ffast-math or /fp:fast).
  *
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   c++ -std=c++17 -O2 -Wall -Wextra -Werror -I include examples/cpp/lockstep.cpp \
+ *      lib/libekt.a -lpthread -ldl -lm -o lockstep
+ *   ./lockstep
+ *   ./lockstep --inject 120
+ *
  * Build, from the repository root (Linux, gcc or clang; `cargo build
  * --release -p ekit-ffi` first, or use target/debug for a debug library):
  *   g++ -std=c++17 -O2 -Wall -Wextra -Werror -I crates/ekit-ffi/include \

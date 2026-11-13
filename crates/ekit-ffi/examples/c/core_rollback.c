@@ -12,6 +12,14 @@
  *   3. it rolls back again with a late input on the first of those ticks:
  *      that tick's hash differs.
  * No GPU is needed.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/core_rollback.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o core_rollback
+ *   ./core_rollback
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \

@@ -3,6 +3,16 @@
  *   submit frame i -> read frame i-1 (poll, then wait) -> repeat
  * Also checks: a third submit returns BUSY, a read ticket cannot be read
  * again, a released ticket cannot be used, and no GPU buffers are created.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/async_smoke.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o async_smoke
+ *   ./async_smoke
+ * Shipped in the full archives only: the CPU-only library has no GPU
+ * engine or ekt-host.
+ *
  * Build (Linux):
  *   cargo build -p ekit-ffi --features gpu
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \

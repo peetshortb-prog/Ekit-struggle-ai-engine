@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # Install check of one release archive: what a customer gets, not the
-# repository. Unpacks it into an empty folder, checks its files and the
-# SHA-256 lines of its BUILD-INFO.txt, then compiles and runs, against only
-# the archive's include/ and lib/:
+# repository. Unpacks it into an empty folder, checks its files, the
+# SHA-256 lines of its BUILD-INFO.txt and that every relative link of every
+# markdown file in it resolves inside it (scripts/package-links.py), then
+# compiles and runs, against only the archive's include/ and lib/:
 #   examples/c/first_decision.c  the quickstart's program: its output must
 #                                be the quickstart's, before and after the
 #                                one-weight edit, and for the misspelling
-#   examples/c/core_smoke.c      the 1.0 core end to end (ends with "ok: ")
-#   examples/cpp/lockstep.cpp    C++17, two peers: a clean run, and one
-#                                injected bit found at tick 120
+#   every other examples/c/*.c and examples/cpp/*.cpp
+#                                with the build and run lines its first
+#                                comment prints under "From the release
+#                                archive" (scripts/archive-examples.py),
+#                                from the archive's top folder; each must
+#                                exit 0 (core_smoke must end with "ok: ",
+#                                the C++ lockstep sample must find the
+#                                injected bit at tick 120)
 #
 #   scripts/check-archive.sh ARCHIVE      (.tar.gz or .zip)
 #
@@ -51,7 +57,8 @@ say "unpacked $(basename "$archive") into an empty folder: $top/"
 for f in include/ekt.h include/ekt_core.h include/ekt_experimental.h \
          LICENSE-MIT LICENSE-APACHE NOTICE README.md CHANGELOG.md BUILD-INFO.txt \
          docs/quickstart.md examples/c/first_decision.c examples/c/core_smoke.c \
-         examples/cpp/lockstep.cpp examples/sample_role.brain examples/sample_role.adapter; do
+         examples/cpp/lockstep.cpp examples/sample_role.brain examples/sample_role.adapter \
+         MEASUREMENTS.md spec/README.md spec/replay-v13.md golden/digests.txt; do
   [ -f "$f" ] || fail "missing $f"
 done
 grep -q '^signing: ' BUILD-INFO.txt || fail "BUILD-INFO.txt does not say how it is signed"
@@ -60,6 +67,9 @@ sed -n '/^files (SHA-256):$/,$p' BUILD-INFO.txt | sed 1d > "$work/libsums"
 [ -s "$work/libsums" ] || fail "BUILD-INFO.txt lists no library"
 sha256sum -c --quiet "$work/libsums" || fail "a library does not match BUILD-INFO.txt"
 say "files present; libraries match BUILD-INFO.txt"
+links=$(py "$root/scripts/package-links.py" check .) || { echo "$links"; fail "dead links in the archive's markdown"; }
+say "links: $links"
+py "$root/scripts/archive-examples.py" . > "$work/examples.tsv" || fail "an example prints no build and run lines for the archive"
 
 doc=docs/quickstart.md
 block() { "$root/scripts/doc-block.sh" "$@"; }
@@ -110,18 +120,35 @@ for kind in "${kinds[@]}"; do
   diff -u <(block "$doc" text 3) target/err.txt || fail "the misspelling's error is not the quickstart's"
   say "quickstart program: the quickstart's three outputs, exactly"
 
-  "$CC" -std=c99 -Wall -Wextra -Werror -I include examples/c/core_smoke.c \
-    "${libs[@]}" "${sys[@]}" -o "target/core_smoke$exe"
-  run "./target/core_smoke$exe" | tr -d '\r' > target/core.txt
-  tail -n 1 target/core.txt | grep -q '^ok: ' || fail "core_smoke did not end with ok:"
-  say "core_smoke: $(tail -n 1 target/core.txt)"
-
-  "$CXX" -std=c++17 -O2 -Wall -Wextra -Werror -I include examples/cpp/lockstep.cpp \
-    "${libs[@]}" "${sys[@]}" -o "target/lockstep$exe"
-  run "./target/lockstep$exe" 2>&1 | tr -d '\r' > target/lockstep.txt
-  grep -q '^ok: lockstep' target/lockstep.txt || { cat target/lockstep.txt; fail "lockstep clean run"; }
-  run "./target/lockstep$exe" --inject 120 2>&1 | tr -d '\r' > target/inject.txt
-  grep -q '^ok: .* found at tick 120$' target/inject.txt || { cat target/inject.txt; fail "lockstep --inject 120"; }
-  say "C++ lockstep: $(grep '^ok: ' target/lockstep.txt); $(grep '^ok: ' target/inject.txt)"
+  # Every other example, with the lines it prints for the archive: the
+  # compiler and the library this platform and kind link.
+  n=0
+  while IFS= read -r line; do
+    line=${line%$'\r'}
+    IFS=$'\t' read -r -a cmd <<< "$line"
+    file=${cmd[0]} build=${cmd[1]}
+    case "$build" in
+      "cc "*) build="$CC ${build#cc }" ;;
+      "c++ "*) build="$CXX ${build#c++ }" ;;
+      *) fail "$file: the build line does not start with cc or c++: $build" ;;
+    esac
+    build=${build//"lib/libekt.a -lpthread -ldl -lm"/"${libs[*]} ${sys[*]}"}
+    ( eval "$build" ) > "$work/build.log" 2>&1 || { cat "$work/build.log"; fail "$file: does not build: $build"; }
+    for r in "${cmd[@]:2}"; do
+      if ! ( run bash -c "$r" ) > "$work/run.log" 2>&1; then
+        tail -n 20 "$work/run.log"
+        fail "$file: '$r' failed"
+      fi
+      tr -d '\r' < "$work/run.log" > "$work/run.txt"
+      case "$file:$r" in
+        examples/c/core_smoke.c:*) tail -n 1 "$work/run.txt" | grep -q '^ok: ' || fail "core_smoke did not end with ok:" ;;
+        "examples/cpp/lockstep.cpp:./lockstep --inject 120")
+          grep -q '^ok: .* found at tick 120$' "$work/run.txt" || { cat "$work/run.txt"; fail "lockstep --inject 120"; } ;;
+        examples/cpp/lockstep.cpp:*) grep -q '^ok: lockstep' "$work/run.txt" || { cat "$work/run.txt"; fail "lockstep clean run"; } ;;
+      esac
+    done
+    n=$((n + 1))
+  done < "$work/examples.tsv"
+  say "$kind library: $n examples built and run with their own archive lines (and the quickstart program)"
 done
 say "install check passed: $(basename "$archive")"

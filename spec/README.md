@@ -20,7 +20,7 @@ same decisions as this engine, bit for bit:
 The [conformance suite](../conformance/README.md) turns these documents into
 test vectors: inputs and the reference engine's exact outputs. An
 implementation conforms when it passes every vector of the suite version it
-claims (`certify` runs them and writes a report). Suite **2.5.0** goes with
+claims (`certify` runs them and writes a report). Suite **2.6.0** goes with
 the revisions in the table above.
 
 ## Status and authority

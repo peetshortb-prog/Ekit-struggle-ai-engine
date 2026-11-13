@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **The release archive stands on its own** (review round 4: tester
+  finding 3, buyers finding 3, runtime engineer m8). It now ships the specs
+  (`spec/`), `MEASUREMENTS.md`, `CONTRIBUTING.md`, the CLAs, the gallery,
+  the census examples and the golden battles (`golden/`); a relative link
+  to a file that stays in the repository (conformance vectors, fuzz seeds,
+  Rust samples, the release process) is packed as text naming its
+  repository path (`scripts/package-links.py`): 0 dead links of 218, was
+  49 of 172. Every C and C++ example prints, in its first comment, the
+  lines that build and run it from the archive's top folder, and the five
+  that wrote to `target/` (`core_smoke`, `core_life`, `core_fixed_point`,
+  `core_modes`, `think_cpu`) write to the current folder; `desync_check`
+  finds `golden/` by itself; a CPU-only archive leaves out the four GPU or
+  `ekt-host` examples. `scripts/check-archive.sh` checks every link and
+  builds and runs every shipped example with its own lines (16 and the
+  quickstart program, was 3). The archive is 9.8 MB (was 9.1 MB).
+  `release.yml` now records the static link line in `BUILD-INFO.txt` too
+  (`scripts/native-libs.sh`, shared with `build-release.sh`).
+  `spec/README.md` names suite 2.6.0.
 - **`EktThinkReport.rows_nonfinite`: decided rows whose scores were not
   finite are counted, and every way of overflowing gets the note**
   (buyers round 4, finding 4; decision Q5 of the round-3 API review). The

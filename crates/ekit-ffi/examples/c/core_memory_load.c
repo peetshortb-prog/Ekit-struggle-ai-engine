@@ -2,6 +2,14 @@
  * files live in its own archive hands the brain and the adapter to the
  * library as bytes (ekt_brain_load, ekt_adapter_load_text) and never gives
  * it a path. Decides two NPCs with what it loaded. No GPU is needed.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/core_memory_load.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o core_memory_load
+ *   ./core_memory_load
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \

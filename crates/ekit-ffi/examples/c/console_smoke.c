@@ -3,6 +3,14 @@
  * and a check that the decision path allocates nothing once warmed up.
  * CPU only; it runs the same against the full library and the console
  * build (`--no-default-features --features console`).
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/console_smoke.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o console_smoke
+ *   ./console_smoke
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi --no-default-features --features console
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
