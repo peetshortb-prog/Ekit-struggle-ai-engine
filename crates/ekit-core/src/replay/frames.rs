@@ -448,11 +448,12 @@ fn decode_section(
             while pos < n {
                 let z = take_varint(src)? as usize;
                 let k = take_varint(src)? as usize;
-                if z + k == 0 || z + k > n - pos {
+                // Checked: two u32 counts overflow a 32-bit usize.
+                if z.checked_add(k).is_none_or(|r| r == 0 || r > n - pos) {
                     return Err("frame run past its section");
                 }
                 let zend = pos + z;
-                if zend > pos.max(bl) + RUN_PAST_BASE {
+                if zend.saturating_sub(pos.max(bl)) > RUN_PAST_BASE {
                     return Err("frame zero run too long");
                 }
                 out.extend((pos..zend).map(at));
@@ -636,5 +637,26 @@ mod tests {
             prev = want;
         }
         assert!(!prev.is_empty());
+    }
+
+    /// Run counts near `u32::MAX` are refused, never added into an overflow
+    /// (two of them overflow a 32-bit `usize`).
+    #[test]
+    fn huge_run_counts_are_refused() {
+        let mut fr = FrameReader::default();
+        // One section of 4 words: z = k = u32::MAX (varints of 5 bytes).
+        let mut payload = vec![4u8, 0];
+        for _ in 0..2 {
+            payload.extend([0xff, 0xff, 0xff, 0xff, 0x0f]);
+        }
+        let mut frame = Vec::new();
+        for w in [FRAME_MARKER, 0x5245_4344, FLAG_KEY, payload.len() as u32] {
+            frame.extend(w.to_le_bytes());
+        }
+        frame.extend(&payload);
+        while !frame.len().is_multiple_of(4) {
+            frame.push(0);
+        }
+        assert_eq!(fr.next(&frame).err(), Some("frame run past its section"));
     }
 }

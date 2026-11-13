@@ -2580,35 +2580,39 @@ pub fn trim_replay(buf: &[u8], keep_calls: u64) -> Result<Vec<u8>> {
 /// so an upgraded file codes as the log would have. Lengths that do not add
 /// up to `w.len()` (they always do for a decoded record) give one section.
 fn split_sections(w: &[u32]) -> ([usize; frames::MAX_SECTIONS], usize) {
-    let mut out = [0usize; frames::MAX_SECTIONS];
+    // In u64: the counts are any `u32` a record holds (a word that is not
+    // a count for this marker too: the parts of other markers are computed
+    // and dropped), and `u32 * 91` does not fit a 32-bit `usize`.
+    let mut lens = [0u64; frames::MAX_SECTIONS];
     let mut n = 0;
-    let mut put = |len: usize| {
-        if n < out.len() {
-            out[n] = len;
+    let mut put = |len: u64| {
+        if n < lens.len() {
+            lens[n] = len;
         }
         n += 1;
     };
-    let at = |k: usize| w.get(k).copied().unwrap_or(0) as usize;
+    let at = |k: usize| u64::from(w.get(k).copied().unwrap_or(0));
     let (rows, raw) = (at(1), at(3));
-    let has = |on: bool, len: usize| if on { len } else { 0 };
+    let has = |on: bool, len: u64| if on { len } else { 0 };
+    let c = |k: usize| k as u64;
     match w.first().copied().unwrap_or(0) {
         RECORD_MARKER_THINK => {
             let (flags, fmt, list) = (at(6) as u32, at(7) as u32, at(8));
             let f = |b: u32| flags & b != 0;
-            put(THINK_HEAD_WORDS);
+            put(c(THINK_HEAD_WORDS));
             put(raw * if fmt == INPUT_Q48_16 { 2 } else { 1 });
-            put(rows * CAND_WORDS);
-            put(rows * DEC_WORDS);
-            put(rows * DEC_WORDS);
-            put(has(f(THINK_MODES), rows * MODE_WORDS));
-            put(has(f(THINK_CANDIDATES), rows * RUN_WORDS));
-            put(has(f(THINK_CANDIDATES), list * CANDIDATE_WORDS));
+            put(rows * c(CAND_WORDS));
+            put(rows * c(DEC_WORDS));
+            put(rows * c(DEC_WORDS));
+            put(has(f(THINK_MODES), rows * c(MODE_WORDS)));
+            put(has(f(THINK_CANDIDATES), rows * c(RUN_WORDS)));
+            put(has(f(THINK_CANDIDATES), list * c(CANDIDATE_WORDS)));
             put(has(f(THINK_OUT_CANDIDATE), rows));
             put(has(f(THINK_OUTCOMES), rows));
             put(has(f(THINK_LIFE), rows));
-            put(has(f(THINK_LIFE), rows * LIFE_ROW_WORDS));
-            put(has(f(THINK_LIFE), rows * LIFE_ROW_WORDS));
-            put(REPORT_WORDS);
+            put(has(f(THINK_LIFE), rows * c(LIFE_ROW_WORDS)));
+            put(has(f(THINK_LIFE), rows * c(LIFE_ROW_WORDS)));
+            put(c(REPORT_WORDS));
         }
         m @ (RECORD_MARKER
         | RECORD_MARKER_MODES
@@ -2620,32 +2624,37 @@ fn split_sections(w: &[u32]) -> ([usize; frames::MAX_SECTIONS], usize) {
             let modes = m == RECORD_MARKER_MODES
                 || routine
                 || (life && at(HEAD_WORDS) as u32 & LIFE_FLAG_MODES != 0);
-            put(HEAD_WORDS
-                + has(routine, ROUTINE_HEAD_WORDS)
-                + has(life, LHEAD_WORDS - HEAD_WORDS));
+            put(c(HEAD_WORDS)
+                + has(routine, c(ROUTINE_HEAD_WORDS))
+                + has(life, c(LHEAD_WORDS - HEAD_WORDS)));
             put(raw);
-            put(rows * CAND_WORDS);
-            put(rows * DEC_WORDS);
-            put(rows * DEC_WORDS);
-            put(has(modes, rows * MODE_WORDS));
-            put(has(routine, rows * 2 * RROW_WORDS));
-            put(has(routine, at(HEAD_WORDS + 2) * SLOT_WORDS));
-            put(has(m == RECORD_MARKER_SQUAD, rows * 2 * SQUAD_WORDS));
+            put(rows * c(CAND_WORDS));
+            put(rows * c(DEC_WORDS));
+            put(rows * c(DEC_WORDS));
+            put(has(modes, rows * c(MODE_WORDS)));
+            put(has(routine, rows * 2 * c(RROW_WORDS)));
+            put(has(routine, at(HEAD_WORDS + 2) * c(SLOT_WORDS)));
+            put(has(m == RECORD_MARKER_SQUAD, rows * 2 * c(SQUAD_WORDS)));
             put(has(life, rows));
-            put(has(life, rows * LIFE_ROW_WORDS));
-            put(has(life, rows * LIFE_ROW_WORDS));
-            put(REPORT_WORDS);
+            put(has(life, rows * c(LIFE_ROW_WORDS)));
+            put(has(life, rows * c(LIFE_ROW_WORDS)));
+            put(c(REPORT_WORDS));
         }
         RECORD_MARKER_PERCEPTION => {
-            put(PHEAD_WORDS + CONFIG_WORDS + BINDING_WORDS);
-            put(at(1) * (ROW_WORDS + INPUT_WORDS));
-            put(at(2) * NOISE_WORDS);
+            put(c(PHEAD_WORDS + CONFIG_WORDS + BINDING_WORDS));
+            put(at(1) * c(ROW_WORDS + INPUT_WORDS));
+            put(at(2) * c(NOISE_WORDS));
         }
-        _ => put(w.len()),
+        _ => put(c(w.len())),
     }
-    if n > out.len() || out[..n].iter().sum::<usize>() != w.len() {
+    let mut out = [0usize; frames::MAX_SECTIONS];
+    if n > lens.len() || lens[..n].iter().sum::<u64>() != c(w.len()) {
         out[0] = w.len();
-        n = 1;
+        return (out, 1);
+    }
+    // Each length is at most their sum, `w.len()`: it fits a `usize`.
+    for (o, &l) in out.iter_mut().zip(&lens[..n]) {
+        *o = l as usize;
     }
     (out, n)
 }
@@ -2727,8 +2736,18 @@ fn widen_record(version: u32, cw: usize, w: &[u32]) -> Vec<u32> {
 }
 
 /// The header of a file of `version` with `body_words` body words, the
-/// counts, math version, brain and adapter of the decoded `lay` / `buf`.
-fn file_head(buf: &[u8], lay: &Layout, version: u32, math: u32, body_words: usize) -> Vec<u8> {
+/// counts, math version, brain and adapter of the decoded `lay` / `buf`;
+/// refused when the body is more words than the header's `u32` can say.
+fn file_head(
+    buf: &[u8],
+    lay: &Layout,
+    version: u32,
+    math: u32,
+    body_words: usize,
+) -> Result<Vec<u8>> {
+    let body_words = u32::try_from(body_words).map_err(|_| {
+        CoreError::Replay("replay file: more than 2^32 record words in one file".into())
+    })?;
     let h = lay.counts - 8;
     let u32_at = |o: usize| u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
     let mut out = Vec::with_capacity(36 + lay.body - h - 20);
@@ -2743,9 +2762,9 @@ fn file_head(buf: &[u8], lay: &Layout, version: u32, math: u32, body_words: usiz
     ] {
         out.extend_from_slice(&v.to_le_bytes());
     }
-    out.extend_from_slice(&(body_words as u32).to_le_bytes());
+    out.extend_from_slice(&body_words.to_le_bytes());
     out.extend_from_slice(&buf[h + 20..lay.body]);
-    out
+    Ok(out)
 }
 
 /// Any replay file the reader reads (formats 1 to 13) as format 13
@@ -2772,7 +2791,7 @@ pub fn upgrade_replay(buf: &[u8]) -> Result<Vec<u8>> {
         let rec = widen_record(lay.version, lay.cw, &words[p..p + n]);
         body.extend_from_slice(enc.frame(&rec));
     }
-    let mut out = file_head(buf, &lay, COMPACT_FORMAT, file.math_version, body.len() / 4);
+    let mut out = file_head(buf, &lay, COMPACT_FORMAT, file.math_version, body.len() / 4)?;
     out.extend_from_slice(&body);
     Ok(out)
 }
@@ -2827,7 +2846,7 @@ pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
     } else {
         6
     };
-    let mut out = file_head(buf, &lay, version, file.math_version, words.len());
+    let mut out = file_head(buf, &lay, version, file.math_version, words.len())?;
     out.reserve(words.len() * 4);
     words
         .iter()
@@ -2907,7 +2926,8 @@ impl ReplayFile {
             &brain,
         )?;
         let body = buf.get(off..).ok_or_else(|| bad("records cut short"))?;
-        if body.len() != words * 4 {
+        // Checked: a hostile word count times 4 overflows a 32-bit usize.
+        if words.checked_mul(4) != Some(body.len()) {
             return Err(bad("record bytes do not match the header"));
         }
         let version = u32_at(8);
@@ -3314,4 +3334,52 @@ pub fn replay_file_with_digest(path: &Path) -> Result<(ReplayReport, u64)> {
     let bytes = std::fs::read(path)
         .map_err(|e| CoreError::file("replay file", path, e.kind(), "cannot be read"))?;
     ReplayFile::from_bytes(&bytes)?.replay_with_digest()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plain record whose input words hold large values (here word 8, a
+    /// routine record's board size, read for every marker): the cuts must
+    /// not overflow a 32-bit `usize` (they did on wasm32 and i686, in
+    /// `rows * ... * SLOT_WORDS`-style products of words that are not
+    /// counts for this marker).
+    #[test]
+    fn sections_of_any_record_words_do_not_overflow() {
+        let (rows, stride) = (2usize, 5usize);
+        let mut w = vec![RECORD_MARKER, rows as u32, stride as u32, 10, 7, 0];
+        w.extend([u32::MAX; 10]);
+        w.extend(vec![0; rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS]);
+        let (cuts, n) = split_sections(&w);
+        assert_eq!(n, 13);
+        assert_eq!(cuts[..5], [HEAD_WORDS, 10, rows * CAND_WORDS, 10, 10]);
+        assert_eq!(cuts[..n].iter().sum::<usize>(), w.len());
+        // Counts no record of this length can hold: one section, no panic.
+        for m in [
+            RECORD_MARKER,
+            RECORD_MARKER_LIFE,
+            RECORD_MARKER_ROUTINE,
+            RECORD_MARKER_SQUAD,
+            RECORD_MARKER_THINK,
+            RECORD_MARKER_PERCEPTION,
+        ] {
+            let w = [
+                m,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                63,
+                2,
+                u32::MAX,
+                u32::MAX,
+            ];
+            assert_eq!(
+                split_sections(&w),
+                ([w.len(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1)
+            );
+        }
+    }
 }
