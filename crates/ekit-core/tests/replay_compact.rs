@@ -231,7 +231,7 @@ fn battle(rows: usize, ticks: u64, threads: u32, ring: usize) -> ReplayLog {
 #[test]
 fn a_recorded_battle_is_small_re_decides_and_converts_both_ways() {
     let (rows, ticks) = (500, 100);
-    let log = battle(rows, ticks, 1, 64 << 20);
+    let log = battle(rows, ticks, 1, 128 << 20);
     assert_eq!((log.records(), log.dropped()), (ticks, 0));
     let bytes = log.to_bytes();
     assert_eq!(version(&bytes), REPLAY_FORMAT_VERSION);
@@ -281,8 +281,9 @@ fn thread_counts_do_not_change_the_bytes() {
 }
 
 #[test]
-fn a_ring_that_wraps_keeps_whole_key_groups_and_re_decides() {
-    // Room for a few groups: dropping a key frame drops its group.
+fn a_ring_that_wraps_writes_a_file_that_starts_with_a_key_frame() {
+    // The ring holds plain records and drops the oldest; the file starts
+    // with a key frame all the same.
     let log = battle(200, 160, 1, 1 << 20);
     assert!(log.dropped() > 0);
     assert!(log.bytes_used() <= 1 << 20);

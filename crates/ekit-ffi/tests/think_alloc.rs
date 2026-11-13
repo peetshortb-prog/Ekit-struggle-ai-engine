@@ -140,8 +140,7 @@ fn main() {
         let mut msg = [0u8; 256];
         assert!(ekt_last_error_message(msg.as_mut_ptr().cast(), msg.len()) > 0);
 
-        // Recording those calls (think records in format-13 frames, the ring
-        // wrapping).
+        // Recording those calls (replay format 12, the ring wrapping).
         let adapter_text = include_str!("../../../examples/sample_role.adapter");
         let mut ad: *mut EktAdapter = ptr::null_mut();
         assert_eq!(
@@ -153,28 +152,17 @@ fn main() {
             ),
             EktStatus::Ok
         );
+        let mut log: *mut EktReplay = ptr::null_mut();
+        assert_eq!(
+            ekt_replay_create(br, ad, 4 << 20, N as u32, &mut log),
+            EktStatus::Ok
+        );
         let fresh = d.clone();
         let life_before = vec![0u32; N * EKT_LIFE_ROW_WORDS];
         a.adapter = ad;
         a.row_stride = 5;
         a.life = life;
         a.residents = residents.as_ptr();
-        // The smallest ring (in 64 KiB steps) that takes one such call, so
-        // the compact frames still wrap it; its first call grows the log's
-        // buffers (format 13 keeps the previous call), the others allocate
-        // nothing.
-        let mut log: *mut EktReplay = ptr::null_mut();
-        for cap in (1..).map(|k| k * (64usize << 10)) {
-            if ekt_replay_create(br, ad, cap, N as u32, &mut log) != EktStatus::Ok {
-                continue;
-            }
-            if ekt_replay_record_think(log, &a, fresh.as_ptr(), ptr::null(), life_before.as_ptr())
-                == EktStatus::Ok
-            {
-                break;
-            }
-            ekt_replay_destroy(log);
-        }
         let before = allocs();
         for _ in 0..40 {
             assert_eq!(

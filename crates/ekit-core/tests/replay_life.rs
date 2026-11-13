@@ -116,8 +116,8 @@ fn a_trimmed_life_window_re_decides_on_its_own() {
 
 #[test]
 fn a_small_ring_that_dropped_old_calls_still_re_decides() {
-    // Room for a few compact calls of six rows: the ring wraps many times.
-    let (bytes, _, _) = life_battle::record(24_000, Faults::default());
+    // Room for about a dozen calls of six rows: the ring wraps many times.
+    let (bytes, _, _) = life_battle::record(120_000, Faults::default());
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file.dropped_before > 0);
     assert_eq!(

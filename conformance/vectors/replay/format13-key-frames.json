@@ -6,7 +6,7 @@
   "description": "Forty calls of the sample battle in format 13: a key frame starts the file and again after 32 decision records.",
   "covers": ["replay format 13", "replay frames", "key frames"],
   "file": "format13-key-frames.uaereplay",
-  "bytes": 28166,
+  "bytes": 28510,
   "expect": {
     "status": 0,
     "report": {

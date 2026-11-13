@@ -6,7 +6,7 @@
   "description": "A format-13 file with a section mode no reader knows (2) is refused with a plain error, never a crash.",
   "covers": ["replay error", "replay format 13"],
   "file": "malformed-format13-frame-section-mode.uaereplay",
-  "bytes": 5178,
+  "bytes": 5198,
   "expect": {
     "status": 2
   },

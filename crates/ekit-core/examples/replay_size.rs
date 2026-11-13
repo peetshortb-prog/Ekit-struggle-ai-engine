@@ -307,10 +307,11 @@ fn record(label: &str, rows: usize, ticks: u64, worst: bool, ring: usize) -> Gro
     // Every 32nd call is a key frame while the ring holds its group.
     let mut keys: Vec<f64> = ms.iter().step_by(32).copied().collect();
     let key = pct(&mut keys, 0.5);
+    let max = ms.iter().copied().fold(0.0, f64::max);
     let median = pct(&mut ms, 0.5);
     let p99 = pct(&mut ms, 0.99);
     println!(
-        "| {label} | {rows} | {ticks} | {held} | {} | {:.1} | {median:.3} | {p99:.3} | {key:.3} | {write_ms:.0} |",
+        "| {label} | {rows} | {ticks} | {held} | {} | {:.1} | {median:.3} | {p99:.3} | {max:.3} | {key:.3} | {write_ms:.0} |",
         bytes.len(),
         bytes.len() as f64 / (held as f64 * rows as f64),
     );
@@ -341,8 +342,8 @@ fn main() {
                 },
                 ring >> 20
             );
-            println!("| workload | rows | ticks | records held | file bytes | bytes per row | record ms median | record ms p99 | every 32nd call ms | to_bytes ms |");
-            println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+            println!("| workload | rows | ticks | records held | file bytes | bytes per row | record ms median | record ms p99 | record ms max | every 32nd call ms | to_bytes ms |");
+            println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
             // `EKT_ROWS=10000` runs only the realistic battle of that size.
             let only: Option<usize> = std::env::var("EKT_ROWS").ok().and_then(|v| v.parse().ok());
             let tables: Vec<_> = [

@@ -54,16 +54,6 @@ fn class_of(marker: u32) -> usize {
     }
 }
 
-/// The largest frame, in bytes, a record of `words` words can take in at
-/// most [`MAX_SECTIONS`] sections (a raw section is `4 * len` bytes after
-/// a 5-byte length and its mode byte); `None` on overflow.
-pub(crate) fn frame_bound(words: usize) -> Option<usize> {
-    words
-        .checked_mul(4)?
-        .checked_add(FRAME_HEAD + MAX_SECTIONS * 6 + 3)
-        .map(|b| b & !3)
-}
-
 /// The previous frame's sections of each class: what the next frame of
 /// that class is coded against.
 #[derive(Clone, Debug)]
@@ -89,12 +79,6 @@ impl Bases {
     /// The sections a frame of `marker` is coded against.
     pub(crate) fn of(&mut self, marker: u32) -> &mut [Vec<u32>] {
         &mut self.sets[class_of(marker)]
-    }
-
-    /// Reserve section `s` of the decision class for `words` words, so the
-    /// first records of that size allocate nothing.
-    pub(crate) fn reserve(&mut self, s: usize, words: usize) {
-        self.sets[0][s].reserve_exact(words);
     }
 }
 
@@ -130,76 +114,18 @@ impl Sink for &mut Vec<u8> {
     }
 }
 
-/// Writes one frame into the ring from byte `start`, wrapping at its end.
-/// The caller has made room for the largest frame the record can take.
-pub(crate) struct RingSink<'a> {
-    ring: &'a mut [u8],
-    start: usize,
-    n: usize,
-}
-
-impl<'a> RingSink<'a> {
-    pub(crate) fn new(ring: &'a mut [u8], start: usize) -> Self {
-        Self { ring, start, n: 0 }
-    }
-
-    #[inline]
-    fn at(&self, k: usize) -> usize {
-        let p = self.start + k;
-        if p >= self.ring.len() {
-            p - self.ring.len()
-        } else {
-            p
-        }
-    }
-}
-
-impl Sink for RingSink<'_> {
-    #[inline]
-    fn put(&mut self, b: u8) {
-        let p = self.at(self.n);
-        self.ring[p] = b;
-        self.n += 1;
-    }
-    #[inline]
-    fn put_all(&mut self, b: &[u8]) {
-        let p = self.at(self.n);
-        let first = b.len().min(self.ring.len() - p);
-        self.ring[p..p + first].copy_from_slice(&b[..first]);
-        self.ring[..b.len() - first].copy_from_slice(&b[first..]);
-        self.n += b.len();
-    }
-    fn written(&self) -> usize {
-        self.n
-    }
-    fn rewind(&mut self, to: usize) {
-        self.n = to;
-    }
-    fn patch(&mut self, at: usize, b: u8) {
-        let p = self.at(at);
-        self.ring[p] = b;
-    }
-}
-
 /// Writes one frame: its head, then its sections in order, then the
 /// payload length and the padding ([`FrameWriter::finish`]).
 pub(crate) struct FrameWriter<'a, S: Sink> {
     out: S,
     bases: &'a mut [Vec<u32>],
-    staging: &'a mut Vec<u32>,
     sections: usize,
 }
 
 impl<'a, S: Sink> FrameWriter<'a, S> {
     /// Start a frame of `marker` into `out` (empty), coded against
     /// `bases` (the caller has reset them for a key frame).
-    pub(crate) fn new(
-        mut out: S,
-        marker: u32,
-        key: bool,
-        bases: &'a mut [Vec<u32>],
-        staging: &'a mut Vec<u32>,
-    ) -> Self {
+    pub(crate) fn new(mut out: S, marker: u32, key: bool, bases: &'a mut [Vec<u32>]) -> Self {
         let flags = if key { FLAG_KEY } else { 0 };
         for w in [FRAME_MARKER, marker, flags, 0] {
             out.put_all(&w.to_le_bytes());
@@ -207,7 +133,6 @@ impl<'a, S: Sink> FrameWriter<'a, S> {
         Self {
             out,
             bases,
-            staging,
             sections: 0,
         }
     }
@@ -218,16 +143,6 @@ impl<'a, S: Sink> FrameWriter<'a, S> {
         assert!(s < MAX_SECTIONS, "a frame has at most 16 sections");
         encode_section(&mut self.out, words, &mut self.bases[s]);
         self.sections += 1;
-    }
-
-    /// The next section, assembled by `fill` (into a buffer the log
-    /// keeps, so it allocates only when a larger section first comes).
-    pub(crate) fn sec_with(&mut self, fill: impl FnOnce(&mut Vec<u32>)) {
-        let mut st = std::mem::take(self.staging);
-        st.clear();
-        fill(&mut st);
-        self.sec(&st);
-        *self.staging = st;
     }
 
     /// Patch the payload length, pad to 4 bytes; the frame's size in bytes.
@@ -266,17 +181,20 @@ fn class(x: u32) -> (u8, u32, usize) {
 /// first: most of a delta frame is unchanged).
 #[inline]
 fn equal_run(a: &[u32], b: &[u32], mut i: usize, m: usize) -> usize {
-    // Eight words at a time, no call: the compiler makes it vector compares.
-    let same = |i: usize, n: usize| {
-        let (x, y) = (&a[i..i + n], &b[i..i + n]);
-        (0..n).fold(0, |acc, k| acc | (x[k] ^ y[k])) == 0
-    };
-    while i + 16 <= m && same(i, 16) {
-        i += 16;
+    // Sixteen words at a time over exact chunks (no bounds checks, no
+    // call): the compiler makes it vector compares.
+    if i >= m {
+        return i;
     }
-    while i + 4 <= m && same(i, 4) {
-        i += 4;
-    }
+    let blocks = (m - i) / 16;
+    let skip = a[i..i + 16 * blocks]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(b[i..i + 16 * blocks].as_chunks::<16>().0)
+        .take_while(|(x, y)| x.iter().zip(*y).fold(0, |acc, (p, q)| acc | (p ^ q)) == 0)
+        .count();
+    i += 16 * skip;
     while i < m && a[i] == b[i] {
         i += 1;
     }
@@ -337,9 +255,31 @@ impl<S: Sink> Stage<'_, S> {
     }
 }
 
-/// Code `new` against `base` into `out`, and make `base` equal `new`.
+/// Words of a section sampled for the hot early-out.
+const SAMPLE: usize = 64;
+
+/// Whether more than three quarters of the first [`SAMPLE`] words of `new`
+/// differ from `base` (a section with a base of at least that many words):
+/// such a section is stored raw at once instead of coded and given up.
+fn hot(new: &[u32], base: &[u32]) -> bool {
+    let k = new.len().min(SAMPLE);
+    if base.len() < k {
+        return false;
+    }
+    let changed = (0..k).filter(|&i| new[i] != base[i]).count();
+    k >= 16 && 4 * changed > 3 * k
+}
+
+/// Code `new` against `base` into `out`, and make `base` equal `new`. A
+/// section whose first words mostly changed is stored raw at once.
 fn encode_section<S: Sink>(out: &mut S, new: &[u32], base: &mut Vec<u32>) {
     let n = new.len();
+    if hot(new, base) {
+        put_raw(out, new);
+        base.clear();
+        base.extend_from_slice(new);
+        return;
+    }
     let mut st = Stage {
         out,
         buf: [0; STAGE],
@@ -418,13 +358,29 @@ fn encode_section<S: Sink>(out: &mut S, new: &[u32], base: &mut Vec<u32>) {
     // Longer than the words themselves: store them raw (not XORed).
     if raw || st.written() - start > 4 * n {
         let out = st.out;
-        out.rewind(start);
-        out.patch(mode_at, 1);
-        if cfg!(target_endian = "little") {
-            out.put_all(bytemuck::cast_slice(new));
-        } else {
-            new.iter().for_each(|w| out.put_all(&w.to_le_bytes()));
-        }
+        out.rewind(mode_at);
+        put_raw_words(out, new);
+    }
+}
+
+/// A raw section: its length, mode 1, the words themselves.
+fn put_raw<S: Sink>(out: &mut S, new: &[u32]) {
+    let mut v = new.len() as u32;
+    while v >= 0x80 {
+        out.put(v as u8 | 0x80);
+        v >>= 7;
+    }
+    out.put(v as u8);
+    put_raw_words(out, new);
+}
+
+/// Mode 1 and the words, little-endian (one copy on a little-endian CPU).
+fn put_raw_words<S: Sink>(out: &mut S, new: &[u32]) {
+    out.put(1);
+    if cfg!(target_endian = "little") {
+        out.put_all(bytemuck::cast_slice(new));
+    } else {
+        new.iter().for_each(|w| out.put_all(&w.to_le_bytes()));
     }
 }
 
@@ -606,12 +562,12 @@ mod tests {
     use super::*;
 
     fn frame(sections: &[&[u32]], key: bool, bases: &mut Bases) -> Vec<u8> {
-        let (mut st, mut out) = (Vec::new(), Vec::new());
+        let mut out = Vec::new();
         if key {
             bases.reset();
         }
         let marker = sections[0][0];
-        let mut w = FrameWriter::new(&mut out, marker, key, bases.of(marker), &mut st);
+        let mut w = FrameWriter::new(&mut out, marker, key, bases.of(marker));
         for s in sections {
             w.sec(s);
         }
@@ -680,31 +636,5 @@ mod tests {
             prev = want;
         }
         assert!(!prev.is_empty());
-    }
-
-    /// Bytes land where a byte-at-a-time `(start + k) % cap` loop puts
-    /// them, across the end of the ring, and `patch` and `rewind` agree.
-    #[test]
-    fn ring_sink_wraps_like_the_byte_loop() {
-        let cap = 7;
-        let bytes: Vec<u8> = (1..=6).collect();
-        for start in 0..cap {
-            for split in 0..=bytes.len() {
-                let mut want = vec![0u8; cap];
-                for (k, &b) in bytes.iter().enumerate() {
-                    want[(start + k) % cap] = b;
-                }
-                want[(start + 1) % cap] = 99;
-                let mut got = vec![0u8; cap];
-                let mut s = RingSink::new(&mut got, start);
-                s.put_all(&bytes[..split]);
-                bytes[split..].iter().for_each(|&b| s.put(b));
-                s.rewind(bytes.len() - 1);
-                s.put(bytes[bytes.len() - 1]);
-                s.patch(1, 99);
-                assert_eq!(s.written(), bytes.len());
-                assert_eq!(got, want, "start {start}, split {split}");
-            }
-        }
     }
 }

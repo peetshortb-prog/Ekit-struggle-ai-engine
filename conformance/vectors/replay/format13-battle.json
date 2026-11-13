@@ -6,7 +6,7 @@
   "description": "The format6-battle calls as the engine writes them today (format 13): each record in a frame, the first a key frame, the others XORed with the record before and coded sparsely; the check expands them to the format-12 records and re-decides them bit for bit.",
   "covers": ["replay format 13", "replay frames"],
   "file": "format13-battle.uaereplay",
-  "bytes": 5178,
+  "bytes": 5198,
   "expect": {
     "status": 0,
     "report": {

@@ -17,7 +17,7 @@
 use std::path::Path;
 
 mod frames;
-use frames::{frame_bound, Bases, FrameReader, FrameWriter, RingSink, FLAG_KEY, FRAME_HEAD};
+use frames::{Bases, FrameReader, FrameWriter};
 
 use crate::brain::Brain;
 use crate::brain::NO_ID;
@@ -533,38 +533,31 @@ pub struct ThinkRecord {
 pub struct ReplayLog {
     brain: Vec<u8>,
     adapter: String,
-    /// Ring of format-13 frames, a multiple of 4 bytes, allocated once.
-    ring: Vec<u8>,
-    /// Byte of the oldest frame (always a key frame).
+    /// Ring storage, `capacity` words, allocated once.
+    ring: Vec<u32>,
+    /// Index of the oldest word.
     head: usize,
-    /// Bytes in use.
+    /// Words in use.
     len: usize,
-    /// Decision records held (perception records and life events are not
-    /// counted).
     records: u64,
     dropped: u64,
+    /// Perception records held (they are not counted in `records`).
+    perceptions: u64,
+    /// Squad records held (the file is format 9 only with one).
+    squad_records: u64,
+    /// Routine records held (the file is format 10 only with one).
+    routines: u64,
     /// The planner node budget life records are stored with
     /// ([`Self::set_plan_budget`]).
     plan_budget: u32,
+    /// Life records held (counted in `records` too) and life events held
+    /// (not counted in `records`).
+    lives: u64,
+    life_ops: u64,
+    /// Think records held (the file is format 12 only with one).
+    thinks: u64,
     /// The adapter's raw fields per row: every recorded call's `row_stride`.
     fields: usize,
-    /// The frames since the last key frame (`None`: the next is a key).
-    group: Option<Group>,
-    /// The previous record of each kind, which the next is coded against.
-    bases: Bases,
-    /// Where a section made of several parts is put together.
-    staging: Vec<u32>,
-}
-
-/// The frames written since the last key frame.
-#[derive(Clone, Copy, Debug)]
-struct Group {
-    /// Byte of its key frame in the ring.
-    start: usize,
-    /// Its bytes.
-    bytes: usize,
-    /// Its decision records.
-    records: u32,
 }
 
 /// What [`replay_file`] found.
@@ -617,33 +610,17 @@ impl ReplayLog {
         if capacity_bytes > MAX_REPLAY_BYTES {
             return Err(CoreError::CapacityExceeded("replay ring over 1 GiB"));
         }
-        let bytes = capacity_bytes & !3;
-        let (rows, fields) = (max_rows as usize, adapter.num_fields() as usize);
-        if frame_bound(record_words(rows, fields)).is_none_or(|need| bytes < need) {
+        let words = capacity_bytes / 4;
+        let need = record_words(max_rows as usize, adapter.num_fields() as usize);
+        if words < need {
             return Err(CoreError::CapacityExceeded(
                 "replay ring too small for one record of max_rows rows",
             ));
         }
-        let no_memory = |_| CoreError::CapacityExceeded("not enough memory for the replay ring");
         let mut ring = Vec::new();
-        ring.try_reserve_exact(bytes).map_err(no_memory)?;
-        ring.resize(bytes, 0);
-        // The previous plain record of max_rows rows: a plain call allocates
-        // nothing, from the first one on.
-        let mut bases = Bases::default();
-        for (s, words) in [
-            (0, THINK_HEAD_WORDS + 4),
-            (1, rows * fields),
-            (2, rows * CAND_WORDS),
-            (3, rows * DEC_WORDS),
-            (4, rows * DEC_WORDS),
-            (12, REPORT_WORDS),
-            (13, REPORT_WORDS),
-        ] {
-            bases.reserve(s, words);
-        }
-        let mut staging = Vec::new();
-        staging.try_reserve_exact(64).map_err(no_memory)?;
+        ring.try_reserve_exact(words)
+            .map_err(|_| CoreError::CapacityExceeded("not enough memory for the replay ring"))?;
+        ring.resize(words, 0);
         Ok(Self {
             brain: brain.to_bytes(),
             adapter: adapter.to_text(brain),
@@ -652,11 +629,14 @@ impl ReplayLog {
             len: 0,
             records: 0,
             dropped: 0,
+            perceptions: 0,
+            squad_records: 0,
+            routines: 0,
             plan_budget: 0,
-            fields,
-            group: None,
-            bases,
-            staging,
+            lives: 0,
+            life_ops: 0,
+            thinks: 0,
+            fields: adapter.num_fields() as usize,
         })
     }
 
@@ -677,75 +657,9 @@ impl ReplayLog {
         self.dropped
     }
 
-    /// Bytes of the ring in use (compact frames).
+    /// Bytes in use.
     pub fn bytes_used(&self) -> usize {
-        self.len
-    }
-
-    /// Write one frame of `marker` whose record is `words` words: `emit`
-    /// gives its sections. Picks key or delta, drops the oldest groups to
-    /// make room for the largest frame the record can take, then codes it
-    /// straight into the ring. A record larger than the whole ring (as
-    /// words) is refused with `too_big`. Allocates nothing once the log's
-    /// buffers have seen a record of this shape.
-    fn write_frame(
-        &mut self,
-        marker: u32,
-        words: usize,
-        too_big: &'static str,
-        emit: impl FnOnce(&mut FrameWriter<'_, RingSink<'_>>),
-    ) -> Result<()> {
-        let cap = self.ring.len();
-        let bound = frame_bound(words)
-            .filter(|&b| b <= cap)
-            .ok_or(CoreError::CapacityExceeded(too_big))?;
-        // A delta frame needs its group kept: only when the group and this
-        // frame fit in half the ring, so dropping older groups makes room.
-        let key = self
-            .group
-            .is_none_or(|g| g.records >= KEY_EVERY || g.bytes + bound > cap / 2);
-        if key {
-            self.bases.reset();
-        }
-        while cap - self.len < bound {
-            self.drop_oldest();
-        }
-        debug_assert!(key || self.group.is_some(), "a delta frame lost its group");
-        let pos = (self.head + self.len) % cap;
-        let mut w = FrameWriter::new(
-            RingSink::new(&mut self.ring, pos),
-            marker,
-            key,
-            self.bases.of(marker),
-            &mut self.staging,
-        );
-        emit(&mut w);
-        let size = w.finish();
-        debug_assert!(size <= bound);
-        self.len += size;
-        let decision = frames::is_decision(marker);
-        let n = u32::from(decision);
-        match (&mut self.group, key) {
-            (Some(g), false) => {
-                g.bytes += size;
-                g.records += n;
-            }
-            _ => {
-                self.group = Some(Group {
-                    start: pos,
-                    bytes: size,
-                    records: n,
-                })
-            }
-        }
-        self.records += u64::from(n);
-        Ok(())
-    }
-
-    /// The little-endian word at ring byte `at` (wrapping).
-    fn ring_word(&self, at: usize) -> u32 {
-        let cap = self.ring.len();
-        u32::from_le_bytes(std::array::from_fn(|k| self.ring[(at + k) % cap]))
+        self.len * 4
     }
 
     /// Every record's `row_stride`: the adapter's field count. The replay
@@ -1164,59 +1078,91 @@ impl ReplayLog {
             | flag(call.outcomes.is_some(), THINK_OUTCOMES)
             | flag(call.out_candidate.is_some(), THINK_OUT_CANDIDATE)
             | flag(call.checked, THINK_CHECKED);
-        let need = think_record_words(rows, n_in, flags, fmt, list).unwrap_or(usize::MAX);
+        let cap = self.ring.len();
+        let need = think_record_words(rows, n_in, flags, fmt, list)
+            .filter(|&n| n <= cap)
+            .ok_or(CoreError::CapacityExceeded(
+                "one think call is larger than the replay ring",
+            ))?;
+        while cap - self.len < need {
+            self.drop_oldest();
+        }
+        let pos = (self.head + self.len) % cap;
         let sv = call.state_version;
         let (pulse, budget) = call.life.map_or((0, 0), |l| (l.pulse, self.plan_budget));
-        // The sections: spec/replay-v13.md section 3 (`split_sections`).
-        self.write_frame(
+        let mut w = RingWriter::new(&mut self.ring, pos);
+        w.put_all(&[
             RECORD_MARKER_THINK,
-            need,
-            "one think call is larger than the replay ring",
-            |w| {
-                w.sec(&[
-                    RECORD_MARKER_THINK,
-                    rows as u32,
-                    call.row_stride as u32,
-                    n_in as u32,
-                    sv as u32,
-                    (sv >> 32) as u32,
-                    flags,
-                    fmt,
-                    list as u32,
-                    pulse as u32,
-                    (pulse >> 32) as u32,
-                    budget,
-                ]);
-                match call.inputs {
-                    Inputs::F32(x) => w.sec(bytemuck::cast_slice(x)),
-                    Inputs::Q16_16(x) => w.sec(bytemuck::cast_slice(x)),
-                    Inputs::Q48_16(x) => w.sec_with(|v| {
-                        x.iter()
-                            .for_each(|&q| v.extend([q as u32, (q as u64 >> 32) as u32]))
-                    }),
+            rows as u32,
+            call.row_stride as u32,
+            n_in as u32,
+            sv as u32,
+            (sv >> 32) as u32,
+            flags,
+            fmt,
+            list as u32,
+            pulse as u32,
+            (pulse >> 32) as u32,
+            budget,
+        ]);
+        match call.inputs {
+            Inputs::F32(x) => w.put_all(bytemuck::cast_slice(x)),
+            Inputs::Q16_16(x) => w.put_all(bytemuck::cast_slice(x)),
+            Inputs::Q48_16(x) => x.iter().for_each(|&v| {
+                w.put(v as u32);
+                w.put((v as u64 >> 32) as u32);
+            }),
+        }
+        w.put_all(bytemuck::cast_slice(call.npcs));
+        w.put_all(bytemuck::cast_slice(call.before));
+        w.put_all(bytemuck::cast_slice(call.after));
+        for m in call.modes.unwrap_or(&[]) {
+            w.put_all(&[m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition]);
+        }
+        if let Some(c) = &call.candidates {
+            w.put_all(bytemuck::cast_slice(c.runs));
+            w.put_all(bytemuck::cast_slice(c.list));
+        }
+        w.put_all(call.out_candidate.unwrap_or(&[]));
+        w.put_all(call.outcomes.unwrap_or(&[]));
+        if let Some(l) = &call.life {
+            w.put_all(l.residents);
+            w.put_all(l.before);
+            match l.after {
+                LifeAfter::Table(table) => {
+                    for &r in l.residents {
+                        // Checked above: every resident is in range.
+                        w.put_all(&table.row_words(r).unwrap_or([0; LIFE_ROW_WORDS]));
+                    }
                 }
-                w.sec(bytemuck::cast_slice(call.npcs));
-                w.sec(bytemuck::cast_slice(call.before));
-                w.sec(bytemuck::cast_slice(call.after));
-                w.sec_with(|v| mode_words(v, call.modes.unwrap_or(&[])));
-                let (runs, cands) = call.candidates.map_or((&[][..], &[][..]), |c| {
-                    (bytemuck::cast_slice(c.runs), bytemuck::cast_slice(c.list))
-                });
-                w.sec(runs);
-                w.sec(cands);
-                w.sec(call.out_candidate.unwrap_or(&[]));
-                w.sec(call.outcomes.unwrap_or(&[]));
-                life_sections(w, call.life.map(|l| (l.residents, l.before, l.after)));
-                w.sec(report_words(call.report));
-            },
-        )
+                LifeAfter::Words(words) => w.put_all(words),
+            }
+        }
+        w.put_all(report_words(call.report));
+        self.len += need;
+        self.records += 1;
+        self.thinks += 1;
+        if call.life.is_some() {
+            self.lives += 1;
+        }
+        Ok(())
     }
 
     /// Store one life event (see [`LifeTable::push_event_recorded`] and
     /// [`LifeTable::clear_recorded`], which have checked it). Allocates
     /// nothing.
     pub(crate) fn record_life_op(&mut self, op: u32, resident: u32, value: u64) -> Result<()> {
+        let cap = self.ring.len();
         let n = op_words(op);
+        if n > cap {
+            return Err(CoreError::CapacityExceeded(
+                "a life event is larger than the replay ring",
+            ));
+        }
+        while cap - self.len < n {
+            self.drop_oldest();
+        }
+        let pos = (self.head + self.len) % cap;
         let words = [
             RECORD_MARKER_LIFE_OP,
             op,
@@ -1224,12 +1170,10 @@ impl ReplayLog {
             value as u32,
             (value >> 32) as u32,
         ];
-        self.write_frame(
-            RECORD_MARKER_LIFE_OP,
-            n,
-            "a life event is larger than the replay ring",
-            |w| w.sec(&words[..n]),
-        )
+        RingWriter::new(&mut self.ring, pos).put_all(&words[..n]);
+        self.len += n;
+        self.life_ops += 1;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1275,7 +1219,7 @@ impl ReplayLog {
                 return Err(CoreError::InvalidInput(BAD_LIFE_ROWS));
             }
         }
-        let mw = if modes.is_some() {
+        let mode_words = if modes.is_some() {
             MODE_WORDS
         } else if squad.is_some() {
             2 * SQUAD_WORDS
@@ -1287,83 +1231,98 @@ impl ReplayLog {
         } else if life.is_some() {
             life_record_words(rows, raw.len(), modes.is_some())
         } else {
-            HEAD_WORDS + raw.len() + rows * (CAND_WORDS + 2 * DEC_WORDS + mw) + REPORT_WORDS
+            HEAD_WORDS + raw.len() + rows * (CAND_WORDS + 2 * DEC_WORDS + mode_words) + REPORT_WORDS
         };
-        let marker = match (&life, modes.is_some(), squad.is_some()) {
+        let cap = self.ring.len();
+        if need > cap {
+            return Err(CoreError::CapacityExceeded(
+                "one decision call is larger than the replay ring",
+            ));
+        }
+        while cap - self.len < need {
+            self.drop_oldest();
+        }
+        let pos = (self.head + self.len) % cap;
+        let plan_budget = self.plan_budget;
+        let mut w = RingWriter::new(&mut self.ring, pos);
+        w.put(match (&life, modes.is_some(), squad.is_some()) {
             _ if routine.is_some() => RECORD_MARKER_ROUTINE,
             (Some(_), ..) => RECORD_MARKER_LIFE,
             (None, true, _) => RECORD_MARKER_MODES,
             (None, false, true) => RECORD_MARKER_SQUAD,
             (None, false, false) => RECORD_MARKER,
-        };
-        let plan_budget = self.plan_budget;
-        // The sections: spec/replay-v13.md section 3 (`split_sections`).
-        self.write_frame(
-            marker,
-            need,
-            "one decision call is larger than the replay ring",
-            |w| {
-                w.sec_with(|v| {
-                    v.extend([
-                        marker,
-                        rows as u32,
-                        row_stride as u32,
-                        raw.len() as u32,
-                        state_version as u32,
-                        (state_version >> 32) as u32,
-                    ]);
-                    if let Some((pulse, _, _, board)) = routine {
-                        v.extend([pulse as u32, (pulse >> 32) as u32, board.len() as u32]);
+        });
+        w.put_all(&[
+            rows as u32,
+            row_stride as u32,
+            raw.len() as u32,
+            state_version as u32,
+            (state_version >> 32) as u32,
+        ]);
+        if let Some((pulse, _, _, board)) = routine {
+            w.put_all(&[pulse as u32, (pulse >> 32) as u32, board.len() as u32]);
+        }
+        if let Some((pulse, ..)) = life {
+            w.put_all(&[
+                if modes.is_some() { LIFE_FLAG_MODES } else { 0 },
+                pulse as u32,
+                (pulse >> 32) as u32,
+                plan_budget,
+            ]);
+        }
+        w.put_all(bytemuck::cast_slice(raw));
+        w.put_all(bytemuck::cast_slice(candidates));
+        w.put_all(bytemuck::cast_slice(before));
+        w.put_all(bytemuck::cast_slice(after));
+        for m in modes.unwrap_or(&[]) {
+            w.put_all(&[m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition]);
+        }
+        if let Some((_, rows_in, rows_out, board)) = routine {
+            for r in rows_in.iter().chain(rows_out) {
+                w.put_all(rrow_words(r));
+            }
+            for sl in board {
+                w.put_all(&slot_words(sl));
+            }
+        }
+        if let Some((sb, sa)) = squad {
+            for q in sb.iter().chain(sa) {
+                w.put_all(&[
+                    q.squad_id,
+                    q.role_id,
+                    q.role_age_pulses,
+                    q.token_id,
+                    q.target_id,
+                    q.target_age_pulses,
+                ]);
+            }
+        }
+        if let Some((_, residents, life_before, src)) = life {
+            w.put_all(residents);
+            w.put_all(life_before);
+            match src {
+                LifeAfter::Table(table) => {
+                    for &r in residents {
+                        // Checked by `record_life`: every resident is in range.
+                        w.put_all(&table.row_words(r).unwrap_or([0; LIFE_ROW_WORDS]));
                     }
-                    if let Some((pulse, ..)) = life {
-                        v.extend([
-                            if modes.is_some() { LIFE_FLAG_MODES } else { 0 },
-                            pulse as u32,
-                            (pulse >> 32) as u32,
-                            plan_budget,
-                        ]);
-                    }
-                });
-                w.sec(bytemuck::cast_slice(raw));
-                w.sec(bytemuck::cast_slice(candidates));
-                w.sec(bytemuck::cast_slice(before));
-                w.sec(bytemuck::cast_slice(after));
-                w.sec_with(|v| mode_words(v, modes.unwrap_or(&[])));
-                w.sec_with(|v| {
-                    if let Some((_, rows_in, rows_out, _)) = routine {
-                        for r in rows_in.iter().chain(rows_out) {
-                            v.extend_from_slice(rrow_words(r));
-                        }
-                    }
-                });
-                w.sec_with(|v| {
-                    if let Some((.., board)) = routine {
-                        board.iter().for_each(|sl| v.extend(slot_words(sl)));
-                    }
-                });
-                w.sec_with(|v| {
-                    if let Some((sb, sa)) = squad {
-                        for q in sb.iter().chain(sa) {
-                            v.extend([
-                                q.squad_id,
-                                q.role_id,
-                                q.role_age_pulses,
-                                q.token_id,
-                                q.target_id,
-                                q.target_age_pulses,
-                            ]);
-                        }
-                    }
-                });
-                life_sections(w, life.map(|(_, r, b, a)| (r, b, a)));
-                w.sec(report_words(report));
-            },
-        )
+                }
+                LifeAfter::Words(words) => w.put_all(words),
+            }
+        }
+        w.put_all(report_words(report));
+        self.len += need;
+        self.records += 1;
+        self.squad_records += u64::from(squad.is_some());
+        self.routines += u64::from(routine.is_some());
+        if life.is_some() {
+            self.lives += 1;
+        }
+        Ok(())
     }
 
     /// Store one perceive call (see [`MemoryTable::perceive_recorded`],
-    /// which has checked the inputs). Allocates nothing once a call of this
-    /// size has been recorded.
+    /// which has checked the inputs). Allocates nothing.
     pub(crate) fn record_perception(
         &mut self,
         memory: &MemoryTable,
@@ -1375,95 +1334,230 @@ impl ReplayLog {
         if inputs.len() > u32::MAX as usize || noises.len() > u32::MAX as usize {
             return Err(CoreError::InvalidShape("perception record too large"));
         }
-        for inp in inputs {
-            memory.row_words(inp.row)?;
-        }
         let need = perception_words(inputs.len(), noises.len());
-        self.write_frame(
+        let cap = self.ring.len();
+        if need > cap {
+            return Err(CoreError::CapacityExceeded(
+                "one perceive call is larger than the replay ring",
+            ));
+        }
+        while cap - self.len < need {
+            self.drop_oldest();
+        }
+        let pos = (self.head + self.len) % cap;
+        let mut w = RingWriter::new(&mut self.ring, pos);
+        w.put_all(&[
             RECORD_MARKER_PERCEPTION,
-            need,
-            "one perceive call is larger than the replay ring",
-            |w| {
-                w.sec_with(|v| {
-                    v.extend([
-                        RECORD_MARKER_PERCEPTION,
-                        inputs.len() as u32,
-                        noises.len() as u32,
-                        first_row,
-                    ]);
-                    v.extend_from_slice(words_of(memory.config()));
-                    v.extend_from_slice(words_of(binding));
-                });
-                w.sec_with(|v| {
-                    for inp in inputs {
-                        // Checked above: every row is in the table.
-                        if let Ok(r) = memory.row_words(inp.row) {
-                            v.extend_from_slice(r);
-                        }
-                        v.extend_from_slice(words_of(inp));
-                    }
-                });
-                w.sec_with(|v| {
-                    noises
-                        .iter()
-                        .for_each(|ev| v.extend_from_slice(words_of(ev)))
-                });
-            },
-        )
+            inputs.len() as u32,
+            noises.len() as u32,
+            first_row,
+        ]);
+        w.put_all(words_of(memory.config()));
+        w.put_all(words_of(binding));
+        for inp in inputs {
+            w.put_all(memory.row_words(inp.row)?);
+            w.put_all(words_of(inp));
+        }
+        for ev in noises {
+            w.put_all(words_of(ev));
+        }
+        self.len += need;
+        self.perceptions += 1;
+        Ok(())
     }
 
-    /// Drop the oldest group: the key frame at the head and the frames
-    /// after it up to the next key frame.
     fn drop_oldest(&mut self) {
         let cap = self.ring.len();
-        let start = self.head;
-        loop {
-            let marker = self.ring_word(self.head + 4);
-            let n = self.ring_word(self.head + 12) as usize;
-            let size = (FRAME_HEAD + n + 3) & !3;
-            self.head = (self.head + size) % cap;
-            self.len -= size;
-            if frames::is_decision(marker) {
-                self.records -= 1;
-                self.dropped += 1;
-            }
-            if self.len == 0 || self.ring_word(self.head + 8) & FLAG_KEY != 0 {
-                break;
-            }
+        if self.ring[self.head] == RECORD_MARKER_LIFE_OP {
+            let n = op_words(self.ring[(self.head + 1) % cap]);
+            self.head = (self.head + n) % cap;
+            self.len -= n;
+            self.life_ops -= 1;
+            return;
         }
-        if self.group.is_some_and(|g| g.start == start) {
-            self.group = None;
+        if self.ring[self.head] == RECORD_MARKER_LIFE {
+            let at = |k: usize| self.ring[(self.head + k) % cap] as usize;
+            let n = life_record_words(at(1), at(3), at(HEAD_WORDS) as u32 & LIFE_FLAG_MODES != 0);
+            self.head = (self.head + n) % cap;
+            self.len -= n;
+            self.records -= 1;
+            self.lives -= 1;
+            self.dropped += 1;
+            return;
         }
+        if self.ring[self.head] == RECORD_MARKER_THINK {
+            let at = |k: usize| self.ring[(self.head + k) % cap];
+            let flags = at(HEAD_WORDS);
+            // The record was written with these counts: it fits the ring.
+            let n = think_record_words(
+                at(1) as usize,
+                at(3) as usize,
+                flags,
+                at(HEAD_WORDS + 1),
+                at(HEAD_WORDS + 2) as usize,
+            )
+            .unwrap_or(self.len);
+            self.head = (self.head + n) % cap;
+            self.len -= n;
+            self.records -= 1;
+            self.thinks -= 1;
+            self.lives -= u64::from(flags & THINK_LIFE != 0);
+            self.dropped += 1;
+            return;
+        }
+        if self.ring[self.head] == RECORD_MARKER_ROUTINE {
+            let at = |k: usize| self.ring[(self.head + k) % cap] as usize;
+            let n = routine_record_words(at(1), at(3), at(HEAD_WORDS + 2));
+            self.head = (self.head + n) % cap;
+            self.len -= n;
+            self.records -= 1;
+            self.routines -= 1;
+            self.dropped += 1;
+            return;
+        }
+        if self.ring[self.head] == RECORD_MARKER_PERCEPTION {
+            let n = perception_words(
+                self.ring[(self.head + 1) % cap] as usize,
+                self.ring[(self.head + 2) % cap] as usize,
+            );
+            self.head = (self.head + n) % cap;
+            self.len -= n;
+            self.perceptions -= 1;
+            return;
+        }
+        let marker = self.ring[self.head];
+        let mode_words = match marker {
+            RECORD_MARKER_MODES => MODE_WORDS,
+            RECORD_MARKER_SQUAD => 2 * SQUAD_WORDS,
+            _ => 0,
+        };
+        self.squad_records -= u64::from(marker == RECORD_MARKER_SQUAD);
+        let rows = self.ring[(self.head + 1) % cap] as usize;
+        let raw_len = self.ring[(self.head + 3) % cap] as usize;
+        let n =
+            HEAD_WORDS + raw_len + rows * (CAND_WORDS + 2 * DEC_WORDS + mode_words) + REPORT_WORDS;
+        self.head = (self.head + n) % cap;
+        self.len -= n;
+        self.records -= 1;
+        self.dropped += 1;
     }
 
-    /// The whole log as one file: brain bytes, adapter text, then the records
-    /// oldest first, as format-13 frames (a log with no record is written as
-    /// the empty format-6 file older readers expect, which live attach sends
-    /// as its hello). Call it off the pulse; it allocates the file image.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(64 + self.brain.len() + self.adapter.len() + self.len);
+    /// The file header: format `version`, `words` body words.
+    fn head_bytes(&self, version: u32, words: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(36 + self.brain.len() + self.adapter.len());
         out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
-        let version = if self.len == 0 { 6 } else { COMPACT_FORMAT };
-        out.extend_from_slice(&version.to_le_bytes());
-        out.extend_from_slice(&crate::dmath::DECISION_MATH_VERSION.to_le_bytes());
-        out.extend_from_slice(&(self.brain.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(self.adapter.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(self.records as u32).to_le_bytes());
-        out.extend_from_slice(&(self.dropped.min(u64::from(u32::MAX)) as u32).to_le_bytes());
-        out.extend_from_slice(&((self.len / 4) as u32).to_le_bytes());
+        for v in [
+            version,
+            crate::dmath::DECISION_MATH_VERSION,
+            self.brain.len() as u32,
+            self.adapter.len() as u32,
+            self.records as u32,
+            self.dropped.min(u64::from(u32::MAX)) as u32,
+            words as u32,
+        ] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
         out.extend_from_slice(&self.brain);
         out.extend_from_slice(self.adapter.as_bytes());
-        let cap = self.ring.len();
-        let first = self.len.min(cap - self.head);
-        out.extend_from_slice(&self.ring[self.head..self.head + first]);
-        out.extend_from_slice(&self.ring[..self.len - first]);
         out
     }
 
-    /// Write [`Self::to_bytes`] to `path`.
+    /// The words of the record at ring word `at`.
+    fn words_at(&self, at: usize) -> usize {
+        let cap = self.ring.len();
+        let w = |k: usize| self.ring[(at + k) % cap];
+        let u = |k: usize| w(k) as usize;
+        match w(0) {
+            RECORD_MARKER_LIFE_OP => op_words(w(1)),
+            RECORD_MARKER_LIFE => {
+                life_record_words(u(1), u(3), w(HEAD_WORDS) & LIFE_FLAG_MODES != 0)
+            }
+            // The record was written with these counts: it fits the ring.
+            RECORD_MARKER_THINK => think_record_words(
+                u(1),
+                u(3),
+                w(HEAD_WORDS),
+                w(HEAD_WORDS + 1),
+                u(HEAD_WORDS + 2),
+            )
+            .unwrap_or(self.len),
+            RECORD_MARKER_ROUTINE => routine_record_words(u(1), u(3), u(HEAD_WORDS + 2)),
+            RECORD_MARKER_PERCEPTION => perception_words(u(1), u(2)),
+            m => {
+                let mw = match m {
+                    RECORD_MARKER_MODES => MODE_WORDS,
+                    RECORD_MARKER_SQUAD => 2 * SQUAD_WORDS,
+                    _ => 0,
+                };
+                HEAD_WORDS + u(3) + u(1) * (CAND_WORDS + 2 * DEC_WORDS + mw) + REPORT_WORDS
+            }
+        }
+    }
+
+    /// Code the ring's records, oldest first, as format-13 frames, handing
+    /// each frame to `emit`; the body's bytes. One record at a time: a
+    /// record that wraps the ring's end is copied once into a buffer.
+    fn frames<E>(
+        &self,
+        mut emit: impl FnMut(&[u8]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<usize, E> {
+        let cap = self.ring.len();
+        let mut enc = FrameEncoder::default();
+        let mut buf = Vec::new();
+        let (mut at, mut left, mut bytes) = (self.head, self.len, 0);
+        while left > 0 {
+            let n = self.words_at(at);
+            let frame = if at + n <= cap {
+                enc.frame(&self.ring[at..at + n])
+            } else {
+                buf.clear();
+                buf.extend_from_slice(&self.ring[at..]);
+                buf.extend_from_slice(&self.ring[..n - (cap - at)]);
+                enc.frame(&buf)
+            };
+            emit(frame)?;
+            bytes += frame.len();
+            at = (at + n) % cap;
+            left -= n;
+        }
+        Ok(bytes)
+    }
+
+    /// The whole log as one file: brain bytes, adapter text, then the records
+    /// oldest first, as replay format 13 (compact frames, coded now from the
+    /// ring's plain records); a log with no record is the empty format-6
+    /// file (what live attach sends as its hello). Call it off the pulse; it
+    /// allocates the file image.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        if self.len == 0 {
+            return self.head_bytes(6, 0);
+        }
+        let mut out = self.head_bytes(COMPACT_FORMAT, 0);
+        let Ok(bytes) = self.frames(|f| {
+            out.extend_from_slice(f);
+            Ok::<(), std::convert::Infallible>(())
+        });
+        out[32..36].copy_from_slice(&((bytes / 4) as u32).to_le_bytes());
+        out
+    }
+
+    /// Write [`Self::to_bytes`] to `path`, frame by frame: the file is never
+    /// held whole in memory.
     pub fn write(&self, path: &Path) -> Result<()> {
-        std::fs::write(path, self.to_bytes())
-            .map_err(|e| CoreError::file("replay file", path, e.kind(), "cannot be written"))
+        use std::io::{Seek, SeekFrom, Write};
+        let fail =
+            |e: std::io::Error| CoreError::file("replay file", path, e.kind(), "cannot be written");
+        if self.len == 0 {
+            return std::fs::write(path, self.to_bytes()).map_err(fail);
+        }
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path).map_err(fail)?);
+        f.write_all(&self.head_bytes(COMPACT_FORMAT, 0))
+            .map_err(fail)?;
+        let bytes = self.frames(|fr| f.write_all(fr)).map_err(fail)?;
+        f.seek(SeekFrom::Start(32)).map_err(fail)?;
+        f.write_all(&((bytes / 4) as u32).to_le_bytes())
+            .map_err(fail)?;
+        f.flush().map_err(fail)
     }
 
     /// [`Self::to_bytes`] of the last `keep_calls` decision calls only
@@ -1487,33 +1581,43 @@ fn record_words(rows: usize, stride: usize) -> usize {
     HEAD_WORDS + rows * stride + rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS
 }
 
-/// Each mode's stored words (its fields before `reserved_tail`).
-fn mode_words(v: &mut Vec<u32>, modes: &[ModeState]) {
-    for m in modes {
-        v.extend([m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition]);
-    }
+/// Appends words to the replay ring from `pos`, wrapping at its end; the
+/// caller has made room for everything it appends. One compare per word
+/// and no division (a `% capacity` per word was most of a record's cost),
+/// and a slice is copied in at most two pieces: the words land exactly
+/// where the word-at-a-time loop put them.
+struct RingWriter<'a> {
+    ring: &'a mut [u32],
+    pos: usize,
 }
 
-/// The three life sections of a decision frame (residents, states before,
-/// states after), empty for a call off the life path.
-fn life_sections<S: frames::Sink>(
-    w: &mut FrameWriter<'_, S>,
-    life: Option<(&[u32], &[u32], LifeAfter<'_>)>,
-) {
-    let Some((residents, before, after)) = life else {
-        (0..3).for_each(|_| w.sec(&[]));
-        return;
-    };
-    w.sec(residents);
-    w.sec(before);
-    match after {
-        LifeAfter::Table(table) => w.sec_with(|v| {
-            for &r in residents {
-                // Checked by the caller: every resident is in range.
-                v.extend(table.row_words(r).unwrap_or([0; LIFE_ROW_WORDS]));
-            }
-        }),
-        LifeAfter::Words(words) => w.sec(words),
+impl<'a> RingWriter<'a> {
+    fn new(ring: &'a mut [u32], pos: usize) -> Self {
+        Self { ring, pos }
+    }
+
+    #[inline]
+    fn put(&mut self, v: u32) {
+        self.ring[self.pos] = v;
+        self.pos += 1;
+        if self.pos == self.ring.len() {
+            self.pos = 0;
+        }
+    }
+
+    fn put_all(&mut self, words: &[u32]) {
+        let cap = self.ring.len();
+        let (head, tail) = words.split_at(words.len().min(cap - self.pos));
+        self.ring[self.pos..self.pos + head.len()].copy_from_slice(head);
+        self.ring[..tail.len()].copy_from_slice(tail);
+        self.pos = if tail.is_empty() {
+            self.pos + head.len()
+        } else {
+            tail.len()
+        };
+        if self.pos == cap {
+            self.pos = 0;
+        }
     }
 }
 
@@ -2546,6 +2650,42 @@ fn split_sections(w: &[u32]) -> ([usize; frames::MAX_SECTIONS], usize) {
     (out, n)
 }
 
+/// Codes records, oldest first, as format-13 frames with the reference
+/// writer's policy: a key frame first and after every [`KEY_EVERY`]
+/// decision records.
+#[derive(Default)]
+struct FrameEncoder {
+    bases: Bases,
+    frame: Vec<u8>,
+    /// Decision records since the last key frame (`None`: none yet).
+    since_key: Option<u32>,
+}
+
+impl FrameEncoder {
+    /// The frame of the record `rec` (format-12 words).
+    fn frame(&mut self, rec: &[u32]) -> &[u8] {
+        let marker = rec[0];
+        let key = self.since_key.is_none_or(|k| k >= KEY_EVERY);
+        if key {
+            self.bases.reset();
+            self.since_key = Some(0);
+        }
+        self.frame.clear();
+        let mut w = FrameWriter::new(&mut self.frame, marker, key, self.bases.of(marker));
+        let (cuts, k) = split_sections(rec);
+        let mut o = 0;
+        for &len in &cuts[..k] {
+            w.sec(&rec[o..o + len]);
+            o += len;
+        }
+        w.finish();
+        if let Some(k) = self.since_key.as_mut() {
+            *k += u32::from(frames::is_decision(marker));
+        }
+        &self.frame
+    }
+}
+
 /// A record of an older format as format 12 stores it: candidates of
 /// formats 1 to 4 widened to today's row, life records of formats 8 to 10
 /// given the node budget word (0) and the planner words (0), as the reader
@@ -2627,29 +2767,10 @@ pub fn upgrade_replay(buf: &[u8]) -> Result<Vec<u8>> {
         .map(|c| u32::from_le_bytes(*c))
         .collect();
     let mut body = Vec::with_capacity(words.len());
-    let (mut bases, mut staging, mut frame) = (Bases::default(), Vec::new(), Vec::new());
-    let mut since_key: Option<u32> = None;
+    let mut enc = FrameEncoder::default();
     for &(p, n) in &lay.spans {
         let rec = widen_record(lay.version, lay.cw, &words[p..p + n]);
-        let marker = rec[0];
-        let key = since_key.is_none_or(|k| k >= KEY_EVERY);
-        if key {
-            bases.reset();
-            since_key = Some(0);
-        }
-        frame.clear();
-        let mut w = FrameWriter::new(&mut frame, marker, key, bases.of(marker), &mut staging);
-        let (cuts, k) = split_sections(&rec);
-        let mut o = 0;
-        for &len in &cuts[..k] {
-            w.sec(&rec[o..o + len]);
-            o += len;
-        }
-        w.finish();
-        body.extend_from_slice(&frame);
-        if let Some(k) = since_key.as_mut() {
-            *k += u32::from(frames::is_decision(marker));
-        }
+        body.extend_from_slice(enc.frame(&rec));
     }
     let mut out = file_head(buf, &lay, COMPACT_FORMAT, file.math_version, body.len() / 4);
     out.extend_from_slice(&body);

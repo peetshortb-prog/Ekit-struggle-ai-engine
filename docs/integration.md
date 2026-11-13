@@ -606,28 +606,26 @@ brains of one chain together.
 
 ## 7. Replays and training logs
 
-**How big is a recording.** Since replay format 13 the ring and the file
-hold each call as what changed since the previous one (a key frame every
-32 calls holds the whole call, its empty slots almost free). Measured on a
-busy laptop (`cargo run --release -p ekit-core --example replay_size --
-record`, `spec/replay-v13.md` appendix A): a synthetic RTS battle of
-10,000 units (60 % of squads idle, 25 % moving, 15 % fighting) takes
-**about 23 bytes a row** per tick (format 12: 1,216), so a 1 GiB ring
-holds about 4,700 ticks of 10,000 units instead of 88; the golden test
-battles, whose inputs are random, take 46 to 154. A row whose every slot
-changes every tick cannot shrink: the worst case is about the format-12
-size (1,026 bytes a row measured; never more than 1,216 plus a few bytes
-a frame). Recording compares each call with the previous one instead of
-copying it: about 3.5 to 4 ms a tick at 10,000 rows (format 12: 1.6 to
-1.8 ms in the same runs on the same busy machine), and 11 to 13 ms on the
-one tick in 32 that writes a key frame. `ekt_replay_write` of such a file takes milliseconds,
-not seconds. Old tools that read only formats 1 to 12 take
-`expand_replay` (or `cargo run -p ekit-core --example replay_convert --
-expand IN OUT`).
+**How big is a recording.** The log's ring holds each call as plain
+rows, as it always did: recording copies the call (about 1.4 ms a tick at
+10,000 rows on a busy laptop, nothing allocated) and a 1 GiB ring holds 88
+ticks of 10,000 units. When the file is written (`ekt_replay_write`,
+which streams it frame by frame), each call is stored as what changed
+since the previous one, with a key frame every 32 calls (replay format
+13, `spec/replay-v13.md`). Measured (`cargo run --release -p ekit-core
+--example replay_size -- record`, appendix A of the spec): a synthetic RTS
+battle of 10,000 units (60 % of squads idle, 25 % moving, 15 % fighting)
+is **about 24 bytes a row** per tick in the file (format 12: 1,216), and
+writing 88 such ticks takes about a third of a second instead of 1.5 to 2
+seconds; the golden test battles, whose inputs are random, take 45 to
+150. A row whose every slot changes every tick cannot shrink: the worst
+case stays the format-12 size, and takes as long to write. Old tools that
+read only formats 1 to 12 take `expand_replay` (or `cargo run -p ekit-core
+--example replay_convert -- expand IN OUT`).
 
-**When to record.** Recording reads every row of a call (1,156 bytes of
-candidates plus its inputs) and stores what changed into the log's ring;
-hashing reads the decisions only. Because the same inputs give the same bits, a recording
+**When to record.** Recording copies every row of a call (1,156 bytes of
+candidates plus its inputs) into the log's ring; hashing reads the
+decisions only. Because the same inputs give the same bits, a recording
 does not have to be made the first time:
 
 - **Hash always, record on demand.** Every tick, hash the decisions and

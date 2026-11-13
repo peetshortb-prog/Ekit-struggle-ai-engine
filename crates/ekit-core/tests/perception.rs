@@ -692,7 +692,7 @@ fn a_recorded_stealth_pulse_replays_bit_for_bit_and_catches_tampering() {
     assert!(rep.mismatched_records >= 1);
     assert_eq!((rep.first_mismatch_record, rep.first_mismatch_row), (12, 1));
     // A small ring drops whole records, perception first, and still replays.
-    let mut small = ReplayLog::new(&brain, &ad, 10 << 10, 3).unwrap();
+    let mut small = ReplayLog::new(&brain, &ad, 64 << 10, 3).unwrap();
     let mut m2 = MemoryTable::new(&MemoryConfig::default(), 3).unwrap();
     for p in 0..30 {
         guard_pulse(&mut m2, &mut small, &b, p);

@@ -6,7 +6,7 @@
   "description": "A format-13 file with a body whose first frame is a delta frame (no base to code against) is refused with a plain error, never a crash.",
   "covers": ["replay error", "replay format 13"],
   "file": "malformed-format13-first-frame-not-key.uaereplay",
-  "bytes": 4190,
+  "bytes": 4210,
   "expect": {
     "status": 2
   },
