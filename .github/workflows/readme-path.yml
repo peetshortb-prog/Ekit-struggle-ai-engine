@@ -1,0 +1,51 @@
+name: README path
+
+# A newcomer's first ten minutes, from a fresh clone, in a clean container
+# that has only what the quickstart asks for (Rust 1.88, its minimum, and a
+# C compiler: the rust:1.88-slim image; no cache, no repository tools).
+# scripts/readme-path.sh follows docs/quickstart.md (the README's "New
+# here?" link) literally: it runs the guide's own commands as printed and
+# fails when one fails or when the program's output differs from the
+# guide's by one byte. It also checks the relative links of README.md and
+# the quickstart. About 5 minutes.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "README.md"
+      - "docs/quickstart.md"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/ekit-core/**"
+      - "crates/ekit-ffi/**"
+      - "crates/ekit-sync/**"
+      - "examples/sample_role.*"
+      - "scripts/readme-path.sh"
+      - "scripts/doc-block.sh"
+      - ".github/workflows/readme-path.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: readme-path-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fresh-clone:
+    name: quickstart from a fresh clone (rust:1.88-slim)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fresh clone of this commit (tracked files only)
+        run: git clone --quiet --no-local "$GITHUB_WORKSPACE" "$RUNNER_TEMP/fresh"
+      - name: Follow the quickstart in a clean container
+        run: |
+          docker run --rm -v "$RUNNER_TEMP/fresh:/work" -w /work rust:1.88-slim-bookworm \
+            bash scripts/readme-path.sh /work

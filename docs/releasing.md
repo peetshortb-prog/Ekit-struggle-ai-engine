@@ -3,6 +3,111 @@
 For maintainers. How versions are numbered, what bumps which number, how a
 release is cut, and what the release workflow needs.
 
+## The short version: rc1, then 1.0
+
+The owner does the steps marked **owner**; a helper (any maintainer, or
+Claude) does the rest. Nothing is public until step 9 (rc1) or step 15
+(1.0), and every step before it can be undone by closing a pull request or
+deleting a draft.
+
+**Release candidate `1.0.0-rc.1`**
+
+1. Helper: a pull request "Release 1.0.0-rc.1": `Cargo.toml` version
+   `1.0.0-rc.1`, `cargo update -w`, and in `CHANGELOG.md` the
+   `## Unreleased` heading renamed `## 1.0.0-rc.1 (YYYY-MM-DD)` with a new
+   empty `## Unreleased` above it. `scripts/check-version.sh v1.0.0-rc.1`
+   passes. (The headers carry no release version: `EKT_ABI_VERSION` stays 1.)
+2. Automatic: CI, Release checks, the Release dry run (one Linux archive,
+   built twice and compared, then unpacked and run) and the README path job
+   (the quickstart from a fresh clone) run on that pull request.
+3. Helper, optional: on a Windows or Linux PC, `scripts/build-release.sh
+   --twice` makes the same kind of archive locally and checks it (see "One
+   command" below).
+4. **Owner**: write "merge #N" once every job is green.
+5. **Owner**: tag the merge commit and push the tag (two commands, from
+   an up-to-date clone of `main`):
+   `git tag -a v1.0.0-rc.1 -m "Ekit 1.0.0-rc.1"` and
+   `git push origin v1.0.0-rc.1`.
+6. Automatic: the Release workflow builds every platform, writes
+   `SHA256SUMS`, the SBOM and each archive's `BUILD-INFO.txt`, and creates
+   a **draft pre-release**. Without certificates it says "signing
+   skipped" and the files are unsigned (`BUILD-INFO.txt` says so).
+7. Helper: download the archive for one platform and `SHA256SUMS`, run
+   `sha256sum -c SHA256SUMS --ignore-missing`, then
+   `scripts/check-archive.sh <archive>` (it compiles and runs the
+   quickstart and the C++ sample against the archive only).
+8. **Owner**: read the draft's notes.
+9. **Owner**: press "Publish release" (it stays marked pre-release). Testers
+   and buyers get the link.
+
+**Release 1.0.0** (after testers have used rc1; a fix found in rc1 is a new
+pull request and, if it is large, an `rc.2` by the same steps)
+
+10. Helper: a pull request "Release 1.0.0": version `1.0.0`, `cargo update
+    -w`, `## Unreleased` renamed `## 1.0.0 (YYYY-MM-DD)`; that section must
+    not be empty (list what changed since rc.1, or "No change since
+    1.0.0-rc.1").
+11. **Owner**: "merge #N" when green.
+12. **Owner**, if the certificates exist by then: add the signing secrets
+    (table "Secrets" below). Without them 1.0 ships unsigned like rc1.
+13. **Owner**: `git tag -a v1.0.0 -m "Ekit 1.0.0"` and `git push origin
+    v1.0.0`.
+14. Automatic and helper: as steps 6 and 7 (a normal draft, not a
+    pre-release).
+15. **Owner**: publish the draft; then any store upload (Unity Asset
+    Store, Fab, the plugin packages of the Workbench release) with the
+    owner's store accounts.
+
+Only the owner can: merge, push a tag, publish a release, buy a signing
+certificate and add its secrets, and upload to a store. Nothing in the
+scripts signs, tags, uploads or publishes.
+
+## One command: `scripts/build-release.sh`
+
+From a clean checkout, with Rust stable, a C and C++ compiler, Python 3.8+
+and bash (Git Bash on Windows):
+
+```sh
+scripts/build-release.sh            # CPU-only archive for this machine, then the install check
+scripts/build-release.sh --twice    # also rebuild in a second folder and require identical bytes
+scripts/build-release.sh --full     # also the full library (experimental GPU engine, ekt-host)
+```
+
+It runs the same `cargo build` lines as the Release workflow and writes into
+`dist/` (an empty folder): the archive (`.tar.gz`, `.zip` on Windows), its
+`BUILD-INFO.txt` (provenance: commit and commit date, rustc, cargo, LLVM,
+target, features, release profile, build flags, the system libraries a
+static link needs, the SHA-256 of every library, and "signing: unsigned"),
+a CycloneDX 1.5 SBOM of exactly the crates in that library
+(`scripts/sbom.py`: name, version, licence, purl and the Cargo.lock
+checksum of each, from `cargo tree` and `cargo metadata`, no extra tool),
+and `SHA256SUMS`. Then `scripts/check-archive.sh` unpacks the archive into
+an empty folder and compiles and runs the quickstart program (its output
+must be the quickstart's), the core smoke test and the C++ lockstep sample
+against only what the archive holds. The Release dry run runs this script
+on Linux for every pull request that touches release files.
+
+The archive is the platform's: `linux-x86_64`, `linux-aarch64`,
+`windows-x86_64` (MSVC), `macos-arm64` or `macos-x86_64`. The universal
+macOS archive (`lipo`), Android, iOS and WebAssembly are built only by the
+Release workflow. CPU-only is the default and what the 1.0 core needs; the
+full library (`--features gpu,remote`) is also in the release, marked
+experimental.
+
+**Reproducible.** Two builds of one commit on one machine give
+byte-identical archives (checked by `--twice`): every time stamp in the
+archive is the commit date (`SOURCE_DATE_EPOCH`), entries are sorted and
+have no owner (`scripts/make-archive.py`), rustc maps the checkout and
+`CARGO_HOME` to `/ekit` and `/cargo` (`--remap-path-prefix`, so no local
+path or user name is in a library), and on Windows the linker gets
+`/Brepro` (no link time in the DLL). The Release workflow's jobs take the
+same settings (`scripts/build-release.sh --print-env`). `ekt.pdb` is not
+packaged: with `debug = 0` and `strip` it holds no debug information, only
+the linker's command line with the build machine's paths, and it changes
+on every link. Not covered: builds on two different machines or toolchains
+(the same rustc and the same system linker are needed), and the universal
+macOS files (`lipo`, `codesign`) are not compared.
+
 ## Four version numbers, four promises
 
 A release carries several version numbers. They answer different questions
@@ -12,8 +117,8 @@ and move independently. Every archive's `BUILD-INFO.txt` lists them all.
 |---|---|---|---|
 | **Release version** (semver, `0.1.0`) | `Cargo.toml` `[workspace.package] version`, the git tag `v0.1.0`, archive names | What changed for someone upgrading | Every release (see below) |
 | **C ABI** (`EKT_ABI_VERSION`, now 1) | `crates/ekit-ffi/src/lib.rs`, `include/ekt.h`, `include/ekt_core.h` | A program compiled against `ekt.h` of ABI *N* runs against any library of ABI *N*, without recompiling | Only on a breaking ABI change (removed or changed function, struct size or layout, constant or enumerator value). ABI 1 is frozen: plan never to bump it |
-| **Brain format** (`BRAIN_FORMAT_VERSION`, now 14) | `crates/ekit-core/src/brain.rs` | Binary brains this engine writes; it reads formats 9 and up | A new brain feature that changes the binary encoding |
-| **Replay format** (`REPLAY_FORMAT_VERSION`) and **decision math** (`DECISION_MATH_VERSION`) | `crates/ekit-core/src/replay.rs`, `dmath.rs` | A replay re-decides bit for bit on any machine with the same decision math | Replay: a change to the file layout. Decision math: **any** change that alters a decision, plus re-recording the golden battles (`crates/ekit-core/tests/golden.rs`) |
+| **Brain format** (`BRAIN_FORMAT_VERSION`, now 19) | `crates/ekit-core/src/brain.rs` | Binary brains this engine writes; it reads formats 9 and up | A new brain feature that changes the binary encoding |
+| **Replay format** (`REPLAY_FORMAT_VERSION`, now 13) and **decision math** (`DECISION_MATH_VERSION`, now 3) | `crates/ekit-core/src/replay.rs`, `dmath.rs` | A replay re-decides bit for bit on any machine with the same decision math | Replay: a change to the file layout. Decision math: **any** change that alters a decision, plus re-recording the golden battles (`crates/ekit-core/tests/golden.rs`) |
 
 The training log has its own `TRAIN_FORMAT_VERSION` (`train.rs`), bumped like
 the replay format.
@@ -50,9 +155,11 @@ games must not mix versions.
   `v` + the workspace version.
 - `scripts/check-abi.py` compares `ekt.h` with two references:
   the base branch's (every pull request, `c-abi` job), which catches a
-  change to a value added since the last release, and the latest release
-  tag's (every pull request and every push to `main`, `c-abi-release` job),
-  which is the release promise itself. In both: every function keeps its
+  change to a value added since the last release, and the latest final
+  release tag's (every pull request and every push to `main`,
+  `c-abi-release` job), which is the release promise itself. Pre-release
+  tags (`v1.0.0-rc.1`) are not compared with: a release candidate promises
+  nothing yet, so a fix before 1.0.0 may still change what rc.1 added. In both: every function keeps its
   return and parameter types, every `EKT_*` constant and enumerator keeps its
   value, every struct keeps its size and alignment and every field that keeps
   its name keeps its offset and type (sizes and offsets are compiled, not
@@ -94,9 +201,11 @@ on pull requests.
 3. **Prepare a pull request** "Release X.Y.Z":
    - `Cargo.toml`: `[workspace.package] version = "X.Y.Z"`, then
      `cargo update -w` so `Cargo.lock` follows.
-   - `CHANGELOG.md`: rename `## Unreleased` to `## X.Y.Z (YYYY-MM-DD)`
-     (for 0.1.0, merge it with the existing `## 0.1.0 (unreleased)` section
-     into one), and start a new empty `## Unreleased` above it.
+   - `CHANGELOG.md`: rename `## Unreleased` to `## X.Y.Z (YYYY-MM-DD)`,
+     and start a new empty `## Unreleased` above it. A pre-release gets its
+     own section (`## 1.0.0-rc.1 (YYYY-MM-DD)`); the final release's
+     section (`## 1.0.0`) lists what changed since the last release
+     candidate and must not be empty.
    - Format numbers: if `DECISION_MATH_VERSION`, the brain or the replay
      format moved since the last release, say so in the first lines of the
      section.
@@ -105,14 +214,22 @@ on pull requests.
    green on the commit being tagged, then tag the merge commit and push the
    tag:
    `git tag -a vX.Y.Z -m "Ekit X.Y.Z" && git push origin vX.Y.Z`.
-   A pre-release is `vX.Y.Z-rc.1` (the release is marked pre-release).
+   A pre-release is `vX.Y.Z-rc.1`: the crate version is `X.Y.Z-rc.1`
+   (semver), and the release is drafted as a pre-release. A tag that does
+   not match the crate version (for example `v1.0.0-rc.1` pushed while
+   `Cargo.toml` still says `0.1.0`) stops the workflow at its first job:
+   nothing is built and no draft is made; the owner deletes the tag
+   (`git push origin :refs/tags/v1.0.0-rc.1`) and bumps first.
 5. **The Release workflow** builds every target, signs where the secrets are
-   set, writes `SHA256SUMS`, the SBOM and attestations, and creates a
+   set, writes `SHA256SUMS`, the SBOM (`scripts/sbom.py`, every feature and
+   target), each archive's `BUILD-INFO.txt` and attestations, and creates a
    **draft** release with every file. Check the run's summary for notices
    ("signing skipped", "no attestations").
 6. **Check the draft**: download one archive for your platform, verify
-   `sha256sum -c SHA256SUMS --ignore-missing`, link a C example against it
-   (`examples/c/think_cpu.c`, see its header comment), read the notes.
+   `sha256sum -c SHA256SUMS --ignore-missing`, run
+   `scripts/check-archive.sh <archive>` from a checkout (it unpacks the
+   archive and compiles and runs the quickstart program and the C++
+   lockstep sample against it), read the notes.
 7. **Publish** the draft from the Releases page. Nothing is public before
    this.
 8. **Plugins**: the workbench's release builds its Unity, Unreal and Godot
@@ -130,7 +247,7 @@ release is never changed (tag a new version instead).
 | Archive | Runner | Contents |
 |---|---|---|
 | `linux-x86_64`, `linux-aarch64` (+`-cpu`) | `ubuntu-22.04`, `ubuntu-22.04-arm` (glibc 2.35, so the `.so` loads on older distributions) | `libekt.so`, `libekt.a`; full builds add `bin/ekt-host` |
-| `windows-x86_64` (+`-cpu`) | `windows-latest`, MSVC | `ekt.dll`, `ekt.dll.lib` (import library), `ekt.lib` (static, `/MD`), `ekt.pdb` when the profile emits one; full adds `ekt-host.exe`. Dynamic C runtime: the Visual C++ 2015-2022 redistributable, as every MSVC game has |
+| `windows-x86_64` (+`-cpu`) | `windows-latest`, MSVC | `ekt.dll`, `ekt.dll.lib` (import library), `ekt.lib` (static, `/MD`); full adds `ekt-host.exe`. Dynamic C runtime: the Visual C++ 2015-2022 redistributable, as every MSVC game has |
 | `macos-universal` (+`-cpu`) | `macos-latest`, both architectures merged with `lipo`, deployment target 11.0 | `libekt.dylib` (install name `@rpath/libekt.dylib`), `libekt.a`; full adds `ekt-host` |
 | `android-arm64-cpu` | NDK on `ubuntu-latest`, API 24 | `libekt.so`, `libekt.a` |
 | `ios-arm64-cpu` | `macos-latest`, iOS 12.0 | `libekt.a` |
