@@ -1,8 +1,9 @@
-/* Core tier from C: everything here comes from ekt_core.h alone (the
- * ~two dozen functions an integration needs), not the full ekt.h.
+/* The 1.0 core from C: everything here comes from ekt_core.h alone (the
+ * functions covered by the ABI freeze, docs/api-1.0.md), not the full ekt.h.
  * Load the sample brain and adapter, decide three NPCs, name the result,
- * run one fixed-rows crowd frame, then record the batch into a replay,
- * write it and check it re-decides bit for bit. No GPU is needed.
+ * hash the decisions, explain one row, put the tick on a sync trace, then
+ * record the batch into a replay, write it and check it re-decides bit for
+ * bit. No GPU is needed.
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -40,7 +41,7 @@ int main(int argc, char **argv) {
     EktBrain *brain = NULL;
     EktAdapter *adapter = NULL;
     EktThinker *thinker = NULL;
-    EktCrowd *crowd = NULL;
+    EktSyncLog *sync = NULL;
     EktReplay *replay = NULL;
     uint32_t verbs[4], verb_count = 0, r;
     const char *verb_names[4] = {"hold_cover", "advance", "flank", "flee"};
@@ -50,9 +51,14 @@ int main(int argc, char **argv) {
         60.0f, 12.0f, 9.0f, 1.0f, 1.0f,
     };
     EktNpcCandidates cand[ROWS];
-    EktDecision before[ROWS], fresh[ROWS], live[ROWS], frame[ROWS];
+    EktDecision before[ROWS], fresh[ROWS];
     EktThinkReport rep;
-    EktBudgetReport brep;
+    EktThinkArgs args;
+    EktExplainVerb why[4];
+    EktExplainTerm terms[64];
+    EktExplainReport erep;
+    uint64_t hash = 0, again = 0, tick_hash = 0;
+    size_t sync_len = 0;
     EktReplayReport rrep;
     EktTensorView fv;
     const uint64_t state_version = 7;
@@ -91,10 +97,20 @@ int main(int argc, char **argv) {
     fv.data = fields;
     fv.len = ROWS * FIELDS;
 
-    /* One batch. */
+    /* One batch: zeroed args are every option off. */
     memcpy(fresh, before, sizeof fresh);
-    CHECK(ekt_thinker_think_cpu(thinker, brain, state_version, adapter, fv, FIELDS,
-                                cand, ROWS, fresh, NULL, 0, &rep));
+    memset(&args, 0, sizeof args);
+    args.struct_size = (uint32_t)sizeof args;
+    args.batch_rows = ROWS;
+    args.brain = brain;
+    args.adapter = adapter;
+    args.inputs = fv;
+    args.row_stride = FIELDS;
+    args.npcs = cand;
+    args.out_decisions = fresh;
+    args.out_report = &rep;
+    args.state_version = state_version;
+    CHECK(ekt_think(thinker, &args));
     if (rep.rows_processed != ROWS) {
         fprintf(stderr, "expected %u decided rows, got %u\n", ROWS,
                 (unsigned)rep.rows_processed);
@@ -112,17 +128,32 @@ int main(int argc, char **argv) {
                (unsigned)fresh[r].target_id, (double)fresh[r].score);
     }
 
-    /* The same population as one fixed-rows crowd frame, applied while the
-       state still matches: the same decisions. */
-    CHECK(ekt_crowd_create(ROWS, &crowd));
-    CHECK(ekt_crowd_set_fixed_rows(crowd, ROWS));
-    memcpy(frame, before, sizeof frame);
-    memcpy(live, before, sizeof live);
-    CHECK(ekt_thinker_think_budget(thinker, brain, crowd, 0, state_version, adapter, fv,
-                                   FIELDS, cand, frame, NULL, 0, &brep));
-    CHECK(ekt_budget_apply(&brep, state_version, frame, live, ROWS));
-    if (brep.rows_decided != ROWS || memcmp(live, fresh, sizeof live) != 0) {
-        fprintf(stderr, "crowd frame differs from the batch\n");
+    /* One number for the whole batch: what lockstep peers compare. */
+    CHECK(ekt_decisions_hash(fresh, ROWS, 1, &hash));
+    CHECK(ekt_decisions_hash(fresh, ROWS, 1, &again));
+    if (hash != again) {
+        fprintf(stderr, "decisions hash is not repeatable\n");
+        return 1;
+    }
+
+    /* Why row 0 decided what it did: the explain call re-decides it alone. */
+    CHECK(ekt_explain_row(brain, adapter, fields, FIELDS, &cand[0], before[0], NULL, 0, 0,
+                          why, 4, terms, 64, &erep));
+    if (erep.decision.action_id != fresh[0].action_id || erep.verb_count != verb_count) {
+        fprintf(stderr, "explain differs from the batch\n");
+        return 1;
+    }
+
+    /* The tick on a sync trace, next to the game's own state. */
+    CHECK(ekt_sync_open(1u << 16, 0, 0, &sync));
+    CHECK(ekt_sync_begin_tick(sync, 1));
+    CHECK(ekt_sync_record(sync, 0, 0, fields, sizeof fields));
+    CHECK(ekt_sync_record_decisions(sync, 1, fresh, ROWS, NULL, 0));
+    CHECK(ekt_sync_end_tick(sync, &tick_hash));
+    /* Asking the file's size: a NULL buffer is too small by design. */
+    if (ekt_sync_write(sync, NULL, 0, &sync_len) != EKT_STATUS_CAPACITY_EXCEEDED ||
+        sync_len == 0) {
+        fprintf(stderr, "empty sync trace\n");
         return 1;
     }
 
@@ -139,13 +170,13 @@ int main(int argc, char **argv) {
     }
 
     ekt_replay_destroy(replay);
-    ekt_crowd_destroy(crowd);
+    ekt_sync_close(sync);
     ekt_thinker_destroy(thinker);
     ekt_adapter_destroy(adapter);
     ekt_brain_destroy(brain);
     remove(replay_path);
-    printf("ok: core tier: %u rows decided, crowd frame matched, replay re-decided "
-           "bit for bit\n",
-           (unsigned)ROWS);
+    printf("ok: core tier: %u rows decided (hash %016llx), explained, traced "
+           "(%u bytes), replay re-decided bit for bit\n",
+           (unsigned)ROWS, (unsigned long long)hash, (unsigned)sync_len);
     return 0;
 }

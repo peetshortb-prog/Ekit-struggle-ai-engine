@@ -91,7 +91,15 @@ fn items() -> Vec<Item> {
         struct EktCompactRow { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, verb_age_pulses, prev_verb_id, variety_seed, first_target, target_count, first_waypoint, waypoint_count, first_legal, legal_count, mode_id, mode_age_pulses, reserved }
         struct EktCompactTarget { id, score, features }
         struct EktCompactWaypoint { id, cost }
-        struct EktThinkReport { rows_processed, rows_failed, rows_no_legal, trace_count, used_gpu, reserved, measured_cpu_ns, state_version, reserved_tail }
+        struct EktThinkReport { rows_processed, rows_failed, rows_no_legal, trace_count, used_gpu, reserved, measured_cpu_ns, state_version, used_threads, think_options, reserved_tail2 }
+        struct EktCandidate { id, action_id, score, features, reserved }
+        struct EktCandidateRun { first, count }
+        struct EktSourceSpan { line, column }
+        struct EktWhyVerb { action_id, probability, logit, bias, target_term, switch_term, mode_term, other_term, consider, target_id, candidate_index, term_first, term_count, rule_id }
+        struct EktWhyTerm { action_id, kind, input, feature, value, weight, contribution, span, rule_id }
+        struct EktWhyVeto { action_id, kind, source, span, rule_id, reserved2 }
+        struct EktWhy { struct_size, version, npc_id, status, reason, mode_id, style_id, outcome, action_id, target_id, candidate_index, verb_count, term_count, veto_count, vetoes_total, reserved0, verbs, terms, vetoes, reserved_tail }
+        struct EktThinkArgs { struct_size, batch_rows, brain, adapter, inputs, row_stride, npcs, out_decisions, out_traces, max_traces_out, out_report, state_version, life, residents, pulse, input_format, why_size, fixed_inputs, fixed_input_len, candidate_runs, candidate_list, candidate_count, out_candidate, outcomes, out_why, flags, reserved2 }
         struct EktExplainTerm { input, feature, value, weight, contribution, reserved }
         struct EktExplainVerb { action_id, legal, target_id, timing_veto, bias, target_term, goal_term, memory_term, switch_term, consider, logit, probability, first_term, term_count, mode_term, reserved_tail }
         struct EktExplainReport { decision, reason, style_id, verb_count, term_count, mode_id, mode_from_id, mode_transition, mode_age_pulses, reserved_tail }
@@ -192,6 +200,7 @@ fn render(items: &[Item]) -> String {
 const POINTER_SIZED: &[&str] = &[
     "EktTensorView",
     "EktTensorViewMut",
+    "EktThinkArgs",
     "EktRemoteOptions",
     "EktCensusBuffers",
     "EktAllocator",

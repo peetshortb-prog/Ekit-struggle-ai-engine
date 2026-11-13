@@ -1,12 +1,12 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.5.0",
   "id": "replay/format7-perception-mismatch",
   "kind": "replay",
   "description": "A recorded row's suspicion column differs by one bit from what the recorded perception writes: record 3 mismatches at row 1.",
   "covers": ["replay format 7", "replay perception", "replay mismatch"],
   "file": "format7-perception-mismatch.uaereplay",
-  "bytes": 55764,
+  "bytes": 56000,
   "expect": {
     "status": 0,
     "report": {
@@ -15,6 +15,7 @@
       "mismatched_records": 1,
       "first_mismatch_record": 3,
       "first_mismatch_row": 1,
+      "first_mismatch_kind": 4,
       "dropped_before": 0
     }
   },
@@ -24,6 +25,7 @@
     "records": 8,
     "mode_records": 0,
     "perception_records": 8,
+    "think_records": 0,
     "after_digest_fnv1a64": "0x85b8ff9e9b9106e1"
   }
 }

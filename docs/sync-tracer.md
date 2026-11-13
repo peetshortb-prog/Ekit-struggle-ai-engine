@@ -94,7 +94,7 @@ hash, stats, and `ekt_sync_write` run in the memory allocated at open
 
 | function | what |
 |---|---|
-| `ekt_sync_open(capacity_bytes, ring_ticks, flags, &log)` / `ekt_sync_close(log)` | open (all storage allocated here) / close |
+| `ekt_sync_open(capacity_bytes, ring_ticks, flags, &log)` / `ekt_sync_close(log)` | open (all storage allocated here; 256 bytes to 1 GiB, `EKT_STATUS_CAPACITY_EXCEEDED` above) / close |
 | `ekt_sync_name_channel(log, id, "positions")` | name a channel for reports (1 to 63 UTF-8 bytes; no hash changes) |
 | `ekt_sync_begin_tick(log, tick)` | ticks must increase (rollback games record confirmed ticks) |
 | `ekt_sync_record(log, channel, entity, bytes, len)` | raw bytes, hashed as given |

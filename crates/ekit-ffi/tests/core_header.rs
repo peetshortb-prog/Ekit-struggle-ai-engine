@@ -1,29 +1,32 @@
-//! `include/ekt_core.h` is generated from `include/ekt.h` and cannot drift
-//! from it.
+//! `include/ekt_core.h` and `include/ekt_experimental.h` are generated from
+//! `include/ekt.h` and cannot drift from it.
 //!
-//! The core tier is the subset of the C API an integration needs: load a
-//! brain and an adapter, create a thinker, decide a batch (or a budgeted
-//! crowd frame), read names, errors and the ABI version, and record and
-//! check a replay. `ekt_core.h` holds exactly the `CORE` items below, each
-//! copied byte for byte (doc comment and declaration) from `ekt.h`, which
-//! cbindgen generates and CI keeps in sync. This test rebuilds `ekt_core.h`
-//! from `ekt.h` and fails if the committed file differs.
+//! The core tier is the 1.0 surface covered by the ABI freeze
+//! (docs/api-1.0.md): its functions are the list in `docs/api-1.0-core.txt`,
+//! its types and constants are `CORE_TYPES` below. `ekt_core.h` holds
+//! exactly those items, and `ekt_experimental.h` every other declaration of
+//! `ekt.h` (not covered by the freeze), each copied byte for byte (doc
+//! comment and declaration) from `ekt.h`, which cbindgen generates and CI
+//! keeps in sync. These tests rebuild both headers from `ekt.h` and fail if
+//! a committed file differs.
 //!
-//! The two headers mix in either order: after `ekt.h`, `ekt_core.h` adds
-//! nothing (`#ifndef EKT_H`), and in `ekt.h` each core type is wrapped in
-//! `#if !defined(EKT_CORE_H)` (cbindgen, from `#[cfg(not(ekt_core_h))]`), so
-//! after `ekt_core.h` it is not defined twice. Declarations, constants and
-//! layout checks may repeat; C and C++ allow identical repeats.
+//! The headers mix in any order: after `ekt.h`, `ekt_core.h` and
+//! `ekt_experimental.h` add nothing (`#ifndef EKT_H`); in `ekt.h` each core
+//! type is wrapped in `#if !defined(EKT_CORE_H)` (cbindgen, from
+//! `#[cfg(not(ekt_core_h))]`), so after `ekt_core.h` it is not defined twice;
+//! and `ekt_experimental.h` includes `ekt_core.h` and then, holding the rest
+//! of `ekt.h`, defines `EKT_H`, so a later `ekt.h` adds nothing. Declarations,
+//! constants and layout checks may repeat; C and C++ allow identical repeats.
 //!
-//! After changing `CORE` or regenerating `ekt.h`, rewrite it with
+//! After changing the core list or regenerating `ekt.h`, rewrite both with
 //! `EKT_WRITE_CORE_HEADER=1 cargo test -p ekit-ffi --no-default-features --test core_header`.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// The core tier, by declared name: macros, types and functions. Emitted in
-/// `ekt.h` order, whatever the order here.
-const CORE: &[&str] = &[
+/// The core tier's macros and types (its functions are `CORE_FUNCTIONS`).
+/// Emitted in `ekt.h` order, whatever the order here.
+const CORE_TYPES: &[&str] = &[
     // Constants the core structs and calls use.
     "EKT_MAX_TARGETS",
     "EKT_MAX_WAYPOINTS",
@@ -39,51 +42,90 @@ const CORE: &[&str] = &[
     "EKT_NAME_EVENT",
     "EKT_NAME_GOAL",
     "EKT_NAME_INPUT",
+    "EKT_REPLAY_MISMATCH_NONE",
+    "EKT_REPLAY_MISMATCH_DECISION",
+    "EKT_REPLAY_MISMATCH_REPORT",
+    "EKT_REPLAY_MISMATCH_MODE",
+    "EKT_REPLAY_MISMATCH_PERCEPTION",
+    "EKT_REPLAY_MISMATCH_RESIDENT",
+    "EKT_REPLAY_MISMATCH_SQUAD",
+    "EKT_REPLAY_MISMATCH_ROUTINE",
+    "EKT_REPLAY_MISMATCH_CANDIDATE",
+    "EKT_SYNC_HASH_ONLY",
+    "EKT_SYNC_CANONICAL_NAN",
+    "EKT_SYNC_NO_ENTITY",
+    "EKT_SYNC_MAX_CHANNELS",
+    "EKT_SYNC_MAX_NAME_LEN",
+    "EKT_SYNC_FORMAT_VERSION",
+    "EKT_SYNC_DECISIONS_AIHASH",
+    "EKT_INPUT_F32",
+    "EKT_INPUT_Q16_16",
+    "EKT_INPUT_Q48_16",
+    "EKT_OUTCOME_NONE",
+    "EKT_OUTCOME_RUNNING",
+    "EKT_OUTCOME_SUCCEEDED",
+    "EKT_OUTCOME_FAILED",
+    "EKT_THINK_UNCHECKED",
+    "EKT_THINK_OPTION_CANDIDATES",
+    "EKT_THINK_OPTION_OUTCOMES",
+    "EKT_THINK_OPTION_FIXED_POINT",
+    "EKT_MAX_RUN_CANDIDATES",
+    "EKT_WHY_VERSION",
+    "EKT_WHY_MAX_VERBS",
+    "EKT_WHY_TERMS_PER_VERB",
+    "EKT_WHY_MAX_TERMS",
+    "EKT_WHY_MAX_VETOES",
+    "EKT_WHY_TERM_FEATURE",
+    "EKT_WHY_TERM_CONSIDER",
+    "EKT_WHY_VETO_MODE",
+    "EKT_WHY_VETO_ROUTINE",
+    "EKT_WHY_VETO_CONSIDER",
+    "EKT_WHY_VETO_MIN_COMMIT",
+    "EKT_WHY_VETO_COOLDOWN",
+    "EKT_WHY_VETO_OUTCOME",
+    "EKT_WHY_VETO_OTHER",
     // Types.
     "EktStatus",
     "EktTraceReason",
     "EktAdapter",
     "EktBrain",
-    "EktCrowd",
+    "EktLife",
+    "EktMemory",
     "EktReplay",
+    "EktSyncLog",
     "EktThinker",
     "EktTensorView",
     "EktNpcCandidates",
     "EktDecision",
     "EktTraceEntry",
     "EktThinkReport",
-    "EktBudgetReport",
+    "EktModeState",
+    "EktExplainVerb",
+    "EktExplainTerm",
+    "EktExplainReport",
     "EktReplayReport",
-    // Version and errors.
-    "ekt_abi_version",
-    "ekt_status_str",
-    "ekt_last_error_message",
-    // Brain and adapter.
-    "ekt_brain_load",
-    "ekt_brain_load_file",
-    "ekt_brain_destroy",
-    "ekt_brain_verb_id",
-    "ekt_brain_name_count",
-    "ekt_brain_name",
-    "ekt_adapter_load_file",
-    "ekt_adapter_destroy",
-    // Thinker: one batch.
-    "ekt_thinker_create",
-    "ekt_thinker_destroy",
-    "ekt_thinker_think_cpu",
-    // Budgeted crowd frame.
-    "ekt_crowd_create",
-    "ekt_crowd_destroy",
-    "ekt_crowd_set_fixed_rows",
-    "ekt_thinker_think_budget",
-    "ekt_budget_apply",
-    // Replay.
-    "ekt_replay_create",
-    "ekt_replay_destroy",
-    "ekt_replay_record",
-    "ekt_replay_write",
-    "ekt_replay_check_file",
+    "EktCandidate",
+    "EktCandidateRun",
+    "EktSourceSpan",
+    "EktWhyVerb",
+    "EktWhyTerm",
+    "EktWhyVeto",
+    "EktWhy",
+    "EktThinkArgs",
 ];
+
+/// The core functions, one per line (`#` comments, blank lines and
+/// `reserved` slots skipped). `scripts/check-core-api.py` reads it too.
+const CORE_FUNCTIONS: &str = include_str!("../../../docs/api-1.0-core.txt");
+
+/// The core tier: `CORE_TYPES` and the functions of `CORE_FUNCTIONS`.
+fn core() -> BTreeSet<&'static str> {
+    let functions = CORE_FUNCTIONS
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("reserved "));
+    CORE_TYPES.iter().copied().chain(functions).collect()
+}
 
 fn include_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("include")
@@ -100,10 +142,30 @@ fn unguard(chunk: &str) -> &str {
         .unwrap_or(chunk)
 }
 
+/// `line` without a leading `EKT_DEPRECATED("note") ` (a deprecated
+/// function's marker, whose note may name another function).
+fn undeprecate(line: &str) -> &str {
+    line.strip_prefix("EKT_DEPRECATED(\"")
+        .and_then(|rest| rest.find("\") ").map(|at| &rest[at + 3..]))
+        .unwrap_or(line)
+}
+
+/// Whether `line` is a deprecation marker on a line of its own, as cbindgen
+/// writes it above the declaration it marks: `EKT_DEPRECATED("note")`.
+fn is_marker_line(line: &str) -> bool {
+    line.starts_with("EKT_DEPRECATED(\"") && line.ends_with("\")")
+}
+
 /// What one blank-line-separated chunk of `ekt.h` declares, or `None` for
-/// the guards, includes and prose.
+/// the guards, includes and prose. A deprecated function's chunk holds its
+/// marker too (on the declaration's line or on its own line above it), so
+/// the function and its marker land in the same header.
 fn declared_name(chunk: &str) -> Option<String> {
-    let code = unguard(chunk).lines().find(|l| !l.starts_with("//"))?;
+    let code = undeprecate(
+        unguard(chunk)
+            .lines()
+            .find(|l| !l.starts_with("//") && !is_marker_line(l))?,
+    );
     let ident = |s: &str| -> String {
         s.chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -118,6 +180,10 @@ fn declared_name(chunk: &str) -> Option<String> {
             return Some(ident(rest));
         }
     }
+    // A callback type: `typedef void (*EktLogFn)(...)`.
+    if let Some(at) = code.strip_prefix("typedef ").and_then(|c| c.find("(*")) {
+        return Some(ident(&code["typedef ".len() + at + 2..]));
+    }
     let open = code.find("ekt_")?;
     code[open..].contains('(').then(|| ident(&code[open..]))
 }
@@ -127,26 +193,74 @@ fn chunks(header: &str) -> Vec<&str> {
     header.split("\n\n").collect()
 }
 
-fn generate(ekt_h: &str) -> String {
+/// Which of the two generated headers.
+#[derive(Clone, Copy, PartialEq)]
+enum Tier {
+    /// `ekt_core.h`: the core tier.
+    Core,
+    /// `ekt_experimental.h`: every other declaration of `ekt.h`.
+    Experimental,
+}
+
+const CORE_PREAMBLE: &str = "#ifndef EKT_CORE_H\n#define EKT_CORE_H\n\n\
+/* Generated from include/ekt.h by crates/ekit-ffi/tests/core_header.rs. Do not edit by hand. */\n\n\
+// Ekit 1.0 core: the {n} functions covered by the ABI freeze (docs/api-1.0.md,\n\
+// list in docs/api-1.0-core.txt). Load and check a brain and an adapter,\n\
+// decide a batch (with or without a life table), hash decisions, life and\n\
+// memory, explain a row, record, read and check a replay, record a sync\n\
+// trace, and read errors and the ABI version. Every declaration here is a\n\
+// byte-for-byte copy of the one in ekt.h (a test enforces it), so the\n\
+// headers describe the same library: link libekt as usual.\n\
+//\n\
+// ekt.h is the full API: this header plus ekt_experimental.h (NOT covered\n\
+// by the ABI freeze). They mix in any order: after ekt.h this header adds\n\
+// nothing, and ekt.h after this header skips the types defined here.\n\n\
+#ifndef EKT_H\n\n\
+#include <stddef.h>\n#include <stdint.h>\n\n";
+
+const EXPERIMENTAL_PREAMBLE: &str = "#ifndef EKT_EXPERIMENTAL_H\n#define EKT_EXPERIMENTAL_H\n\n\
+/* Generated from include/ekt.h by crates/ekit-ffi/tests/core_header.rs. Do not edit by hand. */\n\n\
+// EXPERIMENTAL: NOT COVERED BY THE ABI FREEZE.\n\
+//\n\
+// The {n} functions of ekt.h outside the 1.0 core (docs/api-1.0.md): the\n\
+// GPU engine and GPU thinker, the helper process, training logs, census,\n\
+// director shares, squads, schedules, needs and orders, perception memory,\n\
+// crowd budgets, hot-swap slots, graphs and the rest. They work and are\n\
+// tested, but any of them may change or be removed in a later release\n\
+// (always announced in CHANGELOG.md). Do not build a long-lived\n\
+// integration on them without pinning the library version.\n\
+//\n\
+// This header includes ekt_core.h; the two together declare exactly what\n\
+// ekt.h declares, byte for byte (a test enforces it). Mix them in any\n\
+// order: after ekt.h this header adds nothing, and it defines EKT_H itself,\n\
+// so ekt.h after it adds nothing either.\n\n\
+#include \"ekt_core.h\"\n\n\
+#ifndef EKT_H\n\
+#define EKT_H\n\n";
+
+fn generate(ekt_h: &str, tier: Tier) -> String {
     let all = chunks(ekt_h);
     let prose = all
         .iter()
         .find(|c| c.starts_with("// Ekit engine C ABI. Conventions"))
         .expect("the conventions comment in ekt.h");
-    let core: BTreeSet<&str> = CORE.iter().copied().collect();
+    let core = core();
     let mut seen = BTreeSet::new();
     let (mut types, mut functions) = (Vec::new(), Vec::new());
     for chunk in &all {
         let Some(name) = declared_name(chunk) else {
             continue;
         };
-        if !core.contains(name.as_str()) {
+        let in_core = core.contains(name.as_str());
+        if in_core {
+            assert!(
+                seen.insert(name.clone()),
+                "{name} is declared twice in ekt.h"
+            );
+        }
+        if in_core != (tier == Tier::Core) {
             continue;
         }
-        assert!(
-            seen.insert(name.clone()),
-            "{name} is declared twice in ekt.h"
-        );
         if name.starts_with("ekt_") {
             functions.push(*chunk);
         } else {
@@ -156,29 +270,25 @@ fn generate(ekt_h: &str) -> String {
     let missing: Vec<_> = core.iter().filter(|n| !seen.contains(**n)).collect();
     assert!(
         missing.is_empty(),
-        "CORE names not declared in ekt.h: {missing:?}"
+        "core names not declared in ekt.h: {missing:?}"
     );
 
     let mut out = String::new();
-    out.push_str(&format!(
-        "#ifndef EKT_CORE_H\n#define EKT_CORE_H\n\n\
-/* Generated from include/ekt.h by crates/ekit-ffi/tests/core_header.rs. Do not edit by hand. */\n\n\
-// Ekit core tier: the {n} functions an integration needs to load a brain and\n\
-// an adapter, decide a batch or a budgeted crowd frame, read names, errors\n\
-// and the ABI version, and record and check a replay. Every declaration\n\
-// here is a byte-for-byte copy of the one in ekt.h (a test enforces it), so\n\
-// both headers describe the same library: link libekt as usual.\n\
-//\n\
-// ekt.h is the full API (life tables, squads, shares, hot-swap slots,\n\
-// training logs, explain, the GPU engine and the helper process). The two\n\
-// mix in either order: after ekt.h this header adds nothing, and ekt.h\n\
-// after this header skips the types defined here.\n\n\
-#ifndef EKT_H\n\n\
-#include <stddef.h>\n#include <stdint.h>\n\n",
-        n = functions.len()
-    ));
-    out.push_str(prose);
-    out.push_str("\n\n");
+    // Count names, not chunks: cbindgen sometimes runs two items together.
+    let n = functions
+        .iter()
+        .flat_map(|f| declarations(f))
+        .filter(|d| d.starts_with("ekt_"))
+        .count()
+        .to_string();
+    match tier {
+        Tier::Core => {
+            out.push_str(&CORE_PREAMBLE.replace("{n}", &n));
+            out.push_str(prose);
+            out.push_str("\n\n");
+        }
+        Tier::Experimental => out.push_str(&EXPERIMENTAL_PREAMBLE.replace("{n}", &n)),
+    }
     for t in &types {
         out.push_str(t);
         out.push_str("\n\n");
@@ -189,7 +299,7 @@ fn generate(ekt_h: &str) -> String {
         out.push_str("\n\n");
     }
     out.push_str("#ifdef __cplusplus\n}  // extern \"C\"\n#endif  // __cplusplus\n\n");
-    // ekt.h's layout checks, for the core structs only.
+    // ekt.h's layout checks, for this tier's structs only.
     let checks = layout_checks(ekt_h);
     let (pre, rest) = checks
         .split_first()
@@ -198,13 +308,16 @@ fn generate(ekt_h: &str) -> String {
     out.push_str(pre);
     out.push_str("\n\n");
     for c in per_type {
-        if core.contains(checked_type(c).as_str()) {
+        if core.contains(checked_type(c).as_str()) == (tier == Tier::Core) {
             out.push_str(c);
             out.push_str("\n\n");
         }
     }
     out.push_str(post);
-    out.push_str("\n\n#endif  // EKT_H\n\n#endif  /* EKT_CORE_H */\n");
+    out.push_str(match tier {
+        Tier::Core => "\n\n#endif  // EKT_H\n\n#endif  /* EKT_CORE_H */\n",
+        Tier::Experimental => "\n\n#endif  // EKT_H\n\n#endif  /* EKT_EXPERIMENTAL_H */\n",
+    });
     out
 }
 
@@ -234,16 +347,16 @@ fn read(name: &str) -> String {
         .replace("\r\n", "\n")
 }
 
-#[test]
-fn core_header_is_generated_from_ekt_h() {
-    let want = generate(&read("ekt.h"));
-    let path = include_dir().join("ekt_core.h");
+/// Rewrite (`EKT_WRITE_CORE_HEADER`) or check one generated header.
+fn check_generated(file: &str, tier: Tier) {
+    let want = generate(&read("ekt.h"), tier);
+    let path = include_dir().join(file);
     if std::env::var_os("EKT_WRITE_CORE_HEADER").is_some() {
         std::fs::write(&path, &want).unwrap();
         println!("wrote {}", path.display());
         return;
     }
-    let got = read("ekt_core.h");
+    let got = read(file);
     if got != want {
         let full = read("ekt.h");
         let ekt: BTreeSet<&str> = chunks(&full).into_iter().map(unguard).collect();
@@ -258,11 +371,96 @@ fn core_header_is_generated_from_ekt_h() {
             })
             .collect();
         panic!(
-            "include/ekt_core.h is out of date with include/ekt.h; declarations not \
-             byte-identical to ekt.h: {drifted:#?}\nRegenerate with \
+            "include/{file} is out of date with include/ekt.h or docs/api-1.0-core.txt; \
+             declarations not byte-identical to ekt.h: {drifted:#?}\nRegenerate with \
              EKT_WRITE_CORE_HEADER=1 cargo test -p ekit-ffi --no-default-features --test core_header"
         );
     }
+}
+
+#[test]
+fn core_header_is_generated_from_ekt_h() {
+    check_generated("ekt_core.h", Tier::Core);
+}
+
+#[test]
+fn experimental_header_is_generated_from_ekt_h() {
+    check_generated("ekt_experimental.h", Tier::Experimental);
+}
+
+/// The names a header declares outside comments: functions, `typedef`s and
+/// `#define EKT_*` constants (the include guards and layout macros aside).
+fn declarations(header: &str) -> BTreeSet<String> {
+    let ident = |s: &str| -> String {
+        s.chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect()
+    };
+    let mut out = BTreeSet::new();
+    for line in header
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//") && !is_marker_line(l))
+        .map(undeprecate)
+    {
+        if let Some(rest) = line.strip_prefix("#define ") {
+            let name = ident(rest);
+            if !name.ends_with("_H") && !name.starts_with("EKT_LAYOUT") && name != "EKT_ALIGNOF" {
+                out.insert(name);
+            }
+        } else if let Some(rest) = line
+            .strip_prefix("typedef struct ")
+            .or_else(|| line.strip_prefix("typedef enum "))
+        {
+            out.insert(ident(rest));
+        } else if let Some(at) = line.strip_prefix("typedef ").and_then(|c| c.find("(*")) {
+            out.insert(ident(&line["typedef ".len() + at + 2..]));
+        } else if !line.starts_with(' ') {
+            if let Some(at) = line.find("ekt_") {
+                if line[at..].contains('(') {
+                    out.insert(ident(&line[at..]));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Nothing is lost or invented in the split: `ekt_core.h` and
+/// `ekt_experimental.h` together declare exactly what `ekt.h` declares, and
+/// no name is in both.
+#[test]
+fn core_and_experimental_declare_exactly_ekt_h() {
+    let full = declarations(&read("ekt.h"));
+    let core = declarations(&read("ekt_core.h"));
+    let experimental = declarations(&read("ekt_experimental.h"));
+    let both: Vec<_> = core.intersection(&experimental).collect();
+    assert!(both.is_empty(), "declared in both headers: {both:?}");
+    let union: BTreeSet<String> = core.union(&experimental).cloned().collect();
+    let lost: Vec<_> = full.difference(&union).collect();
+    let extra: Vec<_> = union.difference(&full).collect();
+    assert!(
+        lost.is_empty(),
+        "in ekt.h but in neither split header: {lost:?}"
+    );
+    assert!(
+        extra.is_empty(),
+        "in a split header but not in ekt.h: {extra:?}"
+    );
+}
+
+/// The 1.0 core stays small: at most 40 functions, reserved slots included
+/// (`scripts/check-core-api.py` checks the same in the lint job).
+#[test]
+fn core_tier_has_at_most_40_functions() {
+    let slots = CORE_FUNCTIONS
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .count();
+    assert!(
+        slots <= 40,
+        "{slots} core functions and reserved slots; the cap is 40"
+    );
 }
 
 /// Every `Ekt*` type and `EKT_*` constant a core declaration names (outside
@@ -270,7 +468,7 @@ fn core_header_is_generated_from_ekt_h() {
 #[test]
 fn core_tier_is_closed() {
     let ekt_h = read("ekt.h");
-    let core: BTreeSet<&str> = CORE.iter().copied().collect();
+    let core = core();
     let mut variants = BTreeSet::new();
     let mut used = BTreeSet::new();
     for chunk in chunks(&ekt_h) {
@@ -302,7 +500,7 @@ fn core_tier_is_closed() {
         .collect();
     assert!(
         open.is_empty(),
-        "core declarations use names outside CORE: {open:?}"
+        "core declarations use names outside the core tier: {open:?}"
     );
 }
 
@@ -312,7 +510,7 @@ fn core_tier_is_closed() {
 #[test]
 fn ekt_h_skips_exactly_the_core_types_after_ekt_core_h() {
     let ekt_h = read("ekt.h");
-    let core: BTreeSet<&str> = CORE.iter().copied().collect();
+    let core = core();
     for chunk in chunks(&ekt_h) {
         let Some(name) = declared_name(chunk) else {
             continue;

@@ -58,30 +58,43 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --all --check
       - name: cargo check
-        run: cargo check --locked --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote
       - name: cargo clippy
         # On failure the lints go into the run's annotations: the log host
         # is not always reachable, the annotations always are.
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
             { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
             if [ -s lints.txt ]; then
               echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
             fi
             exit 1
           }
-      - name: ekt.h and ekt_core.h mix in either order (C99, C11, C++11)
+      - name: 1.0 core API is the allowlist, at most 40 functions
+        run: python3 scripts/check-core-api.py
+      - name: ekt.h, ekt_core.h and ekt_experimental.h mix in any order (C99, C11, C++11)
         working-directory: crates/ekit-ffi
         run: |
-          for def in "" -DEKT_FULL_FIRST; do
+          for order in 0 1 2 3 4 5 6; do
             for std in c99 c11; do
-              cc -std=$std -Wall -Wextra -Werror -pedantic -I include $def \
+              cc -std=$std -Wall -Wextra -Werror -pedantic -I include -DEKT_ORDER=$order \
                 -fsyntax-only examples/c/mixed_headers.c
             done
-            c++ -std=c++11 -Wall -Wextra -Werror -I include $def \
+            c++ -std=c++11 -Wall -Wextra -Werror -I include -DEKT_ORDER=$order \
               -fsyntax-only -x c++ examples/c/mixed_headers.c
+          done
+      - name: EKT_DEPRECATED warns on the deprecated think calls, EKT_NO_DEPRECATION_WARNINGS silences it
+        working-directory: crates/ekit-ffi
+        run: |
+          mkdir -p "$RUNNER_TEMP/dep"
+          printf '#include "ekt.h"\nvoid f(void);\nvoid f(void) { (void)ekt_thinker_think_cpu; }\n' > "$RUNNER_TEMP/dep/dep.c"
+          for c in "cc -std=c99" "cc -std=c11" "c++ -std=c++11 -x c++" "c++ -std=c++14 -x c++"; do
+            if $c -Wall -Wextra -Werror -I include -fsyntax-only "$RUNNER_TEMP/dep/dep.c" 2>/dev/null; then
+              echo "::error::$c: no deprecation warning for ekt_thinker_think_cpu"; exit 1
+            fi
+            $c -Wall -Wextra -Werror -I include -DEKT_NO_DEPRECATION_WARNINGS -fsyntax-only "$RUNNER_TEMP/dep/dep.c"
           done
       - name: cargo doc (broken links fail)
         # Without the gpu feature, as most users build it: a link to a
@@ -110,7 +123,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1
       - name: cargo test
         run: |
-          cargo test --locked --workspace -- --nocapture 2>&1 | tee test.log
+          cargo test --locked --workspace --features ekit-ffi/gpu,ekit-ffi/remote -- --nocapture 2>&1 | tee test.log
           if grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped; it must run on lavapipe"
             exit 1
@@ -140,7 +153,7 @@ jobs:
           cargo run --locked --release -q -p ekit-core --features gpu --example crowd_vs_script -- --rows 16384 2>&1 | tee -a measure.md
           echo "::notice title=measurement ($RUNNER_OS)::$(sed 's/%/%25/g' measure.md | awk '{printf "%s%%0A", $0}')"
       - name: Build ekit-ffi and the ekt-host helper
-        run: cargo build --locked -p ekit-ffi -p ekit-remote
+        run: cargo build --locked -p ekit-ffi -p ekit-remote --features ekit-ffi/gpu,ekit-ffi/remote
       - name: Build and run C smoke test
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -179,6 +192,20 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_core_smoke
           ./target/ekt_core_smoke 2>&1 | tee core_smoke.log
           grep -q '^ok: ' core_smoke.log
+      - name: Build and run C ekt_think example (args struct, every 1.0 option)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/think_args.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_think_args
+          ./target/ekt_think_args 2>&1 | tee think_args.log
+          grep -q '^ok: ' think_args.log
+      - name: Build and run the C rollback example (snapshot, restore, rule spans)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/rollback.c target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_rollback
+          ./target/ekt_rollback 2>&1 | tee rollback.log
+          grep -q '^ok: ' rollback.log
       - name: Build and run C console smoke (game allocator, log sink, clock, memory I/O)
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -255,6 +282,20 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_core_smoke_cpu_only
           ./target/ekt_core_smoke_cpu_only 2>&1 | tee core_smoke_cpu_only.log
           grep -q '^ok: ' core_smoke_cpu_only.log
+      - name: Build and run the C ekt_think example against it
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/think_args.c target/release/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_think_args_cpu_only
+          ./target/ekt_think_args_cpu_only 2>&1 | tee think_args_cpu_only.log
+          grep -q '^ok: ' think_args_cpu_only.log
+      - name: Build and run the C rollback example (snapshot, restore, rule spans)
+        run: |
+          cc -std=c99 -Wall -Wextra -Werror -pedantic -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/c/rollback.c target/release/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_rollback_cpu_only
+          ./target/ekt_rollback_cpu_only 2>&1 | tee rollback_cpu_only.log
+          grep -q '^ok: ' rollback_cpu_only.log
       - name: Build and run the C sync-tracer demo against it
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -274,8 +315,9 @@ jobs:
           cargo clippy -p ekit-ffi --no-default-features --features console --all-targets -- -D warnings
           cargo test -p ekit-ffi --no-default-features --features console
           # `console` refuses the GPU engine and the helper process.
-          if cargo check -p ekit-ffi --features console 2> console_gpu.log; then
-            echo "::error::--features console with the default features must not build"
+          # (The default features are CPU-only now, so ask for gpu and remote.)
+          if cargo check -p ekit-ffi --features console,gpu,remote 2> console_gpu.log; then
+            echo "::error::--features console with gpu and remote must not build"
             exit 1
           fi
           grep -q 'the `console` feature is the CPU-only build' console_gpu.log
@@ -509,9 +551,10 @@ jobs:
         run: cbindgen --config cbindgen.toml --crate ekit-ffi --output include/ekt.h
       - name: Fail if header changed
         run: git diff --exit-code -- crates/ekit-ffi/include/ekt.h
-      - name: ekt_core.h is byte-identical to its declarations in ekt.h
-        # The core tier is generated from the (just regenerated) full header;
-        # this fails on any drift and names the declarations that differ.
+      - name: ekt_core.h and ekt_experimental.h are byte-identical to their declarations in ekt.h
+        # Both are generated from the (just regenerated) full header and
+        # docs/api-1.0-core.txt; this fails on any drift and names the
+        # declarations that differ.
         run: cargo test --locked -p ekit-ffi --no-default-features --test core_header
 
   msrv:
@@ -581,14 +624,14 @@ jobs:
       - name: Probe GPU adapters
         run: cargo run --locked -p ekit-core --features gpu --example adapter_probe
       - name: cargo check
-        run: cargo check --locked --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote
       - name: cargo clippy
         # On failure the lints go into the run's annotations: the log host
         # is not always reachable, the annotations always are.
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
             { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
             if [ -s lints.txt ]; then
               echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
@@ -597,7 +640,7 @@ jobs:
           }
       - name: cargo test
         run: |
-          cargo test --locked --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked --workspace --features ekit-ffi/gpu,ekit-ffi/remote --no-fail-fast -- --nocapture 2>&1 | tee test.log
           if [ "$EKT_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped although EKT_REQUIRE_GPU=1"
             exit 1
@@ -630,7 +673,7 @@ jobs:
         run: |
           # Force rustc to run so it prints the link line for the staticlib.
           touch crates/ekit-ffi/src/lib.rs
-          cargo rustc --locked --color never -p ekit-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          cargo rustc --locked --color never -p ekit-ffi --features gpu,remote --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1)
           if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
           echo "native-static-libs: $libs"
@@ -643,7 +686,7 @@ jobs:
           EKT_HOST_PATH: target/debug/ekt-host
         run: |
           read -r -a libs <<< "$EKT_NATIVE_LIBS"
-          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke console_smoke; do
+          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke think_args console_smoke; do
             clang -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
               "crates/ekit-ffi/examples/c/$ex.c" target/debug/libekt.a "${libs[@]}" \
               -o "target/ekt_$ex"
@@ -704,14 +747,14 @@ jobs:
       - name: Probe GPU adapters
         run: cargo run --locked -p ekit-core --features gpu --example adapter_probe
       - name: cargo check
-        run: cargo check --locked --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote
       - name: cargo clippy
         # On failure the lints go into the run's annotations: the log host
         # is not always reachable, the annotations always are.
         shell: bash
         run: |
           set -o pipefail
-          cargo clippy --locked --workspace --all-targets --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
+          cargo clippy --locked --workspace --all-targets --features ekit-ffi/gpu,ekit-ffi/remote --message-format=short -- -D warnings 2>&1 | tee clippy.log || {
             { tr -d '\r' < clippy.log | grep -vE "^\s*(Compiling|Checking|Blocking|Downloaded|Downloading|Updating)" || true; } | tail -40 > lints.txt
             if [ -s lints.txt ]; then
               echo "::error title=clippy::$(sed 's/%/%25/g' lints.txt | awk '{printf "%s%%0A", $0}')"
@@ -720,7 +763,7 @@ jobs:
           }
       - name: cargo test
         run: |
-          cargo test --locked --workspace --no-fail-fast -- --nocapture 2>&1 | tee test.log
+          cargo test --locked --workspace --features ekit-ffi/gpu,ekit-ffi/remote --no-fail-fast -- --nocapture 2>&1 | tee test.log
           if [ "$EKT_REQUIRE_GPU" = "1" ] && grep -q 'SKIP' test.log; then
             echo "::error::a GPU test skipped although EKT_REQUIRE_GPU=1"
             exit 1
@@ -743,7 +786,7 @@ jobs:
       - name: Build ekit-ffi (cdylib + staticlib) and query native libs
         run: |
           touch crates/ekit-ffi/src/lib.rs
-          cargo rustc --locked --color never -p ekit-ffi --lib -- --print native-static-libs 2>&1 | tee native.log
+          cargo rustc --locked --color never -p ekit-ffi --features gpu,remote --lib -- --print native-static-libs 2>&1 | tee native.log
           libs=$(sed -n 's/.*native-static-libs: //p' native.log | tail -n 1 | tr -d '\r')
           if [ -z "$libs" ]; then echo "::error::no native-static-libs line"; exit 1; fi
           echo "native-static-libs: $libs"

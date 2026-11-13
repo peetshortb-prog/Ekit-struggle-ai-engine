@@ -12,7 +12,7 @@
  * GPU buffers are created (ekt_engine_warmup at load included), and prints one "ok:" line with the per-dispatch
  * times measured against the cap and the watchdog's overrun count.
  * Build (Linux):
- *   cargo build -p ekit-ffi
+ *   cargo build -p ekit-ffi --features gpu
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
  *      crates/ekit-ffi/examples/c/tick_loop.c target/debug/libekt.a \
  *      -lpthread -ldl -lm -o target/ekt_tick_loop && ./target/ekt_tick_loop
@@ -21,6 +21,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* Calls the deprecated ekt_thinker_think_* wrappers on purpose (they stay
+ * in the ABI): silence their EKT_DEPRECATED warnings for -Werror builds. */
+#define EKT_NO_DEPRECATION_WARNINGS
 #include "ekt.h"
 
 #define M 256u

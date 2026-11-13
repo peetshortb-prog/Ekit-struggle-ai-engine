@@ -1,0 +1,3089 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.5.0",
+  "id": "think/args-candidates",
+  "kind": "think",
+  "description": "ekt_think with candidate scoring: each row's verbs are scored against its own run of a flat candidate list (up to 40 here, past the 32 target slots) with the brain's target lines and curves, like target slots; candidates for one verb only; a NaN feature ranks last; the winning index is returned",
+  "covers": ["target", "target curve", "candidates", "candidate index", "min_commit", "cooldown"],
+  "brain": {
+    "text": "# Ekit Brain v1 - sample role: one rifleman in a squad.\n#\n# Each action's score is   bias + sum(feature * weight).\n# Features not listed under an action weigh 0.\n# The supervisor then applies the game's legal list (an unlisted action never wins),\n# falls back to safe_action when the winner is under confidence_threshold,\n# and forces survive_action while the game raises an interrupt.\n# switch_cost is taken off every action except the one the NPC is already doing.\n#\n# Verb x target: the game nominates up to 32 targets, each with the\n# target_features below. Every legal verb is scored against every legal\n# target:  action score + target_score + sum(target feature * target weight).\n# Each verb keeps its best target, so 'advance' can pick the nearest enemy\n# while 'flank' picks the least dangerous one.\n# Goals (optional, CPU thinker with a resident table): each resident keeps one\n# goal. While it is active every action's score also gets\n#   goal_weight * advance <action>   (+ plan_bonus for the plan's next step).\n# A goal is picked by   bias + sum(feature * weight),   is done at\n# complete_at progress, and is dropped after deadline pulses. A goal's own\n# 'target <feature> <weight>' lines pick the target it is aimed at. While the game\n# raises an interrupt the resident switches to interrupt_goal; when it clears,\n# the old goal comes back with its progress.\n# Styles (optional): 'styles = steady, aggressive' names the playstyles; the\n# first is the default and is what the action blocks say. A 'style <name>'\n# block lists only what that style changes: '<action> feature <f> <w>',\n# '<action> bias <b>' or '<action> target <t> <w>'. Each NPC row carries a\n# style_id; while the game raises an interrupt the row is scored with\n# interrupt_style instead, and its own style returns when the flag clears.\n#\n# Curves (optional): a feature line may end with 'curve <kind> <params>' to\n# reshape the value before it is weighed, e.g.\n#   feature threat_level 8.0 curve logistic mid=0.7 k=8\n# (kinds: clamp lo= hi=, step at=, logistic mid= k=, points x:y x:y ...).\n# A feature line may also end with 'times <feature>' to multiply the value by\n# a per-NPC parameter the game sends (see examples/roles/guard_params.brain).\n# This file keeps its weights linear so the numbers below read plainly.\n#\n# Change one number, save, and the decision changes. No Rust, no shader.\n\nbrain_version = 1\nschema_version = 1\nmin_format = 8\nwaypoint_slots = 8\nconfidence_threshold = 0.30\nswitch_cost = 1.5\nsafe_action = hold_cover\nsurvive_action = flee\ngoal_weight = 1.0\nplan_bonus = 1.0\ninterrupt_goal = stay_alive\nfeatures = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress\ntarget_features = distance, threat\nstyles = steady, aggressive\ninterrupt_style = aggressive\n\naction hold_cover\n  bias 0.5\n  feature cover_dist -1.0\n  feature threat_level 0.5\n\naction advance\n  feature hp_ratio 1.0\n  feature ammo_ratio 2.0\n  feature threat_level -1.0\n  feature goal_progress 2.0\n  target distance -0.5 curve logistic mid=2 k=1.5\n\naction flank\n  feature hp_ratio 0.5\n  feature ammo_ratio 1.0\n  feature cover_dist 1.5\n  target threat -1.0\n  min_commit 3\n  cooldown 2\n\naction flee\n  feature hp_ratio -2.0\n  feature threat_level 1.5\n\ngoal take_hill\n  bias 1.0\n  feature ammo_ratio 0.5\n  advance advance 1.0\n  advance flank 0.5\n  plan flank advance advance hold_cover\n  complete_at 4.0\n  deadline 30\n\ngoal resupply\n  bias 1.5\n  feature ammo_ratio -2.0\n  advance hold_cover 1.0\n  complete_at 3.0\n\ngoal stay_alive\n  advance flee 1.0\n  advance hold_cover 0.5\n  complete_at 1000000\n\nstyle aggressive\n  advance feature threat_level 0.5\n  advance bias 1.0\n  flank target threat -0.2\n  hold_cover bias -0.5\n"
+  },
+  "adapter": "# Ekit Observation Adapter v1 - maps this game's fields onto the brain's features.\n#\n#   map <game field> -> <brain feature> scale=<s> bias=<b> default=<d>\n#\n# feature = raw * scale + bias. Send NaN for a field the game does not have\n# this frame and the default is used. A row of the wrong length, or with an\n# infinite value, fails that row only: the NPC keeps its last decision.\nschema_version = 1\nmap health    -> hp_ratio      scale=0.01 bias=0.0 default=1.0\nmap rounds    -> ammo_ratio    scale=0.1  bias=0.0 default=0.5\nmap cover_m   -> cover_dist    scale=0.2  bias=0.0 default=0.25\nmap danger    -> threat_level  scale=1.0  bias=0.0 default=0.0\nmap objective -> goal_progress scale=1.0  bias=0.0 default=0.0\n",
+  "max_batch": 12,
+  "calls": [
+    {
+      "state_version": 40,
+      "row_stride": 5,
+      "rows": ["0x42475436", "0x41a72cf1", "0x4077ab18", "0x3f52febc", "0x3f0734a0", "0x41fcf92b", "0x41ebed3b", "0x40c1f014", "0x3f897340", "0x3ef37186", "0x42bf21b9", "0x41cd2f4c", "0x40810c00", "0x3fb55837", "0x3f4f6bd3", "0x42893928", "0x4198bb93", "0x3d9565f0", "0x3f8ad2f0", "0x3eea86f8", "0x414a3429", "0x41a4aa1f", "0x3fec24e4", "0x3fbfe275", "0x3e96b08a", "0x40b2d26b", "0x40e82c5f", "0x3fc2e8c2", "0x3e4e5da0", "0x3e93e884", "0x4287bdae", "0x4101f34e", "0x407cb5b8", "0x3cf8e410", "0x3f34d7e3", "0x41952340", "0x41248b9c", "0x40f2f744", "0x3da82604", "0x3f0e1823", "0x42bf44f5", "0x419f57b3", "0x40e6c2c9", "0x3f204a0f", "0x3e6ac60c", "0x423fb9af", "0x409da634", "0x40d88aff", "0x3f17836e", "0x3e0c2244", "0x40c366ce", "0x41048a34", "0x410fa1a5", "0x3f703e2c", "0x3f009100", "0x4285b918", "0x416edbfc", "0x40b01aed", "0x3f95ffc1", "0x3ed9fb64"],
+      "candidates": [
+        {
+          "npc_id": 300,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 301,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 302,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 303,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 304,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 305,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 306,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 307,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 308,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 309,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 310,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 311,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 1,
+            "target_id": 10100,
+            "waypoint_id": 70,
+            "score": "0x3f76c701"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10200,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10308,
+            "waypoint_id": 70,
+            "score": "0x3f527f81"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10400,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 10521,
+            "waypoint_id": 70,
+            "score": "0x3f29b7ef"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3adc94ac"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10700,
+            "waypoint_id": 70,
+            "score": "0x3f22146a"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10802,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10926,
+            "waypoint_id": 70,
+            "score": "0x3f3bf6a2"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 11002,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 11109,
+            "waypoint_id": 70,
+            "score": "0x3f1bd58f"
+          }
+        ],
+        "report": {
+          "rows_processed": 12,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 12,
+          "used_gpu": 0,
+          "state_version": 40
+        },
+        "traces": [
+          {
+            "npc_id": 300,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 301,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10100,
+            "waypoint_id": 70,
+            "score": "0x3f76c701",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 302,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10200,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 303,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10308,
+            "waypoint_id": 70,
+            "score": "0x3f527f81",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 304,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10400,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 305,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10521,
+            "waypoint_id": 70,
+            "score": "0x3f29b7ef",
+            "top_feature_id": 2,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 306,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3adc94ac",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 307,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10700,
+            "waypoint_id": 70,
+            "score": "0x3f22146a",
+            "top_feature_id": 4,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 308,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10802,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 309,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10926,
+            "waypoint_id": 70,
+            "score": "0x3f3bf6a2",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 310,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11002,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 311,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11109,
+            "waypoint_id": 70,
+            "score": "0x3f1bd58f",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          }
+        ],
+        "candidate_index": [4294967295, 0, 0, 8, 0, 21, 4294967295, 0, 2, 26, 2, 9]
+      },
+      "candidate_runs": [
+        {
+          "first": 0,
+          "count": 0
+        },
+        {
+          "first": 0,
+          "count": 1
+        },
+        {
+          "first": 1,
+          "count": 5
+        },
+        {
+          "first": 6,
+          "count": 40
+        },
+        {
+          "first": 46,
+          "count": 3
+        },
+        {
+          "first": 49,
+          "count": 33
+        },
+        {
+          "first": 82,
+          "count": 0
+        },
+        {
+          "first": 82,
+          "count": 1
+        },
+        {
+          "first": 83,
+          "count": 5
+        },
+        {
+          "first": 88,
+          "count": 40
+        },
+        {
+          "first": 128,
+          "count": 3
+        },
+        {
+          "first": 131,
+          "count": 33
+        }
+      ],
+      "candidate_list": [
+        {
+          "id": 10100,
+          "action_id": 4294967295,
+          "score": "0xbee857b6",
+          "features": ["0x40f13877", "0x3e1711c8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10200,
+          "action_id": 4294967295,
+          "score": "0xbe0501a0",
+          "features": ["0x4084b64a", "0x3b999180", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10201,
+          "action_id": 4294967295,
+          "score": "0xbef95d94",
+          "features": ["0x7fc00000", "0x3f530562", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10202,
+          "action_id": 4294967295,
+          "score": "0x3bfd1880",
+          "features": ["0x3f678000", "0x3f1d31c2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10203,
+          "action_id": 1,
+          "score": "0x3d061180",
+          "features": ["0x4019833a", "0x3f507c2a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10204,
+          "action_id": 4294967295,
+          "score": "0xbe765294",
+          "features": ["0x3f9a1cf8", "0x3ea949a2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10300,
+          "action_id": 4294967295,
+          "score": "0xbebb9e2a",
+          "features": ["0x4010af52", "0x3f3ce681", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10301,
+          "action_id": 4294967295,
+          "score": "0xbdbdec10",
+          "features": ["0x408ce9b9", "0x3f5d6b67", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10302,
+          "action_id": 4294967295,
+          "score": "0x3e8eec6a",
+          "features": ["0x40dd2ec6", "0x3e0150cc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10303,
+          "action_id": 2,
+          "score": "0xbd916778",
+          "features": ["0x408340d5", "0x3f28479b", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10304,
+          "action_id": 4294967295,
+          "score": "0x3d88c338",
+          "features": ["0x401c2614", "0x3f7d0f05", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10305,
+          "action_id": 4294967295,
+          "score": "0x3e150ac4",
+          "features": ["0x40526422", "0x3f6f30d6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10306,
+          "action_id": 4294967295,
+          "score": "0x3e212c64",
+          "features": ["0x40a45386", "0x3eec5884", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10307,
+          "action_id": 2,
+          "score": "0x3ee90084",
+          "features": ["0x4094fbfb", "0x3f1a5c1f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10308,
+          "action_id": 4294967295,
+          "score": "0x3e9eab7a",
+          "features": ["0x3fc43700", "0x3f317789", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10309,
+          "action_id": 4294967295,
+          "score": "0xbe5e9438",
+          "features": ["0x406c3d64", "0x3f58d3b0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10310,
+          "action_id": 4294967295,
+          "score": "0x3ef232d8",
+          "features": ["0x40b56fe3", "0x3e6f94b8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10311,
+          "action_id": 2,
+          "score": "0xbd94ea80",
+          "features": ["0x40b093e8", "0x3f24c523", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10312,
+          "action_id": 4294967295,
+          "score": "0x3ede9772",
+          "features": ["0x40a03d1e", "0x3f27b547", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10313,
+          "action_id": 4294967295,
+          "score": "0x3e43ab7c",
+          "features": ["0x40620540", "0x3dc45cd0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10314,
+          "action_id": 4294967295,
+          "score": "0x3e350788",
+          "features": ["0x40a41b91", "0x3e6582e4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10315,
+          "action_id": 2,
+          "score": "0x3eed944e",
+          "features": ["0x40b6a958", "0x3f1eb371", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10316,
+          "action_id": 4294967295,
+          "score": "0xbefe3aae",
+          "features": ["0x3e84f6b0", "0x3d35e710", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10317,
+          "action_id": 4294967295,
+          "score": "0xbeeb0786",
+          "features": ["0x408e4a7c", "0x3f62647a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10318,
+          "action_id": 4294967295,
+          "score": "0xbe4fe93c",
+          "features": ["0x40f87200", "0x3edc8be0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10319,
+          "action_id": 2,
+          "score": "0x3eb9516c",
+          "features": ["0x40d63691", "0x3e1e5a4c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10320,
+          "action_id": 4294967295,
+          "score": "0x3d0f5860",
+          "features": ["0x3f25b220", "0x3f6ac1d2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10321,
+          "action_id": 4294967295,
+          "score": "0x3ebb21c8",
+          "features": ["0x4089c665", "0x3f717460", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10322,
+          "action_id": 4294967295,
+          "score": "0x3ea1357e",
+          "features": ["0x40525a52", "0x3e3bb9b0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10323,
+          "action_id": 2,
+          "score": "0x3e7b3a28",
+          "features": ["0x3f654540", "0x3f05a06d", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10324,
+          "action_id": 4294967295,
+          "score": "0xbbc8c780",
+          "features": ["0x40da420f", "0x3f1646b0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10325,
+          "action_id": 4294967295,
+          "score": "0x3e9228c2",
+          "features": ["0x403970ba", "0x3f107216", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10326,
+          "action_id": 4294967295,
+          "score": "0x3e247844",
+          "features": ["0x403a6bc6", "0x3f41755e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10327,
+          "action_id": 2,
+          "score": "0xbc8a3320",
+          "features": ["0x40e96876", "0x3ee0b7d6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10328,
+          "action_id": 4294967295,
+          "score": "0x3d857d30",
+          "features": ["0x3f7de530", "0x3e49170c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10329,
+          "action_id": 4294967295,
+          "score": "0x3ebb626e",
+          "features": ["0x4096f8c4", "0x3ec5ecca", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10330,
+          "action_id": 4294967295,
+          "score": "0xbecb8a96",
+          "features": ["0x3f525f18", "0x3f414dab", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10331,
+          "action_id": 2,
+          "score": "0x3efacd8a",
+          "features": ["0x408e6b91", "0x3f64f173", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10332,
+          "action_id": 4294967295,
+          "score": "0xbe4620d0",
+          "features": ["0x40b97a3e", "0x3f6aa1ec", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10333,
+          "action_id": 4294967295,
+          "score": "0x3e412ed4",
+          "features": ["0x40d38c50", "0x3f2ba383", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10334,
+          "action_id": 4294967295,
+          "score": "0x3de32db8",
+          "features": ["0x3f9384e4", "0x3f742b9a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10335,
+          "action_id": 2,
+          "score": "0x3e63c934",
+          "features": ["0x40bdade3", "0x3e9aea06", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10336,
+          "action_id": 4294967295,
+          "score": "0x3ea2033c",
+          "features": ["0x40fdabc4", "0x3d819cc8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10337,
+          "action_id": 4294967295,
+          "score": "0xbefef184",
+          "features": ["0x40d2b151", "0x3e2839e4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10338,
+          "action_id": 4294967295,
+          "score": "0x3e141ca4",
+          "features": ["0x4063daea", "0x3e750880", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10339,
+          "action_id": 2,
+          "score": "0x3de73cc0",
+          "features": ["0x3e34f280", "0x3f1e2836", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10400,
+          "action_id": 4294967295,
+          "score": "0xbdd38af8",
+          "features": ["0x409b9d71", "0x3da071b8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10401,
+          "action_id": 4294967295,
+          "score": "0xbe4730cc",
+          "features": ["0x40fb7210", "0x3f3e0e3e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10402,
+          "action_id": 4294967295,
+          "score": "0xbec62c4c",
+          "features": ["0x4095e4a5", "0x3eaf863c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10500,
+          "action_id": 4294967295,
+          "score": "0x3ecea37e",
+          "features": ["0x40d24726", "0x3f53047e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10501,
+          "action_id": 4294967295,
+          "score": "0xbebbd718",
+          "features": ["0x4040003a", "0x3f6ea605", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10502,
+          "action_id": 4294967295,
+          "score": "0x3ea125a6",
+          "features": ["0x40719e2c", "0x3f3b8c86", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10503,
+          "action_id": 0,
+          "score": "0xbeab8974",
+          "features": ["0x40a7a4e7", "0x3e8147a2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10504,
+          "action_id": 4294967295,
+          "score": "0x3ef53fca",
+          "features": ["0x40916e12", "0x3f5a8082", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10505,
+          "action_id": 4294967295,
+          "score": "0xbeed13fc",
+          "features": ["0x40c1a546", "0x3e9c0346", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10506,
+          "action_id": 4294967295,
+          "score": "0xbe85a10e",
+          "features": ["0x408afc23", "0x3f6c3e8a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10507,
+          "action_id": 0,
+          "score": "0xbdbf1b20",
+          "features": ["0x40e505f9", "0x3f0b3f33", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10508,
+          "action_id": 4294967295,
+          "score": "0xbd2079a0",
+          "features": ["0x40360510", "0x3e3dccb4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10509,
+          "action_id": 4294967295,
+          "score": "0xbe6479a4",
+          "features": ["0x40ce9d9c", "0x3dcdb6c0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10510,
+          "action_id": 4294967295,
+          "score": "0xbe967c42",
+          "features": ["0x4081acd1", "0x3f7440db", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10511,
+          "action_id": 0,
+          "score": "0xbe7ede68",
+          "features": ["0x40934b44", "0x3ec5c8c2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10512,
+          "action_id": 4294967295,
+          "score": "0x3e962330",
+          "features": ["0x40531afa", "0x3f41ef77", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10513,
+          "action_id": 4294967295,
+          "score": "0x3dce3f20",
+          "features": ["0x405d50b0", "0x3f5fec02", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10514,
+          "action_id": 4294967295,
+          "score": "0xbef46498",
+          "features": ["0x40d89107", "0x3e92ff4e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10515,
+          "action_id": 0,
+          "score": "0xbec757fc",
+          "features": ["0x40be2d0e", "0x3eff2326", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10516,
+          "action_id": 4294967295,
+          "score": "0x3e45cb84",
+          "features": ["0x3e822d10", "0x3e9178d4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10517,
+          "action_id": 4294967295,
+          "score": "0x3e65b98c",
+          "features": ["0x40e50410", "0x3f11e7e3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10518,
+          "action_id": 4294967295,
+          "score": "0x3cae5f40",
+          "features": ["0x3ff379e0", "0x3f16ba80", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10519,
+          "action_id": 0,
+          "score": "0xbea8e34e",
+          "features": ["0x3f7aa3e8", "0x3c811460", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10520,
+          "action_id": 4294967295,
+          "score": "0x3e1f58f8",
+          "features": ["0x4097ff44", "0x3f05c9d3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10521,
+          "action_id": 4294967295,
+          "score": "0x3ea3e4ea",
+          "features": ["0x40c57c11", "0x3da11870", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10522,
+          "action_id": 4294967295,
+          "score": "0xbe94d984",
+          "features": ["0x3f9e6e5c", "0x3f46f0fc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10523,
+          "action_id": 0,
+          "score": "0xbee0ff52",
+          "features": ["0x40b5fdae", "0x3f7dda3f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10524,
+          "action_id": 4294967295,
+          "score": "0xbc9fa320",
+          "features": ["0x3f37ad70", "0x3f74a18f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10525,
+          "action_id": 4294967295,
+          "score": "0xbd850330",
+          "features": ["0x40f536cb", "0x3f2389f8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10526,
+          "action_id": 4294967295,
+          "score": "0xbe331d88",
+          "features": ["0x404e2aba", "0x3d4f3f10", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10527,
+          "action_id": 0,
+          "score": "0x3e44e0e8",
+          "features": ["0x409535ea", "0x3f3db49a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10528,
+          "action_id": 4294967295,
+          "score": "0xbce20000",
+          "features": ["0x40401728", "0x3e91ac40", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10529,
+          "action_id": 4294967295,
+          "score": "0x3b604000",
+          "features": ["0x40e9d6b7", "0x3c919a60", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10530,
+          "action_id": 4294967295,
+          "score": "0x3e9de6ae",
+          "features": ["0x3f4975c0", "0x3f18ef25", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10531,
+          "action_id": 0,
+          "score": "0x3e9e3e64",
+          "features": ["0x406c8018", "0x3f3eaba6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10532,
+          "action_id": 4294967295,
+          "score": "0x3d4a8440",
+          "features": ["0x40b09563", "0x3ece85d4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10700,
+          "action_id": 4294967295,
+          "score": "0xbe846d76",
+          "features": ["0x408755ec", "0x3ea87ad2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10800,
+          "action_id": 4294967295,
+          "score": "0x3ed47262",
+          "features": ["0x3ffa1620", "0x3f32067a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10801,
+          "action_id": 4294967295,
+          "score": "0xbe2e4cf4",
+          "features": ["0x3fbab1c4", "0x3eb28ff6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10802,
+          "action_id": 4294967295,
+          "score": "0x3e55d620",
+          "features": ["0x3ff82658", "0x3dc1f8a8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10803,
+          "action_id": 3,
+          "score": "0xbe5bfa7c",
+          "features": ["0x40b0beed", "0x3e0304e0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10804,
+          "action_id": 4294967295,
+          "score": "0x3dbdadf0",
+          "features": ["0x40e73c7e", "0x3f58ced3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10900,
+          "action_id": 4294967295,
+          "score": "0xbeeda5c0",
+          "features": ["0x3fdb80d0", "0x3df21540", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10901,
+          "action_id": 4294967295,
+          "score": "0x3eff0f24",
+          "features": ["0x40e3fa65", "0x3f2adc41", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10902,
+          "action_id": 4294967295,
+          "score": "0xbeb4eed8",
+          "features": ["0x3f9a74bc", "0x3e57d218", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10903,
+          "action_id": 0,
+          "score": "0x3b63ab00",
+          "features": ["0x406a0c32", "0x3f2b8703", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10904,
+          "action_id": 4294967295,
+          "score": "0x3e5ebad8",
+          "features": ["0x3f3ff6a0", "0x3f61f49e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10905,
+          "action_id": 4294967295,
+          "score": "0x3e3c40cc",
+          "features": ["0x3f7d89c0", "0x3e8ecf10", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10906,
+          "action_id": 4294967295,
+          "score": "0x3d96eb90",
+          "features": ["0x4003b448", "0x3f594ef5", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10907,
+          "action_id": 0,
+          "score": "0xbec659f2",
+          "features": ["0x3eb17440", "0x3e01e300", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10908,
+          "action_id": 4294967295,
+          "score": "0xbe201d90",
+          "features": ["0x40c1c8b8", "0x3e457c40", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10909,
+          "action_id": 4294967295,
+          "score": "0xbea449e2",
+          "features": ["0x4070367c", "0x3f22b6f8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10910,
+          "action_id": 4294967295,
+          "score": "0x3d6ff9d0",
+          "features": ["0x3edeafb0", "0x3e0e11b4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10911,
+          "action_id": 0,
+          "score": "0xbb83dc80",
+          "features": ["0x4010101a", "0x3e2258fc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10912,
+          "action_id": 4294967295,
+          "score": "0x3e382efc",
+          "features": ["0x40a3e344", "0x3f179f65", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10913,
+          "action_id": 4294967295,
+          "score": "0x3e9909e2",
+          "features": ["0x3e157420", "0x3e64c6c0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10914,
+          "action_id": 4294967295,
+          "score": "0xbe22aae8",
+          "features": ["0x40d73bba", "0x3dbad6c8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10915,
+          "action_id": 0,
+          "score": "0xbd5223d0",
+          "features": ["0x40ccc05a", "0x3d94f3f8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10916,
+          "action_id": 4294967295,
+          "score": "0x3da9b348",
+          "features": ["0x4067a5c0", "0x3ec13dc0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10917,
+          "action_id": 4294967295,
+          "score": "0x3e3edfac",
+          "features": ["0x4021dbc8", "0x3f3fe1a5", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10918,
+          "action_id": 4294967295,
+          "score": "0x3e719c78",
+          "features": ["0x40983718", "0x3f52e453", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10919,
+          "action_id": 0,
+          "score": "0xbe640b38",
+          "features": ["0x40bd23f1", "0x3f56df5d", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10920,
+          "action_id": 4294967295,
+          "score": "0xbe9390d0",
+          "features": ["0x40fa29d3", "0x3f3a10a4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10921,
+          "action_id": 4294967295,
+          "score": "0x3eae6d48",
+          "features": ["0x3f9aaa68", "0x3eebc742", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10922,
+          "action_id": 4294967295,
+          "score": "0xbec9ae08",
+          "features": ["0x3dcfdb00", "0x3e9b76cc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10923,
+          "action_id": 0,
+          "score": "0xbebe9860",
+          "features": ["0x40aa7d79", "0x3d35c9a0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10924,
+          "action_id": 4294967295,
+          "score": "0x3e89d57c",
+          "features": ["0x403836ca", "0x3ed7dc3c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10925,
+          "action_id": 4294967295,
+          "score": "0xbe0c9f0c",
+          "features": ["0x3f8e5548", "0x3f4bd8d9", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10926,
+          "action_id": 4294967295,
+          "score": "0x3eb453cc",
+          "features": ["0x40a778d3", "0x3e58dff0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10927,
+          "action_id": 0,
+          "score": "0xbebd34b4",
+          "features": ["0x40d288fd", "0x3f4487f5", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10928,
+          "action_id": 4294967295,
+          "score": "0xbe881296",
+          "features": ["0x408a4dbc", "0x3ecf56d0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10929,
+          "action_id": 4294967295,
+          "score": "0x3e83b2a8",
+          "features": ["0x401acbee", "0x3e41601c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10930,
+          "action_id": 4294967295,
+          "score": "0x3d83a4c8",
+          "features": ["0x40bf285e", "0x3df13980", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10931,
+          "action_id": 0,
+          "score": "0x3e5a92c4",
+          "features": ["0x40ce9c91", "0x3f626c7a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10932,
+          "action_id": 4294967295,
+          "score": "0xbe974650",
+          "features": ["0x3e387400", "0x3df93488", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10933,
+          "action_id": 4294967295,
+          "score": "0x3cea8dc0",
+          "features": ["0x400454da", "0x3c371cc0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10934,
+          "action_id": 4294967295,
+          "score": "0x3d350f90",
+          "features": ["0x403e88f4", "0x3f00807c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10935,
+          "action_id": 0,
+          "score": "0xbe1f924c",
+          "features": ["0x3f443b68", "0x3f2e1f42", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10936,
+          "action_id": 4294967295,
+          "score": "0xbdc27998",
+          "features": ["0x409d0a1b", "0x3ea24966", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10937,
+          "action_id": 4294967295,
+          "score": "0xbe8e359c",
+          "features": ["0x3f9da758", "0x3e1d8574", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10938,
+          "action_id": 4294967295,
+          "score": "0x3e750c40",
+          "features": ["0x40c4ff40", "0x3e932618", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10939,
+          "action_id": 0,
+          "score": "0xbebee72a",
+          "features": ["0x40d4e62b", "0x3f57a495", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11000,
+          "action_id": 4294967295,
+          "score": "0xbe762ddc",
+          "features": ["0x409fe8d8", "0x3edc4106", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11001,
+          "action_id": 4294967295,
+          "score": "0x3d8d97a0",
+          "features": ["0x407811a2", "0x3e4b9338", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11002,
+          "action_id": 4294967295,
+          "score": "0x3ea18090",
+          "features": ["0x40453ba6", "0x3f3387ca", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11100,
+          "action_id": 4294967295,
+          "score": "0xbcc77bc0",
+          "features": ["0x3fce977c", "0x3f1d7720", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11101,
+          "action_id": 4294967295,
+          "score": "0x3d838658",
+          "features": ["0x4052b1ac", "0x3e8eea70", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11102,
+          "action_id": 4294967295,
+          "score": "0xbee9c6e4",
+          "features": ["0x3f9be878", "0x3ee3a7ce", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11103,
+          "action_id": 2,
+          "score": "0xbe5fa2ec",
+          "features": ["0x40055676", "0x3f645f54", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11104,
+          "action_id": 4294967295,
+          "score": "0x3db45f50",
+          "features": ["0x3fe048dc", "0x3e51b3ec", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11105,
+          "action_id": 4294967295,
+          "score": "0x3e403090",
+          "features": ["0x40d2ab2a", "0x3eccaf0e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11106,
+          "action_id": 4294967295,
+          "score": "0xbec87f52",
+          "features": ["0x40a45fe1", "0x3cb411e0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11107,
+          "action_id": 2,
+          "score": "0x3e9424a2",
+          "features": ["0x400d79ce", "0x3e91d12c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11108,
+          "action_id": 4294967295,
+          "score": "0xbee42bf2",
+          "features": ["0x40fb6f3a", "0x3f5a6ad8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11109,
+          "action_id": 4294967295,
+          "score": "0x3ee04cdc",
+          "features": ["0x40f6111b", "0x3d9698b0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11110,
+          "action_id": 4294967295,
+          "score": "0x3d6e4e00",
+          "features": ["0x3fa4bff0", "0x3f3a14e0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11111,
+          "action_id": 2,
+          "score": "0x3e3ef2f8",
+          "features": ["0x40ea8f11", "0x3eeb73b0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11112,
+          "action_id": 4294967295,
+          "score": "0xbe8c46ec",
+          "features": ["0x40a112fb", "0x3f16ddac", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11113,
+          "action_id": 4294967295,
+          "score": "0x3ed58bf2",
+          "features": ["0x407b405e", "0x3f7b660a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11114,
+          "action_id": 4294967295,
+          "score": "0xbe045f9c",
+          "features": ["0x409c67c1", "0x3e9617c4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11115,
+          "action_id": 2,
+          "score": "0x3e235c44",
+          "features": ["0x3fe525e0", "0x3ef5dc08", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11116,
+          "action_id": 4294967295,
+          "score": "0xbe345d64",
+          "features": ["0x3fac32f0", "0x3d13c920", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11117,
+          "action_id": 4294967295,
+          "score": "0xbea59282",
+          "features": ["0x40e8c2e9", "0x3d295ae0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11118,
+          "action_id": 4294967295,
+          "score": "0x3e96cd44",
+          "features": ["0x4067ece0", "0x3f57b83b", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11119,
+          "action_id": 2,
+          "score": "0xbea4d13e",
+          "features": ["0x40b1fb40", "0x3f244de4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11120,
+          "action_id": 4294967295,
+          "score": "0x3ec8e39a",
+          "features": ["0x40db069e", "0x3f3d313f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11121,
+          "action_id": 4294967295,
+          "score": "0x3e6c2fbc",
+          "features": ["0x40d8084d", "0x3f71d8a5", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11122,
+          "action_id": 4294967295,
+          "score": "0x3e5759dc",
+          "features": ["0x40b9c965", "0x3ef2c242", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11123,
+          "action_id": 2,
+          "score": "0x3cd90ac0",
+          "features": ["0x40607988", "0x3f1ec691", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11124,
+          "action_id": 4294967295,
+          "score": "0x3dce2610",
+          "features": ["0x400d9f28", "0x3eef1cdc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11125,
+          "action_id": 4294967295,
+          "score": "0x3df1a7b8",
+          "features": ["0x3fa98ec0", "0x3f3d8dd8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11126,
+          "action_id": 4294967295,
+          "score": "0xbee143ac",
+          "features": ["0x40b1240b", "0x3e8bcede", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11127,
+          "action_id": 2,
+          "score": "0x3d723ee0",
+          "features": ["0x40fa5456", "0x3f3205dc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11128,
+          "action_id": 4294967295,
+          "score": "0x3dc23660",
+          "features": ["0x407a959c", "0x3f1fad24", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11129,
+          "action_id": 4294967295,
+          "score": "0x3e368d4c",
+          "features": ["0x4082753c", "0x3ee0f024", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11130,
+          "action_id": 4294967295,
+          "score": "0x3e45c088",
+          "features": ["0x40abb1c9", "0x3f778f0f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11131,
+          "action_id": 2,
+          "score": "0xbe9306b0",
+          "features": ["0x40966597", "0x3f67e42b", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11132,
+          "action_id": 4294967295,
+          "score": "0xbe951b1a",
+          "features": ["0x3fe59fb0", "0x3f2d1d60", "0x00000000", "0x00000000"]
+        }
+      ]
+    },
+    {
+      "state_version": 41,
+      "row_stride": 5,
+      "rows": ["0x416f3554", "0x404ff3a5", "0x40d34aaf", "0x3eea5c04", "0x3f057aef", "0x4222be16", "0x41d3cc3e", "0x40d8f215", "0x3e5c0422", "0x3e8594a0", "0x4236f5a1", "0x40fd7738", "0x40e450d4", "0x3e343b4c", "0x3f65c6ff", "0x42a5974e", "0x413a00b4", "0x40b06556", "0x3f6e6c88", "0x3ea32abc", "0x42ac3f50", "0x41e682a8", "0x40fa885f", "0x3f7c51fa", "0x3e93bd58", "0x42a71e5c", "0x3f76057c", "0x40399772", "0x3ec629ca", "0x3f1da242", "0x42125fff", "0x41bb9f94", "0x40863dd7", "0x3e939300", "0x3f06247d", "0x429cbf61", "0x41826e94", "0x411c15c4", "0x3f840cda", "0x3e873320", "0x42c02450", "0x419de92f", "0x410528ad", "0x3fa8921c", "0x3e053f48", "0x424148c3", "0x41881a86", "0x41017f48", "0x3e35bab0", "0x3f119d5e", "0x42050418", "0x415f9d12", "0x40ed841a", "0x3fb964ef", "0x3f035681", "0x42995ac2", "0x41e9f84e", "0x40605bda", "0x3f049cc8", "0x3f32abed"],
+      "candidates": [
+        {
+          "npc_id": 300,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 301,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 302,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 303,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 304,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 305,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 306,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        },
+        {
+          "npc_id": 307,
+          "trace_sample": 1,
+          "style_id": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 308,
+          "trace_sample": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 309,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 4,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 1, 2, 3]
+        },
+        {
+          "npc_id": 310,
+          "trace_sample": 1,
+          "style_id": 1,
+          "last_verb_id": 2,
+          "waypoint_mask": 1,
+          "legal_count": 2,
+          "verb_age_pulses": 2,
+          "prev_verb_id": 1,
+          "waypoint_ids": [70],
+          "legal_verbs": [0, 2]
+        },
+        {
+          "npc_id": 311,
+          "trace_sample": 1,
+          "waypoint_mask": 1,
+          "legal_count": 3,
+          "waypoint_ids": [70],
+          "legal_verbs": [1, 2, 3]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 1,
+            "target_id": 10100,
+            "waypoint_id": 70,
+            "score": "0x3f67b5ca"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10200,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10316,
+            "waypoint_id": 70,
+            "score": "0x3f10d1a9"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10400,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 10530,
+            "waypoint_id": 70,
+            "score": "0x3f38a86c"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x39f22acb"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10700,
+            "waypoint_id": 70,
+            "score": "0x3f317bb9"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 10801,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 10925,
+            "waypoint_id": 70,
+            "score": "0x3f1472c4"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 11000,
+            "waypoint_id": 70,
+            "score": "0x3f800000"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 1,
+            "target_id": 11105,
+            "waypoint_id": 70,
+            "score": "0x3f75f8d0"
+          }
+        ],
+        "report": {
+          "rows_processed": 12,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 12,
+          "used_gpu": 0,
+          "state_version": 41
+        },
+        "traces": [
+          {
+            "npc_id": 300,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 301,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10100,
+            "waypoint_id": 70,
+            "score": "0x3f67b5ca",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 302,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10200,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 303,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10316,
+            "waypoint_id": 70,
+            "score": "0x3f10d1a9",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 304,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10400,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 1,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 305,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10530,
+            "waypoint_id": 70,
+            "score": "0x3f38a86c",
+            "top_feature_id": 2,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 306,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 4294967295,
+            "waypoint_id": 70,
+            "score": "0x39f22acb",
+            "top_feature_id": 3,
+            "reason": 3,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 307,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10700,
+            "waypoint_id": 70,
+            "score": "0x3f317bb9",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 308,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 10801,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 309,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 10925,
+            "waypoint_id": 70,
+            "score": "0x3f1472c4",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 310,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 11000,
+            "waypoint_id": 70,
+            "score": "0x3f800000",
+            "top_feature_id": 2,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 311,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 11105,
+            "waypoint_id": 70,
+            "score": "0x3f75f8d0",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          }
+        ],
+        "candidate_index": [4294967295, 0, 0, 16, 0, 30, 4294967295, 0, 1, 25, 0, 5]
+      },
+      "candidate_runs": [
+        {
+          "first": 0,
+          "count": 0
+        },
+        {
+          "first": 0,
+          "count": 1
+        },
+        {
+          "first": 1,
+          "count": 5
+        },
+        {
+          "first": 6,
+          "count": 40
+        },
+        {
+          "first": 46,
+          "count": 3
+        },
+        {
+          "first": 49,
+          "count": 33
+        },
+        {
+          "first": 82,
+          "count": 0
+        },
+        {
+          "first": 82,
+          "count": 1
+        },
+        {
+          "first": 83,
+          "count": 5
+        },
+        {
+          "first": 88,
+          "count": 40
+        },
+        {
+          "first": 128,
+          "count": 3
+        },
+        {
+          "first": 131,
+          "count": 33
+        }
+      ],
+      "candidate_list": [
+        {
+          "id": 10100,
+          "action_id": 4294967295,
+          "score": "0xbe1dac6c",
+          "features": ["0x40231fda", "0x3f4f6b7f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10200,
+          "action_id": 4294967295,
+          "score": "0x3e24695c",
+          "features": ["0x409ed326", "0x3e61b24c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10201,
+          "action_id": 4294967295,
+          "score": "0xbe6f4fac",
+          "features": ["0x7fc00000", "0x3f0c73e0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10202,
+          "action_id": 4294967295,
+          "score": "0x3ee2192e",
+          "features": ["0x3eafbb90", "0x3f73b883", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10203,
+          "action_id": 1,
+          "score": "0x3ea62aa8",
+          "features": ["0x405531b0", "0x3f14ccb3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10204,
+          "action_id": 4294967295,
+          "score": "0x3da9d978",
+          "features": ["0x4065c7d6", "0x3f0cf097", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10300,
+          "action_id": 4294967295,
+          "score": "0x3e7f02a0",
+          "features": ["0x405d355a", "0x3f18e59e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10301,
+          "action_id": 4294967295,
+          "score": "0xbe953106",
+          "features": ["0x4007dd30", "0x3f38b4b8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10302,
+          "action_id": 4294967295,
+          "score": "0x3dbe3828",
+          "features": ["0x40cef86c", "0x3efe5806", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10303,
+          "action_id": 2,
+          "score": "0x3e468ecc",
+          "features": ["0x4010f5ae", "0x3edb16f0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10304,
+          "action_id": 4294967295,
+          "score": "0x3efea7be",
+          "features": ["0x40ffbbcb", "0x3ef7d0e8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10305,
+          "action_id": 4294967295,
+          "score": "0xbe2f9528",
+          "features": ["0x401a8250", "0x3f15d466", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10306,
+          "action_id": 4294967295,
+          "score": "0x3cbf87e0",
+          "features": ["0x40da24ee", "0x3f4e194e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10307,
+          "action_id": 2,
+          "score": "0x3c81de00",
+          "features": ["0x3f1f9488", "0x3ea91376", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10308,
+          "action_id": 4294967295,
+          "score": "0xbeca19a8",
+          "features": ["0x40b09d45", "0x3f17c3f7", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10309,
+          "action_id": 4294967295,
+          "score": "0x3e12116c",
+          "features": ["0x40c3a5d1", "0x3d6f91a0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10310,
+          "action_id": 4294967295,
+          "score": "0xbea1aede",
+          "features": ["0x3f873f98", "0x3f17c99e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10311,
+          "action_id": 2,
+          "score": "0x3e0b1788",
+          "features": ["0x3eb281b0", "0x3f0f9b43", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10312,
+          "action_id": 4294967295,
+          "score": "0x3eee0ec8",
+          "features": ["0x40880436", "0x3e636824", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10313,
+          "action_id": 4294967295,
+          "score": "0xbe5e8fe8",
+          "features": ["0x409eb4c8", "0x3f2b2452", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10314,
+          "action_id": 4294967295,
+          "score": "0x3ef27b92",
+          "features": ["0x409c4309", "0x3f7c59d0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10315,
+          "action_id": 2,
+          "score": "0x3e9c126a",
+          "features": ["0x40ab2116", "0x3e39c2f4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10316,
+          "action_id": 4294967295,
+          "score": "0x3e99f1a0",
+          "features": ["0x40820046", "0x3b81dd00", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10317,
+          "action_id": 4294967295,
+          "score": "0xbd4984e0",
+          "features": ["0x40e7f531", "0x3ed2864c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10318,
+          "action_id": 4294967295,
+          "score": "0x3ebf8c7a",
+          "features": ["0x3f648890", "0x3e291850", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10319,
+          "action_id": 2,
+          "score": "0x3e0e7a4c",
+          "features": ["0x4095709b", "0x3eff76ae", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10320,
+          "action_id": 4294967295,
+          "score": "0xbebb262a",
+          "features": ["0x4061c7fc", "0x3db97d70", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10321,
+          "action_id": 4294967295,
+          "score": "0xbe034324",
+          "features": ["0x40ecedab", "0x3ec2afdc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10322,
+          "action_id": 4294967295,
+          "score": "0x3e3490a4",
+          "features": ["0x3ffeb5f8", "0x3ef9c8ae", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10323,
+          "action_id": 2,
+          "score": "0xbdedcf88",
+          "features": ["0x3ff8f5e0", "0x3dd97a50", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10324,
+          "action_id": 4294967295,
+          "score": "0x3e5cf00c",
+          "features": ["0x408cad9d", "0x3eb26648", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10325,
+          "action_id": 4294967295,
+          "score": "0xbe567020",
+          "features": ["0x3f8458a8", "0x3ee6d3ce", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10326,
+          "action_id": 4294967295,
+          "score": "0x3e5cc930",
+          "features": ["0x40effb4a", "0x3eac3442", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10327,
+          "action_id": 2,
+          "score": "0x3e023744",
+          "features": ["0x3fc056a8", "0x3f126e71", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10328,
+          "action_id": 4294967295,
+          "score": "0xbe50625c",
+          "features": ["0x40b5d29b", "0x3f0ab9e3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10329,
+          "action_id": 4294967295,
+          "score": "0x3e713250",
+          "features": ["0x40a4015b", "0x3dec5fb0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10330,
+          "action_id": 4294967295,
+          "score": "0x3e834e1e",
+          "features": ["0x40e48fcf", "0x3e9dcec6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10331,
+          "action_id": 2,
+          "score": "0xbc223fc0",
+          "features": ["0x40a353c4", "0x3f54eeea", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10332,
+          "action_id": 4294967295,
+          "score": "0x3eca0b82",
+          "features": ["0x40befd1b", "0x3e3c19c4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10333,
+          "action_id": 4294967295,
+          "score": "0x3e323510",
+          "features": ["0x40813d0d", "0x3f147a78", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10334,
+          "action_id": 4294967295,
+          "score": "0xbeb6d7d0",
+          "features": ["0x402b6ce0", "0x3da2d748", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10335,
+          "action_id": 2,
+          "score": "0x3e2c486c",
+          "features": ["0x40278290", "0x3f446828", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10336,
+          "action_id": 4294967295,
+          "score": "0xbea44012",
+          "features": ["0x40d66824", "0x3f099d94", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10337,
+          "action_id": 4294967295,
+          "score": "0xbe1e579c",
+          "features": ["0x40e47555", "0x3f0f35a3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10338,
+          "action_id": 4294967295,
+          "score": "0xbe3c683c",
+          "features": ["0x40e949dc", "0x3ec0c1b2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10339,
+          "action_id": 2,
+          "score": "0x3eb62b02",
+          "features": ["0x40dadfee", "0x3f37dbab", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10400,
+          "action_id": 4294967295,
+          "score": "0xbe3f77ac",
+          "features": ["0x40b5c8a8", "0x3ef6d98e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10401,
+          "action_id": 4294967295,
+          "score": "0xbec6350e",
+          "features": ["0x404bb970", "0x3ed82274", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10402,
+          "action_id": 4294967295,
+          "score": "0xbe69a370",
+          "features": ["0x3fdf2b6c", "0x3eb82dc6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10500,
+          "action_id": 4294967295,
+          "score": "0xbeebcdbe",
+          "features": ["0x400fe74a", "0x3e43d9e4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10501,
+          "action_id": 4294967295,
+          "score": "0x3c019d80",
+          "features": ["0x40025dfe", "0x3ed3e420", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10502,
+          "action_id": 4294967295,
+          "score": "0xbbf07500",
+          "features": ["0x40a13080", "0x3f0c0217", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10503,
+          "action_id": 0,
+          "score": "0x3d152d90",
+          "features": ["0x3f98ed88", "0x3d9d3580", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10504,
+          "action_id": 4294967295,
+          "score": "0xbe45cc1c",
+          "features": ["0x4078f606", "0x3f65b81a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10505,
+          "action_id": 4294967295,
+          "score": "0x3ec71790",
+          "features": ["0x40591c60", "0x3f567c64", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10506,
+          "action_id": 4294967295,
+          "score": "0xbe8e3774",
+          "features": ["0x40b5d1bd", "0x3eda6204", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10507,
+          "action_id": 0,
+          "score": "0x3b4cdc00",
+          "features": ["0x40cd6df2", "0x3ec372c4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10508,
+          "action_id": 4294967295,
+          "score": "0x3ef0b7ce",
+          "features": ["0x40f7e018", "0x3f5493f3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10509,
+          "action_id": 4294967295,
+          "score": "0xbdc9bb00",
+          "features": ["0x402f0f3e", "0x3f0e5af8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10510,
+          "action_id": 4294967295,
+          "score": "0xbecb5c54",
+          "features": ["0x4042e9d0", "0x3ee2531c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10511,
+          "action_id": 0,
+          "score": "0x3d3d99c0",
+          "features": ["0x3fcc53a8", "0x3ed119c4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10512,
+          "action_id": 4294967295,
+          "score": "0x3e8973dc",
+          "features": ["0x40dacb9a", "0x3f66f808", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10513,
+          "action_id": 4294967295,
+          "score": "0x3eb13f8c",
+          "features": ["0x408d3c12", "0x3f0c398e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10514,
+          "action_id": 4294967295,
+          "score": "0x3db56be0",
+          "features": ["0x40c54956", "0x3f54af75", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10515,
+          "action_id": 0,
+          "score": "0x3ea3d7b8",
+          "features": ["0x40eb4435", "0x3edbfe1a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10516,
+          "action_id": 4294967295,
+          "score": "0xbef369ba",
+          "features": ["0x40e1aa0e", "0x3eac3bee", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10517,
+          "action_id": 4294967295,
+          "score": "0xbe8ec858",
+          "features": ["0x4085f9ba", "0x3ef5162c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10518,
+          "action_id": 4294967295,
+          "score": "0xbe571570",
+          "features": ["0x3edbaf90", "0x3f48e523", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10519,
+          "action_id": 0,
+          "score": "0x3ea50378",
+          "features": ["0x40a9f56f", "0x3ed4de8c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10520,
+          "action_id": 4294967295,
+          "score": "0x3e9b9e56",
+          "features": ["0x40fda29a", "0x3f3bb646", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10521,
+          "action_id": 4294967295,
+          "score": "0x3ea4affe",
+          "features": ["0x405a3372", "0x3f6cafdc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10522,
+          "action_id": 4294967295,
+          "score": "0xbed64b1a",
+          "features": ["0x409e7a69", "0x3f17357f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10523,
+          "action_id": 0,
+          "score": "0xbec571c2",
+          "features": ["0x3f299718", "0x3f506cb0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10524,
+          "action_id": 4294967295,
+          "score": "0xbec0df50",
+          "features": ["0x40441302", "0x3ed22436", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10525,
+          "action_id": 4294967295,
+          "score": "0x3eb18fec",
+          "features": ["0x3fcefd68", "0x3f194bc8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10526,
+          "action_id": 4294967295,
+          "score": "0x3ec4b116",
+          "features": ["0x3fd9bbdc", "0x3f4a857f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10527,
+          "action_id": 0,
+          "score": "0xbef677da",
+          "features": ["0x40aa05c2", "0x3f623112", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10528,
+          "action_id": 4294967295,
+          "score": "0xbe217ad4",
+          "features": ["0x40d5ac7c", "0x3f577f16", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10529,
+          "action_id": 4294967295,
+          "score": "0x3e0dbb08",
+          "features": ["0x3e345300", "0x3f49d511", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10530,
+          "action_id": 4294967295,
+          "score": "0x3ed0e87c",
+          "features": ["0x40a3d434", "0x3e83ab6c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10531,
+          "action_id": 0,
+          "score": "0xbec95086",
+          "features": ["0x403ce54c", "0x3f606d61", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10532,
+          "action_id": 4294967295,
+          "score": "0xbd2f94f0",
+          "features": ["0x409fe3f8", "0x3ef35560", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10700,
+          "action_id": 4294967295,
+          "score": "0x3e13682c",
+          "features": ["0x405942d0", "0x3f267751", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10800,
+          "action_id": 4294967295,
+          "score": "0xbecd0bd4",
+          "features": ["0x3e2a1080", "0x3edf0c72", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10801,
+          "action_id": 4294967295,
+          "score": "0x3c873020",
+          "features": ["0x405d016a", "0x3e3bc06c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10802,
+          "action_id": 4294967295,
+          "score": "0x3ee78380",
+          "features": ["0x40b0b512", "0x3f4fbab1", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10803,
+          "action_id": 3,
+          "score": "0x3eb2de3e",
+          "features": ["0x4008560e", "0x3e0602e8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10804,
+          "action_id": 4294967295,
+          "score": "0xbd947c80",
+          "features": ["0x40b28f5d", "0x3f5c357b", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10900,
+          "action_id": 4294967295,
+          "score": "0xbe97c3ca",
+          "features": ["0x403dddb8", "0x3f01be0e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10901,
+          "action_id": 4294967295,
+          "score": "0x3ef5f190",
+          "features": ["0x403a8730", "0x3d629d70", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10902,
+          "action_id": 4294967295,
+          "score": "0xbead5734",
+          "features": ["0x40f9e003", "0x3ec287d6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10903,
+          "action_id": 0,
+          "score": "0x3d9fe138",
+          "features": ["0x3ff4af0c", "0x3edc637c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10904,
+          "action_id": 4294967295,
+          "score": "0x3da77300",
+          "features": ["0x408d3ebc", "0x3e82d044", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10905,
+          "action_id": 4294967295,
+          "score": "0x3da689b0",
+          "features": ["0x407a834a", "0x3ec3cb7a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10906,
+          "action_id": 4294967295,
+          "score": "0xbeff43e4",
+          "features": ["0x3faac59c", "0x3f5714e3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10907,
+          "action_id": 0,
+          "score": "0xbed1319a",
+          "features": ["0x40ee649e", "0x3ec3ec5a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10908,
+          "action_id": 4294967295,
+          "score": "0xbedca6fc",
+          "features": ["0x40e51f65", "0x3ea4f8c2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10909,
+          "action_id": 4294967295,
+          "score": "0x3e1fcda4",
+          "features": ["0x3fd04c3c", "0x3ebee2ee", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10910,
+          "action_id": 4294967295,
+          "score": "0x3eb313a6",
+          "features": ["0x40a03775", "0x3e7e8a7c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10911,
+          "action_id": 0,
+          "score": "0x3dca0018",
+          "features": ["0x40c6d4e4", "0x3f5d295f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10912,
+          "action_id": 4294967295,
+          "score": "0x3e9ae07e",
+          "features": ["0x4049c382", "0x3f29e404", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10913,
+          "action_id": 4294967295,
+          "score": "0x3d603850",
+          "features": ["0x4091b3cf", "0x3f05fe1b", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10914,
+          "action_id": 4294967295,
+          "score": "0x3e33d004",
+          "features": ["0x40d81fd7", "0x3e792ff4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10915,
+          "action_id": 0,
+          "score": "0x3e8dc6f8",
+          "features": ["0x4084c0a0", "0x3efc1c10", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10916,
+          "action_id": 4294967295,
+          "score": "0x3cdeb9e0",
+          "features": ["0x40cc59e1", "0x3f004e28", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10917,
+          "action_id": 4294967295,
+          "score": "0x3cc0bfc0",
+          "features": ["0x405496b2", "0x3f7d61c6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10918,
+          "action_id": 4294967295,
+          "score": "0xbe2b7a54",
+          "features": ["0x4044b544", "0x3e6024f4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10919,
+          "action_id": 0,
+          "score": "0xbd763b60",
+          "features": ["0x4050359c", "0x3ea8f362", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10920,
+          "action_id": 4294967295,
+          "score": "0xbefa3caa",
+          "features": ["0x40d57779", "0x3e564058", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10921,
+          "action_id": 4294967295,
+          "score": "0xbe20b9c0",
+          "features": ["0x3f805fac", "0x3ed97bd4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10922,
+          "action_id": 4294967295,
+          "score": "0xbe8c6030",
+          "features": ["0x40c327f5", "0x3f6c66db", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10923,
+          "action_id": 0,
+          "score": "0xbe83da26",
+          "features": ["0x4071608c", "0x3e0e494c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10924,
+          "action_id": 4294967295,
+          "score": "0xbe681cb8",
+          "features": ["0x4080d898", "0x3f6f467e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10925,
+          "action_id": 4294967295,
+          "score": "0x3ec4495e",
+          "features": ["0x3f896508", "0x3d9ba7e0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10926,
+          "action_id": 4294967295,
+          "score": "0xbe8b88e8",
+          "features": ["0x40be9212", "0x3f11daa3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10927,
+          "action_id": 0,
+          "score": "0x3e146230",
+          "features": ["0x40838d22", "0x3f3eb9a7", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10928,
+          "action_id": 4294967295,
+          "score": "0xbe355304",
+          "features": ["0x3e114ca0", "0x3e676ea0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10929,
+          "action_id": 4294967295,
+          "score": "0x3e00147c",
+          "features": ["0x3fc9b4e4", "0x3f377219", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10930,
+          "action_id": 4294967295,
+          "score": "0xbec4f6c2",
+          "features": ["0x3f9561f8", "0x3f6e7522", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10931,
+          "action_id": 0,
+          "score": "0x3e861e34",
+          "features": ["0x40abe422", "0x3e7dc8f0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10932,
+          "action_id": 4294967295,
+          "score": "0xbede2730",
+          "features": ["0x406a1a74", "0x3f306f61", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10933,
+          "action_id": 4294967295,
+          "score": "0x3c2ecfc0",
+          "features": ["0x3fdd51e0", "0x3e9143f6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10934,
+          "action_id": 4294967295,
+          "score": "0x3e7e9804",
+          "features": ["0x40171fb0", "0x3f503d89", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10935,
+          "action_id": 0,
+          "score": "0x3ebcb9b6",
+          "features": ["0x3fce56f8", "0x3ec9af6c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10936,
+          "action_id": 4294967295,
+          "score": "0xbc0d3c00",
+          "features": ["0x403f72a4", "0x3f40884d", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10937,
+          "action_id": 4294967295,
+          "score": "0xbeab7704",
+          "features": ["0x40ea34ee", "0x3f40523f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10938,
+          "action_id": 4294967295,
+          "score": "0xbdeef428",
+          "features": ["0x3e100d60", "0x3f08d2fa", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 10939,
+          "action_id": 0,
+          "score": "0xbca9b020",
+          "features": ["0x408cdec6", "0x3e6c2460", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11000,
+          "action_id": 4294967295,
+          "score": "0x3e97c58e",
+          "features": ["0x4084c9cf", "0x3f129298", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11001,
+          "action_id": 4294967295,
+          "score": "0xbed33108",
+          "features": ["0x40817a84", "0x3f368e95", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11002,
+          "action_id": 4294967295,
+          "score": "0xbe0e4344",
+          "features": ["0x3fe749c0", "0x3eb4d108", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11100,
+          "action_id": 4294967295,
+          "score": "0x3ec116ea",
+          "features": ["0x3f283e60", "0x3ea6b236", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11101,
+          "action_id": 4294967295,
+          "score": "0x3ebf69a8",
+          "features": ["0x40fe7ef3", "0x3e3e7578", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11102,
+          "action_id": 4294967295,
+          "score": "0x3e870964",
+          "features": ["0x40fc6175", "0x3f6b01e3", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11103,
+          "action_id": 2,
+          "score": "0x3e71fafc",
+          "features": ["0x3f9cc6a8", "0x3e570808", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11104,
+          "action_id": 4294967295,
+          "score": "0xbea804de",
+          "features": ["0x40d85843", "0x3e6d7080", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11105,
+          "action_id": 4294967295,
+          "score": "0x3efd1970",
+          "features": ["0x3cbf4300", "0x3dc623e0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11106,
+          "action_id": 4294967295,
+          "score": "0xbedd98bc",
+          "features": ["0x4069cb8e", "0x3ee472a2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11107,
+          "action_id": 2,
+          "score": "0x3e791bf0",
+          "features": ["0x3fef7d90", "0x3e79ceac", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11108,
+          "action_id": 4294967295,
+          "score": "0xbeff8148",
+          "features": ["0x3fd319bc", "0x3f7178a5", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11109,
+          "action_id": 4294967295,
+          "score": "0x3ec9ed1e",
+          "features": ["0x40c72cab", "0x3ea34c34", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11110,
+          "action_id": 4294967295,
+          "score": "0xbea2a37a",
+          "features": ["0x3feec384", "0x3e85e95a", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11111,
+          "action_id": 2,
+          "score": "0xbe99aed0",
+          "features": ["0x4004d812", "0x3f3621ad", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11112,
+          "action_id": 4294967295,
+          "score": "0xbe423c7c",
+          "features": ["0x3facace8", "0x3ea290a0", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11113,
+          "action_id": 4294967295,
+          "score": "0x3e97a122",
+          "features": ["0x407617a2", "0x3f5d6f81", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11114,
+          "action_id": 4294967295,
+          "score": "0x3ec8a254",
+          "features": ["0x40576930", "0x3e045d28", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11115,
+          "action_id": 2,
+          "score": "0x3e12a48c",
+          "features": ["0x406b9ef6", "0x3ee06b08", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11116,
+          "action_id": 4294967295,
+          "score": "0xbdfb9d38",
+          "features": ["0x40f8c525", "0x3f27318d", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11117,
+          "action_id": 4294967295,
+          "score": "0x3e2e424c",
+          "features": ["0x3ed71700", "0x3f25b9ab", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11118,
+          "action_id": 4294967295,
+          "score": "0x3ebb0e3a",
+          "features": ["0x40fece3e", "0x3f4b544e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11119,
+          "action_id": 2,
+          "score": "0x3e7a7e88",
+          "features": ["0x409e33c7", "0x3b82fa80", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11120,
+          "action_id": 4294967295,
+          "score": "0xbedf7550",
+          "features": ["0x3eb2dd50", "0x3ebd6c0c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11121,
+          "action_id": 4294967295,
+          "score": "0x3e6a96e0",
+          "features": ["0x3f01ce58", "0x3f13b167", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11122,
+          "action_id": 4294967295,
+          "score": "0xbe5c3dfc",
+          "features": ["0x402a608e", "0x3eeb43ca", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11123,
+          "action_id": 2,
+          "score": "0xbea14ea8",
+          "features": ["0x408b96b4", "0x3f788b36", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11124,
+          "action_id": 4294967295,
+          "score": "0x3e0181f8",
+          "features": ["0x3fa41144", "0x3e509328", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11125,
+          "action_id": 4294967295,
+          "score": "0xbe8ca67c",
+          "features": ["0x408e2d1c", "0x3f667f9b", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11126,
+          "action_id": 4294967295,
+          "score": "0xbd8a3af0",
+          "features": ["0x40e55df3", "0x3f752544", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11127,
+          "action_id": 2,
+          "score": "0xbebae414",
+          "features": ["0x40c50413", "0x3eb9d6ae", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11128,
+          "action_id": 4294967295,
+          "score": "0x3cd8ff80",
+          "features": ["0x403bf856", "0x3e2357dc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11129,
+          "action_id": 4294967295,
+          "score": "0xbd6b2d10",
+          "features": ["0x406049e6", "0x3e728d20", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11130,
+          "action_id": 4294967295,
+          "score": "0xbeae2268",
+          "features": ["0x40d6c74d", "0x3f14ced7", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11131,
+          "action_id": 2,
+          "score": "0xbebf9f3a",
+          "features": ["0x3fc9f9f8", "0x3f5703e7", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 11132,
+          "action_id": 4294967295,
+          "score": "0xbeb49c04",
+          "features": ["0x40f34e7c", "0x3e5e62d4", "0x00000000", "0x00000000"]
+        }
+      ]
+    }
+  ]
+}

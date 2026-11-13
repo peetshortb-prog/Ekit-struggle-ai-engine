@@ -8,15 +8,17 @@
 //! counts and traces the reference engine wrote into the vector. Shared by
 //! the CI runner (`tests/conformance.rs`) and the `certify` tool.
 
+// The deprecated think calls are still part of the ABI and tested.
+#![allow(deprecated)]
 #![allow(dead_code)]
 
 use std::ffi::{c_char, c_void, CString};
 use std::path::{Path, PathBuf};
 
 use ekit_core::{
-    Decision, MemoryConfig, MemoryView, ModeState, NoiseEvent, NpcCandidates, PerceiveInput,
-    PerceiveTarget, PerceptionBinding, ReplayReport, ResidentInfo, SearchWaypoint, Stimulus,
-    ThinkReport, TraceEntry, MAX_PERCEIVE_TARGETS, NO_ID,
+    Candidate, CandidateRun, Decision, MemoryConfig, MemoryView, ModeState, NoiseEvent,
+    NpcCandidates, PerceiveInput, PerceiveTarget, PerceptionBinding, ReplayReport, ResidentInfo,
+    SearchWaypoint, Stimulus, ThinkReport, TraceEntry, MAX_PERCEIVE_TARGETS, NO_ID,
 };
 
 use super::json::{f32_hex, hex_bytes, hex_f32, Json};
@@ -24,7 +26,7 @@ use super::json::{f32_hex, hex_bytes, hex_f32, Json};
 /// Version of the suite (the vector format and the vector set). A vector
 /// that changes meaning bumps the minor version; a format change bumps the
 /// major version.
-pub const SUITE_VERSION: &str = "2.2.0";
+pub const SUITE_VERSION: &str = "2.5.0";
 /// Name written into every manifest and report.
 pub const SUITE_NAME: &str = "ekit-conformance";
 
@@ -81,6 +83,37 @@ type ThinkLife = unsafe extern "C" fn(
     usize,
     *mut ThinkReport,
 ) -> i32;
+/// `EktThinkArgs` (the 1.0 args struct of `ekt_think`).
+#[repr(C)]
+struct ArgsC {
+    struct_size: u32,
+    batch_rows: u32,
+    brain: Handle,
+    adapter: Handle,
+    inputs: View,
+    row_stride: usize,
+    npcs: *const NpcCandidates,
+    out_decisions: *mut Decision,
+    out_traces: *mut TraceEntry,
+    max_traces_out: usize,
+    out_report: *mut ThinkReport,
+    state_version: u64,
+    life: Handle,
+    residents: *const u32,
+    pulse: u64,
+    input_format: u32,
+    why_size: u32,
+    fixed_inputs: *const c_void,
+    fixed_input_len: usize,
+    candidate_runs: *const CandidateRun,
+    candidate_list: *const Candidate,
+    candidate_count: usize,
+    out_candidate: *mut u32,
+    outcomes: *const u32,
+    out_why: *mut c_void,
+    reserved: [u64; 8],
+}
+type Think = unsafe extern "C" fn(Handle, *const ArgsC) -> i32;
 type LifeCreate = unsafe extern "C" fn(u32, *mut Handle) -> i32;
 type LifePushEvent = unsafe extern "C" fn(Handle, u32, u32) -> i32;
 type LifeInfo = unsafe extern "C" fn(Handle, u32, *mut ResidentInfo) -> i32;
@@ -155,6 +188,7 @@ pub struct Abi {
     thinker_destroy: Destroy,
     think_cpu: ThinkCpu,
     think_life: ThinkLife,
+    think: Think,
     life_create: LifeCreate,
     life_destroy: Destroy,
     life_push_event: LifePushEvent,
@@ -182,7 +216,7 @@ pub struct Abi {
 }
 
 /// The symbols [`Abi::open`] looks up.
-pub const SYMBOLS: [&str; 34] = [
+pub const SYMBOLS: [&str; 35] = [
     "ekt_abi_version",
     "ekt_brain_load",
     "ekt_brain_load_file",
@@ -217,6 +251,7 @@ pub const SYMBOLS: [&str; 34] = [
     "ekt_memory_mark_searched",
     "ekt_memory_propose_search",
     "ekt_memory_reset_row",
+    "ekt_think",
 ];
 
 macro_rules! linked {
@@ -242,6 +277,7 @@ impl Abi {
             thinker_destroy: linked!(ekt::ekt_thinker_destroy, Destroy),
             think_cpu: linked!(ekt::ekt_thinker_think_cpu, ThinkCpu),
             think_life: linked!(ekt::ekt_thinker_think_life, ThinkLife),
+            think: linked!(ekt::ekt_think, Think),
             life_create: linked!(ekt::ekt_life_create, LifeCreate),
             life_destroy: linked!(ekt::ekt_life_destroy, Destroy),
             life_push_event: linked!(ekt::ekt_life_push_event, LifePushEvent),
@@ -297,6 +333,7 @@ impl Abi {
                 thinker_destroy: t::<*mut c_void, Destroy>(syms[7]),
                 think_cpu: t::<*mut c_void, ThinkCpu>(syms[8]),
                 think_life: t::<*mut c_void, ThinkLife>(syms[9]),
+                think: t::<*mut c_void, Think>(syms[34]),
                 life_create: t::<*mut c_void, LifeCreate>(syms[10]),
                 life_destroy: t::<*mut c_void, Destroy>(syms[11]),
                 life_push_event: t::<*mut c_void, LifePushEvent>(syms[12]),
@@ -633,6 +670,7 @@ pub fn replay_report_json(r: &ReplayReport) -> Json {
         .with("mismatched_records", r.mismatched_records)
         .with("first_mismatch_record", r.first_mismatch_record)
         .with("first_mismatch_row", r.first_mismatch_row)
+        .with("first_mismatch_kind", r.first_mismatch_kind)
         .with("dropped_before", r.dropped_before)
 }
 
@@ -1214,6 +1252,97 @@ fn run_inner(abi: &Abi, v: &Json, dir: &Path, opt: RunOptions) -> Result<Outcome
     }
 }
 
+/// The `ekt_think` options of a call.
+struct ArgsExt {
+    input_format: u32,
+    q16: Vec<i32>,
+    q48: Vec<i64>,
+    runs: Option<(Vec<CandidateRun>, Vec<Candidate>)>,
+    outcomes: Option<Vec<u32>>,
+}
+
+/// A call's `ekt_think` options, or `None` for a call without any.
+fn json_args_ext(call: &Json) -> Result<Option<ArgsExt>, String> {
+    let fmt = get_u32(call, "input_format", 0)?;
+    if fmt == 0 && call.get("candidate_runs").is_none() && call.get("outcomes").is_none() {
+        return Ok(None);
+    }
+    let u32s = |k: &str| -> Result<Vec<u32>, String> {
+        call.get(k)
+            .and_then(Json::as_arr)
+            .ok_or(format!("'{k}' is not an array"))?
+            .iter()
+            .map(|v| v.as_u32().ok_or(format!("bad '{k}' entry")))
+            .collect()
+    };
+    let fixed: Vec<i64> = match call.get("fixed_rows") {
+        None => Vec::new(),
+        Some(a) => a
+            .as_arr()
+            .ok_or("'fixed_rows' is not an array")?
+            .iter()
+            .map(|v| {
+                v.as_int()
+                    .and_then(|i| i64::try_from(i).ok())
+                    .ok_or_else(|| "bad 'fixed_rows' entry".to_owned())
+            })
+            .collect::<Result<_, _>>()?,
+    };
+    let q16 = if fmt == 1 {
+        fixed
+            .iter()
+            .map(|&v| i32::try_from(v).map_err(|_| "Q16.16 value out of range".to_owned()))
+            .collect::<Result<_, _>>()?
+    } else {
+        Vec::new()
+    };
+    let runs = match call.get("candidate_runs") {
+        None => None,
+        Some(r) => {
+            let runs = r
+                .as_arr()
+                .ok_or("'candidate_runs' is not an array")?
+                .iter()
+                .map(|j| {
+                    Ok(CandidateRun {
+                        first: get_u32(j, "first", 0)?,
+                        count: get_u32(j, "count", 0)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let list = call
+                .get("candidate_list")
+                .and_then(Json::as_arr)
+                .ok_or("no 'candidate_list'")?
+                .iter()
+                .map(|j| {
+                    let mut features = [0.0f32; 4];
+                    fill_f32(j, "features", &mut features)?;
+                    Ok(Candidate {
+                        id: get_u32(j, "id", 0)?,
+                        action_id: get_u32(j, "action_id", NO_ID)?,
+                        score: hex_f32(j.get("score").ok_or("no 'score'")?)?,
+                        features,
+                        reserved: 0,
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Some((runs, list))
+        }
+    };
+    let outcomes = match call.get("outcomes") {
+        None => None,
+        Some(_) => Some(u32s("outcomes")?),
+    };
+    Ok(Some(ArgsExt {
+        input_format: fmt,
+        q48: if fmt == 2 { fixed } else { Vec::new() },
+        q16,
+        runs,
+        outcomes,
+    }))
+}
+
 /// One think call: `None` when everything matched, else what did not.
 fn run_call(
     own: &Owned,
@@ -1250,8 +1379,11 @@ fn run_call(
     if before.len() != n {
         return Err("before and candidates differ in length".into());
     }
+    // The options of `ekt_think` (suite 2.3): such a call goes through it.
+    let x = json_args_ext(call)?;
     // Row-by-row only for whole, successful calls of independent rows.
-    let split = opt.row_by_row && want_status == 0 && life.is_none() && n > 1;
+    let split = opt.row_by_row && want_status == 0 && life.is_none() && n > 1 && x.is_none();
+    let mut cand_index = vec![0u32; n];
     let want_modes = e.get("modes").and_then(Json::as_arr);
     let mut modes: Vec<ModeState> = Vec::new();
     let read_modes = |rows: usize, into: &mut Vec<ModeState>| -> Result<(), String> {
@@ -1272,11 +1404,11 @@ fn run_call(
     let mut dec = before.clone();
     let mut traces: Vec<TraceEntry> = Vec::new();
     let mut rep = ThinkReport::default();
-    let think = |r0: usize,
-                 r1: usize,
-                 dec: &mut [Decision],
-                 tr: &mut Vec<TraceEntry>,
-                 rep: &mut ThinkReport|
+    let mut think = |r0: usize,
+                     r1: usize,
+                     dec: &mut [Decision],
+                     tr: &mut Vec<TraceEntry>,
+                     rep: &mut ThinkReport|
      -> i32 {
         let per = stride;
         let (data, len) = if split {
@@ -1289,6 +1421,53 @@ fn run_call(
         let view = View { data, len };
         let mut out = vec![TraceEntry::default(); r1 - r0];
         let mut one = ThinkReport::default();
+        if let Some(x) = &x {
+            // SAFETY: an all-zero EktThinkArgs is valid (NULL and 0).
+            let mut a: ArgsC = unsafe { std::mem::zeroed() };
+            a.struct_size = std::mem::size_of::<ArgsC>() as u32;
+            a.batch_rows = (r1 - r0) as u32;
+            a.brain = own.brain;
+            a.adapter = own.adapter;
+            a.inputs = view;
+            a.row_stride = stride;
+            a.npcs = cands[r0..r1].as_ptr();
+            a.out_decisions = dec.as_mut_ptr();
+            a.out_traces = out.as_mut_ptr();
+            a.max_traces_out = out.len();
+            a.out_report = &mut one;
+            a.state_version = sv;
+            if let Some((res, pulse)) = life {
+                a.life = own.life;
+                a.residents = res.as_ptr();
+                a.pulse = pulse;
+            }
+            a.input_format = x.input_format;
+            match x.input_format {
+                1 => {
+                    a.fixed_inputs = x.q16.as_ptr().cast();
+                    a.fixed_input_len = x.q16.len();
+                }
+                2 => {
+                    a.fixed_inputs = x.q48.as_ptr().cast();
+                    a.fixed_input_len = x.q48.len();
+                }
+                _ => {}
+            }
+            if let Some((runs, list)) = &x.runs {
+                a.candidate_runs = runs.as_ptr();
+                a.candidate_list = list.as_ptr();
+                a.candidate_count = list.len();
+            }
+            a.out_candidate = cand_index.as_mut_ptr();
+            if let Some(o) = &x.outcomes {
+                a.outcomes = o.as_ptr();
+            }
+            // SAFETY: live handles; every buffer is valid for its count.
+            let st = unsafe { (own.abi.think)(own.thinker, &a) };
+            tr.extend_from_slice(&out[..(one.trace_count as usize).min(out.len())]);
+            *rep = one;
+            return st;
+        }
         // SAFETY: live handles; every buffer is valid for `r1 - r0` rows.
         let st = unsafe {
             match life {
@@ -1385,6 +1564,16 @@ fn run_call(
                 dec_json(g).compact(),
                 dec_json(w).compact()
             )));
+        }
+    }
+    if let Some(wi) = e.get("candidate_index").and_then(Json::as_arr) {
+        for (r, (g, w)) in cand_index.iter().zip(wi).enumerate() {
+            if w.as_u32() != Some(*g) {
+                return Ok(Some(format!(
+                    "row {r}: candidate index {g} expected {}",
+                    w.compact()
+                )));
+            }
         }
     }
     if let Some(wr) = e.get("report") {

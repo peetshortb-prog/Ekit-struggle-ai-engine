@@ -7,16 +7,18 @@ same decisions as this engine, bit for bit:
 
 | Document | What it fixes | Version of the thing | Revision |
 |---|---|---|---|
-| [brain-v1.md](brain-v1.md) | The text brain language: lexical rules, grammar (EBNF), every keyword, considerations scoring, modes and transitions, declared ranges, limits, errors, `min_format`, composition (`include`, `const`, `override action`), the observation adapter (with its `perceive.` fields) | Brain language 1, feature level (`min_format`) 15 | 2 |
-| [decision-math-v3.md](decision-math-v3.md) | How a decision is computed: the mode step, scores (utility logits and considerations), curves, the engine's `exp` (bit-exact), softmax, targets, waypoints, the supervisor, variety, ties, NaN (the canonical NaN) and infinity, the life path (goals, plans, memory), traces, float-mode requirements | Decision math 3 (`DECISION_MATH_VERSION`) | 2 |
+| [brain-v1.md](brain-v1.md) | The text brain language: lexical rules, grammar (EBNF), every keyword, considerations scoring, modes and transitions, declared ranges, limits, errors, `min_format`, composition (`include`, `const`, `override action`), the observation adapter (with its `perceive.` fields) | Brain language 1, feature level (`min_format`) 15 | 3 |
+| [decision-math-v3.md](decision-math-v3.md) | How a decision is computed: the mode step, scores (utility logits and considerations), curves, the engine's `exp` (bit-exact), softmax, targets, waypoints, the supervisor, variety, ties, NaN (the canonical NaN) and infinity, the life path (goals, plans, memory), traces, float-mode requirements, the `ekt_think` options (fixed-point rows, candidates, outcomes) | Decision math 3 (`DECISION_MATH_VERSION`) | 3 |
 | [replay-v7.md](replay-v7.md) | Byte layouts: the replay file (`UAEREPL1`, formats 1 to 7: decision, mode and perception records) and its re-check, the binary brain (`UAEBRN01`, formats 9 to 15), compatibility rules | Replay format 7, binary brain format 15 | 2 (was `replay-v5.md`) |
+| [replay-v12.md](replay-v12.md) | Replay format 12: the `RECT` think record (an `ekt_think` call with candidates, outcomes, fixed-point rows, chosen candidates, modes and life) and its re-check; an addendum to the replay document of formats 1 to 11 | Replay format 12 | 1 |
 | [perception-v1.md](perception-v1.md) | The perception and memory helpers (`ekt_memory_*`): their structures word by word, vision, hearing, the suspicion meter, the rings, the outputs and how they are written into rows | Perception 1 | 1 |
-| [aihash-v1.md](aihash-v1.md) | EKIT-AIHASH v1, the lockstep hash of a tick's decisions (`ekt_decisions_hash`) and of the life table (`ekt_life_hash`) | AIHASH 1 (frozen) | 1 |
+| [snapshot-v1.md](snapshot-v1.md) | The rollback snapshot of `ekt_snapshot` / `ekt_restore`: what it holds, its byte layout and checks | Snapshot 1 | 1 |
+| [aihash-v1.md](aihash-v1.md) | EKIT-AIHASH v1, the lockstep hash of a tick's decisions (`ekt_decisions_hash`) and of the life table (`ekt_life_hash`) | AIHASH 1 (frozen; section 4 adds attribution hashes) | 2 |
 
 The [conformance suite](../conformance/README.md) turns these documents into
 test vectors: inputs and the reference engine's exact outputs. An
 implementation conforms when it passes every vector of the suite version it
-claims (`certify` runs them and writes a report). Suite **2.2.0** goes with
+claims (`certify` runs them and writes a report). Suite **2.5.0** goes with
 the revisions in the table above.
 
 ## Status and authority
@@ -62,7 +64,8 @@ Two numbers are kept apart:
 * **The document revision** counts edits of one document. Each document
   ends with a revision history table naming the suite version each revision
   goes with. Revision 2 of every older document goes with suite 2.0.0;
-  suites 2.1.0 and 2.2.0 changed no document.
+  suites 2.1.0 and 2.2.0 changed no document; 2.3.0 added decision-math
+  section 14a and a note in brain-v1 section 6.2 (revision 3 of both).
 
 What each version means:
 
@@ -85,6 +88,12 @@ What each version means:
   `perception`). 2.1.0 removed the `checks` kind (the Workbench's `.checks`
   vectors moved to the Workbench). 2.2.0 re-recorded the vectors at brain
   format 18 / replay format 11 with every expected decision unchanged.
+  2.3.0 added vectors for the options of `ekt_think` (new optional call
+  fields; older vectors unchanged). 2.4.0 re-recorded the vectors at brain
+  format 19 (the source map) and added each brain vector's `brain_hash`;
+  every expected decision unchanged. 2.5.0 added replay vectors of format
+  12 (think records); older vectors unchanged apart from their
+  `suite_version`.
 
 ## Revision history (this README)
 
@@ -94,3 +103,6 @@ What each version means:
 | 2 | 2.0.0 | Every pending extension is merged in the engine and now specified: #72 and #78 in brain-v1 r2 and decision-math-v3 r2, #76 (declared ranges, lint codes) in brain-v1 r2, #80 in perception-v1 and replay-v7 (format 7), #79 in aihash-v1, #75's replay digest in replay-v7 section 1.4. The appendix is gone. Not specified: engine features with no effect on decisions or files (the console hooks, release packaging), and anything not yet merged on the reference engine. |
 | 3 | 2.1.0 | The Workbench's `.checks` language is no longer specified here: the Workbench is a separate product, and its checks vectors moved to the Workbench. The engine documents are unchanged. |
 | 4 | 2.2.0 | Vectors re-recorded for brain format 18 / replay format 11: binary brains (and the brain inside every replay file) are format 18 bytes, the too-new refusals moved to 19; decisions unchanged. The documents are unchanged and do not yet describe brain formats 16 to 18 or replay formats 8 to 11. |
+| 5 | 2.3.0 | Decision-math r3 and brain-v1 r3: the options of the 1.0 args call `ekt_think` (fixed-point rows, candidate scoring, action outcomes, row ranges). No format or decision-math version changed. |
+| 6 | 2.4.0 | Brain-v1 r4 (section 18: brain hash, source map, binary brain format 19) and the new snapshot-v1. Binary brains in the vectors are format 19; decisions unchanged. |
+| 7 | 2.5.0 | The new replay-v12 (replay format 12, the `RECT` think record). |

@@ -2,6 +2,156 @@
 
 ## Unreleased
 
+- **Replays record `ekt_think` with every option** (replay format 12):
+  `ekt_replay_record_think(log, &args, before, modes_or_NULL,
+  life_before_or_NULL)` (experimental; Rust `ReplayLog::record_think` with
+  a `ThinkCall`) stores the call from the same args after it ran, in a new
+  `RECT` record: the rows as given (floats, or the Q16.16 / Q48.16
+  integers), the NPC rows, candidate runs and list, outcomes, the chosen
+  candidates, the checks flag, and each row's mode and the life call
+  (resident states before and after, pulse, node budget) when it had
+  them. `ekt_replay_check_file` re-decides it through `ekt_think` and
+  checks decisions, report, modes, resident states and the chosen
+  candidates (new `EKT_REPLAY_MISMATCH_CANDIDATE`). A recorded game that
+  uses candidates, outcome feedback or fixed-point rows now re-decides and
+  can be checked. A call without those options keeps the older record and
+  file format; formats 1 to 11 read unchanged. Recording allocates
+  nothing (tested). A why snapshot changes no decision and is not stored.
+  `args->adapter` must be the replay's adapter, and the inputs exactly
+  `batch_rows * row_stride` values (a reader refuses any other `in_len`);
+  a batch split with `ekt_think_range` is recorded once with the ranges'
+  summed report (docs/integration.md). The checks flag is stored only in
+  `RECT` records. Spec `spec/replay-v12.md`; conformance suite 2.5.0 adds
+  format-12 vectors.
+- **Determinism checks in `ekt_think`** (on by default; the new
+  `EktThinkArgs::flags`, formerly `reserved[0]`, with `EKT_THINK_UNCHECKED`
+  turns them off; the remaining words are now `reserved2[7]`): rows whose
+  `npc_id`s are not strictly increasing are refused
+  (`EKT_STATUS_NPC_ORDER`), and so is a tick that does not advance
+  on the thinker (`EKT_STATUS_TICK_NOT_ADVANCING`; the tick is `pulse` with
+  a life table, else `state_version`). Nothing is decided on a refusal.
+  `ekt_think_range` checks the order of its own rows and the boundary with
+  the row before `first_row` (O(batch) over a split batch), and accepts
+  the thinker's current tick as well as a newer one so the ranges of one
+  batch can share a thinker; only a later `ekt_think` (or a range call
+  with a newer tick) advances it, so a batch repeated through range calls
+  is not detected: games that decide a tick in one call should use
+  `ekt_think`. A
+  caller whose `struct_size` ends before `flags` (an older header) reads
+  it as 0, so the checks are on for every accepted size. The
+  deprecated think calls never check. **Breaking for `ekt_think` callers
+  that repeat a tick or send unsorted rows** (unreleased call). The
+  `ekt_think` path reads no clock (`measured_cpu_ns` is 0); the deprecated
+  calls stay self-timed. The budgeted crowd stays experimental.
+- **Rollback snapshots** (1.0 core, now 39 of 40): `ekt_snapshot` (with
+  `buf` NULL it reports the size) and `ekt_restore` copy the thinker's last tick, the life
+  table and the perception memory table into a caller-owned, versioned,
+  checksummed buffer (`spec/snapshot-v1.md`), allocation-free; a restore
+  checks the whole buffer before it changes anything
+  (`EKT_STATUS_BAD_SNAPSHOT`). Snapshot at tick 500, run 100, restore, run
+  again: identical hashes (tested). Restore plus 8 frames of 32 NPCs with a
+  life table: about 0.1 ms in a release build.
+- **Brain hash and source maps** (binary brain format 19; formats 9 to 18
+  still load): `ekt_brain_hash` is SHA-256 (in-tree, FIPS 180-4 vectors)
+  of the brain's canonical binary form (EKIT-BRAINHASH v1): comments,
+  layout and the order of an action's `feature` lines do not change it,
+  anything that can change a decision does. Compiled brains carry a source
+  map: file, line and column of every action, term, target, consider,
+  curve, `min_commit`, `cooldown` and `style` block line under a rule id
+  (`kind << 28 | a << 14 | b`; style lines `EKT_RULE_STYLE`). Rule ids
+  are positional, valid only with the brain hash of the brain that made
+  them (`Brain::rule_for_hash` checks both). A feature term of a row in
+  a non-default style points at that style's line when it set the weight.
+  The hash always covers format-19 bytes, whatever the current format.
+  `EktWhy` fills its spans and the new `rule_id` words (former reserved words; sizes unchanged; the shrunk
+  `EktWhyVeto::reserved` is now `reserved2[2]`);
+  `ekt_brain_rule_span` and `EKT_NAME_SOURCE_FILE` resolve them
+  (experimental). Spec: brain-v1 r4 section 18.
+- **Attribution hashes** (experimental): `ekt_npc_hashes` (a decision hash
+  per NPC) and `ekt_thinker_row_inputs` (a row's input columns and their
+  hash) narrow a desync to the NPC, then to the input column or, when the
+  inputs agree, to the brain rule (`EktWhy` rule ids). aihash-v1 r2.
+- Conformance suite 2.4.0: vectors re-recorded at brain format 19 with a
+  `brain_hash` per `brain_binary` vector; no expected decision changed.
+  New C example `rollback.c` (snapshot, restore, rule spans; run in CI).
+- Fixed: `certify`'s SHA-256 self-test expected a mistyped digest of
+  "abc" (it now uses the core SHA-256).
+
+- **One think call: `ekt_think(thinker, &args)`.** `EktThinkArgs` holds
+  every input and output of a decision call and starts with `struct_size`
+  (so it can grow) and ends in reserved words. It covers what
+  `ekt_thinker_think_cpu` and `ekt_thinker_think_life` do (the life table
+  is an optional pointer) and four new options, each off when left 0/NULL
+  (the decisions are then bit-identical to the old calls; goldens
+  unchanged, `DECISION_MATH_VERSION` stays 3):
+  - **candidate scoring**: per NPC a run of game-supplied `EktCandidate`s
+    (up to 1,024, optionally for one verb) scored by the brain's `target`
+    lines and curves like target slots; `out_candidate` returns the
+    winning index. No brain-language change and no format bump: candidates
+    reuse `target_features` and `target` lines;
+  - **action outcome feedback**: `outcomes` (`EKT_OUTCOME_RUNNING`,
+    `_SUCCEEDED`, `_FAILED`); succeeded or failed ends the current verb
+    (no `min_commit` hold, no switch cost or keep bonus, `cooldown`
+    starts), and a failed verb is not retried the same pulse unless it is
+    the only legal one;
+  - **fixed-point rows**: Q16.16 `int32` and raw Q48.16 `int64` inputs,
+    converted exactly (round to nearest even, then `* 2^-16`);
+  - **why snapshot**: a fixed-size, versioned `EktWhy` per row (top 4
+    verbs, logit parts, largest terms, vetoes and their kind, mode, style,
+    reason; each verb, term and veto carries its brain line's `rule_id`
+    and span).
+  `ekt_think_range(thinker, &args, first_row, row_count)` decides one range
+  so a job system can split a batch: any split, in any order, writes the
+  same bits, and workers may run at once on disjoint ranges of the same
+  output arrays. Both are allocation-free with every option on. Rust:
+  `CpuThinker::think(&brain, ThinkArgs, ThinkOut)` and `think_range`
+  (whose `ThinkOut` covers the range alone, so threads can each hold a
+  `split_at_mut` piece).
+  - Versioning: a smaller `struct_size` (an older header) is accepted at
+    any field boundary from `out_traces` on, the missing fields reading as
+    0; `why_size` may be any published `EktWhy` size. `EKT_THINK_ARGS_INIT`
+    initialises the struct in C99 and C++11.
+  - `EktThinkReport` gains `used_threads` (the thinker's worker threads
+    decided the call; only option-free calls are split) and
+    `think_options` (`EKT_THINK_OPTION_*`) from its reserved words; the
+    tail is renamed `reserved_tail2`. Layout unchanged.
+  - `ekt_replay_record` and `ekt_replay_record_life` have no room for the
+    options and refuse (`EKT_STATUS_INVALID_ARGUMENT`) a call whose report
+    has `think_options` set; `ekt_replay_record_think` records it (replay
+    format 12, below).
+  - Candidate ties go to the first candidate in run order: sort runs by a
+    stable id.
+- `ekt_think` and `ekt_think_range` take the core slot reserved for them
+  (37 of 40 functions). `ekt_thinker_think_cpu` and
+  `ekt_thinker_think_life` leave the core list for `ekt_experimental.h`;
+  with `ekt_thinker_think_budget` and `ekt_thinker_think_compact` they are
+  **deprecated** (still declared, unchanged signatures, the same path),
+  marked `EKT_DEPRECATED("...")` in the headers (GCC/Clang attribute,
+  MSVC `__declspec`, C++14 `[[deprecated]]`; off with
+  `EKT_NO_DEPRECATION_WARNINGS`).
+- New C example `think_args.c` (built and run in CI); `core_smoke.c` uses
+  `ekt_think`. Conformance suite 2.3.0 adds 6 `ekt_think` vectors
+  (candidates, outcomes, Q16.16, Q48.16, all together); its runner needs
+  `ekt_think`. Spec: decision-math-v3 r3 section 14a, brain-v1 r3.
+
+- **1.0 core header.** `ekt_core.h` is now the 1.0 core: the 37 functions
+  covered by the ABI freeze (list and reasons in `docs/api-1.0.md`, names in
+  `docs/api-1.0-core.txt`, capped at 40 by `scripts/check-core-api.py` in
+  CI). New `ekt_experimental.h` holds every other declaration and is marked
+  as not covered by the ABI freeze. `ekt.h` still declares everything, so
+  existing code compiles unchanged; the three headers mix in any order. The
+  core gained the life think call and table, the hashes, `ekt_explain_row`,
+  `ekt_brain_check_file`, `ekt_replay_record_life`, `ekt_replay_digest_file`
+  and the sync tracer's recording calls; the budgeted crowd calls moved to
+  the experimental header (`ekt_core.h` was never released). No signature,
+  layout or decision changes.
+- **`ekit-ffi` builds CPU-only by default.** The `gpu` and `remote` features
+  are opt-in: `cargo build -p ekit-ffi` is now the CPU-only library (with
+  `alloc-hooks`). Build the full library with `--features gpu,remote`. The
+  released archives are unchanged: the release workflows pass the features
+  explicitly. A build that relied on the old default to get the GPU engine
+  now gets `EKT_STATUS_UNSUPPORTED` from the GPU and `ekt_remote_*` calls.
+
 - Renamed reserved fields that shrank; layout unchanged.
   `EktBudgetReport.reserved_tail` -> `reserved_tail2` (`[7]`),
   `EktNpcCandidates.reserved` -> `reserved2` (`[1]`),

@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.5.0",
   "id": "perception/config-max-age-zero",
   "kind": "perception",
   "description": "ekt_memory_create refuses a tuning with max_age 0 (status 2).",

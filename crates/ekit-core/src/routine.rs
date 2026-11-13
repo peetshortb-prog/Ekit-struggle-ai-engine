@@ -58,6 +58,7 @@ use crate::brain::{Brain, Scoring, MAX_UTILITY_WEIGHT, NO_ID};
 use crate::curve::CurveKind;
 use crate::error::{CoreError, Result};
 use crate::modes::{CmpOp, Condition, MAX_CONDITIONS};
+use crate::thinker::MAX_POPULATION;
 
 /// Most needs one brain may declare (and floats in [`RoutineRow::needs`]).
 pub const MAX_NEEDS: usize = 8;
@@ -613,10 +614,16 @@ pub struct OrderBoard {
 }
 
 impl OrderBoard {
-    /// A board for groups `0..max_groups` (at least 1), all empty.
+    /// A board for groups `0..max_groups` (`1..=` [`MAX_POPULATION`]; more is
+    /// `CapacityExceeded` before anything is allocated), all empty.
     pub fn new(max_groups: u32) -> Result<Self> {
         if max_groups == 0 {
             return Err(CoreError::InvalidShape("max_groups must be >= 1"));
+        }
+        if max_groups > MAX_POPULATION {
+            return Err(CoreError::CapacityExceeded(
+                "max_groups above MAX_POPULATION (1048576)",
+            ));
         }
         let n = max_groups as usize;
         let mk = || -> Result<Vec<OrderSlot>> {

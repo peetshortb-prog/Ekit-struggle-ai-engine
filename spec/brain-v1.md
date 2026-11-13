@@ -1,6 +1,6 @@
 # Ekit brain language, version 1
 
-Status: normative. Document revision 2 (feature level `min_format` 15;
+Status: normative. Document revision 3 (feature level `min_format` 15;
 revision history at the end). Reference: `ekit-core` `brain.rs`
 (`Brain::from_text`), `compose.rs`, `curve.rs`, `modes.rs`, `thinker.rs`
 (`ObservationAdapter::from_text`). Conformance vectors: `think/*`, `life/*`,
@@ -393,6 +393,11 @@ row is `b[a] + sum over c of row[c] * W[c][a]`, in the exact order
 decision-math 5.1 fixes. Target weights `TW[a][k]`, consider lines, per-action
 rules and memory lines are stored beside it.
 
+The `target` lines (and `target_features`) also score the candidate lists
+of the args call `ekt_think` (decision-math section 14a): a candidate is a
+target slot that comes in a list of any length, so candidate scoring needs
+no keyword and no new feature level.
+
 ### 6.3 Considerations scoring
 
 ```text
@@ -709,9 +714,94 @@ values that differ from the default), the goals, then the mode blocks and the
 transitions. Loading that text gives an equal brain. Multi-layer (trained)
 brains have no text form.
 
+## 18. Brain hash and source map (binary brain format 19)
+
+### 18.1 Brain hash (EKIT-BRAINHASH v1)
+
+The brain hash names a brain by what it decides. It is SHA-256 (FIPS
+180-4) of the 18 bytes `EKIT-BRAINHASH v1` followed by one zero byte, then
+the brain's binary form (`UAEBRN01`, format 19) **with an empty source
+map** (file count 0, rule count 0; 18.2). `ekt_brain_hash` returns the 32
+bytes. Consequences:
+
+* comments, blank lines, spacing and indentation, the order of an action's
+  `feature` lines (they fill one weight matrix), `range` / `target_range`
+  lines, `include` / `const` / `override action` structure, and the file a
+  line came from do **not** change the hash;
+* any change that can change a decision or a name does: a weight or bias, a
+  curve or its parameters, the order of the curve columns (first use), the
+  order of `consider` lines (their product is taken in file order), the
+  order or names of actions, features, styles, goals or modes, any setting.
+
+A later binary format MUST keep computing EKIT-BRAINHASH v1 over the
+format-19 bytes (or the hash gets a new version). The conformance suite
+pins the hash of every brain vector (`brain_hash`).
+
+### 18.2 Source map
+
+Format 19 adds, after the planner section and before the style names:
+
+```text
+u32 file_count            (<= 4096)
+file_count x { u32 len (<= 256), len bytes UTF-8, 0 to 3 zero bytes
+                          to a multiple of 4 }   file 0 = the brain file's
+                          own name (empty for a brain parsed from a buffer),
+                          then each included file's name as its include line
+                          wrote it, in first-use order
+u32 rule_count            (<= 2^20)
+rule_count x { u32 rule_id, u32 file, u32 line, u32 column }
+```
+
+Rules are sorted by strictly increasing `rule_id`; `file < file_count`;
+`line` and `column` count from 1 (`column` is that of the line's first
+character that is not white space, in characters). A reader MUST refuse a
+map that breaks these rules. Formats 9 to 18 have no source map and load
+with an empty one.
+
+A **rule id** is `kind << 28 | a << 14 | b` with `a, b < 16384`:
+
+| kind | `EKT_RULE_*` | the line | a | b |
+|---|---|---|---|---|
+| 1 | `ACTION` | `action <name>` | action id | 0 |
+| 2 | `TERM` | an action's `feature` line | action id | input column |
+| 3 | `CONSIDER` | a `consider` line | its index in file order | 0 |
+| 4 | `TARGET` | an action's `target` line | action id | target feature |
+| 5 | `CURVE` | the first line that made a curve / `times` column | curve index | 0 |
+| 6 | `MIN_COMMIT` | an action's `min_commit` line | action id | 0 |
+| 7 | `COOLDOWN` | an action's `cooldown` line | action id | 0 |
+| 8 | `STYLE` | a line of a `style` block | style id (1 to 7) | `action << 13 \| slot` |
+
+A `STYLE` id is packed as `8 << 28 | a << 25 | b` (`b < 2^25`: action id
+`< 4096`, slot `< 8192`). The slot is the input column of an `<action>
+feature` line (a curve column included; columns `< 0x1ff0`), `0x1fff` for
+`<action> bias` (`<action> weight` under `scoring = considerations`) and
+`0x1ff0 + k` for `<action> target <k>`. A reader MUST refuse a `STYLE` id
+with style 0 or 8 and more.
+
+An id is **positional**: it names a rule by the action id, input column,
+curve index, `consider` index or style id it has in one brain. It stays
+the same when comments, blank lines or unrelated blocks are edited, but
+inserting or reordering actions, features, curve columns, `consider` lines
+or styles can give an id to another rule. A rule id is therefore only
+valid together with the brain hash (18.1) of the brain that produced it;
+resolving an id against a brain with another hash is unsupported (the
+result is unspecified). A tool that keeps rule ids (a replay viewer, a
+desync report) MUST keep the brain hash with them and compare it before
+resolving (`ekt_brain_hash`; the reference engine's
+`Brain::rule_for_hash` does both).
+
+The why snapshot (`EktWhy`) carries the rule id of each top verb's action
+line (no span), and the rule id and span of each term's line and each
+veto's `consider`, `min_commit` or `cooldown` line. A feature term's line
+is the row's style's `<action> feature` line when that style set the
+weight, else the action's own `feature` line. `ekt_brain_rule_span` and
+`ekt_brain_name` (`EKT_NAME_SOURCE_FILE`) resolve them.
+
 ## Revision history
 
 | Revision | Suite | Changes |
 |---|---|---|
 | 1 | 1.0.0 | Feature level 13. |
 | 2 | 2.0.0 | Feature level 15: `scoring = considerations`, `temperature`, `weight` (level 14); modes, transitions and mode blocks (level 15); declared ranges (`range`, `target_range`); the adapter's `perceive.` fields; the lint codes of the semantic lint. The pending-extensions appendix of the README is folded in. Section numbers changed (modes, perception fields and ranges are sections 9 to 11). |
+| 3 | 2.3.0 | Section 6.2: target lines also score `ekt_think` candidates. The language and feature level are unchanged. |
+| 4 | 2.4.0 | Section 18: the brain hash (EKIT-BRAINHASH v1, always over format-19 bytes) and the source map of binary brain format 19 (positional rule ids, valid with the brain hash; style-block lines). The language and feature level are unchanged. |

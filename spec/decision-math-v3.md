@@ -1,6 +1,6 @@
 # Ekit decision math, version 3
 
-Status: normative. `DECISION_MATH_VERSION = 3`, document revision 2
+Status: normative. `DECISION_MATH_VERSION = 3`, document revision 3
 (revision history in section 16). Reference: `ekit-core` `thinker.rs`
 (`CpuThinker::think_impl`), `modes.rs`, `cpu.rs`, `dmath.rs`, `curve.rs`,
 `brain.rs` (`consideration_factor`), `life.rs`. Conformance vectors:
@@ -679,6 +679,65 @@ attributed.
 `measured_cpu_ns` (wall time; not part of the contract). The three row
 counts sum to `B`.
 
+## 14a. The args call's options (`ekt_think`)
+
+`ekt_think` takes one `EktThinkArgs` (C ABI 1). With every option off it
+is exactly the call of sections 3 to 14. Each option below changes only
+what it names; none changes the decision math version (a call without it
+decides as before).
+
+**Fixed-point rows** (`input_format` 1 = Q16.16 `int32`, 2 = raw Q48.16
+`int64`). Before section 4.1, each raw integer `q` of the row becomes
+
+```text
+x = f32(q) * 2^-16
+```
+
+where `f32(q)` is the IEEE 754 conversion from integer, round to nearest,
+ties to even, and the multiplication is exact (a power of two; no result is
+subnormal or infinite). So `x` is exact when `|q| <= 2^24` (`|x| <= 256`)
+and otherwise the nearest `f32` to `q / 65536`. Every converted value is
+finite. A row shorter than its buffer fails exactly as a short float row.
+
+**Candidate scoring** (`candidate_runs`, `candidate_list`). Each row has a
+run, `list[first..first + count]` (`count <= 1024`; a run past the list or
+a candidate with a non-zero reserved word refuses the call, 3.4). The run
+replaces the row's target slots: `target_ids`, `target_scores`,
+`target_mask` and `target_features` are not read. A candidate `c` is
+eligible for verb `a` when `c.action_id` is `NO_ID` or `a`. Section 7 then
+reads, for verb `a`, the eligible candidates in run order instead of
+`legal_slots`, with `c.score` for `target_scores[t]` and `c.features[k]` for
+`target_features[t*4 + k]`; the plain choice of a verb with no target terms
+is made per verb over its eligible candidates (same rule). Under
+considerations scoring (5.2) the same substitution applies to the target
+factors, with no hysteresis (`ekt_think` has no squad). Ties go to the first
+eligible candidate in run order (as slots go to the lowest slot), so the
+run's order is an input: the game must build it deterministically. The verb's target
+is the chosen candidate's `id`, and `out_candidate[row]` its index in the
+run (`NO_ID`: none, or the row kept its decision). Traces carry the
+candidate's id as `target_id`.
+
+**Action outcomes** (`outcomes`, one `u32` per row). 0 none and 1 running
+change nothing. 2 succeeded and 3 failed **end the current verb**: when
+`last_verb_id != NO_ID`, the row is decided with `last = NO_ID`, `prev =
+last_verb_id` and `age = 0` in place of the row's `last_verb_id`,
+`prev_verb_id` and `verb_age_pulses`, everywhere section 6 (switch cost and
+keep bonus) and section 8 (cooldown, commitment) read them. For 3 failed,
+after section 8: if `interrupt == 0`, the failed verb `v = last_verb_id` is
+`< A` and legal, and some other verb is legal, `mask[v] = 0`. A code above
+3 fails the row (status reserved-set, 4.1), so a later code is never
+misread. The failed verb is masked for that one call only; the next call
+sees no outcome unless the game passes one again.
+
+**`ekt_think_range`** decides rows `first..first + count` of the args as a
+call of those rows alone (every array indexed from `first`); rows are
+independent, so the bits do not depend on how a batch is split. It reads
+and writes only the range's entries, so ranges of one batch may be decided
+at the same time.
+
+The why snapshot (`EktWhy`) is an output only: it reads the call's
+intermediate values and changes nothing.
+
 ## 15. Version history
 
 | Version | Change |
@@ -689,7 +748,8 @@ counts sum to `B`.
 
 Later language features that do not change earlier brains' bits (timing,
 target curves, memory, `variety`, `times`, 32 targets and 64 verbs,
-considerations scoring, modes) did not bump the version: a brain that does
+considerations scoring, modes, and the `ekt_think` options of section
+14a) did not bump the version: a brain that does
 not use them decides exactly as before. The canonical NaN (section 1.8)
 changed only which NaN bits a probability carries; no decision reads them
 and no decision's score is NaN, so it did not bump the version either. Any
@@ -702,3 +762,4 @@ and the conformance vectors with it.
 |---|---|---|
 | 1 | 1.0.0 | Decision math 3 for brain feature level 13. |
 | 2 | 2.0.0 | Feature level 15: the candidate row's `mode_id` and `mode_age_pulses` (3.1), the mode state output (3.3), the mode step (4.4), considerations scores (5.2), the mode bias term (6), the considerations veto and probabilities (8, 9), the supervisor's rank (10), the canonical NaN (1.8), the trace's mode fields and considerations attribution (13). Section 3.3 became 3.4. |
+| 3 | 2.3.0 | Section 14a: the options of the args call `ekt_think` (fixed-point rows, candidate scoring, action outcomes, row ranges). Nothing else changed. |

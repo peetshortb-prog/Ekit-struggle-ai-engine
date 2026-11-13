@@ -61,6 +61,7 @@ pub const EKT_SYNC_WHAT_VALUE: u32 = 6;
 pub const EKT_SYNC_WHAT_HASH_ONLY: u32 = 7;
 
 /// Opaque sync log: per-tick hashes and records of the game's own state.
+#[cfg(not(ekt_core_h))]
 pub struct EktSyncLog {
     inner: SyncLog,
 }
@@ -148,7 +149,7 @@ pub struct EktSyncDivergence {
 
 fn sync_err(e: SyncError) -> EktStatus {
     let status = match e {
-        SyncError::TooManyChannels | SyncError::BufferTooSmall { .. } => {
+        SyncError::TooManyChannels | SyncError::TooLarge(_) | SyncError::BufferTooSmall { .. } => {
             EktStatus::CapacityExceeded
         }
         _ => EktStatus::InvalidArgument,
@@ -232,9 +233,11 @@ unsafe fn utf8<'a>(s: *const c_char, what: &str) -> Result<&'a str, EktStatus> {
 
 /// Open a sync log: a recorder of the game's own per-tick state (positions,
 /// RNG, entity counts, physics), independent of brains and thinkers.
-/// `capacity_bytes` (at least 256) of storage is allocated here and nothing
-/// is allocated per tick afterwards. A tick takes 32 bytes, 16 per channel
-/// it touched and, unless `EKT_SYNC_HASH_ONLY`, 20 per record plus its data.
+/// `capacity_bytes` (at least 256, at most 1 GiB) of storage is allocated
+/// here and nothing is allocated per tick afterwards; over 1 GiB, or more
+/// than the allocator can give, is `EKT_STATUS_CAPACITY_EXCEEDED`. A tick
+/// takes 32 bytes, 16 per channel it touched and, unless
+/// `EKT_SYNC_HASH_ONLY`, 20 per record plus its data.
 /// `ring_ticks` 0 keeps the first ticks until the storage is full (then
 /// keeps hashing without storing); N > 0 keeps the last N ticks (fewer if
 /// the storage fills first), for always-on desync and crash capture.
@@ -254,7 +257,8 @@ pub unsafe extern "C" fn ekt_sync_open(
         // SAFETY: valid for a write by contract.
         unsafe { put(out, std::ptr::null_mut(), "out")? };
         let capacity_bytes = usize::try_from(capacity_bytes)
-            .map_err(|_| fail(EktStatus::InvalidArgument, "capacity_bytes is too large"))?;
+            .unwrap_or(usize::MAX)
+            .min(ekit_sync::MAX_CAPACITY_BYTES + 1);
         let inner = SyncLog::new(SyncOptions {
             capacity_bytes,
             ring_ticks,

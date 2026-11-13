@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.5.0",
   "id": "math/curves",
   "kind": "curve",
   "description": "Every curve kind on edge inputs: [x bits, curve(x) bits]; a non-finite x is returned unchanged.",

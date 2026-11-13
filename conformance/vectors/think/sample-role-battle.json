@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.5.0",
   "id": "think/sample-role-battle",
   "kind": "think",
   "description": "The shipped sample role and adapter: a seeded 6-pulse battle of 24 NPCs with styles, interrupts, targets, waypoints and rows with nothing legal.",

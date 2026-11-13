@@ -1,12 +1,12 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.5.0",
   "id": "replay/malformed-unknown-format",
   "kind": "replay",
   "description": "A replay file with an unknown format version (99) is refused with a plain error, never a crash.",
   "covers": ["replay error"],
   "file": "malformed-unknown-format.uaereplay",
-  "bytes": 31170,
+  "bytes": 31646,
   "expect": {
     "status": 2
   },

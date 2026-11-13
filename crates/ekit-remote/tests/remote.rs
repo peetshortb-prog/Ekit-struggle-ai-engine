@@ -1490,7 +1490,9 @@ fn pulse_through_the_host_matches_in_process() {
         assert_eq!(fr_l, fr_r);
         same(&live_r, &live_l);
         let tr = ekit_core::ThinkReport {
-            reserved_tail: Default::default(),
+            reserved_tail2: Default::default(),
+            used_threads: 0,
+            think_options: 0,
             rows_processed: rep_l.rows_processed,
             rows_failed: rep_l.rows_failed,
             rows_no_legal: rep_l.rows_no_legal,

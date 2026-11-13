@@ -1,0 +1,714 @@
+//! One think call taking an args struct ([`CpuThinker::think`]): the
+//! inputs every decision call shares, plus the optional ones of the 1.0 API
+//! (candidate scoring, action outcomes, fixed-point inputs, the per-row
+//! "why" snapshot). Each optional input is off when not given, and off it
+//! decides exactly as before, bit for bit.
+
+use super::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
+use crate::brain::{Brain, MAX_TARGET_FEATURES};
+use crate::error::{CoreError, Result};
+use crate::life::LifeTable;
+
+use super::why::Why;
+
+/// No outcome reported (the default): the row decides as it always did.
+pub const OUTCOME_NONE: u32 = 0;
+/// The NPC's current action (`last_verb_id`) is still running. Decides as
+/// [`OUTCOME_NONE`].
+pub const OUTCOME_RUNNING: u32 = 1;
+/// The current action finished and did what it was for. It has ended this
+/// pulse: no `min_commit` holds it, no verb pays `switch_cost` for leaving
+/// it and it gets no `keep_bonus`; its `cooldown` starts now.
+pub const OUTCOME_SUCCEEDED: u32 = 2;
+/// The current action failed. As [`OUTCOME_SUCCEEDED`], and the failed verb
+/// is not legal for this one pulse unless it is the only legal verb (not
+/// under interrupt). The next pulse it is legal again: give the verb a
+/// `cooldown` so a failing action is not retried every other pulse.
+pub const OUTCOME_FAILED: u32 = 3;
+
+/// [`ThinkReport::think_options`]: the call scored candidate runs.
+pub const THINK_OPTION_CANDIDATES: u32 = 1;
+/// [`ThinkReport::think_options`]: the call was given action outcomes.
+pub const THINK_OPTION_OUTCOMES: u32 = 2;
+/// [`ThinkReport::think_options`]: the call read fixed-point rows.
+pub const THINK_OPTION_FIXED_POINT: u32 = 4;
+
+/// Most candidates one row's run may hold.
+pub const MAX_RUN_CANDIDATES: u32 = 1024;
+
+/// One game-supplied candidate (a point, a cover spot, an entity) a row's
+/// verbs are scored against with the terms of a target slot of
+/// [`NpcCandidates`], but in a list of any length and without the squad
+/// target hysteresis. Ties go to the first candidate in run order: build
+/// runs in a deterministic order (by a stable id).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Candidate {
+    /// The game's id for it; a decision that picks it returns it as
+    /// `target_id`.
+    pub id: u32,
+    /// The brain action id this candidate is for, or [`crate::NO_ID`]: every
+    /// verb of the row may pick it.
+    pub action_id: u32,
+    /// The game's own affinity for it (as `target_scores`).
+    pub score: f32,
+    /// Its features, in the brain's `target_features` order: the brain's
+    /// `target` lines (and their curves) score it.
+    pub features: [f32; MAX_TARGET_FEATURES],
+    /// Must be 0.
+    pub reserved: u32,
+}
+
+/// One row's candidates: `list[first..first + count]`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CandidateRun {
+    /// Index of the row's first candidate in the list.
+    pub first: u32,
+    /// Number of candidates (`0..=MAX_RUN_CANDIDATES`).
+    pub count: u32,
+}
+
+/// The candidates of a call: one run per row into one flat list.
+#[derive(Clone, Copy, Debug)]
+pub struct CandidateSet<'a> {
+    /// One per row.
+    pub runs: &'a [CandidateRun],
+    /// Every row's candidates.
+    pub list: &'a [Candidate],
+}
+
+impl<'a> CandidateSet<'a> {
+    /// Row `r`'s candidates (empty for a run that does not fit; [`Self::check`]
+    /// refuses those before a call decides anything).
+    pub(crate) fn row(&self, r: usize) -> &'a [Candidate] {
+        let Some(run) = self.runs.get(r) else {
+            return &[];
+        };
+        let lo = run.first as usize;
+        self.list
+            .get(lo..lo.saturating_add(run.count as usize))
+            .unwrap_or(&[])
+    }
+
+    /// Every run inside the list and at most [`MAX_RUN_CANDIDATES`] long,
+    /// every listed candidate's reserved word 0.
+    pub(crate) fn check(&self, rows: usize) -> Result<()> {
+        if self.runs.len() != rows {
+            return Err(CoreError::LengthMismatch {
+                expected: rows,
+                got: self.runs.len(),
+            });
+        }
+        for run in self.runs {
+            if run.count > MAX_RUN_CANDIDATES {
+                return Err(CoreError::CapacityExceeded(
+                    "a candidate run is longer than MAX_RUN_CANDIDATES",
+                ));
+            }
+            let end = u64::from(run.first) + u64::from(run.count);
+            if end > self.list.len() as u64 {
+                return Err(CoreError::InvalidShape(
+                    "a candidate run goes past the end of the candidate list",
+                ));
+            }
+        }
+        if self.list.iter().any(|c| c.reserved != 0) {
+            return Err(CoreError::InvalidShape(
+                "a candidate's reserved word is set",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The observation rows of a call, as floats (the default) or fixed point.
+///
+/// Fixed-point values are converted to the engine's `f32` the same way on
+/// every machine: the integer is rounded to the nearest `f32` (ties to
+/// even, IEEE 754 `convertFromInt`), then multiplied by `2^-16`, which is
+/// exact. So a value converts exactly when its raw integer's magnitude is
+/// at most `2^24` (|value| <= 256), and otherwise rounds to the nearest
+/// `f32` (24 significant bits). A converted value is always finite.
+#[derive(Clone, Copy, Debug)]
+pub enum Inputs<'a> {
+    /// `f32` rows.
+    F32(&'a [f32]),
+    /// Q16.16 rows: `value = raw / 65536`.
+    Q16_16(&'a [i32]),
+    /// Raw Q48.16 rows (Photon Quantum's `FP.RawValue`): `value = raw / 65536`.
+    Q48_16(&'a [i64]),
+}
+
+impl<'a> From<&'a [f32]> for Inputs<'a> {
+    fn from(x: &'a [f32]) -> Self {
+        Inputs::F32(x)
+    }
+}
+
+impl<'a> From<&'a Vec<f32>> for Inputs<'a> {
+    fn from(x: &'a Vec<f32>) -> Self {
+        Inputs::F32(x)
+    }
+}
+
+impl<'a, const N: usize> From<&'a [f32; N]> for Inputs<'a> {
+    fn from(x: &'a [f32; N]) -> Self {
+        Inputs::F32(x)
+    }
+}
+
+/// `2^-16`, exact in `f32`.
+const Q16_SCALE: f32 = 1.0 / 65536.0;
+
+/// A Q16.16 value as the engine's `f32` (see [`Inputs`]).
+#[inline]
+pub fn q16_16_to_f32(raw: i32) -> f32 {
+    raw as f32 * Q16_SCALE
+}
+
+/// A raw Q48.16 value as the engine's `f32` (see [`Inputs`]).
+#[inline]
+pub fn q48_16_to_f32(raw: i64) -> f32 {
+    raw as f32 * Q16_SCALE
+}
+
+impl<'a> Inputs<'a> {
+    /// Number of values.
+    pub fn len(&self) -> usize {
+        match self {
+            Inputs::F32(x) => x.len(),
+            Inputs::Q16_16(x) => x.len(),
+            Inputs::Q48_16(x) => x.len(),
+        }
+    }
+
+    /// Whether there are no values.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Values `lo..hi`, clamped to the buffer.
+    pub(crate) fn slice(self, lo: usize, hi: usize) -> Self {
+        fn cut<T>(x: &[T], lo: usize, hi: usize) -> &[T] {
+            let hi = hi.min(x.len());
+            &x[lo.min(hi)..hi]
+        }
+        match self {
+            Inputs::F32(x) => Inputs::F32(cut(x, lo, hi)),
+            Inputs::Q16_16(x) => Inputs::Q16_16(cut(x, lo, hi)),
+            Inputs::Q48_16(x) => Inputs::Q48_16(cut(x, lo, hi)),
+        }
+    }
+
+    /// Row `r` (`w` values wide) as floats: borrowed for `f32` rows,
+    /// converted into `scratch` for fixed point. `None` when the buffer is
+    /// short (or `scratch` is: the call checked it is not).
+    pub(crate) fn row<'s>(&self, r: usize, w: usize, scratch: &'s mut [f32]) -> Option<&'s [f32]>
+    where
+        'a: 's,
+    {
+        let range = r * w..(r + 1) * w;
+        match *self {
+            Inputs::F32(x) => x.get(range),
+            Inputs::Q16_16(x) => {
+                let src = x.get(range)?;
+                let dst = scratch.get_mut(..w)?;
+                for (d, &s) in dst.iter_mut().zip(src) {
+                    *d = q16_16_to_f32(s);
+                }
+                Some(dst)
+            }
+            Inputs::Q48_16(x) => {
+                let src = x.get(range)?;
+                let dst = scratch.get_mut(..w)?;
+                for (d, &s) in dst.iter_mut().zip(src) {
+                    *d = q48_16_to_f32(s);
+                }
+                Some(dst)
+            }
+        }
+    }
+}
+
+/// Everything one [`CpuThinker::think`] call reads. Build it with
+/// [`ThinkArgs::new`] and the setters; every optional input starts off.
+#[derive(Debug)]
+pub struct ThinkArgs<'a> {
+    /// The game's world version, echoed in [`ThinkReport::state_version`].
+    pub state_version: u64,
+    /// The adapter the rows go through, or `None` for feature rows.
+    pub adapter: Option<&'a ObservationAdapter>,
+    /// The observation rows: `row_stride` raw fields per row with an
+    /// adapter, `feature_count` features without.
+    pub inputs: Inputs<'a>,
+    /// Raw fields per row with an adapter (its field count); ignored
+    /// without one.
+    pub row_stride: usize,
+    /// One row per NPC: legal verbs, targets, waypoints, clocks.
+    pub npcs: &'a [NpcCandidates],
+    /// The life table, each row's resident in it and the pulse (the
+    /// `think_batch_life` path), or `None`.
+    pub life: Option<(&'a mut LifeTable, &'a [u32], u64)>,
+    /// Candidate scoring, or `None`. With it, each row's verbs are scored
+    /// against its run of candidates instead of its target slots.
+    pub candidates: Option<CandidateSet<'a>>,
+    /// Per row, the outcome of its current action (`OUTCOME_*`), or `None`.
+    pub outcomes: Option<&'a [u32]>,
+    /// The determinism checks ([`Self::checked`]); off unless set.
+    pub checked: bool,
+    /// Measure the call's time ([`Self::timed`]); off unless set.
+    pub timed: bool,
+}
+
+impl<'a> ThinkArgs<'a> {
+    /// A plain call: these rows and inputs (`f32` or fixed point), no
+    /// adapter, state version 0, every option off.
+    pub fn new(npcs: &'a [NpcCandidates], inputs: impl Into<Inputs<'a>>) -> Self {
+        Self {
+            state_version: 0,
+            adapter: None,
+            inputs: inputs.into(),
+            row_stride: 0,
+            npcs,
+            life: None,
+            candidates: None,
+            outcomes: None,
+            checked: false,
+            timed: false,
+        }
+    }
+
+    /// Read the clock for the report's `measured_cpu_ns` (off by default:
+    /// the decision path reads no clock; the deprecated C calls, which
+    /// promised a self-timed report, turn it on). Decisions are the same
+    /// either way.
+    pub fn timed(mut self, on: bool) -> Self {
+        self.timed = on;
+        self
+    }
+
+    /// Turn the determinism checks on or off (off by default here; the C
+    /// API's `ekt_think` turns them on). A checked call refuses, before it
+    /// decides anything:
+    ///
+    /// * rows whose `npc_id`s are not strictly increasing (a repeated or
+    ///   out-of-order NPC): [`CoreError::NpcOrder`]
+    ///   ([`CpuThinker::think_range`]: its own rows and the row before
+    ///   them);
+    /// * a tick that does not advance on this thinker: the call's tick is
+    ///   its life pulse with a life table, else its `state_version`, and
+    ///   must be greater than the last checked call's
+    ///   ([`CpuThinker::think_range`]: at least equal, so one tick's ranges
+    ///   may share a thinker; a batch repeated through range calls is
+    ///   therefore not detected): [`CoreError::TickNotAdvancing`].
+    ///
+    /// The first checked call on a thinker (or after
+    /// [`CpuThinker::reset_tick`]) may have any tick.
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = on;
+        self
+    }
+
+    /// The call's tick: the life pulse, else the state version.
+    fn tick(&self) -> u64 {
+        match &self.life {
+            Some((_, _, pulse)) => *pulse,
+            None => self.state_version,
+        }
+    }
+
+    /// The game's world version for this call.
+    pub fn state_version(mut self, v: u64) -> Self {
+        self.state_version = v;
+        self
+    }
+
+    /// Adapt every row (`row_stride` raw fields) through `adapter`.
+    pub fn adapter(mut self, adapter: &'a ObservationAdapter, row_stride: usize) -> Self {
+        self.adapter = Some(adapter);
+        self.row_stride = row_stride;
+        self
+    }
+
+    /// The adapter (or none) and row stride, as the older calls take them.
+    pub fn maybe_adapter(
+        mut self,
+        adapter: Option<&'a ObservationAdapter>,
+        row_stride: usize,
+    ) -> Self {
+        self.adapter = adapter;
+        self.row_stride = row_stride;
+        self
+    }
+
+    /// Long-term life: `residents[r]` is row `r`'s index in `table`.
+    pub fn life(mut self, table: &'a mut LifeTable, residents: &'a [u32], pulse: u64) -> Self {
+        self.life = Some((table, residents, pulse));
+        self
+    }
+
+    /// Score each row's verbs against its run of `list`.
+    pub fn candidates(mut self, runs: &'a [CandidateRun], list: &'a [Candidate]) -> Self {
+        self.candidates = Some(CandidateSet { runs, list });
+        self
+    }
+
+    /// Each row's action outcome (`OUTCOME_*`).
+    pub fn outcomes(mut self, outcomes: &'a [u32]) -> Self {
+        self.outcomes = Some(outcomes);
+        self
+    }
+
+    /// The `THINK_OPTION_*` bits of the options set.
+    fn options(&self) -> u32 {
+        let mut o = 0;
+        if self.candidates.is_some() {
+            o |= THINK_OPTION_CANDIDATES;
+        }
+        if self.outcomes.is_some() {
+            o |= THINK_OPTION_OUTCOMES;
+        }
+        if !matches!(self.inputs, Inputs::F32(_)) {
+            o |= THINK_OPTION_FIXED_POINT;
+        }
+        o
+    }
+
+    /// Whether only the inputs of the older calls are used (so the call
+    /// may run on the thinker's worker threads).
+    fn plain(&self) -> bool {
+        matches!(self.inputs, Inputs::F32(_))
+            && self.life.is_none()
+            && self.candidates.is_none()
+            && self.outcomes.is_none()
+    }
+}
+
+/// Where one [`CpuThinker::think`] call writes.
+#[derive(Debug)]
+pub struct ThinkOut<'a> {
+    /// One per row, in/out: each NPC's last decision on entry; a row that
+    /// fails (or has no legal verb) keeps it.
+    pub decisions: &'a mut [Decision],
+    /// Per row, the index of the chosen candidate in its run, or
+    /// [`crate::NO_ID`] (no candidate, a kept decision, or no candidate
+    /// scoring in the call). `None`: not wanted.
+    pub candidate: Option<&'a mut [u32]>,
+    /// Per row, why it decided what it did. `None`: not wanted.
+    pub why: Option<&'a mut [Why]>,
+}
+
+impl<'a> ThinkOut<'a> {
+    /// Decisions only.
+    pub fn new(decisions: &'a mut [Decision]) -> Self {
+        Self {
+            decisions,
+            candidate: None,
+            why: None,
+        }
+    }
+
+    /// Also write each row's chosen candidate index.
+    pub fn candidate(mut self, out: &'a mut [u32]) -> Self {
+        self.candidate = Some(out);
+        self
+    }
+
+    /// Also write each row's why snapshot.
+    pub fn why(mut self, out: &'a mut [Why]) -> Self {
+        self.why = Some(out);
+        self
+    }
+}
+
+/// The optional parts of a call, as `think_impl` takes them.
+#[derive(Default)]
+pub(crate) struct Extras<'a> {
+    pub candidates: Option<CandidateSet<'a>>,
+    pub outcomes: Option<&'a [u32]>,
+    pub out_candidate: Option<&'a mut [u32]>,
+    pub why: Option<&'a mut [Why]>,
+}
+
+/// `npcs` sorted by strictly increasing `npc_id`; `first` is the batch
+/// row of `npcs[0]` (for the error's row).
+fn check_order(npcs: &[NpcCandidates], first: usize) -> Result<()> {
+    for (r, w) in npcs.windows(2).enumerate() {
+        if w[1].npc_id <= w[0].npc_id {
+            return Err(CoreError::NpcOrder {
+                row: (first + r + 1) as u32,
+                npc_id: w[1].npc_id,
+            });
+        }
+    }
+    Ok(())
+}
+
+impl CpuThinker {
+    /// The tick of the last checked call ([`ThinkArgs::checked`]), `None`
+    /// before the first.
+    pub fn last_tick(&self) -> Option<u64> {
+        self.last_tick
+    }
+
+    /// Forget the last checked tick (a new match, a load): the next checked
+    /// call may have any tick.
+    pub fn reset_tick(&mut self) {
+        self.last_tick = None;
+    }
+
+    /// Set the last checked tick (a restored snapshot).
+    pub(crate) fn set_last_tick(&mut self, t: Option<u64>) {
+        self.last_tick = t;
+    }
+
+    /// The tick checks of a checked call; `equal_ok` for a range.
+    fn check_tick(&self, tick: u64, equal_ok: bool) -> Result<()> {
+        match self.last_tick {
+            Some(last) if tick < last || (tick == last && !equal_ok) => {
+                Err(CoreError::TickNotAdvancing { last, tick })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Decide every row of `args` (one call for every decision path:
+    /// plain, life, candidate scoring, outcomes, fixed-point rows, why).
+    ///
+    /// With only the plain inputs (`f32` rows, no life, no option) a thinker
+    /// with worker threads splits the batch as [`Self::think_batch`] does
+    /// (the report says `used_threads = 1`); any other call runs on the
+    /// caller's thread (split it yourself with [`Self::think_range`]). The
+    /// report's `think_options` lists the options used that change
+    /// decisions (record such a call with
+    /// [`crate::ReplayLog::record_think`]). Allocates
+    /// nothing and reads no clock unless [`ThinkArgs::timed`] (else the
+    /// report's `measured_cpu_ns` is 0). With [`ThinkArgs::checked`] it
+    /// first runs the determinism checks.
+    pub fn think(
+        &mut self,
+        brain: &Brain,
+        args: ThinkArgs<'_>,
+        out: ThinkOut<'_>,
+    ) -> Result<ThinkReport> {
+        let checked = self.check_call(&args)?;
+        self.think_body(brain, args, out, checked)
+    }
+
+    /// [`Self::think`]'s determinism checks: the checked call's tick, or
+    /// `None` for an unchecked call. Its own function so that its locals
+    /// are off the stack while the thinker decides.
+    fn check_call(&self, args: &ThinkArgs<'_>) -> Result<Option<u64>> {
+        let checked = args.checked.then(|| args.tick());
+        if let Some(tick) = checked {
+            check_order(args.npcs, 0)?;
+            self.check_tick(tick, false)?;
+        }
+        Ok(checked)
+    }
+
+    /// [`Self::think`] after its checks; `tick` is a checked call's, set
+    /// as the thinker's last tick when the call succeeds.
+    fn think_body(
+        &mut self,
+        brain: &Brain,
+        args: ThinkArgs<'_>,
+        out: ThinkOut<'_>,
+        tick: Option<u64>,
+    ) -> Result<ThinkReport> {
+        self.no_clock = !args.timed;
+        let r = self.think_unclocked(brain, args, out);
+        self.no_clock = false;
+        if let (Ok(_), Some(t)) = (&r, tick) {
+            self.last_tick = Some(t);
+        }
+        r
+    }
+
+    fn think_unclocked(
+        &mut self,
+        brain: &Brain,
+        args: ThinkArgs<'_>,
+        out: ThinkOut<'_>,
+    ) -> Result<ThinkReport> {
+        // IEEE-default float modes for the whole call (see fpenv).
+        let _fp = crate::fpenv::FpGuard::new();
+        let batch_rows = u32::try_from(args.npcs.len())
+            .map_err(|_| CoreError::CapacityExceeded("batch_rows exceeds CpuThinker::max_batch"))?;
+        if args.plain() && out.candidate.is_none() && out.why.is_none() {
+            let Inputs::F32(raw) = args.inputs else {
+                unreachable!("plain() checked the inputs are f32");
+            };
+            return self.think_plain(
+                brain,
+                args.state_version,
+                args.adapter,
+                raw,
+                args.row_stride,
+                args.npcs,
+                out.decisions,
+                batch_rows,
+            );
+        }
+        self.think_options(brain, args, out, batch_rows)
+    }
+
+    /// [`Self::think_unclocked`] for a call with options (the caller holds
+    /// the float-mode guard). Its own function so that the plain path's
+    /// stack does not carry this one's locals (unoptimized builds give
+    /// every temporary its own slot).
+    fn think_options(
+        &mut self,
+        brain: &Brain,
+        args: ThinkArgs<'_>,
+        out: ThinkOut<'_>,
+        batch_rows: u32,
+    ) -> Result<ThinkReport> {
+        let b = args.npcs.len();
+        let lens = [
+            out.candidate.as_ref().map(|x| x.len()),
+            out.why.as_ref().map(|x| x.len()),
+            args.outcomes.map(<[u32]>::len),
+        ];
+        for got in lens.into_iter().flatten() {
+            if got != b {
+                return Err(CoreError::LengthMismatch { expected: b, got });
+            }
+        }
+        if let Some(cs) = &args.candidates {
+            cs.check(b)?;
+        }
+        if !matches!(args.inputs, Inputs::F32(_)) {
+            let w = match args.adapter {
+                Some(_) => args.row_stride,
+                None => brain.feature_count() as usize,
+            };
+            if w > self.conv_row.len() {
+                return Err(CoreError::CapacityExceeded(
+                    "fixed-point rows wider than MAX_BRAIN_IO values",
+                ));
+            }
+        }
+        let options = args.options();
+        let mut life = args.life;
+        if let Some((table, residents, _)) = life.as_ref() {
+            if residents.len() != b {
+                return Err(CoreError::LengthMismatch {
+                    expected: b,
+                    got: residents.len(),
+                });
+            }
+            if residents.iter().any(|&r| r >= table.max_residents()) {
+                return Err(CoreError::InvalidId("resident index out of range"));
+            }
+        }
+        let ext = Extras {
+            candidates: args.candidates,
+            outcomes: args.outcomes,
+            out_candidate: out.candidate,
+            why: out.why,
+        };
+        let mut rep = self.think_impl(
+            brain,
+            args.state_version,
+            args.adapter,
+            args.inputs,
+            args.row_stride,
+            args.npcs,
+            out.decisions,
+            batch_rows,
+            life.as_mut().map(|(t, r, p)| (&mut **t, *r, *p)),
+            None,
+            None,
+            None,
+            ext,
+        )?;
+        rep.think_options = options;
+        Ok(rep)
+    }
+
+    /// [`Self::think`] on rows `first_row..first_row + row_count` of `args`
+    /// only. Every array of `args` covers the whole batch (only the range's
+    /// entries are read); every array of `out` covers the range alone
+    /// (`row_count` entries), so workers can each hold a disjoint
+    /// `&mut` piece of the batch's outputs (`split_at_mut`, `chunks_mut`).
+    /// Rows are independent, so any split of a batch into ranges, decided
+    /// in any order on any thinkers created for the same brain, writes the
+    /// same bits as one call. The report counts the range's rows; traces
+    /// are the range's.
+    ///
+    /// Refuses `args.life` (`InvalidShape`): residents share one table, and
+    /// a planner node budget is spent across a call's rows, so a life batch
+    /// is decided by one call.
+    pub fn think_range(
+        &mut self,
+        brain: &Brain,
+        args: ThinkArgs<'_>,
+        out: ThinkOut<'_>,
+        first_row: u32,
+        row_count: u32,
+    ) -> Result<ThinkReport> {
+        if args.life.is_some() {
+            return Err(CoreError::InvalidShape(
+                "think_range does not split life batches: decide them with one think call",
+            ));
+        }
+        let b = args.npcs.len();
+        let lo = first_row as usize;
+        let hi = lo
+            .checked_add(row_count as usize)
+            .filter(|&hi| hi <= b)
+            .ok_or(CoreError::InvalidShape("row range outside the batch"))?;
+        let checked = args.checked.then(|| args.tick());
+        if let Some(tick) = checked {
+            // The range's rows and the boundary with the row before it:
+            // over a split batch every adjacent pair is checked once.
+            let from = lo.saturating_sub(1);
+            check_order(&args.npcs[from..hi], from)?;
+            self.check_tick(tick, true)?;
+        }
+        let full = [
+            args.outcomes.map(<[u32]>::len),
+            args.candidates.map(|c| c.runs.len()),
+        ];
+        for got in full.into_iter().flatten() {
+            if got != b {
+                return Err(CoreError::LengthMismatch { expected: b, got });
+            }
+        }
+        let n = hi - lo;
+        let range_outs = [
+            Some(out.decisions.len()),
+            out.candidate.as_ref().map(|x| x.len()),
+            out.why.as_ref().map(|x| x.len()),
+        ];
+        for got in range_outs.into_iter().flatten() {
+            if got != n {
+                return Err(CoreError::LengthMismatch { expected: n, got });
+            }
+        }
+        let w = match args.adapter {
+            Some(_) => args.row_stride,
+            None => brain.feature_count() as usize,
+        };
+        let sub = ThinkArgs {
+            state_version: args.state_version,
+            adapter: args.adapter,
+            inputs: args
+                .inputs
+                .slice(lo.saturating_mul(w), hi.saturating_mul(w)),
+            row_stride: args.row_stride,
+            npcs: &args.npcs[lo..hi],
+            life: None,
+            candidates: args.candidates.map(|c| CandidateSet {
+                runs: &c.runs[lo..hi],
+                list: c.list,
+            }),
+            outcomes: args.outcomes.map(|o| &o[lo..hi]),
+            checked: false,
+            timed: args.timed,
+        };
+        self.think_body(brain, sub, out, checked)
+    }
+}

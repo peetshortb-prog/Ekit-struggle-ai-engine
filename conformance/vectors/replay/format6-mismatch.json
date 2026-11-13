@@ -1,12 +1,12 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.5.0",
   "id": "replay/format6-mismatch",
   "kind": "replay",
   "description": "One stored decision is one bit off: the check names record 1, row 4.",
   "covers": ["replay format 6", "replay mismatch"],
   "file": "format6-mismatch.uaereplay",
-  "bytes": 23810,
+  "bytes": 24286,
   "expect": {
     "status": 0,
     "report": {
@@ -15,6 +15,7 @@
       "mismatched_records": 1,
       "first_mismatch_record": 1,
       "first_mismatch_row": 4,
+      "first_mismatch_kind": 1,
       "dropped_before": 0
     }
   },
@@ -24,6 +25,7 @@
     "records": 3,
     "mode_records": 0,
     "perception_records": 0,
+    "think_records": 0,
     "after_digest_fnv1a64": "0xe392ce8ff5b812d9"
   }
 }

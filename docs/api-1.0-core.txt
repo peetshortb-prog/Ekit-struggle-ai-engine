@@ -1,0 +1,78 @@
+# The 1.0 core: every function include/ekt_core.h declares, one per line.
+#
+# These are the functions covered by the ABI freeze (docs/api-1.0.md).
+# Everything else in ekt.h is in ekt_experimental.h: NOT covered by it.
+#
+# Two checks read this file:
+#   * scripts/check-core-api.py (CI `lint` job): ekt_core.h declares exactly
+#     these functions, and with the reserved slots they are at most 40;
+#   * crates/ekit-ffi/tests/core_header.rs (CI `header` job): generates
+#     ekt_core.h and ekt_experimental.h from ekt.h with this list.
+#
+# Adding or removing a core function is a decision, not a refactor: change
+# this list, docs/api-1.0.md and the headers in the same pull request.
+# A line `reserved NAME` keeps a slot under the cap for a planned function
+# that does not exist yet.
+
+# Version and errors
+ekt_abi_version
+ekt_status_str
+ekt_last_error_message
+
+# Brain: load, check, names, unload
+ekt_brain_load
+ekt_brain_load_file
+ekt_brain_check_file
+ekt_brain_destroy
+ekt_brain_verb_id
+ekt_brain_name_count
+ekt_brain_name
+
+# Adapter: game numbers to brain features
+ekt_adapter_load_file
+ekt_adapter_destroy
+
+# Thinker: decide a batch. One think call taking an args struct (life,
+# candidate scoring, outcomes, fixed-point rows, why snapshots), and its
+# range form for a game's job system. The older think calls
+# (ekt_thinker_think_cpu, _life, _budget, _compact) are deprecated
+# wrappers in ekt_experimental.h.
+ekt_thinker_create
+ekt_thinker_destroy
+ekt_think
+ekt_think_range
+
+# Life table (goals, plans, memory lines) ekt_think reads when given one
+ekt_life_create
+ekt_life_destroy
+
+# Hashes: compare two machines without shipping the data
+ekt_decisions_hash
+ekt_life_hash
+ekt_memory_hash
+
+# Rollback: snapshot and restore everything a re-think depends on
+ekt_snapshot
+ekt_restore
+
+# Explain: why a row decided what it did
+ekt_explain_row
+
+# Replay: record, write, read, check
+ekt_replay_create
+ekt_replay_destroy
+ekt_replay_record
+ekt_replay_record_life
+ekt_replay_write
+ekt_replay_digest_file
+ekt_replay_check_file
+
+# Sync tracer basics: record the game's own state per tick
+ekt_sync_open
+ekt_sync_close
+ekt_sync_begin_tick
+ekt_sync_end_tick
+ekt_sync_record
+ekt_sync_record_decisions
+ekt_sync_write
+ekt_sync_write_file

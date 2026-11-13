@@ -55,7 +55,7 @@
 
 use crate::brain::{Brain, MAX_TARGETS, MAX_TARGET_FEATURES, MAX_WAYPOINTS, NO_ID};
 use crate::error::{CoreError, Result};
-use crate::thinker::{NpcCandidates, ObservationAdapter};
+use crate::thinker::{NpcCandidates, ObservationAdapter, MAX_POPULATION};
 
 /// Targets one [`PerceiveInput`] may carry.
 pub const MAX_PERCEIVE_TARGETS: usize = 4;
@@ -1057,12 +1057,18 @@ impl MemoryRow {
 }
 
 impl MemoryTable {
-    /// A table for `rows` NPCs (`>= 1`), every row fresh. The only
-    /// allocation the table makes.
+    /// A table for `rows` NPCs (`1..=` [`MAX_POPULATION`]; more is
+    /// `CapacityExceeded` before anything is allocated), every row fresh. The
+    /// only allocation the table makes.
     pub fn new(cfg: &MemoryConfig, rows: u32) -> Result<Self> {
         cfg.validate()?;
         if rows == 0 {
             return Err(CoreError::InvalidShape("memory table of 0 rows"));
+        }
+        if rows > MAX_POPULATION {
+            return Err(CoreError::CapacityExceeded(
+                "memory table rows above MAX_POPULATION (1048576)",
+            ));
         }
         let n = rows as usize;
         let mut v = Vec::new();
@@ -1084,6 +1090,16 @@ impl MemoryTable {
             t.stamp.push(0);
         }
         Ok(t)
+    }
+
+    /// Row `i`'s state as [`ROW_WORDS`] words (a snapshot).
+    pub(crate) fn row_state(&self, i: usize) -> &[u32] {
+        words_of(&self.rows[i])
+    }
+
+    /// Set row `i` from words [`check_row_words`] accepted (a restore).
+    pub(crate) fn set_row_state(&mut self, i: usize, r: MemoryRow) {
+        self.rows[i] = r;
     }
 
     /// The table's tuning.

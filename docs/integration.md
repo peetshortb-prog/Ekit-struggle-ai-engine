@@ -23,8 +23,8 @@ Use it from any language that can call C: `#include "ekt.h"`, link `libekt`
 From source (Rust 1.88 or later):
 
 ```sh
-cargo build -p ekit-ffi --release --no-default-features   # CPU-only library
-cargo build -p ekit-ffi --release                          # full: + GPU, + helper client
+cargo build -p ekit-ffi --release                          # CPU-only library (the default)
+cargo build -p ekit-ffi --release --features gpu,remote    # full: + GPU, + helper client
 cargo build -p ekit-remote --release                       # the ekt-host helper binary
 ```
 
@@ -45,10 +45,11 @@ and the trainer need no GPU and no `wgpu`. The features:
   that needs a device. `--features gpu` adds the headless context, the fixed
   ring, the graph executor and the GPU thinker. The option and report types
   (`RingConfig`, `EngineOptions`, `TickCostModel`, ...) stay in both builds.
-- `ekit-ffi`: features `gpu` and `remote`, both on by default so the
-  workspace build and the C examples are unchanged. `cargo build -p ekit-ffi
-  --no-default-features` is the CPU-only library: the **same header and the
-  same 242 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
+- `ekit-ffi`: features `gpu` and `remote`, both **off** by default (they
+  are experimental, see [api-1.0.md](api-1.0.md#cargo-features)); the
+  default build is the CPU-only library plus `alloc-hooks`, and
+  `--no-default-features` drops `alloc-hooks` too. Every build has the
+  **same header and the same 248 symbols**; a GPU entry point then returns `EKT_STATUS_UNSUPPORTED`
   with `ekt_last_error_message` saying "built without GPU support", and a
   `ekt_remote_*` entry point returns `EKT_STATUS_UNSUPPORTED` too. A C
   program links against either library without changing a line.
@@ -107,15 +108,138 @@ ekt_brain_load_file("soldier.brain", &brain);
 ekt_adapter_load_file("soldier.adapter", brain, &adapter);
 ekt_thinker_create(brain, 512, 32, 1, &thinker);  /* max_batch, max_trace, 1 thread */
 /* each frame: fill rows and candidates, then */
-ekt_thinker_think_cpu(thinker, brain, state_version, adapter, rows, fields,
-                      candidates, n, fresh, traces, 32, &report);
+EktThinkArgs a;
+memset(&a, 0, sizeof a);              /* every option off */
+a.struct_size = sizeof a;
+a.batch_rows = n;
+a.brain = brain;
+a.adapter = adapter;
+a.inputs = rows;                      /* n * fields raw game floats */
+a.row_stride = fields;
+a.npcs = candidates;
+a.out_decisions = fresh;
+a.out_traces = traces;
+a.max_traces_out = 32;
+a.out_report = &report;
+a.state_version = state_version;
+ekt_think(thinker, &a);
 ekt_decisions_apply(&report, state_version, fresh, live, n);
 ```
 
 Here `rows` is an `EktTensorView` over `n * fields` raw game floats (or
 features), `candidates` an array of `n` `EktNpcCandidates`, `fresh` and
-`live` arrays of `n` `EktDecision`. The full walk-through, run in CI on all
-three platforms, is `crates/ekit-ffi/examples/c/think_cpu.c`.
+`live` arrays of `n` `EktDecision`. `ekt_think` is the one think call of the
+1.0 core: everything is in `EktThinkArgs`, which starts with `struct_size`
+so it can grow; any field left 0 or NULL is an option left off. The options
+(life table, candidate scoring, action outcomes, fixed-point rows, the why
+snapshot) are below and in [api-1.0.md](api-1.0.md#ekt_think-one-call-an-args-struct-that-can-grow);
+`crates/ekit-ffi/examples/c/think_args.c` uses each of them, and
+`core_smoke.c` the plain call. The older `ekt_thinker_think_cpu` (same
+arguments as the fields above) and `ekt_thinker_think_life` are deprecated
+wrappers over the same path; `crates/ekit-ffi/examples/c/think_cpu.c`, the
+long walk-through run in CI on all three platforms, still uses them.
+
+**Options of `ekt_think`.**
+
+- **Life:** `life`, `residents` (one resident index per row) and `pulse`
+  (section on goals below): what `ekt_thinker_think_life` did.
+- **Candidate scoring** (an EQS-style query): instead of the 32 target
+  slots, give each row a run of `EktCandidate`s (`candidate_runs[r] =
+  {first, count}` into one flat `candidate_list`, up to
+  `EKT_MAX_RUN_CANDIDATES` per row). Each candidate has your `id`, an
+  optional `action_id` (only that verb may pick it; `EKT_NO_ID` for any),
+  your own `score` and its `features` in the brain's `target_features`
+  order. The brain's `target` lines (with their curves) score every
+  candidate for every legal verb with the same terms as target slots (the
+  squad target hysteresis of slots does not apply: `ekt_think` has no
+  squad); the decision's `target_id` is the winner's `id` and
+  `out_candidate[r]` (optional) its index in the run. **Ties go to the
+  first candidate in run order**, so the order of a run is part of the
+  input: build every run in a deterministic order, by a stable id, never
+  by pointer, spawn or hash-map iteration order, or two machines can pick
+  different winners:
+
+  ```c
+  /* Cover spots gathered from a spatial query, in whatever order it gives. */
+  qsort(spots, n_spots, sizeof spots[0], by_stable_id);
+  for (i = 0; i < n_spots; i++) list[at + i] = spots[i].candidate;
+  runs[r].first = at; runs[r].count = n_spots; at += n_spots;
+  ```
+- **Action outcomes:** `outcomes[r]` is `EKT_OUTCOME_RUNNING`,
+  `_SUCCEEDED` or `_FAILED` for the action the NPC is doing
+  (`last_verb_id`), as your behaviour tree, StateTree task or animation
+  reports it. Succeeded or failed ends that verb this pulse: `min_commit`
+  stops holding it, no switch cost or keep bonus applies, and its
+  `cooldown` starts. A failed verb is also not legal **for that one pulse**
+  unless it is the only one; the next pulse it is legal again, so an NPC
+  whose action keeps failing can alternate between it and something else.
+  Give such verbs a `cooldown` in the brain (it starts when the outcome
+  ends the verb), or keep it out of the legal list yourself for a while.
+  `0` (`EKT_OUTCOME_NONE`) is the old behaviour; a code above 3 fails the
+  row.
+- **Fixed-point rows:** a game that keeps its numbers in fixed point sets
+  `input_format = EKT_INPUT_Q16_16` (`int32_t`) or `EKT_INPUT_Q48_16`
+  (`int64_t`, Photon Quantum's `FP.RawValue`), points `fixed_inputs` at the
+  rows (`fixed_input_len` values) and leaves `inputs` empty. Each value is
+  rounded to the nearest float (ties to even) and scaled by 2^-16: exact for
+  values up to 256 in magnitude; above that it is the nearest float (24
+  significant bits, so steps of 2^-15 up to 512, 2^-14 up to 1024, and so
+  on), never clamped. Either way the same bits on every machine.
+- **Why:** `out_why` (one `EktWhy` per row, `why_size = sizeof(EktWhy)`
+  as you compiled it; the library writes that version)
+  receives the top 4 verbs with probability and logit split into bias,
+  target, switch cost, mode bias and the rest; each verb's largest feature
+  or consideration terms; every veto that fired and its kind (mode, routine,
+  consider, `min_commit`, `cooldown`, failed outcome); mode, style and
+  reason. Fixed size and allocation-free: draw it in an in-game debugger
+  every tick. Each verb names its `action` line by `rule_id` (no span);
+  each term and veto names its brain line: `rule_id`, line and column
+  (`ekt_brain_rule_span` gives the file; rule ids are valid only with the
+  brain hash of the brain that produced them).
+- **Splitting a batch:** `ekt_think_range(thinker, &a, first_row,
+  row_count)` decides one range of the same args. Give each worker its own
+  thinker and its own copy of the args (with its own `out_report` /
+  `out_traces`); workers may run at the same time on disjoint ranges of the
+  same output arrays, and any split, in any order, writes the same bits as
+  one call. A life batch is decided by one `ekt_think`.
+- **Threads:** a thinker created with worker threads splits an
+  `ekt_think` call across them only when no option is set (the report says
+  `used_threads = 1`). A call with candidates, outcomes, fixed-point rows,
+  why or life runs on the calling thread today: to spread it, split it with
+  `ekt_think_range`, one thinker per worker.
+- **Replays:** after `ekt_think` returns, record the call from the same
+  args with `ekt_replay_record_think(log, &args, before, modes_or_NULL,
+  life_before_or_NULL)` (`before`: a copy of `out_decisions` taken before
+  the call; `life_before`: `ekt_life_save_rows` before a life call). It
+  stores every option (candidates, outcomes, the chosen candidates,
+  fixed-point rows as their integers, the checks flag) in replay format 12,
+  and `ekt_replay_check_file` re-decides it bit for bit, the chosen
+  candidates too. A call without options is stored as before and keeps
+  the older format. `ekt_replay_record` / `ekt_replay_record_life` refuse
+  a call whose report has `think_options` set (they have no room for
+  them). The why snapshot is not recorded (it changes no decision).
+  `args->adapter` must be the replay's adapter (`EKT_STATUS_INVALID_ARGUMENT`
+  otherwise). A batch split with `ekt_think_range` is recorded once,
+  whole, after the last range returned:
+
+  ```c
+  EktDecision before[N];  /* copy of out_decisions before the first range */
+  EktThinkReport parts[W], sum = {0};
+  /* ... each worker w: its copy of `a` with out_report = &parts[w],
+     ekt_think_range(thinker[w], &copy, first[w], count[w]) ... */
+  for (int w = 0; w < W; w++) {
+      sum.rows_processed += parts[w].rows_processed;
+      sum.rows_failed    += parts[w].rows_failed;
+      sum.rows_no_legal  += parts[w].rows_no_legal;
+  }
+  sum.state_version = parts[0].state_version;
+  sum.think_options = parts[0].think_options;
+  a.out_report = &sum;  /* the whole batch's args, as the ranges read them */
+  ekt_replay_record_think(log, &a, before, NULL, NULL);
+  ```
+
+  For `modes`, gather each worker's `ekt_thinker_modes` (its range's rows,
+  from index 0) into the batch's slots `first[w]..`.
 
 **At load** (off the frame): `ekt_brain_load_file`, `ekt_adapter_load_file`,
 `ekt_brain_lint` (log what it says; section 13 of the designer guide), and
@@ -162,7 +286,7 @@ compact call on a thinker allocates its expansion buffer once. Rust:
 
 ### Decisions out: `EktDecision`
 
-`ekt_thinker_think_cpu` returns `verb_id`, `action_id`, `target_id`,
+`ekt_think` returns `verb_id`, `action_id`, `target_id`,
 `waypoint_id` and `score` per NPC. `verb_id` is the index into that row's
 legal list (`action_id` is the brain's id), so a verb the game did not send
 cannot come back. Every legal verb is scored against every legal target,
@@ -513,38 +637,24 @@ apart fail to compile. Structs with pointer or `size_t` fields
 are checked on 64-bit targets only; on 32-bit targets every other struct
 has the same size and offsets (i686 Linux aligns `uint64_t` to 4).
 
-**Start with the core tier.** `include/ekt_core.h` declares the 24
-functions (and only the types they use) an integration needs; most games
-never need more. It mixes with `ekt.h` in either order (one file of a game
-can include the core tier while another, or a later include, uses the full
-API):
+**Start with the 1.0 core.** `include/ekt_core.h` declares the 37
+functions (and only the types they use) covered by the ABI freeze: load and
+check a brain and an adapter, decide a batch (with or without a life
+table), hash decisions, life and memory, explain a row, record, read and
+check a replay, record a sync trace. Most games never need more. The list,
+the reasons and what was left out are in [api-1.0.md](api-1.0.md); CI keeps
+`ekt_core.h` equal to `docs/api-1.0-core.txt` and at most 40 functions.
 
-| Need | Functions |
-| --- | --- |
-| Version, errors | `ekt_abi_version`, `ekt_status_str`, `ekt_last_error_message` |
-| Brain, adapter | `ekt_brain_load`, `ekt_brain_load_file`, `ekt_brain_destroy`, `ekt_brain_verb_id`, `ekt_brain_name_count`, `ekt_brain_name`, `ekt_adapter_load_file`, `ekt_adapter_destroy` |
-| Decide a batch | `ekt_thinker_create`, `ekt_thinker_destroy`, `ekt_thinker_think_cpu` |
-| Budgeted crowd | `ekt_crowd_create`, `ekt_crowd_destroy`, `ekt_crowd_set_fixed_rows`, `ekt_thinker_think_budget`, `ekt_budget_apply` |
-| Replay | `ekt_replay_create`, `ekt_replay_destroy`, `ekt_replay_record`, `ekt_replay_record_life`, `ekt_replay_write`, `ekt_replay_write_last`, `ekt_replay_trim_file`, `ekt_replay_check_file`; life: `ekt_life_save_rows`, `ekt_life_push_event_recorded`, `ekt_life_clear_recorded` |
-
-Its declarations are generated byte for byte from `ekt.h` (a test fails on
-any drift), so it is the same library and ABI; `examples/c/core_smoke.c`
-builds against it alone. `ekt.h` stays the full header.
-
-**Stable vs experimental.** Every function in `ekt.h` keeps its signature
-while the ABI is 1, but only the CPU decision core is promoted for
-production: the core tier above, and as **advanced** (stable, needed only
-for their feature) the rest of brains, adapters, the CPU thinker and crowds
-(`ekt_brain_*`, `ekt_adapter_*`, `ekt_thinker_*`, `ekt_crowd_*`,
-`ekt_budget_*`, `ekt_decisions_apply`, `ekt_explain_row`), life
-(`ekt_life_*`), squads (`ekt_squads_*`), shares (`ekt_shares_*`), hot-swap
-slots (`ekt_slots_*`) and training logs (`ekt_train_*`). **Experimental**:
-the GPU tensor engine (`ekt_engine_*`, `ekt_graph_*`, `ekt_plan_*`,
-`ekt_ticket_*`, `ekt_ring_config_default`, `ekt_slice_options_default`),
-the GPU thinker (`ekt_gpu_thinker_*`, `ekt_thinker_think_gpu`,
-`ekt_thinker_*_gpu_cutoff_rows`) and the helper process (`ekt_remote_*`):
-they work and are tested, but their behaviour may still change between
-releases.
+**Experimental: not covered by the ABI freeze.** Everything else is in
+`include/ekt_experimental.h` (which includes `ekt_core.h`): the GPU engine
+and GPU thinker, the helper process, training logs, census, shares, squads,
+schedules, needs and orders, crowd budgets, hot-swap slots, perception
+memory, console hooks and the remaining helpers. They work and are tested,
+but may change or be removed in a later release (announced in the
+changelog). `ekt.h` stays the full header, so existing code compiles
+unchanged; the three headers mix in any order, and their declarations are
+generated byte for byte from `ekt.h` (a test fails on any drift).
+`examples/c/core_smoke.c` builds against `ekt_core.h` alone.
 
 **ABI layout is pinned.** `crates/ekit-ffi/tests/abi_layout.txt` records
 the size, alignment and field offsets of every `#[repr(C)]` type; CI fails
@@ -587,7 +697,8 @@ it at 1; only a breaking change would make it 2.
   error. Boolean outputs are `uint32_t`.
 
 Format versions in brief: brain format 18 (older binary brains still load),
-replay format 11 (written only when a log holds life records or events; 10
+replay format 12 (written only when a log holds `ekt_think` records with
+options; 11 when it holds life records or events; 10
 with routine records, 9 with squad records, 7 with perception records,
 otherwise 6; older files, format 8 life records among them, are widened on
 read), training format 2,

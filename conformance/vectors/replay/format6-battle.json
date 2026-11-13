@@ -1,12 +1,12 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.5.0",
   "id": "replay/format6-battle",
   "kind": "replay",
   "description": "A replay log of 4 calls of 6 NPCs as the engine writes it today (format 6, decision math 3, plain RECD records): header, embedded binary brain, adapter text, records.",
   "covers": ["replay format 6", "replay header", "replay record"],
   "file": "format6-battle.uaereplay",
-  "bytes": 31170,
+  "bytes": 31646,
   "expect": {
     "status": 0,
     "report": {
@@ -15,6 +15,7 @@
       "mismatched_records": 0,
       "first_mismatch_record": 4294967295,
       "first_mismatch_row": 4294967295,
+      "first_mismatch_kind": 0,
       "dropped_before": 0
     }
   },
@@ -24,6 +25,7 @@
     "records": 4,
     "mode_records": 0,
     "perception_records": 0,
+    "think_records": 0,
     "after_digest_fnv1a64": "0x5dac9b36f48e56e2"
   }
 }

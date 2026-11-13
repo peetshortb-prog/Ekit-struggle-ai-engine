@@ -41,7 +41,7 @@ static A: Counting = Counting;
 fn main() {
     think_batch_allocates_nothing();
     perception_allocates_nothing();
-    println!("thinker_alloc: think_batch, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record (life too), training record and the perception helpers allocate nothing");
+    println!("thinker_alloc: think_batch, think (every option) and think_range, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record (life and think records too), training record and the perception helpers allocate nothing");
 }
 
 /// Perceive (plain and recorded, rings wrapping), writing features and
@@ -212,6 +212,109 @@ fn think_batch_allocates_nothing() {
         "think_batch allocated {} times",
         after - before
     );
+
+    // The args call with every option on (fixed-point rows, candidate
+    // scoring, outcomes, why snapshots, candidate indices, life) and its
+    // range form allocate nothing either.
+    {
+        use ekit_core::{Candidate, CandidateRun, Inputs, ThinkArgs, ThinkOut, Why};
+        let q48: Vec<i64> = raw
+            .iter()
+            .map(|&x| if x.is_nan() { 0 } else { (x * 65536.0) as i64 })
+            .collect();
+        let list: Vec<Candidate> = (0..ROWS * 40)
+            .map(|i| Candidate {
+                id: i as u32,
+                action_id: if i % 5 == 0 { 1 } else { ekit_core::NO_ID },
+                score: (i % 13) as f32 * 0.1,
+                features: [(i % 7) as f32, (i % 3) as f32, 0.0, 0.0],
+                reserved: 0,
+            })
+            .collect();
+        let runs: Vec<CandidateRun> = (0..ROWS)
+            .map(|r| CandidateRun {
+                first: (r * 40) as u32,
+                count: (r % 41) as u32,
+            })
+            .collect();
+        let outcomes: Vec<u32> = (0..ROWS).map(|r| (r % 4) as u32).collect();
+        let mut idx = vec![0u32; ROWS];
+        let mut why = vec![Why::default(); ROWS];
+        let mut life = ekit_core::LifeTable::new(ROWS as u32).unwrap();
+        let residents: Vec<u32> = (0..ROWS as u32).collect();
+        let before = ALLOCS.load(Ordering::Relaxed);
+        for pulse in 0..50u64 {
+            let args = ThinkArgs::new(&cands, Inputs::Q48_16(&q48))
+                .adapter(&adapter, fields)
+                .state_version(pulse)
+                .candidates(&runs, &list)
+                .outcomes(&outcomes)
+                .life(&mut life, &residents, pulse);
+            let out = ThinkOut::new(&mut fresh).candidate(&mut idx).why(&mut why);
+            let rep = thinker.think(&brain, args, out).unwrap();
+            assert_eq!(rep.trace_count as usize, ROWS);
+            for (first, n) in [(0u32, 20u32), (20, 44)] {
+                let args = ThinkArgs::new(&cands, Inputs::F32(&raw))
+                    .adapter(&adapter, fields)
+                    .candidates(&runs, &list)
+                    .outcomes(&outcomes);
+                let r = first as usize..(first + n) as usize;
+                let out = ThinkOut::new(&mut fresh[r.clone()])
+                    .candidate(&mut idx[r.clone()])
+                    .why(&mut why[r]);
+                thinker.think_range(&brain, args, out, first, n).unwrap();
+            }
+        }
+        let after = ALLOCS.load(Ordering::Relaxed);
+        assert_eq!(
+            after - before,
+            0,
+            "think with every option allocated {} times",
+            after - before
+        );
+
+        // Recording those calls (format 12 think records, every option and
+        // life, the ring wrapping) allocates nothing.
+        let mut log = ekit_core::ReplayLog::new(&brain, &adapter, 1_500_000, ROWS as u32).unwrap();
+        let life_before = vec![0u32; ROWS * ekit_core::life::LIFE_ROW_WORDS];
+        let rep = ekit_core::ThinkReport {
+            rows_processed: ROWS as u32,
+            ..Default::default()
+        };
+        let modes = vec![ekit_core::ModeState::default(); ROWS];
+        let before = ALLOCS.load(Ordering::Relaxed);
+        for pulse in 0..60u64 {
+            let call = ekit_core::ThinkCall::new(
+                pulse,
+                Inputs::Q48_16(&q48),
+                fields,
+                &cands,
+                &fresh,
+                &fresh,
+                &rep,
+            )
+            .candidates(&runs, &list)
+            .outcomes(&outcomes)
+            .out_candidate(&idx)
+            .modes(&modes)
+            .checked(true)
+            .life(ekit_core::ThinkCallLife {
+                pulse,
+                residents: &residents,
+                before: &life_before,
+                after: ekit_core::LifeAfter::Table(&life),
+            });
+            log.record_think(&call).unwrap();
+        }
+        let after = ALLOCS.load(Ordering::Relaxed);
+        assert!(log.dropped() > 0, "the ring wrapped");
+        assert_eq!(
+            after - before,
+            0,
+            "replay record_think allocated {} times",
+            after - before
+        );
+    }
 
     // Long-term life: goal passes, interrupts, resumes and events allocate nothing either.
     let mut life = ekit_core::LifeTable::new(ROWS as u32).unwrap();

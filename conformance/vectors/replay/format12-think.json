@@ -1,0 +1,31 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.5.0",
+  "id": "replay/format12-think",
+  "kind": "replay",
+  "description": "ekt_think calls recorded with ekt_replay_record_think: RECT records hold float, Q16.16 and Q48.16 rows (the integers as given), candidate runs and the candidate list, action outcomes, each row's chosen candidate and the checks flag; the check re-decides each call with its options and compares decisions, report and chosen candidates bit for bit.",
+  "covers": ["replay format 12", "replay think", "candidates", "outcomes", "fixed-point rows"],
+  "file": "format12-think.uaereplay",
+  "bytes": 89050,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 4,
+      "rows": 64,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "first_mismatch_kind": 0,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 12,
+    "math_version": 3,
+    "records": 4,
+    "mode_records": 0,
+    "perception_records": 0,
+    "think_records": 4,
+    "after_digest_fnv1a64": "0x37cd7d2454d0a5b0"
+  }
+}

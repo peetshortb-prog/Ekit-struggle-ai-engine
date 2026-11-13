@@ -268,6 +268,21 @@ fn decisions_share_the_timeline() {
     assert_eq!(hashed[0].data, aihash.to_le_bytes());
 }
 
+/// A storage size the process cannot (or should not) allocate is refused
+/// with a status, never a process abort: over 1 GiB, 1 TiB, 2^62 and
+/// `UINT64_MAX` (which used to abort or panic on "capacity overflow").
+#[test]
+fn a_huge_capacity_is_refused_not_an_abort() {
+    for cap in [(1u64 << 30) + 1, 1 << 36, 1 << 40, 1 << 62, u64::MAX] {
+        let mut p = ptr::null_mut();
+        // SAFETY: `p` is a live local.
+        let s = unsafe { ekt_sync_open(cap, 0, 0, &mut p) };
+        assert_eq!(s, EktStatus::CapacityExceeded, "capacity {cap}");
+        assert!(p.is_null(), "capacity {cap}");
+        assert!(last_error().contains("1 GiB"), "{}", last_error());
+    }
+}
+
 #[test]
 fn errors_say_why() {
     let mut p = ptr::null_mut();

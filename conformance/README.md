@@ -6,25 +6,49 @@ from) and the exact outputs the reference engine produced (decision bits,
 report counts, traces, statuses). An implementation of Ekit, in any
 language, conforms to a suite version when it passes every vector of it.
 
-Suite 2.2.0: **211 vectors**, for brain feature level 18 (binary brain
-format 18), decision math 3, replay formats 1 to 7, perception 1 and
-AIHASH 1, as the reference engine writes them at brain format 18 / replay
-format 11. The [specifications](../spec/README.md) are at revision 2 and do
+Suite 2.5.0: **222 vectors**, for brain feature level 18 (binary brain
+format 19), decision math 3, replay formats 1 to 7 and 12, perception 1 and
+AIHASH 1, as the reference engine writes them at brain format 19 / replay
+format 12. The [specifications](../spec/README.md) are at revision 2 and do
 not yet describe brain formats 16 to 18 or replay formats 8 to 11 (squad,
 routine and planner lines, life records).
 
 | Kind | Vectors | Checks | Reachable through the C ABI |
 |---|---|---|---|
-| `think` | 50 (105 calls, 1,499 rows) | Decisions, reports, traces and (brains with modes) each row's mode of `ekt_thinker_think_cpu` | yes |
+| `think` | 56 (118 calls, 1,657 rows) | Decisions, reports, traces and (brains with modes) each row's mode of `ekt_thinker_think_cpu`; with the 1.0 options (candidates, outcomes, fixed-point rows), of `ekt_think` and its candidate indices | yes |
 | `life` | 4 (25 life calls) | `ekt_thinker_think_life` sequences, events, the resident table after each call (`ekt_life_info`) and its EKIT-AIHASH (`ekt_life_hash`) | yes |
 | `brain_reject` | 108 | Text, composed and binary brains that MUST be refused | yes |
 | `adapter_reject` | 11 | Adapters that MUST be refused | yes |
-| `replay` | 21 | Replay files of formats 1 to 7 (plain, mode and perception records, mismatches) and malformed files, through `ekt_replay_check_file` | yes |
+| `replay` | 26 | Replay files of formats 1 to 7 (plain, mode and perception records, mismatches), format 12 (`ekt_think` records with candidates, outcomes, fixed-point rows and chosen candidates; a tampered candidate and a wrong chosen index) and malformed files, through `ekt_replay_check_file` | yes |
 | `hash` | 1 (38 cases) | `ekt_decisions_hash` (EKIT-AIHASH v1) | yes |
 | `perception` | 9 (249 steps) | The memory helpers: `ekt_memory_create`, `_perceive`, `_view`, `_known_target`, `_stimulus`, `_write_features`, `_write_target_features`, `_mark_searched`, `_reset_row`, `_propose_search` | yes |
 | `exp` | 1 (2,306 cases) | The engine's `exp`, bit for bit | no (reference-only) |
 | `curve` | 1 (12 curves x 24 inputs) | Every curve kind on edge inputs | no (reference-only) |
-| `brain_binary` | 5 | A text brain's binary form (format 18), byte for byte | no (reference-only) |
+| `brain_binary` | 5 | A text brain's binary form (format 19, with its source map), byte for byte, and its brain hash (EKIT-BRAINHASH v1, `ekt_brain_hash`) | no (reference-only) |
+
+2.5.0 added 5 `replay` vectors of replay format 12
+([replay-v12](../spec/replay-v12.md)): `format12-think` (four `ekt_think`
+calls with float, Q16.16 and Q48.16 rows, candidate runs, outcomes and
+chosen candidates), `format12-think-tampered-candidate`,
+`format12-think-candidate-mismatch` (mismatch kind 8),
+`malformed-think-record-in-format-11` and
+`malformed-think-record-unknown-flag`. Every replay vector's expected
+report now includes `first_mismatch_kind`; no other expected value
+changed apart from `suite_version`.
+
+2.4.0 re-recorded every vector at brain format 19 (the source map,
+style-block lines included as `EKT_RULE_STYLE` rules;
+`brain_reject/binary-format-20` is now the too-new format) and added
+`brain_hash` to each `brain_binary` vector; no expected decision changed.
+
+2.3.0 added 6 `think` vectors for the options of the 1.0 args call
+`ekt_think` (`think/args-*`): candidate scoring (`candidate_runs`,
+`candidate_list`, expected `candidate_index`) under utility and
+considerations scoring, action outcomes (`outcomes`), Q16.16 and Q48.16
+rows (`input_format`, `fixed_rows`), and all of them at once. No brain
+format change: candidates are scored by the existing `target` lines. Every
+2.2.0 vector is unchanged apart from its `suite_version`; the runner needs
+one more symbol, `ekt_think`.
 
 2.2.0 re-recorded the vectors for brain format 18 / replay format 11 (the
 engine's formats after the squad, schedules and planner changes); no
@@ -138,6 +162,21 @@ present, `ekt_thinker_modes` after the call MUST return exactly those rows
 carry each row's mode from the previous call in its candidates, as a game
 would send it back.
 
+A call with any of these fields goes through `ekt_think` (an
+`EktThinkArgs` with the call's rows, candidates, decisions, traces and
+report, and these options), not `ekt_thinker_think_cpu`:
+
+* `input_format` (`1` Q16.16, `2` Q48.16) with `fixed_rows`, the raw
+  integers (signed JSON numbers) in place of `rows` (`fixed_inputs`,
+  `fixed_input_len`);
+* `candidate_runs` (`[{"first", "count"}]`, one per row) and
+  `candidate_list` (`[{"id", "action_id", "score", "features"}]`, floats
+  as bits, `reserved` 0): candidate scoring;
+* `outcomes`: one `EKT_OUTCOME_*` per row.
+
+`expect.candidate_index` (successful calls) is what `out_candidate` MUST
+hold afterwards.
+
 ### `life`
 
 As `think`, plus `max_residents` and a list of `steps` run against one
@@ -167,9 +206,10 @@ SHOULD report the same line.
 `file` is a replay file beside the vector. `ekt_replay_check_file` MUST
 return `expect.status`, and for 0 the report `expect.report` (`records`,
 `rows`, `mismatched_records`, `first_mismatch_record`,
-`first_mismatch_row`, `dropped_before`). `reference` adds the file's
-`format_version`, `math_version`, record count, how many records carry
-modes and perception, and an FNV-1a 64 digest of every stored `after`
+`first_mismatch_row`, `first_mismatch_kind` (since 2.5.0),
+`dropped_before`). `reference` adds the file's `format_version`,
+`math_version`, record count, how many records carry modes, perception
+and think options (`think_records`), and an FNV-1a 64 digest of every stored `after`
 decision (each of the 5 words as 4 little-endian bytes) for implementations
 that decode replays themselves.
 
@@ -212,8 +252,9 @@ A binding is `{"columns": [10 ids], "familiarity_slot": ...,
 * `exp`: `cases` is a list of `[x, exp(x)]` bit pairs.
 * `curve`: `cases` is a list of `{"curve": "<text after 'curve'>",
   "points": [[x, y], ...]}`.
-* `brain_binary`: `binary_hex` is `brain.text`'s binary form (format 15);
-  loading it gives the same brain.
+* `brain_binary`: `binary_hex` is `brain.text`'s binary form (format 19);
+  loading it gives the same brain; `brain_hash` is the hex EKIT-BRAINHASH v1
+  of either (spec/brain-v1.md section 18).
 
 ## Running the suite against your library: `certify`
 
@@ -242,7 +283,8 @@ signatures of [`crates/ekit-ffi/include/ekt.h`](../crates/ekit-ffi/include/ekt.h
 `ekt_memory_perceive`, `ekt_memory_view`, `ekt_memory_write_features`,
 `ekt_memory_write_target_features`, `ekt_memory_known_target`,
 `ekt_memory_stimulus`, `ekt_memory_mark_searched`,
-`ekt_memory_propose_search`, `ekt_memory_reset_row` (34 in all).
+`ekt_memory_propose_search`, `ekt_memory_reset_row`, and since suite 2.3.0
+`ekt_think` (35 in all).
 
 It runs every vector once, then the **desync checks**:
 

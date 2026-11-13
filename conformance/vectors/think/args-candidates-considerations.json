@@ -1,0 +1,1137 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.5.0",
+  "id": "think/args-candidates-considerations",
+  "kind": "think",
+  "description": "ekt_think candidate scoring under scoring = considerations: each candidate's target lines multiply the verb's score; a verb without target lines takes the best game score",
+  "covers": ["scoring", "considerations", "candidates", "candidate index"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 15\nconfidence_threshold = 0.2\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\ntarget_features = dist, hp\nstyles = steady, angry\nscoring = considerations\n\naction hold\n  weight 0.4\naction idle\n  weight 0\naction attack\n  weight 2.0\n  consider a curve clamp lo=0 hi=1\n  consider b curve logistic mid=0.5 k=-6\n  target dist curve points 0:1 10:0\n  target hp curve clamp lo=0 hi=1\naction flee\n  consider c curve points 0:0 1:1\n  consider a curve step at=0.25\n  switch_cost 0.1\n  keep_bonus 0.05\n\nstyle angry\n  attack weight 3.0\n"
+  },
+  "max_batch": 10,
+  "calls": [
+    {
+      "state_version": 60,
+      "row_stride": 3,
+      "rows": ["0x3f0ed871", "0x3e8f7c5c", "0x3e0f04d8", "0x3efd9280", "0x3f02e613", "0x3f121d21", "0x3e7c5a8c", "0x3ef6ed66", "0x3e8cd86c", "0x3eb9311b", "0x3f2e93b7", "0x3f00f55a", "0x3ec30b95", "0x3f4394c4", "0x3f2ef217", "0x3e7c1c72", "0x3ed2ab02", "0x3f13891e", "0x3f9982d9", "0x3efc50fc", "0x3e13b464", "0x3ecf2f11", "0x3a333000", "0x3f7cf1bd", "0x3d0903a0", "0x3f6e113c", "0x3f4f0b88", "0x3f36ab01", "0x3ed8609c", "0x3f072b05"],
+      "candidates": [
+        {
+          "npc_id": 700,
+          "trace_sample": 1,
+          "legal_count": 2,
+          "variety_seed": 1,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f5bd2c7", "0x3f467935", "0x3ed84580"],
+          "legal_verbs": [0, 2],
+          "target_features": ["0x40670b73", "0x3f0ccd55", "0x00000000", "0x00000000", "0x40aa5ff6", "0x3eaec5f2", "0x00000000", "0x00000000", "0x41118e8e", "0x3d4b6358"]
+        },
+        {
+          "npc_id": 701,
+          "interrupt": 1,
+          "trace_sample": 1,
+          "style_id": 1,
+          "legal_count": 1,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3ef24006", "0x3f38f64a", "0x3f32a14e"],
+          "legal_verbs": [1],
+          "target_features": ["0x40bb8e3d", "0x3efbb45e", "0x00000000", "0x00000000", "0x41213be4", "0x3e50bce0", "0x00000000", "0x00000000", "0x40c670ae", "0x3ead2398"]
+        },
+        {
+          "npc_id": 702,
+          "trace_sample": 1,
+          "legal_count": 4,
+          "variety_seed": 3,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3e81296a", "0x3ec770c0", "0x3e8a5f7a"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x4106ebe8", "0x3d7d4f30", "0x00000000", "0x00000000", "0x7fc00000", "0x3f84ac6b", "0x00000000", "0x00000000", "0x40fe317a", "0x3e20bb3a"]
+        },
+        {
+          "npc_id": 703,
+          "trace_sample": 1,
+          "legal_count": 4,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f027c69", "0x3efa8c6e", "0x3e862918"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x4099f8da", "0x3d965a8c", "0x00000000", "0x00000000", "0x41264966", "0x3f36a251", "0x00000000", "0x00000000", "0x3fed2cac", "0x3f2a17e2"]
+        },
+        {
+          "npc_id": 704,
+          "trace_sample": 1,
+          "style_id": 1,
+          "legal_count": 4,
+          "variety_seed": 5,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3ecf4d22", "0x3e3ca744", "0x3f1135a4"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40922eea", "0x3f411c3c", "0x00000000", "0x00000000", "0x40facfef", "0x3d1c6738", "0x00000000", "0x00000000", "0x3fe345e8", "0x3f1872a3"]
+        },
+        {
+          "npc_id": 705,
+          "trace_sample": 1,
+          "legal_count": 2,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f017076", "0x3f1baad1", "0x3f0fd762"],
+          "legal_verbs": [0, 2],
+          "target_features": ["0x40cfc21a", "0x3f9fa76e", "0x00000000", "0x00000000", "0x4030c3b2", "0x3e2e7c2f", "0x00000000", "0x00000000", "0x3eb36280", "0x3f8ea3f2"]
+        },
+        {
+          "npc_id": 706,
+          "trace_sample": 1,
+          "legal_count": 1,
+          "variety_seed": 7,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f34bba8", "0x3e8c8b32", "0x3f7a8539"],
+          "legal_verbs": [1],
+          "target_features": ["0x3fd9c37a", "0x3f74c8f1", "0x00000000", "0x00000000", "0x4005187d", "0x3f2702ab", "0x00000000", "0x00000000", "0x40d6cdde", "0x3e8bb6bd"]
+        },
+        {
+          "npc_id": 707,
+          "trace_sample": 1,
+          "style_id": 1,
+          "legal_count": 4,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f3b6f54", "0x3f7e0b5d", "0x3ec96a6a"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40521758", "0x3e0dfd1f", "0x00000000", "0x00000000", "0x410f0f58", "0x3f939930", "0x00000000", "0x00000000", "0x412d29b8", "0x3f8083f7"]
+        },
+        {
+          "npc_id": 708,
+          "trace_sample": 1,
+          "legal_count": 4,
+          "variety_seed": 9,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3edfa014", "0x3f743743", "0x3f6e6102"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x4124db5a", "0x3f0c080b", "0x00000000", "0x00000000", "0x412a9b23", "0x3f8cf3ea", "0x00000000", "0x00000000", "0x3fe7728a", "0x3f2e0d27"]
+        },
+        {
+          "npc_id": 709,
+          "trace_sample": 1,
+          "legal_count": 4,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f3d8e34", "0x3ed75876", "0x3f0b5a35"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40f9006a", "0x3e9262fe", "0x00000000", "0x00000000", "0x40f95bdc", "0x3e46cd16", "0x00000000", "0x00000000", "0x40e9363e", "0x3f98d2b0"]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3fadcf1a"
+          },
+          {
+            "verb_id": 4294967295,
+            "action_id": 4294967295,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x00000000"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 920,
+            "waypoint_id": 4294967295,
+            "score": "0x3ecccccd"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 930,
+            "waypoint_id": 4294967295,
+            "score": "0x3f20f4e4"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 942,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4aa424"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 953,
+            "waypoint_id": 4294967295,
+            "score": "0x3ecccccd"
+          },
+          {
+            "verb_id": 4294967295,
+            "action_id": 4294967295,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x00000000"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 970,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7e7433"
+          },
+          {
+            "verb_id": 0,
+            "action_id": 0,
+            "target_id": 981,
+            "waypoint_id": 4294967295,
+            "score": "0x3ecccccd"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 992,
+            "waypoint_id": 4294967295,
+            "score": "0x3faaad18"
+          }
+        ],
+        "report": {
+          "rows_processed": 8,
+          "rows_failed": 0,
+          "rows_no_legal": 2,
+          "trace_count": 8,
+          "used_gpu": 0,
+          "state_version": 60
+        },
+        "traces": [
+          {
+            "npc_id": 700,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3fadcf1a",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 702,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 920,
+            "waypoint_id": 4294967295,
+            "score": "0x3ecccccd",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 703,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 930,
+            "waypoint_id": 4294967295,
+            "score": "0x3f20f4e4",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 704,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 942,
+            "waypoint_id": 4294967295,
+            "score": "0x3f4aa424",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 705,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 953,
+            "waypoint_id": 4294967295,
+            "score": "0x3ecccccd",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 707,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 970,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7e7433",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 708,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 0,
+            "target_id": 981,
+            "waypoint_id": 4294967295,
+            "score": "0x3ecccccd",
+            "top_feature_id": 4294967295,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 709,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 992,
+            "waypoint_id": 4294967295,
+            "score": "0x3faaad18",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          }
+        ],
+        "candidate_index": [4294967295, 4294967295, 0, 0, 2, 3, 4294967295, 0, 1, 2]
+      },
+      "candidate_runs": [
+        {
+          "first": 0,
+          "count": 0
+        },
+        {
+          "first": 0,
+          "count": 1
+        },
+        {
+          "first": 1,
+          "count": 2
+        },
+        {
+          "first": 3,
+          "count": 3
+        },
+        {
+          "first": 6,
+          "count": 4
+        },
+        {
+          "first": 10,
+          "count": 5
+        },
+        {
+          "first": 15,
+          "count": 0
+        },
+        {
+          "first": 15,
+          "count": 1
+        },
+        {
+          "first": 16,
+          "count": 2
+        },
+        {
+          "first": 18,
+          "count": 3
+        }
+      ],
+      "candidate_list": [
+        {
+          "id": 910,
+          "action_id": 4294967295,
+          "score": "0x3f51a387",
+          "features": ["0x400fdfd2", "0x3f21755c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 920,
+          "action_id": 4294967295,
+          "score": "0x3f74f647",
+          "features": ["0x3eb59ef0", "0x3e5023d4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 921,
+          "action_id": 4294967295,
+          "score": "0x3e39cdcc",
+          "features": ["0x40f24adc", "0x3f52b27e", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 930,
+          "action_id": 4294967295,
+          "score": "0x3f7e036b",
+          "features": ["0x412a17bd", "0x3e480fb4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 931,
+          "action_id": 4294967295,
+          "score": "0x3f308cb7",
+          "features": ["0x40a0dca3", "0x3efd03b8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 932,
+          "action_id": 4294967295,
+          "score": "0x3ecae6c4",
+          "features": ["0x40a4fd00", "0x3ee11a0c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 940,
+          "action_id": 4294967295,
+          "score": "0x3da61900",
+          "features": ["0x3e847800", "0x3e911e14", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 941,
+          "action_id": 4294967295,
+          "score": "0x3ce9cfe0",
+          "features": ["0x3fc8b48e", "0x3ebe5438", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 942,
+          "action_id": 4294967295,
+          "score": "0x3f7ef980",
+          "features": ["0x411af6a0", "0x3f98e7b8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 943,
+          "action_id": 4294967295,
+          "score": "0x3eb30854",
+          "features": ["0x4072d45f", "0x3f017354", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 950,
+          "action_id": 4294967295,
+          "score": "0x3e01d8d4",
+          "features": ["0x40e714e0", "0x3e2a2102", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 951,
+          "action_id": 4294967295,
+          "score": "0x3f06cb79",
+          "features": ["0x410ebff7", "0x3ed48bc4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 952,
+          "action_id": 4294967295,
+          "score": "0x3e7a3aa4",
+          "features": ["0x4108a360", "0x3f4b56dc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 953,
+          "action_id": 4294967295,
+          "score": "0x3f6cd437",
+          "features": ["0x40faaade", "0x3f96c8fb", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 954,
+          "action_id": 2,
+          "score": "0x3f4b5a3f",
+          "features": ["0x40b5924a", "0x3f11cd6d", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 970,
+          "action_id": 4294967295,
+          "score": "0x3f042c58",
+          "features": ["0x411eb235", "0x3f792db1", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 980,
+          "action_id": 4294967295,
+          "score": "0x3e3e7200",
+          "features": ["0x410ce3ab", "0x3f839b12", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 981,
+          "action_id": 4294967295,
+          "score": "0x3ea5b110",
+          "features": ["0x40ddb9c0", "0x3f85be18", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 990,
+          "action_id": 4294967295,
+          "score": "0x3e3f61a0",
+          "features": ["0x4131ad67", "0x3f070f66", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 991,
+          "action_id": 4294967295,
+          "score": "0x3f5ea7cf",
+          "features": ["0x41376b30", "0x3ec189dc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 992,
+          "action_id": 4294967295,
+          "score": "0x3ed632f4",
+          "features": ["0x3f66c928", "0x3f9cca22", "0x00000000", "0x00000000"]
+        }
+      ]
+    },
+    {
+      "state_version": 61,
+      "row_stride": 3,
+      "rows": ["0x3ef9a4bb", "0x3eb6d944", "0x3f671697", "0x3e34a55c", "0x3e9d7078", "0x3e94d506", "0x3f6e8f6f", "0x3f294993", "0x3f44bcf5", "0x3f58161b", "0x3f45dcdb", "0x3f673ce4", "0x3f305ce0", "0x3ecfd680", "0x3f319cc8", "0x3f365fbf", "0x3f70c759", "0x3f0807db", "0x3f0cd284", "0x3ce57da0", "0x3f3fbe10", "0x3ebabd9f", "0x3f0dde78", "0x3edd9810", "0x3f544ccd", "0x3f68dac5", "0x3ec1c9a2", "0x3e9ad6f0", "0x3eb037c8", "0x3f457352"],
+      "candidates": [
+        {
+          "npc_id": 700,
+          "trace_sample": 1,
+          "legal_count": 1,
+          "variety_seed": 32,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f48c815", "0x3e665954", "0x3f47d3e6"],
+          "legal_verbs": [1],
+          "target_features": ["0x40a4ca34", "0x3e94fdcc", "0x00000000", "0x00000000", "0x412a2a16", "0x3f56a2f8", "0x00000000", "0x00000000", "0x412923b0", "0x3f8a33f6"]
+        },
+        {
+          "npc_id": 701,
+          "trace_sample": 1,
+          "style_id": 1,
+          "legal_count": 4,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3e200db4", "0x3eefd36e", "0x3f3a50fe"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40bb2ae8", "0x3f0cea1e", "0x00000000", "0x00000000", "0x4048ed6a", "0x3f0fa80f", "0x00000000", "0x00000000", "0x40815f0a", "0x3eac9308"]
+        },
+        {
+          "npc_id": 702,
+          "trace_sample": 1,
+          "legal_count": 4,
+          "variety_seed": 34,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3ead5eea", "0x3d9abf48", "0x3ea16e22"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x404275c7", "0x3eab0720", "0x00000000", "0x00000000", "0x7fc00000", "0x3e3a223c", "0x00000000", "0x00000000", "0x4130d176", "0x3f94fb03"]
+        },
+        {
+          "npc_id": 703,
+          "trace_sample": 1,
+          "legal_count": 4,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f244fb8", "0x3ed28acc", "0x3f02d2ce"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x407df37d", "0x3f83e54a", "0x00000000", "0x00000000", "0x409ae85a", "0x3f0dc79e", "0x00000000", "0x00000000", "0x41377e0e", "0x3f1f013c"]
+        },
+        {
+          "npc_id": 704,
+          "trace_sample": 1,
+          "style_id": 1,
+          "legal_count": 2,
+          "variety_seed": 36,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3dd21fa8", "0x3e84ecec", "0x3f5042cc"],
+          "legal_verbs": [0, 2],
+          "target_features": ["0x40a7f19f", "0x3ea00118", "0x00000000", "0x00000000", "0x4102d924", "0x3f985043", "0x00000000", "0x00000000", "0x40f3a544", "0x3ec45d6f"]
+        },
+        {
+          "npc_id": 705,
+          "trace_sample": 1,
+          "legal_count": 1,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f2d971b", "0x3f748421", "0x3f57dd79"],
+          "legal_verbs": [1],
+          "target_features": ["0x4091c362", "0x3ddfe4d6", "0x00000000", "0x00000000", "0x410888db", "0x3f7732df", "0x00000000", "0x00000000", "0x40113ec9", "0x3f9a6b41"]
+        },
+        {
+          "npc_id": 706,
+          "trace_sample": 1,
+          "legal_count": 4,
+          "variety_seed": 38,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f5574db", "0x3eb5ce28", "0x3f57a032"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x404a45a1", "0x3f4e40dd", "0x00000000", "0x00000000", "0x41375067", "0x3d9f989a", "0x00000000", "0x00000000", "0x4102a42e", "0x3eaa3020"]
+        },
+        {
+          "npc_id": 707,
+          "trace_sample": 1,
+          "style_id": 1,
+          "legal_count": 4,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f457bc8", "0x3ef2a964", "0x3daeab30"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x404abfcc", "0x3f13384a", "0x00000000", "0x00000000", "0x412e69b4", "0x3f9edc6e", "0x00000000", "0x00000000", "0x409d610c", "0x3e313226"]
+        },
+        {
+          "npc_id": 708,
+          "trace_sample": 1,
+          "legal_count": 4,
+          "variety_seed": 40,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f72ce93", "0x3eda6c8e", "0x3f14e7f7"],
+          "legal_verbs": [0, 1, 2, 3],
+          "target_features": ["0x40644fe3", "0x3f8e4a98", "0x00000000", "0x00000000", "0x3e8ea4a8", "0x3deb3c64", "0x00000000", "0x00000000", "0x412b42ec", "0x3f96eeac"]
+        },
+        {
+          "npc_id": 709,
+          "trace_sample": 1,
+          "legal_count": 2,
+          "target_ids": [21, 22, 23],
+          "target_scores": ["0x3f223ee3", "0x3ee2cfcc", "0x3f1868e2"],
+          "legal_verbs": [0, 2],
+          "target_features": ["0x3fa380e4", "0x3e7c2b1e", "0x00000000", "0x00000000", "0x40c329c2", "0x3f8fcc93", "0x00000000", "0x00000000", "0x40806c56", "0x3f19f657"]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 4294967295,
+            "action_id": 4294967295,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x00000000"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 910,
+            "waypoint_id": 4294967295,
+            "score": "0x3f0cc0b7"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 920,
+            "waypoint_id": 4294967295,
+            "score": "0x3f5b827e"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 932,
+            "waypoint_id": 4294967295,
+            "score": "0x3f726bdd"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 941,
+            "waypoint_id": 4294967295,
+            "score": "0x3fc03502"
+          },
+          {
+            "verb_id": 4294967295,
+            "action_id": 4294967295,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x00000000"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3fb948d9"
+          },
+          {
+            "verb_id": 2,
+            "action_id": 2,
+            "target_id": 970,
+            "waypoint_id": 4294967295,
+            "score": "0x3f1fe42d"
+          },
+          {
+            "verb_id": 3,
+            "action_id": 3,
+            "target_id": 981,
+            "waypoint_id": 4294967295,
+            "score": "0x3efe020a"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 2,
+            "target_id": 990,
+            "waypoint_id": 4294967295,
+            "score": "0x3efd2fd4"
+          }
+        ],
+        "report": {
+          "rows_processed": 8,
+          "rows_failed": 0,
+          "rows_no_legal": 2,
+          "trace_count": 8,
+          "used_gpu": 0,
+          "state_version": 61
+        },
+        "traces": [
+          {
+            "npc_id": 701,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 910,
+            "waypoint_id": 4294967295,
+            "score": "0x3f0cc0b7",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 702,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 920,
+            "waypoint_id": 4294967295,
+            "score": "0x3f5b827e",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 703,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 932,
+            "waypoint_id": 4294967295,
+            "score": "0x3f726bdd",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 704,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 941,
+            "waypoint_id": 4294967295,
+            "score": "0x3fc03502",
+            "top_feature_id": 1,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 706,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 4294967295,
+            "waypoint_id": 4294967295,
+            "score": "0x3fb948d9",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 707,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 970,
+            "waypoint_id": 4294967295,
+            "score": "0x3f1fe42d",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 708,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 3,
+            "target_id": 981,
+            "waypoint_id": 4294967295,
+            "score": "0x3efe020a",
+            "top_feature_id": 2,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 709,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 2,
+            "target_id": 990,
+            "waypoint_id": 4294967295,
+            "score": "0x3efd2fd4",
+            "top_feature_id": 0,
+            "reason": 1,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          }
+        ],
+        "candidate_index": [4294967295, 0, 0, 2, 1, 4294967295, 4294967295, 0, 1, 0]
+      },
+      "candidate_runs": [
+        {
+          "first": 0,
+          "count": 0
+        },
+        {
+          "first": 0,
+          "count": 1
+        },
+        {
+          "first": 1,
+          "count": 2
+        },
+        {
+          "first": 3,
+          "count": 3
+        },
+        {
+          "first": 6,
+          "count": 4
+        },
+        {
+          "first": 10,
+          "count": 5
+        },
+        {
+          "first": 15,
+          "count": 0
+        },
+        {
+          "first": 15,
+          "count": 1
+        },
+        {
+          "first": 16,
+          "count": 2
+        },
+        {
+          "first": 18,
+          "count": 3
+        }
+      ],
+      "candidate_list": [
+        {
+          "id": 910,
+          "action_id": 4294967295,
+          "score": "0x3ebce99c",
+          "features": ["0x40259db9", "0x3f2290c8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 920,
+          "action_id": 4294967295,
+          "score": "0x3f4c81a0",
+          "features": ["0x41152759", "0x3a631200", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 921,
+          "action_id": 4294967295,
+          "score": "0x3e3eb7e0",
+          "features": ["0x40f2583e", "0x3e82f7da", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 930,
+          "action_id": 4294967295,
+          "score": "0x3f23c2b6",
+          "features": ["0x410441d5", "0x3f21d0f8", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 931,
+          "action_id": 4294967295,
+          "score": "0x3f100b49",
+          "features": ["0x409e7b1f", "0x3f5b1b9f", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 932,
+          "action_id": 4294967295,
+          "score": "0x3f68900b",
+          "features": ["0x4066afa8", "0x3f7500ff", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 940,
+          "action_id": 4294967295,
+          "score": "0x3f47cc8c",
+          "features": ["0x41176258", "0x3f280425", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 941,
+          "action_id": 4294967295,
+          "score": "0x3d45e490",
+          "features": ["0x4060e938", "0x3f3e5ced", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 942,
+          "action_id": 4294967295,
+          "score": "0x3ead7e88",
+          "features": ["0x40799408", "0x3ecdaddc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 943,
+          "action_id": 4294967295,
+          "score": "0x3f39c68e",
+          "features": ["0x40e426b5", "0x3f80ab91", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 950,
+          "action_id": 4294967295,
+          "score": "0x3ef1bedc",
+          "features": ["0x3ed1ba58", "0x3f22e789", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 951,
+          "action_id": 4294967295,
+          "score": "0x3d8fdd08",
+          "features": ["0x411890bb", "0x3e7ff2b2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 952,
+          "action_id": 4294967295,
+          "score": "0x3f1a2339",
+          "features": ["0x410a8638", "0x3f80ce7c", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 953,
+          "action_id": 4294967295,
+          "score": "0x3e631588",
+          "features": ["0x4041404f", "0x3f07df03", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 954,
+          "action_id": 2,
+          "score": "0x3f4f0f1b",
+          "features": ["0x40718e13", "0x3f698ec4", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 970,
+          "action_id": 4294967295,
+          "score": "0x3f14f299",
+          "features": ["0x40ae0e3e", "0x3f9f87e6", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 980,
+          "action_id": 4294967295,
+          "score": "0x3e707afc",
+          "features": ["0x40e6d178", "0x3d176e54", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 981,
+          "action_id": 4294967295,
+          "score": "0x3f52bae9",
+          "features": ["0x412aa25d", "0x3b87ce40", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 990,
+          "action_id": 4294967295,
+          "score": "0x3f1b0d0a",
+          "features": ["0x40b578b6", "0x3f8037dc", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 991,
+          "action_id": 4294967295,
+          "score": "0x3ef10878",
+          "features": ["0x409ebad3", "0x3eb2e9a2", "0x00000000", "0x00000000"]
+        },
+        {
+          "id": 992,
+          "action_id": 4294967295,
+          "score": "0x3f08d0c4",
+          "features": ["0x410f01b1", "0x3db2a8c2", "0x00000000", "0x00000000"]
+        }
+      ]
+    }
+  ]
+}

@@ -27,7 +27,10 @@ use crate::perception::{
     PerceptionBinding, BINDING_WORDS, CONFIG_WORDS, INPUT_WORDS, NOISE_WORDS, ROW_WORDS,
 };
 use crate::routine::{OrderBoard, OrderSlot, RoutineRow};
-use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
+use crate::thinker::{
+    q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun, CandidateSet, CpuThinker, Decision,
+    Inputs, NpcCandidates, ObservationAdapter, ThinkArgs, ThinkOut, ThinkReport,
+};
 
 /// File magic: the eight bytes `UAEREPL1` (from the engine's first name,
 /// kept so every recorded file still opens). Replay files use the
@@ -70,8 +73,14 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// carries the planner node budget the call ran with
 /// ([`ReplayLog::set_plan_budget`]), and a life event may set a resident's
 /// facts ([`LifeTable::set_facts_recorded`]). A log with life records or
-/// events is written as format 11.
-pub const REPLAY_FORMAT_VERSION: u32 = 11;
+/// events is written as format 11. Version 12 (the 1.0 think call) may hold
+/// think records ([`ReplayLog::record_think`]): a [`CpuThinker::think`]
+/// call with its options as given (candidate runs and the candidate list,
+/// action outcomes, fixed-point rows as their integers, the chosen
+/// candidates, the checks flag), with each row's mode and the life call
+/// (resident states before and after, pulse, node budget) when it had
+/// them; only a log that holds one is written as format 12.
+pub const REPLAY_FORMAT_VERSION: u32 = 12;
 /// Format written when the log holds a routine record.
 pub const REPLAY_FORMAT_ROUTINE: u32 = 10;
 /// First replay format that may hold life records and events.
@@ -81,6 +90,8 @@ const SQUAD_FORMAT: u32 = 9;
 /// First replay format whose life records carry the planner words and the
 /// node budget, and whose life events may set facts.
 const LIFE_PLAN_FORMAT: u32 = 11;
+/// First replay format that may hold think records.
+const THINK_FORMAT: u32 = 12;
 /// Largest ring a log may be given (1 GiB).
 pub const MAX_REPLAY_BYTES: usize = 1 << 30;
 
@@ -93,10 +104,10 @@ const CAND_WORDS_V3: usize = 93;
 /// Candidate words of format 4 files: today's struct without `reserved`.
 const CAND_WORDS_V4: usize = CAND_WORDS - 4;
 const DEC_WORDS: usize = std::mem::size_of::<Decision>() / 4;
-/// Words of the recorded [`ThinkReport`]: its fields before `reserved_tail`
-/// (which is always 0 and not stored).
+/// Words of the recorded [`ThinkReport`]: its fields before `used_threads`
+/// (`used_threads`, `think_options` and `reserved_tail2` are not stored).
 const REPORT_WORDS: usize = 10;
-const _: () = assert!(std::mem::offset_of!(ThinkReport, reserved_tail) == REPORT_WORDS * 4);
+const _: () = assert!(std::mem::offset_of!(ThinkReport, used_threads) == REPORT_WORDS * 4);
 /// Record header words: marker, rows, row_stride, raw_len, state_version (2).
 const HEAD_WORDS: usize = 6;
 const RECORD_MARKER: u32 = 0x5245_4344; // "RECD"
@@ -133,6 +144,71 @@ pub(crate) const OP_REMEMBER: u32 = 1;
 pub(crate) const OP_FORGET: u32 = 2;
 /// Set a resident's facts (format 11): five words, the facts low then high.
 pub(crate) const OP_SET_FACTS: u32 = 3;
+/// A [`CpuThinker::think`] call with its options (format 12).
+const RECORD_MARKER_THINK: u32 = 0x5245_4354; // "RECT"
+/// Think record header words: the plain header, flags, input format,
+/// candidate list length, pulse (2), planner node budget.
+const THINK_HEAD_WORDS: usize = HEAD_WORDS + 6;
+/// Think record flag: each row's [`ModeState`] follows the decisions.
+const THINK_MODES: u32 = 1;
+/// Think record flag: a life call (residents and their states follow).
+const THINK_LIFE: u32 = 2;
+/// Think record flag: candidate runs and the candidate list follow.
+const THINK_CANDIDATES: u32 = 4;
+/// Think record flag: each row's action outcome follows.
+const THINK_OUTCOMES: u32 = 8;
+/// Think record flag: each row's chosen candidate index follows.
+const THINK_OUT_CANDIDATE: u32 = 16;
+/// Think record flag: the call ran with the determinism checks.
+const THINK_CHECKED: u32 = 32;
+const THINK_FLAGS: u32 = 63;
+/// Think record input formats (as the C ABI's `EKT_INPUT_*`).
+const INPUT_F32: u32 = 0;
+const INPUT_Q16_16: u32 = 1;
+const INPUT_Q48_16: u32 = 2;
+/// Words of one [`Candidate`] / [`CandidateRun`].
+const CANDIDATE_WORDS: usize = std::mem::size_of::<Candidate>() / 4;
+const RUN_WORDS: usize = std::mem::size_of::<CandidateRun>() / 4;
+const _: () = assert!(CANDIDATE_WORDS == 8 && RUN_WORDS == 2);
+
+/// Words of a think record: `rows` rows, `n_in` input values of
+/// `input_format`, `list` candidates, the parts `flags` names. `None` on
+/// overflow.
+fn think_record_words(
+    rows: usize,
+    n_in: usize,
+    flags: u32,
+    input_format: u32,
+    list: usize,
+) -> Option<usize> {
+    let per_in = if input_format == INPUT_Q48_16 { 2 } else { 1 };
+    let mut per_row = CAND_WORDS + 2 * DEC_WORDS;
+    let has = |f: u32| flags & f != 0;
+    if has(THINK_MODES) {
+        per_row += MODE_WORDS;
+    }
+    if has(THINK_CANDIDATES) {
+        per_row += RUN_WORDS;
+    }
+    if has(THINK_OUT_CANDIDATE) {
+        per_row += 1;
+    }
+    if has(THINK_OUTCOMES) {
+        per_row += 1;
+    }
+    if has(THINK_LIFE) {
+        per_row += 1 + 2 * LIFE_ROW_WORDS;
+    }
+    let list_words = if has(THINK_CANDIDATES) {
+        list.checked_mul(CANDIDATE_WORDS)?
+    } else {
+        0
+    };
+    rows.checked_mul(per_row)?
+        .checked_add(n_in.checked_mul(per_in)?)?
+        .checked_add(list_words)?
+        .checked_add(THINK_HEAD_WORDS + REPORT_WORDS)
+}
 
 /// Words of a life event with op `op`.
 fn op_words(op: u32) -> usize {
@@ -163,11 +239,14 @@ pub mod mismatch {
     pub const SQUAD: u32 = 6;
     /// A row's routine state after the call (needs, block, order fields).
     pub const ROUTINE: u32 = 7;
+    /// A row's chosen candidate index (a think record that stored them,
+    /// format 12).
+    pub const CANDIDATE: u32 = 8;
 }
 
-/// Where a life record's after-states come from.
-#[derive(Clone, Copy)]
-enum LifeAfterSrc<'a> {
+/// Where a recorded life call's resident states after the call come from.
+#[derive(Clone, Copy, Debug)]
+pub enum LifeAfter<'a> {
     /// Read each resident from the game's table.
     Table(&'a LifeTable),
     /// Given as words, `LIFE_ROW_WORDS` per row.
@@ -273,6 +352,157 @@ pub struct RoutineRecord {
     pub rows_out: Vec<RoutineRow>,
 }
 
+/// One [`CpuThinker::think`] call to record ([`ReplayLog::record_think`]):
+/// its inputs as it was given them and what it wrote. Build it with
+/// [`ThinkCall::new`] and the setters; each option starts off.
+#[derive(Clone, Copy, Debug)]
+pub struct ThinkCall<'a> {
+    /// The call's `state_version`.
+    pub state_version: u64,
+    /// The rows as given: `f32`, or fixed point (stored as the integers).
+    pub inputs: Inputs<'a>,
+    /// Raw fields per row (the log's adapter's field count).
+    pub row_stride: usize,
+    /// One per row.
+    pub npcs: &'a [NpcCandidates],
+    /// The candidate runs and list, when the call scored candidates.
+    pub candidates: Option<CandidateSet<'a>>,
+    /// Each row's action outcome, when the call was given them.
+    pub outcomes: Option<&'a [u32]>,
+    /// Whether the call ran with the determinism checks (stored; the
+    /// replay re-decides each call on its own, unchecked).
+    pub checked: bool,
+    /// The life call, when it was one.
+    pub life: Option<ThinkCallLife<'a>>,
+    /// The decisions the call started from.
+    pub before: &'a [Decision],
+    /// The decisions it produced.
+    pub after: &'a [Decision],
+    /// Each row's chosen candidate index, when the call wrote them.
+    pub out_candidate: Option<&'a [u32]>,
+    /// Each row's mode after the call ([`CpuThinker::row_modes`]), to
+    /// check them too.
+    pub modes: Option<&'a [ModeState]>,
+    /// The call's report.
+    pub report: &'a ThinkReport,
+}
+
+/// The life side of a recorded think call (as [`ReplayLog::record_life`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ThinkCallLife<'a> {
+    /// The call's pulse.
+    pub pulse: u64,
+    /// Each row's resident index in the game's table.
+    pub residents: &'a [u32],
+    /// Each row's resident state before the call ([`LIFE_ROW_WORDS`] words
+    /// per row, [`LifeTable::row_words`], taken before the call).
+    pub before: &'a [u32],
+    /// The states after the call.
+    pub after: LifeAfter<'a>,
+}
+
+impl<'a> ThinkCall<'a> {
+    /// A call with no option: these inputs, rows, decisions and report.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        state_version: u64,
+        inputs: impl Into<Inputs<'a>>,
+        row_stride: usize,
+        npcs: &'a [NpcCandidates],
+        before: &'a [Decision],
+        after: &'a [Decision],
+        report: &'a ThinkReport,
+    ) -> Self {
+        Self {
+            state_version,
+            inputs: inputs.into(),
+            row_stride,
+            npcs,
+            candidates: None,
+            outcomes: None,
+            checked: false,
+            life: None,
+            before,
+            after,
+            out_candidate: None,
+            modes: None,
+            report,
+        }
+    }
+
+    /// The call scored each row against its run of `list`.
+    pub fn candidates(mut self, runs: &'a [CandidateRun], list: &'a [Candidate]) -> Self {
+        self.candidates = Some(CandidateSet { runs, list });
+        self
+    }
+
+    /// The call was given these action outcomes.
+    pub fn outcomes(mut self, outcomes: &'a [u32]) -> Self {
+        self.outcomes = Some(outcomes);
+        self
+    }
+
+    /// The call wrote these chosen candidate indices (checked by the
+    /// replay).
+    pub fn out_candidate(mut self, chosen: &'a [u32]) -> Self {
+        self.out_candidate = Some(chosen);
+        self
+    }
+
+    /// Each row's mode after the call (checked by the replay).
+    pub fn modes(mut self, modes: &'a [ModeState]) -> Self {
+        self.modes = Some(modes);
+        self
+    }
+
+    /// The call ran with the determinism checks.
+    pub fn checked(mut self, on: bool) -> Self {
+        self.checked = on;
+        self
+    }
+
+    /// The call was on the life path.
+    pub fn life(mut self, life: ThinkCallLife<'a>) -> Self {
+        self.life = Some(life);
+        self
+    }
+
+    /// Whether it used an option only a think record can hold.
+    fn has_options(&self) -> bool {
+        self.candidates.is_some()
+            || self.outcomes.is_some()
+            || self.out_candidate.is_some()
+            || !matches!(self.inputs, Inputs::F32(_))
+    }
+}
+
+/// Fixed-point rows of a think record, as the call was given them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FixedRows {
+    /// Q16.16 `int32` values.
+    Q16_16(Vec<i32>),
+    /// Raw Q48.16 `int64` values.
+    Q48_16(Vec<i64>),
+}
+
+/// The options of a recorded think call (format 12).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThinkRecord {
+    /// The rows as their integers, for a fixed-point call (the record's
+    /// `raw` then holds them converted as the engine converts them).
+    pub fixed: Option<FixedRows>,
+    /// Each row's candidate run, when the call scored candidates.
+    pub candidate_runs: Option<Vec<CandidateRun>>,
+    /// The candidate list the runs point into.
+    pub candidate_list: Vec<Candidate>,
+    /// Each row's action outcome, when the call was given them.
+    pub outcomes: Option<Vec<u32>>,
+    /// Each row's chosen candidate index, when they were recorded.
+    pub out_candidate: Option<Vec<u32>>,
+    /// The call ran with the determinism checks.
+    pub checked: bool,
+}
+
 /// Fixed ring of recorded decision calls for one brain + adapter pair.
 #[derive(Clone, Debug)]
 pub struct ReplayLog {
@@ -299,6 +529,10 @@ pub struct ReplayLog {
     /// (not counted in `records`).
     lives: u64,
     life_ops: u64,
+    /// Think records held (the file is format 12 only with one).
+    thinks: u64,
+    /// The adapter's raw fields per row: every recorded call's `row_stride`.
+    fields: usize,
 }
 
 /// What [`replay_file`] found.
@@ -376,6 +610,8 @@ impl ReplayLog {
             plan_budget: 0,
             lives: 0,
             life_ops: 0,
+            thinks: 0,
+            fields: adapter.num_fields() as usize,
         })
     }
 
@@ -401,10 +637,43 @@ impl ReplayLog {
         self.len * 4
     }
 
+    /// Every record's `row_stride`: the adapter's field count. The replay
+    /// re-decides with its adapter, and a think call with any other stride
+    /// is refused, so no other stride is a call that returned OK.
+    fn check_stride(&self, row_stride: usize) -> Result<()> {
+        if row_stride != self.fields {
+            return Err(CoreError::LengthMismatch {
+                expected: self.fields,
+                got: row_stride,
+            });
+        }
+        Ok(())
+    }
+
+    /// A think record's input shape, checked before anything is stored:
+    /// [`Self::check_stride`] and exactly `rows * row_stride` values
+    /// (overflow-checked), as `ekt_think` takes them. (The older records
+    /// store the inputs as given, `raw_len` and all: the older think calls
+    /// fail the rows a short input does not cover, and the replay re-decides
+    /// them the same way.)
+    fn check_think_inputs(&self, rows: usize, n_in: usize, row_stride: usize) -> Result<()> {
+        self.check_stride(row_stride)?;
+        if rows.checked_mul(row_stride) != Some(n_in) {
+            return Err(CoreError::InvalidShape(
+                "record inputs must be exactly rows * row_stride values",
+            ));
+        }
+        Ok(())
+    }
+
     /// Record one CPU decision call: its inputs (`raw` of `row_stride` floats
     /// per row, `candidates`, the `before` decisions the call started from)
-    /// and its outputs (`after`, `report`). Drops the oldest records to make
-    /// room; a call larger than the whole ring is refused. Allocates nothing.
+    /// and its outputs (`after`, `report`). `row_stride` must be the
+    /// adapter's field count (refused otherwise, for every record call);
+    /// `raw` is stored as given (rows it does not cover failed in the call
+    /// and fail again when re-decided). Drops the oldest records to make
+    /// room; a call larger than the whole ring is refused. Allocates
+    /// nothing.
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -616,7 +885,7 @@ impl ReplayLog {
             report,
             modes,
             None,
-            Some((pulse, residents, life_before, LifeAfterSrc::Table(life))),
+            Some((pulse, residents, life_before, LifeAfter::Table(life))),
             None,
         )
     }
@@ -674,14 +943,198 @@ impl ReplayLog {
             report,
             modes,
             None,
-            Some((
-                pulse,
-                residents,
-                life_before,
-                LifeAfterSrc::Words(life_after),
-            )),
+            Some((pulse, residents, life_before, LifeAfter::Words(life_after))),
             None,
         )
+    }
+
+    /// Record one [`CpuThinker::think`] call after it ran, with every
+    /// option it used: candidate runs and list, action outcomes,
+    /// fixed-point rows (as their integers), the chosen candidates, each
+    /// row's mode and the life call ([`ThinkCall`]). The replay re-decides
+    /// it the same way and checks the decisions, report, modes, chosen
+    /// candidates and resident states bit for bit. A why snapshot changes
+    /// no decision and is not stored. A call that used none of candidates,
+    /// outcomes, chosen candidates or fixed-point rows is stored as the
+    /// older record ([`Self::record`], [`Self::record_modes`],
+    /// [`Self::record_life`]), so its file keeps the older format; any
+    /// other makes the file format 12. `row_stride` must be the adapter's
+    /// field count (`LengthMismatch` otherwise) and the inputs exactly
+    /// `rows * row_stride` values (`InvalidShape` otherwise; a reader
+    /// refuses any other `in_len`), also when it is stored as an older
+    /// record. Drops the oldest records to make room; a call larger than the whole ring is refused.
+    /// Allocates nothing.
+    ///
+    /// For a batch split with [`CpuThinker::think_range`], record the whole
+    /// batch once, with a report whose counts are the ranges' sums.
+    pub fn record_think(&mut self, call: &ThinkCall<'_>) -> Result<()> {
+        let rows = call.npcs.len();
+        self.check_think_inputs(rows, call.inputs.len(), call.row_stride)?;
+        let len_ok = |got: usize, want: usize| {
+            if got == want {
+                Ok(())
+            } else {
+                Err(CoreError::LengthMismatch {
+                    expected: want,
+                    got,
+                })
+            }
+        };
+        for n in [call.before.len(), call.after.len()]
+            .into_iter()
+            .chain(call.modes.map(<[ModeState]>::len))
+            .chain(call.outcomes.map(<[u32]>::len))
+            .chain(call.out_candidate.map(<[u32]>::len))
+        {
+            len_ok(n, rows)?;
+        }
+        if let Some(l) = &call.life {
+            len_ok(l.residents.len(), rows)?;
+            len_ok(l.before.len(), rows * LIFE_ROW_WORDS)?;
+            match l.after {
+                LifeAfter::Words(w) => len_ok(w.len(), rows * LIFE_ROW_WORDS)?,
+                LifeAfter::Table(t) => {
+                    if l.residents.iter().any(|&r| r >= t.max_residents()) {
+                        return Err(CoreError::InvalidId("resident index out of range"));
+                    }
+                }
+            }
+        }
+        if !call.has_options() {
+            let raw = match call.inputs {
+                Inputs::F32(x) => x,
+                _ => unreachable!("has_options: f32 rows"),
+            };
+            return self.record_impl(
+                call.state_version,
+                raw,
+                call.row_stride,
+                call.npcs,
+                call.before,
+                call.after,
+                &ThinkReport {
+                    think_options: 0,
+                    ..*call.report
+                },
+                call.modes,
+                None,
+                call.life.map(|l| (l.pulse, l.residents, l.before, l.after)),
+                None,
+            );
+        }
+        if let Some(c) = &call.candidates {
+            c.check(rows)?;
+        }
+        // Checked on entry: `n_in == rows * row_stride`.
+        let n_in = call.inputs.len();
+        let list = call.candidates.map_or(0, |c| c.list.len());
+        if rows == 0
+            || rows > u32::MAX as usize
+            || n_in > u32::MAX as usize
+            || list > u32::MAX as usize
+            || call.row_stride > u32::MAX as usize
+        {
+            return Err(CoreError::InvalidShape(
+                "think record of 0 rows, or a count past u32",
+            ));
+        }
+        let fmt = match call.inputs {
+            Inputs::F32(_) => INPUT_F32,
+            Inputs::Q16_16(_) => INPUT_Q16_16,
+            Inputs::Q48_16(_) => INPUT_Q48_16,
+        };
+        let flag = |on: bool, f: u32| if on { f } else { 0 };
+        let flags = flag(call.modes.is_some(), THINK_MODES)
+            | flag(call.life.is_some(), THINK_LIFE)
+            | flag(call.candidates.is_some(), THINK_CANDIDATES)
+            | flag(call.outcomes.is_some(), THINK_OUTCOMES)
+            | flag(call.out_candidate.is_some(), THINK_OUT_CANDIDATE)
+            | flag(call.checked, THINK_CHECKED);
+        let cap = self.ring.len();
+        let need = think_record_words(rows, n_in, flags, fmt, list)
+            .filter(|&n| n <= cap)
+            .ok_or(CoreError::CapacityExceeded(
+                "one think call is larger than the replay ring",
+            ))?;
+        while cap - self.len < need {
+            self.drop_oldest();
+        }
+        let mut pos = (self.head + self.len) % cap;
+        let mut put = |v: u32| {
+            self.ring[pos] = v;
+            pos = (pos + 1) % cap;
+        };
+        let sv = call.state_version;
+        let (pulse, budget) = call.life.map_or((0, 0), |l| (l.pulse, self.plan_budget));
+        for w in [
+            RECORD_MARKER_THINK,
+            rows as u32,
+            call.row_stride as u32,
+            n_in as u32,
+            sv as u32,
+            (sv >> 32) as u32,
+            flags,
+            fmt,
+            list as u32,
+            pulse as u32,
+            (pulse >> 32) as u32,
+            budget,
+        ] {
+            put(w);
+        }
+        match call.inputs {
+            Inputs::F32(x) => x.iter().for_each(|f| put(f.to_bits())),
+            Inputs::Q16_16(x) => x.iter().for_each(|&v| put(v as u32)),
+            Inputs::Q48_16(x) => x.iter().for_each(|&v| {
+                put(v as u32);
+                put((v as u64 >> 32) as u32);
+            }),
+        }
+        for c in call.npcs {
+            cand_words(c).iter().for_each(|&w| put(w));
+        }
+        for d in call.before.iter().chain(call.after) {
+            dec_words(d).iter().for_each(|&w| put(w));
+        }
+        for m in call.modes.unwrap_or(&[]) {
+            [m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition]
+                .into_iter()
+                .for_each(&mut put);
+        }
+        if let Some(c) = &call.candidates {
+            let runs: &[u32] = bytemuck::cast_slice(c.runs);
+            let cl: &[u32] = bytemuck::cast_slice(c.list);
+            runs.iter().chain(cl).for_each(|&w| put(w));
+        }
+        call.out_candidate
+            .unwrap_or(&[])
+            .iter()
+            .for_each(|&w| put(w));
+        call.outcomes.unwrap_or(&[]).iter().for_each(|&w| put(w));
+        if let Some(l) = &call.life {
+            l.residents.iter().for_each(|&r| put(r));
+            l.before.iter().for_each(|&w| put(w));
+            match l.after {
+                LifeAfter::Table(table) => {
+                    for &r in l.residents {
+                        // Checked above: every resident is in range.
+                        let w = table.row_words(r).unwrap_or([0; LIFE_ROW_WORDS]);
+                        w.iter().for_each(|&v| put(v));
+                    }
+                }
+                LifeAfter::Words(w) => w.iter().for_each(|&v| put(v)),
+            }
+        }
+        for &w in report_words(call.report) {
+            put(w);
+        }
+        self.len += need;
+        self.records += 1;
+        self.thinks += 1;
+        if call.life.is_some() {
+            self.lives += 1;
+        }
+        Ok(())
     }
 
     /// Store one life event (see [`LifeTable::push_event_recorded`] and
@@ -726,9 +1179,15 @@ impl ReplayLog {
         report: &ThinkReport,
         modes: Option<&[ModeState]>,
         squad: Option<(&[SquadRow], &[SquadRow])>,
-        life: Option<(u64, &[u32], &[u32], LifeAfterSrc<'_>)>,
+        life: Option<(u64, &[u32], &[u32], LifeAfter<'_>)>,
         routine: Option<RoutineIn<'_>>,
     ) -> Result<()> {
+        if report.think_options != 0 {
+            return Err(CoreError::InvalidInput(
+                "this record cannot hold the call's think options (candidates, outcomes, \
+                 fixed-point rows): record it with record_think",
+            ));
+        }
         let rows = candidates.len();
         if before.len() != rows || after.len() != rows {
             return Err(CoreError::LengthMismatch {
@@ -739,6 +1198,7 @@ impl ReplayLog {
         if rows == 0 || rows > u32::MAX as usize || row_stride > u32::MAX as usize {
             return Err(CoreError::InvalidShape("replay record of 0 rows"));
         }
+        self.check_stride(row_stride)?;
         let mode_words = if modes.is_some() {
             MODE_WORDS
         } else if squad.is_some() {
@@ -839,14 +1299,14 @@ impl ReplayLog {
             residents.iter().for_each(|&r| put(r));
             life_before.iter().for_each(|&w| put(w));
             match src {
-                LifeAfterSrc::Table(table) => {
+                LifeAfter::Table(table) => {
                     for &r in residents {
                         // Checked by `record_life`: every resident is in range.
                         let w = table.row_words(r).unwrap_or([0; LIFE_ROW_WORDS]);
                         w.iter().for_each(|&v| put(v));
                     }
                 }
-                LifeAfterSrc::Words(w) => w.iter().for_each(|&v| put(v)),
+                LifeAfter::Words(w) => w.iter().for_each(|&v| put(v)),
             }
         }
         for &w in report_words(report) {
@@ -927,6 +1387,26 @@ impl ReplayLog {
             self.dropped += 1;
             return;
         }
+        if self.ring[self.head] == RECORD_MARKER_THINK {
+            let at = |k: usize| self.ring[(self.head + k) % cap];
+            let flags = at(HEAD_WORDS);
+            // The record was written with these counts: it fits the ring.
+            let n = think_record_words(
+                at(1) as usize,
+                at(3) as usize,
+                flags,
+                at(HEAD_WORDS + 1),
+                at(HEAD_WORDS + 2) as usize,
+            )
+            .unwrap_or(self.len);
+            self.head = (self.head + n) % cap;
+            self.len -= n;
+            self.records -= 1;
+            self.thinks -= 1;
+            self.lives -= u64::from(flags & THINK_LIFE != 0);
+            self.dropped += 1;
+            return;
+        }
         if self.ring[self.head] == RECORD_MARKER_ROUTINE {
             let at = |k: usize| self.ring[(self.head + k) % cap] as usize;
             let n = routine_record_words(at(1), at(3), at(HEAD_WORDS + 2));
@@ -969,11 +1449,14 @@ impl ReplayLog {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + self.brain.len() + self.adapter.len() + self.len * 4);
         out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
-        // Format 11 when it holds life records or events (their rows carry
+        // Format 12 when it holds think records; 11 when it holds life
+        // records or events (their rows carry
         // the planner words), else 10 only with routine records, 9 only with
         // squad records, 7 only with perception records: older readers still
         // read every other log.
-        let version = if self.lives > 0 || self.life_ops > 0 {
+        let version = if self.thinks > 0 {
+            THINK_FORMAT
+        } else if self.lives > 0 || self.life_ops > 0 {
             LIFE_PLAN_FORMAT
         } else if self.routines > 0 {
             REPLAY_FORMAT_ROUTINE
@@ -1094,7 +1577,9 @@ fn dec_from_words(w: &[u32]) -> Decision {
 
 fn report_from_words(w: &[u32]) -> ThinkReport {
     ThinkReport {
-        reserved_tail: Default::default(),
+        reserved_tail2: Default::default(),
+        used_threads: 0,
+        think_options: 0,
         rows_processed: w[0],
         rows_failed: w[1],
         rows_no_legal: w[2],
@@ -1140,16 +1625,22 @@ pub struct ReplayRecord {
     /// The life events recorded since the previous call, in order
     /// (format 8).
     pub life_ops: Vec<LifeOp>,
+    /// The options of a think record ([`ReplayLog::record_think`],
+    /// format 12); `None` for any other record.
+    pub think: Option<ThinkRecord>,
 }
 
 impl ReplayRecord {
-    /// Re-decide this call with `brain` the way it was made: on the life
+    /// Re-decide this call with `brain` the way it was made: with the
+    /// options of a think record ([`Self::think`], format 12), on the life
     /// path from the residents' recorded starting state when it was a life
     /// call ([`LifeCall::table_before`]), else plainly. `raw`, `row_stride`
     /// and `candidates` are the call's inputs as the caller wants them
     /// decided (the recorded ones, or adapted or translated copies);
-    /// `decisions` starts as the decisions the call started from. Returns
-    /// the report and, for a life call, the table it ran in.
+    /// a fixed-point think record is decided from its integers while `raw`
+    /// is bit for bit the recorded `raw`, else from `raw`. `decisions`
+    /// starts as the decisions the call started from. Returns the report
+    /// and, for a life call, the table it ran in.
     #[allow(clippy::too_many_arguments)]
     pub fn think(
         &self,
@@ -1161,7 +1652,61 @@ impl ReplayRecord {
         candidates: &[NpcCandidates],
         decisions: &mut [Decision],
     ) -> Result<(ThinkReport, Option<LifeRun>)> {
+        self.decide(
+            th, brain, adapter, raw, row_stride, candidates, decisions, None,
+        )
+    }
+
+    /// [`Self::think`], also writing each row's chosen candidate index
+    /// (`out_candidate`, one per row) for a think record that scored
+    /// candidates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide(
+        &self,
+        th: &mut CpuThinker,
+        brain: &Brain,
+        adapter: Option<&ObservationAdapter>,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        decisions: &mut [Decision],
+        out_candidate: Option<&mut [u32]>,
+    ) -> Result<(ThinkReport, Option<LifeRun>)> {
         let rows = candidates.len() as u32;
+        if let Some(t) = &self.think {
+            let same_raw = raw.len() == self.raw.len()
+                && raw
+                    .iter()
+                    .zip(&self.raw)
+                    .all(|(a, b)| a.to_bits() == b.to_bits());
+            let inputs = match &t.fixed {
+                Some(FixedRows::Q16_16(v)) if same_raw => Inputs::Q16_16(v),
+                Some(FixedRows::Q48_16(v)) if same_raw => Inputs::Q48_16(v),
+                _ => Inputs::F32(raw),
+            };
+            let mut args = ThinkArgs::new(candidates, inputs)
+                .maybe_adapter(adapter, row_stride)
+                .state_version(self.state_version);
+            if let Some(runs) = &t.candidate_runs {
+                args = args.candidates(runs, &t.candidate_list);
+            }
+            if let Some(o) = &t.outcomes {
+                args = args.outcomes(o);
+            }
+            let mut out = ThinkOut::new(decisions);
+            if let Some(c) = out_candidate {
+                out = out.candidate(c);
+            }
+            return match &self.life {
+                Some(l) => {
+                    let (mut table, local) = l.table_before()?;
+                    th.set_plan_budget(l.plan_budget);
+                    let rep = th.think(brain, args.life(&mut table, &local, l.pulse), out)?;
+                    Ok((rep, Some(LifeRun { table, local })))
+                }
+                None => th.think(brain, args, out).map(|r| (r, None)),
+            };
+        }
         match &self.life {
             Some(l) => {
                 let (mut table, local) = l.table_before()?;
@@ -1437,6 +1982,136 @@ impl PerceptionRecord {
     }
 }
 
+/// Decode the think record at the start of `w` (`cw` candidate words per
+/// row): the record, and its words.
+fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usize), &'static str> {
+    const SHORT: &str = "think record cut short";
+    let h = w.get(..THINK_HEAD_WORDS).ok_or(SHORT)?;
+    let (rows, row_stride, n_in) = (h[1] as usize, h[2] as usize, h[3] as usize);
+    let state_version = u64::from(h[4]) | (u64::from(h[5]) << 32);
+    let (flags, fmt, list) = (h[6], h[7], h[8] as usize);
+    let pulse = u64::from(h[9]) | (u64::from(h[10]) << 32);
+    let plan_budget = h[11];
+    if rows == 0 {
+        return Err("record of 0 rows");
+    }
+    if rows.checked_mul(row_stride) != Some(n_in) {
+        return Err("think record in_len is not rows * row_stride");
+    }
+    if flags & !THINK_FLAGS != 0 {
+        return Err("unknown think record flags");
+    }
+    if fmt > INPUT_Q48_16 {
+        return Err("unknown think record input format");
+    }
+    let has = |f: u32| flags & f != 0;
+    if !has(THINK_CANDIDATES) && list != 0 {
+        return Err("think record has a candidate list but no runs");
+    }
+    let total = think_record_words(rows, n_in, flags, fmt, list).ok_or(SHORT)?;
+    let rec = w.get(..total).ok_or(SHORT)?;
+    let mut q = THINK_HEAD_WORDS;
+    let mut take = |n: usize| {
+        let s = &rec[q..q + n];
+        q += n;
+        s
+    };
+    let (raw, fixed) = match fmt {
+        INPUT_F32 => (
+            take(n_in).iter().map(|&b| f32::from_bits(b)).collect(),
+            None,
+        ),
+        INPUT_Q16_16 => {
+            let v: Vec<i32> = take(n_in).iter().map(|&b| b as i32).collect();
+            (
+                v.iter().map(|&x| q16_16_to_f32(x)).collect(),
+                Some(FixedRows::Q16_16(v)),
+            )
+        }
+        _ => {
+            let v: Vec<i64> = take(2 * n_in)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| (u64::from(p[0]) | (u64::from(p[1]) << 32)) as i64)
+                .collect();
+            (
+                v.iter().map(|&x| q48_16_to_f32(x)).collect(),
+                Some(FixedRows::Q48_16(v)),
+            )
+        }
+    };
+    let cw_all = take(rows * cw);
+    let candidates = (0..rows)
+        .map(|i| cand_from_words(&cw_all[i * cw..], cw))
+        .collect();
+    let decs = |s: &[u32]| -> Vec<Decision> {
+        s.as_chunks::<DEC_WORDS>()
+            .0
+            .iter()
+            .map(|d| dec_from_words(d))
+            .collect()
+    };
+    let before = decs(take(rows * DEC_WORDS));
+    let after = decs(take(rows * DEC_WORDS));
+    let modes = has(THINK_MODES).then(|| {
+        take(rows * MODE_WORDS)
+            .as_chunks::<MODE_WORDS>()
+            .0
+            .iter()
+            .map(|m| ModeState {
+                mode_id: m[0],
+                mode_age_pulses: m[1],
+                from_mode_id: m[2],
+                transition: m[3],
+                reserved_tail: [0; 4],
+            })
+            .collect()
+    });
+    let (candidate_runs, candidate_list) = if has(THINK_CANDIDATES) {
+        // Both are `u32` words only (align 4), so the cast cannot fail.
+        let runs = bytemuck::cast_slice::<u32, CandidateRun>(take(rows * RUN_WORDS)).to_vec();
+        let cl = bytemuck::cast_slice::<u32, Candidate>(take(list * CANDIDATE_WORDS)).to_vec();
+        (Some(runs), cl)
+    } else {
+        (None, Vec::new())
+    };
+    let out_candidate = has(THINK_OUT_CANDIDATE).then(|| take(rows).to_vec());
+    let outcomes = has(THINK_OUTCOMES).then(|| take(rows).to_vec());
+    let life = has(THINK_LIFE).then(|| LifeCall {
+        pulse,
+        residents: take(rows).to_vec(),
+        before: take(rows * LIFE_ROW_WORDS).to_vec(),
+        after: take(rows * LIFE_ROW_WORDS).to_vec(),
+        plan_budget,
+    });
+    let report = report_from_words(take(REPORT_WORDS));
+    let record = ReplayRecord {
+        state_version,
+        raw,
+        row_stride,
+        candidates,
+        before,
+        after,
+        report,
+        modes,
+        perception: Vec::new(),
+        squad: None,
+        routine: None,
+        life,
+        life_ops: Vec::new(),
+        think: Some(ThinkRecord {
+            fixed,
+            candidate_runs,
+            candidate_list,
+            outcomes,
+            out_candidate,
+            checked: has(THINK_CHECKED),
+        }),
+    };
+    Ok((record, total))
+}
+
 /// Where [`ReplayFile::decode`] found the records.
 struct Layout {
     /// Byte offset of the header's record count (then dropped, then words).
@@ -1566,8 +2241,11 @@ impl ReplayFile {
             .map(|c| u32::from_le_bytes(*c))
             .collect();
         let version = u32_at(8);
-        let mut records = Vec::with_capacity(n_records.min(1 << 20));
-        let mut starts = Vec::with_capacity(n_records.min(1 << 20));
+        // Every record is at least a header and a report: reserve no more
+        // records than the body can hold (the count is checked below).
+        let cap = n_records.min(w.len() / (HEAD_WORDS + REPORT_WORDS));
+        let mut records = Vec::with_capacity(cap);
+        let mut starts = Vec::with_capacity(cap);
         let mut group = 0usize;
         let mut p = 0usize;
         let mut pending: Vec<PerceptionRecord> = Vec::new();
@@ -1635,6 +2313,16 @@ impl ReplayFile {
                     noises,
                 });
                 p += total;
+                continue;
+            }
+            if w[p] == RECORD_MARKER_THINK && version >= THINK_FORMAT {
+                let (mut rec, total) = decode_think(&w[p..], cw).map_err(bad)?;
+                rec.perception = std::mem::take(&mut pending);
+                rec.life_ops = std::mem::take(&mut pending_ops);
+                records.push(rec);
+                starts.push(group);
+                p += total;
+                group = p;
                 continue;
             }
             let head = w
@@ -1824,6 +2512,7 @@ impl ReplayFile {
                 perception: std::mem::take(&mut pending),
                 life,
                 life_ops: std::mem::take(&mut pending_ops),
+                think: None,
             });
             starts.push(group);
             p += total;
@@ -1943,6 +2632,12 @@ impl ReplayFile {
                 note(raw_row, mismatch::PERCEPTION);
                 note(cand_row, mismatch::PERCEPTION);
             }
+            // A think record that scored candidates: the chosen indices.
+            let mut chosen = r
+                .think
+                .as_ref()
+                .and_then(|t| t.candidate_runs.as_ref())
+                .map(|_| vec![NO_ID; rows as usize]);
             let mut squad = r.squad.as_ref().map(|(b, _)| b.clone());
             let mut rt_rows = Vec::new();
             let got = match (squad.as_mut(), &r.routine) {
@@ -1985,7 +2680,7 @@ impl ReplayFile {
                         rows,
                     )
                     .map(|g| (g, None)),
-                (None, None) => r.think(
+                (None, None) => r.decide(
                     &mut th,
                     &self.brain,
                     Some(&self.adapter),
@@ -1993,6 +2688,7 @@ impl ReplayFile {
                     r.row_stride,
                     &cands,
                     &mut dec,
+                    chosen.as_deref_mut(),
                 ),
             };
             let (got, life_run) = match got {
@@ -2019,6 +2715,16 @@ impl ReplayFile {
                 note(
                     (0..m.len()).find(|&i| got.get(i) != Some(&m[i])),
                     mismatch::MODE,
+                );
+            }
+            // And the chosen candidates, when the record stored them.
+            if let (Some(got), Some(want)) = (
+                &chosen,
+                r.think.as_ref().and_then(|t| t.out_candidate.as_ref()),
+            ) {
+                note(
+                    got.iter().zip(want).position(|(a, b)| a != b),
+                    mismatch::CANDIDATE,
                 );
             }
             // A squad record's squad state must come out the same too.

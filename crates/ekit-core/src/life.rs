@@ -37,7 +37,7 @@
 
 use crate::brain::{Brain, MAX_TARGETS, MAX_TARGET_FEATURES, NO_ID, PLAN_LEN};
 use crate::plan::{PlanInfo, PlanReport, PlanStatus, PlanWhy, Planner};
-use crate::thinker::NpcCandidates;
+use crate::thinker::{NpcCandidates, MAX_POPULATION};
 
 /// The target goal `g` is aimed at when it is picked: the nominated legal
 /// target with the highest finite `game score + sum(target feature *
@@ -186,10 +186,17 @@ fn filled<T: Clone>(n: usize, v: T) -> Result<Vec<T>> {
 }
 
 impl LifeTable {
-    /// Allocate the table for `max_residents` residents. Nothing grows later.
+    /// Allocate the table for `max_residents` residents (`1..=`
+    /// [`MAX_POPULATION`]; more is `CapacityExceeded` before anything is
+    /// allocated). Nothing grows later.
     pub fn new(max_residents: u32) -> Result<Self> {
         if max_residents == 0 {
             return Err(CoreError::InvalidShape("max_residents must be >= 1"));
+        }
+        if max_residents > MAX_POPULATION {
+            return Err(CoreError::CapacityExceeded(
+                "max_residents above MAX_POPULATION (1048576)",
+            ));
         }
         let n = max_residents as usize;
         Ok(Self {
@@ -418,11 +425,9 @@ impl LifeTable {
         Ok(w)
     }
 
-    /// Set one resident's whole state from [`Self::row_words`]. Words that
-    /// cannot come from `row_words` (a memory count above [`MEMORY_LEN`], an
-    /// unknown goal change) are refused and nothing changes.
-    pub fn set_row_words(&mut self, resident: u32, w: &[u32]) -> Result<()> {
-        let i = self.check(resident)?;
+    /// Words [`Self::set_row_words`] accepts (checked, not applied): the
+    /// first [`LIFE_ROW_WORDS`] and the goal change they hold.
+    pub(crate) fn check_row_words(w: &[u32]) -> Result<(&[u32], GoalChange)> {
         let w = w.get(..LIFE_ROW_WORDS).ok_or(CoreError::InvalidShape(
             "resident state is LIFE_ROW_WORDS words",
         ))?;
@@ -450,6 +455,18 @@ impl LifeTable {
         {
             return Err(CoreError::InvalidShape("resident state: bad planner state"));
         }
+        Ok((w, change))
+    }
+
+    /// Set one resident's whole state from [`Self::row_words`]. Words that
+    /// cannot come from `row_words` (a memory count above [`MEMORY_LEN`], an
+    /// unknown goal change) are refused and nothing changes.
+    pub fn set_row_words(&mut self, resident: u32, w: &[u32]) -> Result<()> {
+        let i = self.check(resident)?;
+        let (w, change) = Self::check_row_words(w)?;
+        let m = 2 + PLAN_LEN + 13;
+        let (len, head) = (w[m + MEMORY_LEN], w[m + MEMORY_LEN + 1]);
+        let p = LIFE_ROW_WORDS_V8;
         let u64_at = |k: usize| u64::from(w[k]) | (u64::from(w[k + 1]) << 32);
         let b = 2 + PLAN_LEN;
         self.goal[i] = w[0];

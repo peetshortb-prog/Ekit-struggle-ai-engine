@@ -145,8 +145,8 @@ fn a_trained_brain_earns_more_and_installs_only_through_hot_swap() {
     assert!(text.contains("action charge\n"), "{text}");
     let reread = Brain::from_text(&text).unwrap();
     assert_eq!(
-        reread.to_bytes(),
-        trained.to_bytes(),
+        reread.brain_hash(),
+        trained.brain_hash(),
         "the trained brain is a plain text file"
     );
     let after = score(&trained, &ad, 99, 2000, 0);
@@ -183,7 +183,7 @@ fn a_trained_brain_earns_more_and_installs_only_through_hot_swap() {
         "the trained brain decides differently: {sr:?}"
     );
     assert!(slots.flip());
-    assert_eq!(slots.live_brain().to_bytes(), trained.to_bytes());
+    assert_eq!(slots.live_brain().brain_hash(), trained.brain_hash());
 
     // A cap of 0.01 barely moves anything; bad options and the wrong brain are refused.
     let (tiny, rep) = train(

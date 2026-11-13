@@ -1,12 +1,12 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.5.0",
   "id": "replay/format4-battle",
   "kind": "replay",
   "description": "The same calls written in replay format 4: older files are still read (narrower candidate rows are widened, missing fields read as their defaults).",
   "covers": ["replay format 4", "replay compatibility"],
   "file": "format4-battle.uaereplay",
-  "bytes": 30786,
+  "bytes": 31262,
   "expect": {
     "status": 0,
     "report": {
@@ -15,6 +15,7 @@
       "mismatched_records": 0,
       "first_mismatch_record": 4294967295,
       "first_mismatch_row": 4294967295,
+      "first_mismatch_kind": 0,
       "dropped_before": 0
     }
   },
@@ -24,6 +25,7 @@
     "records": 4,
     "mode_records": 0,
     "perception_records": 0,
+    "think_records": 0,
     "after_digest_fnv1a64": "0x5dac9b36f48e56e2"
   }
 }

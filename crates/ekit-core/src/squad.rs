@@ -11,7 +11,7 @@
 
 use crate::brain::NO_ID;
 use crate::error::{CoreError, Result};
-use crate::thinker::{legal_slot, Decision, NpcCandidates};
+use crate::thinker::{legal_slot, Decision, NpcCandidates, MAX_POPULATION};
 
 /// Who follows whom, for one population.
 #[derive(Clone, Debug)]
@@ -40,10 +40,17 @@ pub struct FollowReport {
 }
 
 impl Squads {
-    /// A table for `population` NPCs (at least 1), nobody following anyone.
+    /// A table for `population` NPCs (`1..=` [`MAX_POPULATION`]; more is
+    /// `CapacityExceeded` before anything is allocated), nobody following
+    /// anyone.
     pub fn new(population: u32) -> Result<Self> {
         if population == 0 {
             return Err(CoreError::InvalidShape("squad population must be >= 1"));
+        }
+        if population > MAX_POPULATION {
+            return Err(CoreError::CapacityExceeded(
+                "squad population above MAX_POPULATION (1048576)",
+            ));
         }
         let mut leader = Vec::new();
         leader

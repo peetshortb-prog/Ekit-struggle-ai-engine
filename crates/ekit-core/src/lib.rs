@@ -96,7 +96,9 @@ pub mod plan;
 mod pool;
 pub mod replay;
 pub mod routine;
+pub mod sha256;
 pub mod shares;
+pub mod snapshot;
 pub mod squad;
 pub mod statehash;
 pub mod swap;
@@ -134,9 +136,9 @@ pub use plan::{
     SearchResult, DEFAULT_PLAN_NODES, MAX_FACTS, MAX_PLAN_NODES,
 };
 pub use replay::{
-    decisions_digest, replay_file, replay_file_with_digest, resident_info, trim_replay, LifeCall,
-    LifeOp, LifeRun, PerceptionRecord, ReplayFile, ReplayLog, ReplayRecord, ReplayReport,
-    RoutineRecord,
+    decisions_digest, replay_file, replay_file_with_digest, resident_info, trim_replay, FixedRows,
+    LifeAfter, LifeCall, LifeOp, LifeRun, PerceptionRecord, ReplayFile, ReplayLog, ReplayRecord,
+    ReplayReport, RoutineRecord, ThinkCall, ThinkCallLife, ThinkRecord,
 };
 pub use routine::{
     order_code, OrderBoard, OrderSlot, Routine, RoutineRow, MAX_BLOCKS, MAX_NEEDS, NO_ORDER,
@@ -147,8 +149,12 @@ pub use statehash::decisions_hash;
 pub use swap::{BrainSlots, StageReport};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
-    apply_decisions, legal_slot, CpuThinker, Decision, FieldMapping, NpcCandidates,
-    ObservationAdapter, RowStatus, ThinkReport, TraceEntry, TraceReason, MAX_THINKER_BATCH,
-    MAX_THINKER_THREADS, MIN_ROWS_PER_THREAD, TARGET_FEATURE_SLOTS,
+    apply_decisions, legal_slot, q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun,
+    CandidateSet, CpuThinker, Decision, FieldMapping, Inputs, NpcCandidates, ObservationAdapter,
+    RowStatus, SourceSpan, ThinkArgs, ThinkOut, ThinkReport, TraceEntry, TraceReason, Why, WhyTerm,
+    WhyVerb, WhyVeto, MAX_POPULATION, MAX_RUN_CANDIDATES, MAX_THINKER_BATCH, MAX_THINKER_THREADS,
+    MIN_ROWS_PER_THREAD, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
+    TARGET_FEATURE_SLOTS, THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES,
+    WHY_VERSION,
 };
 pub use train::{train, train_file, TrainFile, TrainLog, TrainOptions, TrainReport, TrainRow};
