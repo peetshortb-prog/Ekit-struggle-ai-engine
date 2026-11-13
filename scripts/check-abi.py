@@ -17,7 +17,10 @@ docs/releasing.md). Checked:
     that keeps its name keeps its offset (a reserved field may be renamed:
     that is how the frozen ABI grows). The sizes and offsets come from
     compiling a small C program against each header with CC (default: cc),
-    so they are the host compiler's real layout.
+    so they are the host compiler's real layout. Structs and enums are read
+    from the header preprocessed by CC (`cc -E -P`), so of a type defined
+    under preprocessor conditions (EktThinkArgs: one definition for 64-bit
+    pointers, one for EKT_POINTER_32) the definition CC sees is checked.
 
 Additions (new functions, structs, constants, enumerators) are fine: that is
 a minor release.
@@ -85,7 +88,37 @@ def param_types(params):
     return ",".join(out)
 
 
-def parse(path):
+class DoesNotCompile(Exception):
+    """The compiler rejected a header; the message is the compiler's stderr."""
+
+
+def preprocess(header, cc):
+    """The header as the compiler sees it: `cc -E -P` with the probe's flags.
+
+    Of a type defined under preprocessor conditions (EktThinkArgs has one
+    definition for 64-bit and one for 32-bit pointers) only the definition
+    that is active for this compiler is left. Raises DoesNotCompile when
+    preprocessing fails."""
+    with open(header, encoding="utf-8") as f:
+        header_text = f.read()
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "header.h"), "w", encoding="utf-8") as f:
+            f.write(header_text)
+        src = os.path.join(d, "pp.c")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write('#include "header.h"\n')
+        r = subprocess.run([cc, "-std=c11", "-w", "-E", "-P", src], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise DoesNotCompile(r.stderr.strip())
+    return r.stdout
+
+
+def parse(path, cc):
+    """Read a header. Struct fields and enumerators come from the
+    preprocessed header (the active definitions only); `#define EKT_*`
+    values and function declarations from its text. If preprocessing fails,
+    enumerators come from the text, so a duplicate value is still reported,
+    and `pp_error` says why (the header does not compile)."""
     with open(path, encoding="utf-8") as f:
         raw = f.read()
     text = strip_comments(raw)
@@ -96,9 +129,20 @@ def parse(path):
 
     body = re.sub(r"^\s*#.*$", " ", text, flags=re.M)
 
+    # Types are taken from the preprocessed header, which also holds what the
+    # system headers define: keep only the types this header defines.
+    own_enums = set(re.findall(r"typedef\s+enum\s+(\w+)\s*\{", body))
+    own_structs = set(re.findall(r"typedef\s+struct\s+(\w+)\s*\{", body))
+    try:
+        types, pp_error = preprocess(path, cc), None
+    except DoesNotCompile as e:
+        types, pp_error = body, str(e)
+
     enums = {}
     enum_members = {}
-    for m in re.finditer(r"typedef\s+enum\s+(\w+)\s*\{(.*?)\}\s*\w+\s*;", body, flags=re.S):
+    for m in re.finditer(r"typedef\s+enum\s+(\w+)\s*\{(.*?)\}\s*\w+\s*;", types, flags=re.S):
+        if m.group(1) not in own_enums:
+            continue
         nxt = 0
         members = enum_members.setdefault(m.group(1), [])
         for item in m.group(2).split(","):
@@ -115,7 +159,9 @@ def parse(path):
             nxt += 1
 
     structs = {}
-    for m in re.finditer(r"typedef\s+struct\s+(\w+)\s*\{(.*?)\}\s*\w+\s*;", body, flags=re.S):
+    for m in re.finditer(r"typedef\s+struct\s+(\w+)\s*\{(.*?)\}\s*\w+\s*;", types, flags=re.S):
+        if m.group(1) not in own_structs:
+            continue
         fields = {}
         for decl in m.group(2).split(";"):
             decl = norm(decl)
@@ -147,6 +193,7 @@ def parse(path):
         "structs": structs,
         "funcs": funcs,
         "abi": int(abi.rstrip("uU")) if abi else None,
+        "pp_error": pp_error,
     }
 
 
@@ -161,10 +208,6 @@ def duplicate_values(enum_members):
             else:
                 first[val] = name
     return out
-
-
-class DoesNotCompile(Exception):
-    """The probe did not build against a header; the message is the compiler's stderr."""
 
 
 def layout(header, structs, cc):
@@ -226,7 +269,7 @@ def main():
             f.write(text)
         setattr(a, which, copy)
 
-    old, new = parse(a.old), parse(a.new)
+    old, new = parse(a.old, a.cc), parse(a.new, a.cc)
     breaks, adds = [], []
 
     duplicates = duplicate_values(new["enum_members"])
@@ -235,12 +278,16 @@ def main():
 
     shared = {s: f for s, f in old["structs"].items() if s in new["structs"]}
     try:
+        if new["pp_error"] is not None:
+            raise DoesNotCompile(new["pp_error"])
         ln = layout(a.new, {s: [f for f in shared[s] if f in new["structs"][s]] for s in shared}, a.cc)
     except DoesNotCompile as e:
         print(f"the NEW header does not compile ({shown['new']}):")
         print(e)
         return 1
     try:
+        if old["pp_error"] is not None:
+            raise DoesNotCompile(old["pp_error"])
         lo = layout(a.old, shared, a.cc)
     except DoesNotCompile as e:
         if duplicates:
