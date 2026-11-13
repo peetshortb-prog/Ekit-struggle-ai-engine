@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **How big a replay ring is, written down** (review round 4, runtime
+  engineer m2). `ekt_replay_create`'s header comment and
+  `docs/integration.md` ("How big is a recording") now say that the whole
+  ring is committed at create (a 1 GiB ring: about 1 GiB and 0.2 s), give
+  the bytes a recorded row takes per option (1,216 plain with 5 fields, 16
+  more for modes, 364 for a life call, ...) and how to size
+  `capacity_bytes` (`ticks * (rows * bytes_a_row + 64)`: 88 ticks of
+  10,000 rows per GiB).
 - **Third-party licence texts in the archive; build-only crates scoped
   out of the SBOM** (review round 4, runtime engineer m9, m10). The archive
   now holds `THIRD-PARTY-LICENSES.txt` (the licence and notice files of

@@ -1410,6 +1410,20 @@ enum EktStatus ekt_life_hash(const struct EktLife *life, uint64_t seed, uint64_t
 // `max_rows` rows. Recording copies plain data and allocates nothing; when
 // the ring is full the oldest records go, so the log holds the latest calls.
 // The file is compacted when it is written (replay format 13).
+//
+// The whole ring is allocated and zero-filled here, so its memory is
+// committed at create (a 1 GiB ring: about 1 GiB and 0.2 s), not as it
+// fills. It holds each call as plain rows: about 1,216 bytes a row with
+// 5 raw fields (1,196 bytes of candidates and decisions, 4 bytes a raw
+// field), plus 64 bytes a call (88 for a think record); a think record
+// adds 16 bytes a row for modes, 364 for a life call, 8 a row and 32 a
+// candidate for candidate lists, 4 each for outcomes and chosen
+// candidates, and 4 a field more for Q48.16 rows; a perception record 968
+// bytes an input. Size it as
+// `ticks * (rows * bytes_a_row + 64)`: a 1 GiB ring holds 88 ticks of
+// 10,000 rows (about 1.5 s at 60 Hz), 440 of 2,000. For a longer history
+// record fewer rows or fewer ticks, or write the ring out and start a new
+// one; `docs/integration.md` ("How big is a recording") has the table.
 // The log is bound to this pair: after a hot-swap, write it and create a
 // new one.
 //

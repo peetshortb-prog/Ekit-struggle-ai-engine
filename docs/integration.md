@@ -610,7 +610,32 @@ brains of one chain together.
 **How big is a recording.** The log's ring holds each call as plain
 rows, as it always did: recording copies the call (about 1.4 ms a tick at
 10,000 rows on a busy laptop, nothing allocated) and a 1 GiB ring holds 88
-ticks of 10,000 units. When the file is written (`ekt_replay_write`,
+ticks of 10,000 units. `ekt_replay_create` allocates and zero-fills the
+whole ring at once, so `capacity_bytes` is committed memory from the
+start (a 1 GiB ring: about 1 GiB and 0.2 s at create), whatever the ring
+holds yet. Bytes in the ring per row per recorded call:
+
+| Part of a recorded row | Bytes |
+|---|---:|
+| candidates and the decisions before and after (every record) | 1,196 |
+| raw inputs, F32 or Q16.16 | 4 a field (5 fields: 20) |
+| raw inputs, Q48.16 | 8 a field |
+| modes (`ekt_replay_record_modes`, or a think call with modes) | 16 |
+| squad state before and after | 48 |
+| routine rows before and after (and their modes) | 160 (+16) |
+| life call: resident and its state before and after | 364 |
+| candidate list (think call): a run, and each candidate | 8, and 32 each |
+| outcomes, chosen candidate (think call) | 4 each |
+| a perception record, per perceived input | 968 |
+
+plus 64 bytes a call (its header and report; 88 for a think record). So
+a plain 5-field row is 1,216 bytes and a life row with Q16.16 inputs about 1,580. Size the ring
+as `ticks * (rows * bytes_a_row + 64)`, rounded up: 10,000 plain rows are
+12.2 MB a tick (88 ticks per GiB, 1.5 s at 60 Hz), 2,000 rows 2.4 MB (440
+ticks). A longer history than that needs fewer rows (record the squads you
+are debugging), fewer ticks (record every Nth one; the file re-decides
+each recorded call on its own), or a ring written out and started again
+(`ekt_replay_write`, then a new log). When the file is written (`ekt_replay_write`,
 which streams it frame by frame), each call is stored as what changed
 since the previous one, with a key frame every 32 calls (replay format
 13, `spec/replay-v13.md`). Measured (`cargo run --release -p ekit-core
