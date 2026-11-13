@@ -1,7 +1,7 @@
 {
   "suite": "ekit-conformance",
   "suite_version": "2.6.0",
-  "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/replay-v12.md", "spec/perception-v1.md", "spec/aihash-v1.md"],
+  "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/replay-v12.md", "spec/replay-v13.md", "spec/perception-v1.md", "spec/aihash-v1.md"],
   "decision_math_version": 3,
   "brain_format_version": 19,
   "brain_max_min_format": 18,

@@ -2983,7 +2983,7 @@ enum EktStatus ekt_replay_record_modes(struct EktReplay *replay,
 // each row's `EktSquadRow` before the call (`squad_before`, what was
 // passed in) and after it (`squad_after`, what it wrote), so
 // `ekt_replay_check_file` re-decides the tokens, roles and target
-// hysteresis bit for bit (replay format 9). Allocates nothing.
+// hysteresis bit for bit (replay format 9). Allocates nothing after the first call of this shape.
 //
 // # Safety
 // As `ekt_replay_record`; `squad_before` and `squad_after` valid for
@@ -3012,7 +3012,7 @@ enum EktStatus ekt_replay_record_squad(struct EktReplay *replay,
 // before the call, so a trimmed window or a stream that dropped calls
 // re-decides too. Push events with `ekt_life_push_event_recorded` and
 // forget residents with `ekt_life_clear_recorded` so the replay also sees
-// them between calls. Allocates nothing. As `ekt_replay_record`, an
+// them between calls. Allocates nothing after the first call of this shape. As `ekt_replay_record`, an
 // `ekt_think` call that used candidates, outcomes or fixed-point rows is
 // refused (`EKT_STATUS_INVALID_ARGUMENT`): record it with
 // `ekt_replay_record_think`.

@@ -254,8 +254,10 @@ option set (`EktThinkReport::used_threads` says when they did); split any
 other call with `ekt_think_range`.
 
 A replay file's size and layout are not part of the ABI: only the
-format number and the reader are (a later format, such as a compact
-recording, is read by the same `ekt_replay_check_file`).
+format number and the reader are. Replay format 13 (compact recordings,
+`spec/replay-v13.md`) is what `ekt_replay_write` writes since this
+change, read by the same `ekt_replay_check_file`; no function or struct
+changed for it.
 Replays record `ekt_think` calls with every option through
 `ekt_replay_record_think` (replay format 12 when the call used an option);
 the older record calls (`ekt_replay_record`, `ekt_replay_record_life`,

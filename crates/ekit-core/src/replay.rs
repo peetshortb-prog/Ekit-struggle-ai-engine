@@ -2573,7 +2573,10 @@ fn widen_record(version: u32, cw: usize, w: &[u32]) -> Vec<u32> {
             + if modes { rows * MODE_WORDS } else { 0 }
             + rows;
         out.extend_from_slice(&w[LHEAD_WORDS_V8..q]);
-        for row in w[q..q + 2 * rows * LIFE_ROW_WORDS_V8].chunks_exact(LIFE_ROW_WORDS_V8) {
+        for row in w[q..q + 2 * rows * LIFE_ROW_WORDS_V8]
+            .as_chunks::<LIFE_ROW_WORDS_V8>()
+            .0
+        {
             out.extend_from_slice(row);
             out.extend(std::iter::repeat_n(0, LIFE_ROW_WORDS - LIFE_ROW_WORDS_V8));
         }
@@ -2587,7 +2590,7 @@ fn widen_record(version: u32, cw: usize, w: &[u32]) -> Vec<u32> {
 /// counts, math version, brain and adapter of the decoded `lay` / `buf`.
 fn file_head(buf: &[u8], lay: &Layout, version: u32, math: u32, body_words: usize) -> Vec<u8> {
     let h = lay.counts - 8;
-    let u32_at = |o: usize| u32::from_le_bytes(buf[o..o + 4].try_into().unwrap());
+    let u32_at = |o: usize| u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
     let mut out = Vec::with_capacity(36 + lay.body - h - 20);
     out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
     for v in [

@@ -606,9 +606,28 @@ brains of one chain together.
 
 ## 7. Replays and training logs
 
-**When to record.** Recording copies every row of a call (1,156 bytes of
-candidates plus its inputs) into the log's ring; hashing reads the
-decisions only. Because the same inputs give the same bits, a recording
+**How big is a recording.** Since replay format 13 the ring and the file
+hold each call as what changed since the previous one (a key frame every
+32 calls holds the whole call, its empty slots almost free). Measured on a
+busy laptop (`cargo run --release -p ekit-core --example replay_size --
+record`, `spec/replay-v13.md` appendix A): a synthetic RTS battle of
+10,000 units (60 % of squads idle, 25 % moving, 15 % fighting) takes
+**about 23 bytes a row** per tick (format 12: 1,216), so a 1 GiB ring
+holds about 4,700 ticks of 10,000 units instead of 88; the golden test
+battles, whose inputs are random, take 46 to 154. A row whose every slot
+changes every tick cannot shrink: the worst case is about the format-12
+size (1,026 bytes a row measured; never more than 1,216 plus a few bytes
+a frame). Recording compares each call with the previous one instead of
+copying it: about 3.5 ms a tick at 10,000 rows (format 12: about 1.3 ms
+on the same machine), and about 10 to 18 ms on the one tick in 32 that
+writes a key frame. `ekt_replay_write` of such a file takes milliseconds,
+not seconds. Old tools that read only formats 1 to 12 take
+`expand_replay` (or `cargo run -p ekit-core --example replay_convert --
+expand IN OUT`).
+
+**When to record.** Recording reads every row of a call (1,156 bytes of
+candidates plus its inputs) and stores what changed into the log's ring;
+hashing reads the decisions only. Because the same inputs give the same bits, a recording
 does not have to be made the first time:
 
 - **Hash always, record on demand.** Every tick, hash the decisions and
@@ -836,11 +855,12 @@ it at 1; only a breaking change would make it 2.
   error. Boolean outputs are `uint32_t`.
 
 Format versions in brief: brain format 18 (older binary brains still load),
-replay format 12 (written only when a log holds `ekt_think` records with
-options; 11 when it holds life records or events; 10
-with routine records, 9 with squad records, 7 with perception records,
-otherwise 6; older files, format 8 life records among them, are widened on
-read), training format 2,
+replay format 13 (compact frames, written for every log that holds a
+record; an empty log is the format-6 file; `expand_replay` gives the
+format the older writer chose: 12 with `ekt_think` records with options,
+11 with life records or events, 10 with routine records, 9 with squad
+records, 7 with perception records, otherwise 6; older files, format 8
+life records among them, are widened on read), training format 2,
 helper protocol 10, decision-math version 3.
 
 ## 10. C examples

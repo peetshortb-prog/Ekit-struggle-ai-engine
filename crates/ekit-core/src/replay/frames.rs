@@ -396,8 +396,9 @@ fn encode_section<S: Sink>(out: &mut S, new: &[u32], base: &mut Vec<u32>) {
             st.pair(class(x(j)), b);
             j += 2;
         }
-        for k in l0..end.min(m) {
-            base[k] = new[k];
+        let up = end.min(m);
+        if l0 < up {
+            base[l0..up].copy_from_slice(&new[l0..up]);
         }
         i = end;
         // Already longer than the words themselves: they go raw.
@@ -545,7 +546,14 @@ impl FrameReader {
     pub(crate) fn next(&mut self, body: &[u8]) -> Result<Frame, &'static str> {
         const SHORT: &str = "frame cut short";
         let head = body.get(..FRAME_HEAD).ok_or(SHORT)?;
-        let word = |k: usize| u32::from_le_bytes(head[4 * k..4 * k + 4].try_into().unwrap());
+        let word = |k: usize| {
+            u32::from_le_bytes([
+                head[4 * k],
+                head[4 * k + 1],
+                head[4 * k + 2],
+                head[4 * k + 3],
+            ])
+        };
         if word(0) != FRAME_MARKER {
             return Err("frame marker missing");
         }
@@ -700,4 +708,3 @@ mod tests {
         }
     }
 }
-
