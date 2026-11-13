@@ -11,7 +11,9 @@ for checking a target yourself).
 
 This page says what the game has to do so it stays that way, what to
 snapshot for rollback, and how to check it every tick with the AI state hash.
-The demo in `examples/lockstep/` does all of it with 200 units and 4 peers.
+The demo in `examples/lockstep/` does all of it with 200 units and 4 peers;
+`crates/ekit-ffi/examples/cpp/lockstep.cpp` shows the core of it from C++
+with 5,000 units (below).
 
 The AI state hash covers what passes through the decision engine. Most
 desyncs start in the game's own simulation (positions, RNG, entity counts,
@@ -63,6 +65,49 @@ summary; the exit status is 0 when the mode's claim held.
 CI (`lockstep` jobs in `.github/workflows/ci.yml`) runs all three modes on
 Linux and Windows (and macOS when a runner is available), uploads each OS's
 hash log, and a final job checks that every log is identical.
+
+## From C++: 5,000 units, two peers
+
+`crates/ekit-ffi/examples/cpp/lockstep.cpp` is the same idea for a C++
+engine: C++17, the standard library and `ekt_core.h` only (no
+experimental call). Two peers in one process step the same 5,000-unit
+battle (eight players, two teams, integer positions and hit points, a
+uniform grid for the four nearest enemies) from the same command words.
+The rows go to `ekt_think` as Q16.16 integers (`EKT_INPUT_Q16_16`), with a
+life table, and each tick's digest is the game's own state (FNV-1a over
+every unit) chained through `ekt_decisions_hash` and `ekt_life_hash`.
+
+```sh
+cargo build --release -p ekit-ffi
+g++ -std=c++17 -O2 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+    crates/ekit-ffi/examples/cpp/lockstep.cpp target/release/libekt.a \
+    -lpthread -ldl -lm -o target/ekt_lockstep_cpp
+./target/ekt_lockstep_cpp                  # clean: both digests identical
+./target/ekt_lockstep_cpp --inject 120     # peer B: one bit of player 0's command flipped at tick 120
+```
+
+The file header has the clang, MSVC and MinGW lines. `--inject T` flips
+one bit (`--bit B`, default 30, the stance bit; `--bit 0` moves a rally
+point by 1 cm) of one player's command for tick `T` on peer B only, and
+the program stops at the first tick whose digests differ and names the
+first differing unit with both peers' state and decision:
+
+```text
+DESYNC at tick 120: peer A digest 7fcd34e24962bf03, peer B digest 06285231bc224728
+  first differing unit: 0 (player 0, team 0); 625 of 5000 units differ
+    peer A: pos (4138, 8539) hp 100 ammo 10; decided advance target -1 score 0.999858 (bits 0x3f7ff6ba)
+    peer B: pos (4138, 8539) hp 100 ammo 10; decided advance target -1 score 0.999948 (bits 0x3f7ffc98)
+ok: the one-bit input difference at tick 120 was found at tick 120
+```
+
+It prints the time per tick it measured. One run on an Intel Core
+i7-9750H laptop (6 cores, Windows, MinGW g++ 16 against the release DLL,
+about 15 % background load), 200 ticks: `ekt_think` for 5,000 rows median
+1.8 ms, p99 3.5 to 4.6 ms; the whole step of one peer (the sample's own
+grid search, rows and movement included) median 6.0 to 6.4 ms. Those are
+one machine's numbers under its load at the time: run it on yours. CI
+runs it on Linux against the debug library, where it is several times
+slower; CI checks the digests, not the time.
 
 ## The AI state hash
 

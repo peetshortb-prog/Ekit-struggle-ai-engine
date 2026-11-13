@@ -235,6 +235,16 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_sync_two_machines
           ./target/ekt_sync_two_machines 2>&1 | tee sync_two_machines.log
           grep -q '^ok: the tracer named tick ' sync_two_machines.log
+      - name: Build and run the C++ lockstep sample (5,000 units, two peers, one injected bit)
+        # Debug library: the per-tick times it prints are not the release's.
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -pedantic -I crates/ekit-ffi/include \
+            crates/ekit-ffi/examples/cpp/lockstep.cpp target/debug/libekt.a \
+            -lpthread -ldl -lm -o target/ekt_lockstep_cpp
+          ./target/ekt_lockstep_cpp 2>&1 | tee lockstep_cpp.log
+          grep -q '^ok: lockstep' lockstep_cpp.log
+          ./target/ekt_lockstep_cpp --inject 120 2>&1 | tee lockstep_cpp_inject.log
+          grep -q '^ok: .* found at tick 120$' lockstep_cpp_inject.log
       - name: Run the Rust sync-tracer demo (two machines, hash map order)
         run: cargo run -p ekit-sync --locked --example two_machines
 
