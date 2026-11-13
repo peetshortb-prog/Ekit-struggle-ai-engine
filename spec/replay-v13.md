@@ -78,7 +78,7 @@ purpose: a log with **no** records is still written as format 6 (the
 plain records), and `expand_replay` / the `replay_convert` example give
 old tools a format-12 file. Behaviour changes, all documented:
 `capacity_bytes` now counts compact frames (a 1 GiB ring holds about 40
-times more ticks), `ekt_replay_create` needs 128 more bytes than one raw
+times more ticks), `ekt_replay_create` needs at most 112 more bytes than one raw
 record of `max_rows` rows, and the log keeps the previous record of each
 kind (one record of `max_rows` plain rows is allocated at create; a
 larger or different record shape grows these buffers on its first call,

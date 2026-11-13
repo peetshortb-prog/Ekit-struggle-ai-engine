@@ -6,10 +6,10 @@ from) and the exact outputs the reference engine produced (decision bits,
 report counts, traces, statuses). An implementation of Ekit, in any
 language, conforms to a suite version when it passes every vector of it.
 
-Suite 2.5.0: **222 vectors**, for brain feature level 18 (binary brain
-format 19), decision math 3, replay formats 1 to 7 and 12, perception 1 and
-AIHASH 1, as the reference engine writes them at brain format 19 / replay
-format 12. The [specifications](../spec/README.md) are at revision 2 and do
+Suite 2.6.0: **234 vectors**, for brain feature level 18 (binary brain
+format 19), decision math 3, replay formats 1 to 7, 12 and 13, perception 1
+and AIHASH 1, as the reference engine writes them at brain format 19 / replay
+format 13. The [specifications](../spec/README.md) are at revision 2 and do
 not yet describe brain formats 16 to 18 or replay formats 8 to 11 (squad,
 routine and planner lines, life records).
 
@@ -19,7 +19,7 @@ routine and planner lines, life records).
 | `life` | 4 (25 life calls) | `ekt_thinker_think_life` sequences, events, the resident table after each call (`ekt_life_info`) and its EKIT-AIHASH (`ekt_life_hash`) | yes |
 | `brain_reject` | 108 | Text, composed and binary brains that MUST be refused | yes |
 | `adapter_reject` | 11 | Adapters that MUST be refused | yes |
-| `replay` | 26 | Replay files of formats 1 to 7 (plain, mode and perception records, mismatches), format 12 (`ekt_think` records with candidates, outcomes, fixed-point rows and chosen candidates; a tampered candidate and a wrong chosen index) and malformed files, through `ekt_replay_check_file` | yes |
+| `replay` | 38 | Replay files of formats 1 to 7 (plain, mode and perception records, mismatches), format 12 (`ekt_think` records with candidates, outcomes, fixed-point rows and chosen candidates; a tampered candidate and a wrong chosen index), format 13 (compact frames: plain, modes, perception, think, key frames, a wrapped ring) and malformed files, through `ekt_replay_check_file` | yes |
 | `hash` | 1 (38 cases) | `ekt_decisions_hash` (EKIT-AIHASH v1) | yes |
 | `perception` | 9 (249 steps) | The memory helpers: `ekt_memory_create`, `_perceive`, `_view`, `_known_target`, `_stimulus`, `_write_features`, `_write_target_features`, `_mark_searched`, `_reset_row`, `_propose_search` | yes |
 | `exp` | 1 (2,306 cases) | The engine's `exp`, bit for bit | no (reference-only) |
@@ -33,6 +33,19 @@ pin what the decision math does with one (the rows it misses fail). A
 runner that calls `ekt_think` checks that this call is refused with status
 3 and skips its expected outputs (the reference runner does); a runner on
 the Rust API, or on another implementation, checks the outputs.
+
+2.6.0 added 12 `replay` vectors of replay format 13
+([replay-v13](../spec/replay-v13.md), compact recordings):
+`format13-battle`, `-key-frames`, `-modes`, `-perception`, `-think`
+(the format-12 think file upgraded) and `-dropped` (a ring that dropped
+whole key groups), and six malformed format-13 files (a frame without
+`RECZ`, an unknown frame flag, an unknown record marker in a frame, a
+frame cut short, a first frame that is not a key frame, an unknown
+section mode). The engine now writes format 13; the older vectors are
+still exactly what it writes, expanded (`expand_replay`), and the
+generator checks the frames with its own decoder of the spec. No other
+expected value changed apart from `suite_version` and the manifest's
+`replay_format_version`.
 
 2.5.0 added 5 `replay` vectors of replay format 12
 ([replay-v12](../spec/replay-v12.md)): `format12-think` (four `ekt_think`

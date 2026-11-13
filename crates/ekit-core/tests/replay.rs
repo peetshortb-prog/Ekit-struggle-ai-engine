@@ -159,37 +159,38 @@ fn a_recorded_log_replays_bit_for_bit_and_a_changed_brain_is_caught() {
 fn the_ring_keeps_the_latest_calls_and_refuses_an_oversized_one() {
     let (brain, ad) = load();
     let mut th = CpuThinker::new(&brain, 8, 0).unwrap();
-    // Room for about 3 records of 8 rows.
-    let one = {
-        let mut probe = ReplayLog::new(&brain, &ad, 1 << 20, 8).unwrap();
-        drive(&mut th, &brain, &ad, &mut probe, 8, 1);
-        probe.bytes_used()
-    };
-    let mut log = ReplayLog::new(&brain, &ad, one * 3 + 8, 8).unwrap();
+    // The smallest ring that takes a record of 8 rows: it holds what fits
+    // of the latest calls (compact frames, whole key groups dropped).
+    let min = (4..1 << 20)
+        .step_by(4)
+        .find(|&b| ReplayLog::new(&brain, &ad, b, 8).is_ok())
+        .unwrap();
+    assert!(ReplayLog::new(&brain, &ad, min - 4, 8).is_err());
+    let mut log = ReplayLog::new(&brain, &ad, min, 8).unwrap();
     drive(&mut th, &brain, &ad, &mut log, 8, 10);
-    assert_eq!(log.records(), 3);
-    assert_eq!(log.dropped(), 7);
+    let kept = log.records();
+    assert!(kept >= 1 && log.dropped() > 0, "{kept}");
+    assert_eq!(kept + log.dropped(), 10);
+    assert!(log.bytes_used() <= min);
     let file = ReplayFile::from_bytes(&log.to_bytes()).unwrap();
-    assert_eq!(file.dropped_before, 7);
+    assert_eq!(u64::from(file.dropped_before), log.dropped());
     assert_eq!(
         file.records
             .iter()
             .map(|r| r.state_version)
             .collect::<Vec<_>>(),
-        [107, 108, 109],
-        "the latest three"
+        (110 - kept..110).collect::<Vec<_>>(),
+        "the latest calls"
     );
     assert_eq!(file.replay().unwrap().mismatched_records, 0);
-    // A log too small for one record of max_rows is refused at creation; a
-    // call larger than the ring is refused when recorded.
-    assert!(ReplayLog::new(&brain, &ad, one - 4, 8).is_err());
+    // A call larger than the ring is refused when recorded.
     let cs = cands(30, brain.action_count() as usize, 1);
     let dec = vec![Decision::default(); 30];
     let raw = vec![0.0f32; 30 * ad.num_fields() as usize];
     assert!(log
         .record(1, &raw, 5, &cs, &dec, &dec, &Default::default())
         .is_err());
-    assert_eq!(log.records(), 3, "a refused record changes nothing");
+    assert_eq!(log.records(), kept, "a refused record changes nothing");
     let mut short = dec.clone();
     short.pop();
     assert!(log

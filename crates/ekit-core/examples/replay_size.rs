@@ -12,6 +12,9 @@
 //! (default 300) and the worst case at 10,000 rows, and prints the write
 //! cost per tick (median, p99), the bytes per row of the written file and
 //! the field-group table of the workload. Release build only for timings.
+//!
+//! `... -- compare <file>...` prints each file's bytes per row in the
+//! older format and in format 13.
 
 #[path = "common/rts.rs"]
 mod rts;
@@ -211,6 +214,30 @@ fn file_groups(paths: &[String]) {
     }
 }
 
+/// Each file in the older format (as the format-12 writer writes it) and
+/// in format 13: bytes per row of each.
+fn compare(paths: &[String]) {
+    println!("| file | rows | format 12 bytes per row | format 13 bytes per row | ratio |");
+    println!("|---|---:|---:|---:|---:|");
+    for p in paths {
+        let bytes = std::fs::read(p).unwrap();
+        let compact = ekit_core::upgrade_replay(&bytes).unwrap();
+        let old = ekit_core::expand_replay(&compact).unwrap();
+        let file = ReplayFile::from_bytes(&compact).unwrap();
+        let rows: usize = file.records.iter().map(|r| r.candidates.len()).sum();
+        let name = std::path::Path::new(p)
+            .file_name()
+            .unwrap()
+            .to_string_lossy();
+        println!(
+            "| {name} | {rows} | {:.1} | {:.1} | {:.1}x |",
+            old.len() as f64 / rows as f64,
+            compact.len() as f64 / rows as f64,
+            old.len() as f64 / compact.len() as f64
+        );
+    }
+}
+
 fn load() -> (Brain, ObservationAdapter) {
     let brain = Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();
     let ad = ObservationAdapter::from_text(
@@ -277,10 +304,13 @@ fn record(label: &str, rows: usize, ticks: u64, worst: bool, ring: usize) -> Gro
     let bytes = log.to_bytes();
     let write_ms = t0.elapsed().as_secs_f64() * 1e3;
     let held = log.records();
+    // Every 32nd call is a key frame while the ring holds its group.
+    let mut keys: Vec<f64> = ms.iter().step_by(32).copied().collect();
+    let key = pct(&mut keys, 0.5);
     let median = pct(&mut ms, 0.5);
     let p99 = pct(&mut ms, 0.99);
     println!(
-        "| {label} | {rows} | {ticks} | {held} | {} | {:.1} | {median:.3} | {p99:.3} | {write_ms:.0} |",
+        "| {label} | {rows} | {ticks} | {held} | {} | {:.1} | {median:.3} | {p99:.3} | {key:.3} | {write_ms:.0} |",
         bytes.len(),
         bytes.len() as f64 / (held as f64 * rows as f64),
     );
@@ -291,6 +321,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("groups") => file_groups(&args[1..]),
+        Some("compare") => compare(&args[1..]),
         Some("record") => {
             let ticks: u64 = std::env::var("EKT_TICKS")
                 .ok()
@@ -310,23 +341,28 @@ fn main() {
                 },
                 ring >> 20
             );
-            println!("| workload | rows | ticks | records held | file bytes | bytes per row | record ms median | record ms p99 | to_bytes ms |");
-            println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
-            let tables = [
+            println!("| workload | rows | ticks | records held | file bytes | bytes per row | record ms median | record ms p99 | every 32nd call ms | to_bytes ms |");
+            println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+            // `EKT_ROWS=10000` runs only the realistic battle of that size.
+            let only: Option<usize> = std::env::var("EKT_ROWS").ok().and_then(|v| v.parse().ok());
+            let tables: Vec<_> = [
                 ("realistic", 2_000, false),
                 ("realistic", 10_000, false),
                 ("worst case", 10_000, true),
             ]
+            .into_iter()
+            .filter(|&(_, rows, worst)| only.is_none_or(|o| o == rows && !worst))
             .map(|(label, rows, worst)| {
                 (
                     format!("{label}, {rows} rows"),
                     record(label, rows, ticks, worst, ring),
                 )
-            });
+            })
+            .collect();
             for (title, g) in &tables {
                 g.print(title);
             }
         }
-        _ => eprintln!("usage: replay_size groups <file>... | replay_size record"),
+        _ => eprintln!("usage: replay_size groups|compare <file>... | replay_size record"),
     }
 }

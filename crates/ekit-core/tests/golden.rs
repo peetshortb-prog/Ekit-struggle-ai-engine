@@ -244,7 +244,9 @@ fn the_golden_battle_decides_the_same_bits_on_every_platform() {
     let got = digest(&decisions);
     if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
         std::fs::create_dir_all(golden_path().parent().unwrap()).unwrap();
-        std::fs::write(golden_path(), &bytes).unwrap();
+        // The golden keeps the format the older writer chose (format 13
+        // is the same records, `expand_replay`).
+        std::fs::write(golden_path(), ekit_core::expand_replay(&bytes).unwrap()).unwrap();
         println!(
             "wrote {} ({} bytes); set its line in tests/golden/digests.txt to {got:#018x}",
             golden_path().display(),
@@ -374,7 +376,13 @@ fn the_considerations_battle_decides_the_same_bits_on_every_platform() {
     let (bytes, decisions) = record_battle_with(&brain, true);
     let got = digest(&decisions);
     if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
-        std::fs::write(considerations_path(), &bytes).unwrap();
+        // The golden keeps the format the older writer chose (format 13
+        // is the same records, `expand_replay`).
+        std::fs::write(
+            considerations_path(),
+            ekit_core::expand_replay(&bytes).unwrap(),
+        )
+        .unwrap();
         println!(
             "wrote {} ({} bytes); set its line in tests/golden/digests.txt to {got:#018x}",
             considerations_path().display(),
@@ -587,7 +595,9 @@ fn the_modes_battle_decides_the_same_bits_on_every_platform() {
     let (bytes, decisions, modes) = record_guards();
     let got = modes_digest(&decisions, &modes);
     if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
-        std::fs::write(modes_path(), &bytes).unwrap();
+        // The golden keeps the format the older writer chose (format 13
+        // is the same records, `expand_replay`).
+        std::fs::write(modes_path(), ekit_core::expand_replay(&bytes).unwrap()).unwrap();
         println!(
             "wrote {} ({} bytes); set MODES_DIGEST = {got:#018x}",
             modes_path().display(),
@@ -861,7 +871,9 @@ fn record_perception() -> (Vec<u8>, u64, Vec<ekit_core::ModeState>) {
 fn the_perception_battle_decides_the_same_bits_on_every_platform() {
     let (bytes, got, modes) = record_perception();
     if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
-        std::fs::write(perception_path(), &bytes).unwrap();
+        // The golden keeps the format the older writer chose (format 13
+        // is the same records, `expand_replay`).
+        std::fs::write(perception_path(), ekit_core::expand_replay(&bytes).unwrap()).unwrap();
         println!(
             "wrote {} ({} bytes); set PERCEPTION_DIGEST = {got:#018x}",
             perception_path().display(),
@@ -958,7 +970,9 @@ fn life_digest(file: &ReplayFile) -> u64 {
 fn the_life_battle_decides_the_same_bits_on_every_platform() {
     let (bytes, got, _) = common::life_battle::record(8 << 20, Default::default());
     if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
-        std::fs::write(life_path(), &bytes).unwrap();
+        // The golden keeps the format the older writer chose (format 13
+        // is the same records, `expand_replay`).
+        std::fs::write(life_path(), ekit_core::expand_replay(&bytes).unwrap()).unwrap();
         println!(
             "wrote {} ({} bytes); set LIFE_DIGEST = {got:#018x}",
             life_path().display(),
@@ -1265,7 +1279,9 @@ fn the_routine_battles_decide_the_same_bits_on_every_platform() {
     ] {
         let got = routine_digest(&decisions, &rows);
         if std::env::var_os("EKT_WRITE_GOLDEN").is_some() {
-            std::fs::write(&path, &bytes).unwrap();
+            // The golden keeps the format the older writer chose (format 13
+            // is the same records, `expand_replay`).
+            std::fs::write(&path, ekit_core::expand_replay(&bytes).unwrap()).unwrap();
             println!(
                 "wrote {} ({} bytes); {name} digest {got:#018x}, decisions {:#018x}",
                 path.display(),

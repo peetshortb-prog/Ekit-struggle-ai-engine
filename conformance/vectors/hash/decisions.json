@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.6.0",
   "id": "hash/decisions",
   "kind": "hash",
   "description": "EKIT-AIHASH v1 (ekt_decisions_hash) of decision arrays of 0 to 27 rows (odd and even word counts, the 8-row block and the tail) under several seeds, and of rows with -0.0, NaN payloads and NO_ID: integer arithmetic only, the same on every machine.",

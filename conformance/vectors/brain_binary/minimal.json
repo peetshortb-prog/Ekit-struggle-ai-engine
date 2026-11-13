@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.6.0",
   "id": "brain_binary/minimal",
   "kind": "brain_binary",
   "description": "The smallest useful brain. Its binary form (UAEBRN01, format 19), byte for byte (spec/replay-v7.md, 'Binary brain'; the source map in spec/brain-v1.md section 18), and its brain hash (EKIT-BRAINHASH v1).",

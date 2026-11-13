@@ -1,0 +1,31 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.6.0",
+  "id": "replay/format13-modes",
+  "kind": "replay",
+  "description": "The format6-modes calls in format 13: RECM records in frames.",
+  "covers": ["replay format 13", "replay modes"],
+  "file": "format13-modes.uaereplay",
+  "bytes": 3463,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 8,
+      "rows": 48,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "first_mismatch_kind": 0,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 13,
+    "math_version": 3,
+    "records": 8,
+    "mode_records": 8,
+    "perception_records": 0,
+    "think_records": 0,
+    "after_digest_fnv1a64": "0x9fd7a1041b471754"
+  }
+}

@@ -11,8 +11,12 @@ use ekit_core::{
     resident_info, trim_replay, Brain, LifeOp, ReplayFile, LIFE_ROW_WORDS, LIFE_ROW_WORDS_V8, NO_ID,
 };
 
+/// The format the file had before format 13 (the log writes 13; expanded
+/// it is the format the older writer chose).
 fn version(bytes: &[u8]) -> u32 {
-    u32::from_le_bytes(bytes[8..12].try_into().unwrap())
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 13);
+    let old = ekit_core::expand_replay(bytes).unwrap();
+    u32::from_le_bytes(old[8..12].try_into().unwrap())
 }
 
 #[test]
@@ -112,8 +116,8 @@ fn a_trimmed_life_window_re_decides_on_its_own() {
 
 #[test]
 fn a_small_ring_that_dropped_old_calls_still_re_decides() {
-    // Room for about a dozen calls of six rows: the ring wraps many times.
-    let (bytes, _, _) = life_battle::record(120_000, Faults::default());
+    // Room for a few compact calls of six rows: the ring wraps many times.
+    let (bytes, _, _) = life_battle::record(24_000, Faults::default());
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file.dropped_before > 0);
     assert_eq!(
@@ -201,15 +205,20 @@ fn a_log_without_life_keeps_its_old_format() {
     let ad =
         ekit_core::ObservationAdapter::from_text(life_battle::COMPANION_ADAPTER, &brain).unwrap();
     let log = ekit_core::ReplayLog::new(&brain, &ad, 1 << 20, 4).unwrap();
-    assert_eq!(version(&log.to_bytes()), 6);
+    // An empty log is still the format-6 file (the live-attach hello).
+    assert_eq!(
+        u32::from_le_bytes(log.to_bytes()[8..12].try_into().unwrap()),
+        6
+    );
     let mut log2 = log.clone();
     let mut t = ekit_core::LifeTable::new(4).unwrap();
     t.push_event_recorded(&mut log2, 2, 1).unwrap();
     assert_eq!(version(&log2.to_bytes()), 11);
+    let used = log2.bytes_used();
     // A bad resident is refused and records nothing.
     assert!(t.push_event_recorded(&mut log2, 9, 1).is_err());
     assert!(t.clear_recorded(&mut log2, 9).is_err());
-    assert_eq!(log2.bytes_used(), 16);
+    assert_eq!(log2.bytes_used(), used);
     assert_eq!(t.info(2).unwrap().memory[0], 1);
     assert_eq!(t.info(2).unwrap().memory[1], NO_ID);
 }

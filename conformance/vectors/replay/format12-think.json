@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.6.0",
   "id": "replay/format12-think",
   "kind": "replay",
   "description": "ekt_think calls recorded with ekt_replay_record_think: RECT records hold float, Q16.16 and Q48.16 rows (the integers as given), candidate runs and the candidate list, action outcomes, each row's chosen candidate and the checks flag; the check re-decides each call with its options and compares decisions, report and chosen candidates bit for bit.",

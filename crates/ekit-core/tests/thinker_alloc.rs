@@ -115,6 +115,10 @@ fn perception_allocates_nothing() {
         })
         .collect();
     let mut ids = [0u32; 8];
+    // The log's first perception record grows its buffers (format 13 keeps
+    // the previous record); every later one allocates nothing.
+    mem.perceive_recorded(&mut log, &bind, 0, &inputs, &noises)
+        .unwrap();
     let before = ALLOCS.load(Ordering::Relaxed);
     for pulse in 0..200u32 {
         for (r, i) in inputs.iter_mut().enumerate() {
@@ -323,17 +327,16 @@ fn think_batch_allocates_nothing() {
             after - before
         );
 
-        // Recording those calls (format 12 think records, every option and
-        // life, the ring wrapping) allocates nothing.
-        let mut log = ekit_core::ReplayLog::new(&brain, &adapter, 1_500_000, ROWS as u32).unwrap();
+        // Recording those calls (think records, every option and life, the
+        // ring wrapping) allocates nothing once the first call of this shape
+        // has grown the log's buffers (format 13 keeps the previous record).
         let life_before = vec![0u32; ROWS * ekit_core::life::LIFE_ROW_WORDS];
         let rep = ekit_core::ThinkReport {
             rows_processed: ROWS as u32,
             ..Default::default()
         };
         let modes = vec![ekit_core::ModeState::default(); ROWS];
-        let before = ALLOCS.load(Ordering::Relaxed);
-        for pulse in 0..60u64 {
+        let record = |log: &mut ekit_core::ReplayLog, pulse: u64| {
             let call = ekit_core::ThinkCall::new(
                 pulse,
                 Inputs::Q48_16(&q48),
@@ -354,7 +357,14 @@ fn think_batch_allocates_nothing() {
                 before: &life_before,
                 after: ekit_core::LifeAfter::Table(&life),
             });
-            log.record_think(&call).unwrap();
+            log.record_think(&call)
+        };
+        // A ring just large enough for one call, so it wraps.
+        let mut log = tight_ring(&brain, &adapter, ROWS, |l| record(l, 0));
+        record(&mut log, 0).unwrap();
+        let before = ALLOCS.load(Ordering::Relaxed);
+        for pulse in 1..60u64 {
+            record(&mut log, pulse).unwrap();
         }
         let after = ALLOCS.load(Ordering::Relaxed);
         assert!(log.dropped() > 0, "the ring wrapped");
@@ -408,8 +418,12 @@ fn think_batch_allocates_nothing() {
     let mut words = vec![0u32; ROWS * ekit_core::LIFE_ROW_WORDS];
     let prev = fresh.clone();
     let rep = ekit_core::ThinkReport::default();
-    let before = ALLOCS.load(Ordering::Relaxed);
+    let mut before = 0;
     for pulse in 0..60u64 {
+        // The first call of this shape grows the log's buffers.
+        if pulse == 1 {
+            before = ALLOCS.load(Ordering::Relaxed);
+        }
         life.push_event_recorded(&mut llog, (pulse % ROWS as u64) as u32, pulse as u32)
             .unwrap();
         for (k, &r) in residents.iter().enumerate() {
@@ -678,13 +692,15 @@ fn think_batch_allocates_nothing() {
         );
     }
 
-    // Replay log: recording a call into the ring (including wrapping and
-    // dropping old records) allocates nothing.
-    let mut log = ekit_core::ReplayLog::new(&brain, &adapter, 2_500_000, BIG as u32).unwrap();
+    // Replay log: recording a plain call into the ring (including wrapping
+    // and dropping old records) allocates nothing, from the first call on.
     let rep = ekit_core::ThinkReport {
         rows_processed: BIG as u32,
         ..Default::default()
     };
+    let mut log = tight_ring(&brain, &adapter, BIG, |l| {
+        l.record(0, &raw_big, fields, &cands_big, &fresh_big, &out_big, &rep)
+    });
     let before = ALLOCS.load(Ordering::Relaxed);
     for pulse in 0..40u64 {
         log.record(
@@ -793,4 +809,21 @@ fn first_call_on_a_fresh_thread_allocates_nothing() {
         n, 0,
         "the first think_batch calls on a fresh thread allocated {n} times"
     );
+}
+
+/// A replay log whose ring is the smallest multiple of 16 KiB that takes
+/// one call of `rec` (allocated here, before any count), so the calls a
+/// test records wrap it.
+fn tight_ring(
+    brain: &ekit_core::Brain,
+    adapter: &ekit_core::ObservationAdapter,
+    rows: usize,
+    rec: impl Fn(&mut ekit_core::ReplayLog) -> ekit_core::Result<()>,
+) -> ekit_core::ReplayLog {
+    let new = |cap: usize| ekit_core::ReplayLog::new(brain, adapter, cap, rows as u32);
+    let cap = (1..)
+        .map(|k| k * (16 << 10))
+        .find(|&c| new(c).is_ok_and(|mut l| rec(&mut l).is_ok()))
+        .unwrap();
+    new(cap).unwrap()
 }

@@ -517,7 +517,8 @@ fn a_replay_records_and_re_decides_modes() {
         states.copy_from_slice(th.row_modes());
         live = fresh;
     }
-    let bytes = log.to_bytes();
+    // The log writes format 13; expanded, it is the format 6 it always was.
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 6);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file.brain.has_modes());

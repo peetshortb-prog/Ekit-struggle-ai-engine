@@ -709,7 +709,7 @@ map player -> player_dist scale=1.0 bias=0.0 default=0.0
             live = fresh;
         }
         assert!(deferred > 0, "the budget defers some rows");
-        log.to_bytes()
+        ekit_core::expand_replay(&log.to_bytes()).unwrap()
     };
     let bytes = record(64);
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 11);

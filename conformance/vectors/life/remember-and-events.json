@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.6.0",
   "id": "life/remember-and-events",
   "kind": "life",
   "description": "events = ... and remember <event> <weight> [fade]: while the event is among the resident's last 8, the weight (scaled by recency with fade: 1 for the newest, 1/8 for the oldest) is added to the verb; an event or resident out of range is refused.",

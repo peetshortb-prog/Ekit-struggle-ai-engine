@@ -672,7 +672,8 @@ fn a_recorded_stealth_pulse_replays_bit_for_bit_and_catches_tampering() {
         modes.copy_from_slice(th.row_modes());
         live = fresh;
     }
-    let bytes = log.to_bytes();
+    // The log writes format 13; expanded, it is format 7.
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 7);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.records.len(), 30);
@@ -691,7 +692,7 @@ fn a_recorded_stealth_pulse_replays_bit_for_bit_and_catches_tampering() {
     assert!(rep.mismatched_records >= 1);
     assert_eq!((rep.first_mismatch_record, rep.first_mismatch_row), (12, 1));
     // A small ring drops whole records, perception first, and still replays.
-    let mut small = ReplayLog::new(&brain, &ad, 64 << 10, 3).unwrap();
+    let mut small = ReplayLog::new(&brain, &ad, 10 << 10, 3).unwrap();
     let mut m2 = MemoryTable::new(&MemoryConfig::default(), 3).unwrap();
     for p in 0..30 {
         guard_pulse(&mut m2, &mut small, &b, p);
@@ -706,7 +707,8 @@ fn a_recorded_stealth_pulse_replays_bit_for_bit_and_catches_tampering() {
     assert!(small.dropped() > 0);
     let f = ReplayFile::from_bytes(&small.to_bytes()).unwrap();
     assert_eq!(f.records.len() as u64, small.records());
-    // A log without perception is still written as format 6.
+    // A log without perception expands to format 6; an empty one is
+    // written as format 6 (the live-attach hello).
     let plain = ReplayLog::new(&brain, &ad, 1 << 20, 3).unwrap();
     assert_eq!(
         u32::from_le_bytes(plain.to_bytes()[8..12].try_into().unwrap()),
@@ -731,7 +733,8 @@ fn recorded_stealth_file() -> Vec<u8> {
         log.record(p as u64, &raw, stride, &cands, &d, &d, &rep)
             .unwrap();
     }
-    log.to_bytes()
+    // Format 7 words: the tests below edit the stored rows in place.
+    ekit_core::expand_replay(&log.to_bytes()).unwrap()
 }
 
 /// Byte offsets in `bytes` of the last perception record's input 0: its
