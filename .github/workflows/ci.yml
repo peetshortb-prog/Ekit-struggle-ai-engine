@@ -367,7 +367,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      WASI_SDK_VERSION: "25"
+      # Keep this current: a Rust release can need a newer wasi-libc than an
+      # old wasi-sdk ships (Rust 1.100 std hung at start-up when linked with
+      # wasi-sdk 25). From wasi-sdk 34 the pthread stubs are in libc itself,
+      # so there is no -lwasi-emulated-pthread.
+      WASI_SDK_VERSION: "34"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -409,15 +413,16 @@ jobs:
       - name: A C program linked against libekt.a (wasi-sdk) re-decides the golden battles
         run: |
           v="$WASI_SDK_VERSION"
-          curl -sSfL -o wasi-sdk.tar.gz \
+          curl -sSfL --max-time 600 -o wasi-sdk.tar.gz \
             "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$v/wasi-sdk-$v.0-x86_64-linux.tar.gz"
           mkdir -p "$RUNNER_TEMP/wasi-sdk"
           tar -xzf wasi-sdk.tar.gz -C "$RUNNER_TEMP/wasi-sdk" --strip-components=1
           "$RUNNER_TEMP/wasi-sdk/bin/clang" --target=wasm32-wasip1 -std=c99 -Wall -Wextra -Werror \
             -I crates/ekit-ffi/include crates/ekit-ffi/examples/c/replay_check.c \
-            target/wasm32-wasip1/release/libekt.a -lwasi-emulated-pthread \
+            target/wasm32-wasip1/release/libekt.a \
             -o target/ekt_replay_check.wasm
-          wasmtime run --dir=. target/ekt_replay_check.wasm \
+          # A hang here must cost minutes, not the job's whole time limit.
+          timeout 300 wasmtime run --dir=. target/ekt_replay_check.wasm \
             crates/ekit-core/tests/golden/battle.uaereplay \
             crates/ekit-core/tests/golden/battle-format3.uaereplay \
             crates/ekit-core/tests/golden/battle-format2.uaereplay \
