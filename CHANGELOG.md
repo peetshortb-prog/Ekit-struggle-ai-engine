@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Row status bands, and `EKT_ROW_STATUS_NONFINITE` (8)** (decision Q5 of
+  the round-3 API review). The header used to say "read every code of 8
+  or more as a failed row", which left no room for a note on a decided
+  row. Now: codes 8 to 15 are decided rows with a note, 16 and above
+  failed rows. Code 8 marks a decided row whose logits or score were not
+  finite (finite features whose weighted sum overflows): the row got the
+  supervisor's fallback with score 0, as before. No decision changes, no
+  new work per row (the thinker already flagged such rows for
+  `nonfinite_rows`), not a failure, not refused by `EKT_THINK_STRICT`.
+  Rust: `RowStatus::Nonfinite` (an exhaustive `match` on `RowStatus`
+  needs the new arm). The quickstart now shows the "every row failed"
+  test (`rows_failed == batch_rows`).
 - **An empty `ekt_think` or `ekt_think_range` succeeds** (decision Q4 of
   the round-3 API review). `batch_rows == 0`, or `row_count == 0` with
   `first_row <= batch_rows`, returns `EKT_STATUS_OK` with the report

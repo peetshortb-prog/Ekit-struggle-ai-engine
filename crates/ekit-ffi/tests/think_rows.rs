@@ -807,3 +807,93 @@ fn strict_refuses_a_bad_row_and_decides_nothing() {
         ekt_brain_destroy(brain);
     }
 }
+
+/// A row whose features are each finite but whose weighted sum overflows
+/// (the buyers' +-3e38 input) is still decided, with the supervisor's
+/// fallback, and says so: `EKT_ROW_STATUS_NONFINITE` (8), a decided row
+/// with a note, not a failed one. The note changes no decision and fails
+/// nothing, on one thread, with worker threads and through ranges.
+#[test]
+fn an_overflowing_row_is_decided_with_the_nonfinite_note() {
+    const N: usize = 1024;
+    let brain = load(BRAIN);
+    let mut rng = Rng(5);
+    let mut feats: Vec<f32> = (0..N * FEATURES).map(|_| rng.unit()).collect();
+    let rows: Vec<EktNpcCandidates> = (0..N as u32).map(|r| row(r, 4)).collect();
+    let mut want = vec![EktRowStatus::Ok as u32; N];
+    for r in (0..N).step_by(7) {
+        // hp_ratio and ammo_ratio at +-3e38: finite, but the sums overflow.
+        let big = if r % 2 == 0 { 3.0e38 } else { -3.0e38 };
+        feats[r * FEATURES] = big;
+        feats[r * FEATURES + 1] = big;
+        want[r] = EktRowStatus::Nonfinite as u32;
+    }
+    let mut plain = vec![EktDecision::default(); N];
+    let mut plain_rep = EktThinkReport::default();
+    let th0 = thinker(brain, N as u32, 1);
+    let a = args(brain, &feats, &rows, &mut plain, &mut plain_rep);
+    // SAFETY: live handles, arrays of N rows.
+    assert_eq!(unsafe { ekt_think(th0, &a) }, EktStatus::Ok);
+    for threads in [1u32, 4] {
+        let th = thinker(brain, N as u32, threads);
+        let mut d = vec![EktDecision::default(); N];
+        let mut rep = EktThinkReport::default();
+        let mut status = vec![UNWRITTEN; N];
+        let mut a = args(brain, &feats, &rows, &mut d, &mut rep);
+        a.out_row_status = status.as_mut_ptr();
+        // SAFETY: as above.
+        assert_eq!(unsafe { ekt_think(th, &a) }, EktStatus::Ok);
+        assert_eq!(status, want, "{threads} thread(s)");
+        assert_eq!(thinker_status(th, N), want);
+        assert_eq!(rep.rows_failed, 0, "a note fails no row");
+        assert_eq!(rep.rows_processed, plain_rep.rows_processed);
+        let bits = |d: &[EktDecision]| {
+            d.iter()
+                .map(|x| {
+                    (
+                        x.verb_id,
+                        x.action_id,
+                        x.target_id,
+                        x.waypoint_id,
+                        x.score.to_bits(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bits(&d), bits(&plain), "the note changes no decision");
+        // Through ranges, on a fresh thinker.
+        let tr = thinker(brain, N as u32, 1);
+        let mut status = vec![UNWRITTEN; N];
+        let mut d = vec![EktDecision::default(); N];
+        let mut rep = EktThinkReport::default();
+        let mut a = args(brain, &feats, &rows, &mut d, &mut rep);
+        a.out_row_status = status.as_mut_ptr();
+        for (first, count) in [(0u32, 300u32), (300, 724)] {
+            // SAFETY: as above.
+            assert_eq!(
+                unsafe { ekt_think_range(tr, &a, first, count) },
+                EktStatus::Ok
+            );
+        }
+        assert_eq!(status, want, "ranges");
+        // SAFETY: live handles, destroyed once.
+        unsafe {
+            ekt_thinker_destroy(tr);
+            ekt_thinker_destroy(th);
+        }
+    }
+    // STRICT does not refuse a row that was decided with a note.
+    let ts = thinker(brain, N as u32, 1);
+    let mut d = vec![EktDecision::default(); N];
+    let mut rep = EktThinkReport::default();
+    let mut a = args(brain, &feats, &rows, &mut d, &mut rep);
+    a.flags = EKT_THINK_STRICT;
+    // SAFETY: as above.
+    assert_eq!(unsafe { ekt_think(ts, &a) }, EktStatus::Ok);
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        ekt_thinker_destroy(ts);
+        ekt_thinker_destroy(th0);
+        ekt_brain_destroy(brain);
+    }
+}

@@ -445,9 +445,11 @@ typedef enum EktTraceReason {
 
 // What happened to one row of a think call (`EktThinkArgs::out_row_status`,
 // `EktWhy::status`). Codes 1 to 5 fail the row: it keeps its last decision
-// and counts in `rows_failed`. A later library may add codes. A code you
-// do not know means the row kept its last decision, and a new code that
-// fails a row is 8 or above: read every code of 8 or more as a failed row.
+// and counts in `rows_failed`. Codes 0, 6 and 8 to 15 are decided rows (6
+// and 8 to 15 carry a note); 7 kept its decision for want of a legal verb.
+// A later library may add codes: a new code from 8 to 15 is a decided row
+// with a note, a new code of 16 or more is a failed row. Read a code you
+// do not know by that band.
 typedef enum EktRowStatus {
   // Decided.
   EKT_ROW_STATUS_OK = 0,
@@ -467,6 +469,12 @@ typedef enum EktRowStatus {
   EKT_ROW_STATUS_UNKNOWN_VERB = 6,
   // Valid, but no legal verb was left: it kept its last decision.
   EKT_ROW_STATUS_NO_LEGAL_VERB = 7,
+  // Decided, with a note: a legal verb's logit or score was not finite
+  // (each feature finite, the weighted sum overflowing, as with inputs
+  // near +-3e38), so the row got the supervisor's fallback with score 0.
+  // Not a failure: it is not counted in `rows_failed` and
+  // `EKT_THINK_STRICT` does not refuse it.
+  EKT_ROW_STATUS_NONFINITE = 8,
   // Never written. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit.
   EKT_ROW_STATUS_RESERVED_MAX = 2147483647,

@@ -717,7 +717,8 @@ pub struct CpuThinker {
 
 /// What happened to one row of the last decision call
 /// ([`CpuThinker::row_status`]). Codes 1 to 5 fail the row: it keeps its
-/// last decision and counts in `rows_failed`.
+/// last decision and counts in `rows_failed`. Codes 8 to 15 are decided
+/// rows carrying a note; codes 16 and above, when added, fail the row.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum RowStatus {
@@ -740,6 +741,11 @@ pub enum RowStatus {
     UnknownVerb = 6,
     /// Valid, but no legal verb was left: it kept its last decision.
     NoLegalVerb = 7,
+    /// Decided, with a note: a legal verb's logit or score was not finite
+    /// (finite features whose weighted sum overflows), so the row got the
+    /// supervisor's fallback with score `0.0` (see
+    /// [`CpuThinker::nonfinite_rows`]). Not a failure.
+    Nonfinite = 8,
 }
 
 impl RowStatus {
@@ -751,6 +757,13 @@ impl RowStatus {
     /// Whether a strict thinker refuses a batch with this row.
     pub fn is_bad(self) -> bool {
         self.fails_row() || self == Self::UnknownVerb
+    }
+
+    /// A decided row's scores were not finite.
+    fn mark_nonfinite(&mut self) {
+        if *self == Self::Ok {
+            *self = Self::Nonfinite;
+        }
     }
 
     /// A decided row turned out to have no legal verb.
@@ -771,6 +784,7 @@ impl RowStatus {
             Self::BadStyle => "style the brain lacks",
             Self::UnknownVerb => "legal verb id outside the brain",
             Self::NoLegalVerb => "no legal verb",
+            Self::Nonfinite => "decided, scores not finite",
         }
     }
 }
@@ -2834,6 +2848,9 @@ impl CpuThinker {
                     // out: the row was not scored (`row_scores` answers `None`).
                     self.row_valid[r] = false;
                     continue;
+                }
+                if self.pick_nf[r] {
+                    self.row_status[r].mark_nonfinite();
                 }
                 let (chosen_verb, chosen_score, reason) =
                     (self.pick_verb[r], self.pick_score[r], self.pick_reason[r]);

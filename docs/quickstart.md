@@ -1,6 +1,6 @@
 # Quickstart: your first decision in 10 minutes
 
-You will build the Ekit library, compile a 76-line C program that asks the
+You will build the Ekit library, compile a 78-line C program that asks the
 sample rifleman brain what one soldier should do, then change one weight in
 the brain and watch the decision change. No GPU, no game, no engine plugin.
 
@@ -92,10 +92,12 @@ int main(int argc, char **argv) {
     args.out_report = &report;             /* counts: decided, failed, ... */
     args.out_row_status = &row_status;     /* per row: decided, or why not */
     if (ekt_think(thinker, &args)) return fail("think");
-    /* A call can succeed while a row fails (an infinite input, a reserved
-       word set): that row keeps its last decision. Check every call. */
-    if (report.rows_failed != 0 || row_status != EKT_ROW_STATUS_OK) {
-        fprintf(stderr, "npc 1 not decided: row status %u\n", (unsigned)row_status);
+    /* A call can succeed while rows fail (an infinite input, a reserved
+       word set): a failed row keeps its last decision. Check every call;
+       rows_failed == batch_rows means nothing at all was decided. */
+    if (report.rows_failed == args.batch_rows) {
+        fprintf(stderr, "all %u rows failed (row status %u)\n",
+                (unsigned)report.rows_failed, (unsigned)row_status);
         return 1;
     }
     if (ekt_brain_name(brain, EKT_NAME_VERB, decision.action_id, name,
