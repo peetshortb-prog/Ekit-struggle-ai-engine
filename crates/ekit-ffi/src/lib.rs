@@ -1985,41 +1985,103 @@ pub struct EktPlannerReport {
 }
 
 thread_local! {
+    /// The thread's last message when it fits in `LAST_ERROR_ROOM` bytes
+    /// (every per-tick message does): a fixed array, so neither writing it
+    /// nor the thread's first use allocates (no heap, and no destructor for
+    /// std to register on the thread's first call).
+    static LAST_ERROR_SHORT: RefCell<ShortMessage> = const { RefCell::new(ShortMessage::EMPTY) };
+    /// A longer message (a file error with its context): read when
+    /// `LAST_ERROR_SHORT` says it overflowed. Touched only by such a message.
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
-    /// A static message (`fail_static`): read before `LAST_ERROR`. No heap
+    /// A static message (`fail_static`): read before the others. No heap
     /// and no destructor, so setting it never allocates.
     static LAST_ERROR_STATIC: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// Bytes a thread keeps for its last message without the heap: enough for
+/// the messages of the per-tick calls.
+const LAST_ERROR_ROOM: usize = 256;
+
+/// A message of at most `LAST_ERROR_ROOM` bytes, or the mark that it did
+/// not fit (`long`: the message is in `LAST_ERROR`).
+struct ShortMessage {
+    bytes: [u8; LAST_ERROR_ROOM],
+    len: usize,
+    long: bool,
+}
+
+impl ShortMessage {
+    const EMPTY: Self = Self {
+        bytes: [0; LAST_ERROR_ROOM],
+        len: 0,
+        long: false,
+    };
+
+    fn as_str(&self) -> &str {
+        // Whole `str` pieces are written, so this is always UTF-8.
+        std::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+}
+
+impl std::fmt::Write for ShortMessage {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let end = self.len + s.len();
+        if self.long || end > LAST_ERROR_ROOM {
+            self.long = true;
+            return Err(std::fmt::Error);
+        }
+        self.bytes[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
 }
 
 fn set_last_error(msg: &str) {
     set_last_error_fmt(format_args!("{msg}"));
 }
 
-/// Room the thread's message buffer gets the first time it is written:
-/// enough for the messages of the per-tick calls, so one allocation per
-/// thread is all an error on that path ever costs.
-const LAST_ERROR_ROOM: usize = 256;
-
-/// Format the thread's last error straight into its buffer. The buffer
-/// keeps its capacity between calls, so once it has grown to fit, a failing
-/// call allocates nothing: a game that sends a bad batch every tick must
-/// not pay the allocator every tick.
+/// Format the thread's last error. A message of up to `LAST_ERROR_ROOM`
+/// bytes goes into the thread's fixed array, so a call, failing or not,
+/// allocates nothing, from the first call on a new thread on: a game that
+/// sends a bad batch every tick must not pay the allocator every tick. A
+/// longer message (load-time file errors) goes into a heap buffer that
+/// keeps its capacity.
 fn set_last_error_fmt(msg: std::fmt::Arguments<'_>) {
     use std::fmt::Write as _;
     LAST_ERROR_STATIC.with(|s| s.set(None));
-    // Taken out while it is written and logged: the game's log sink may
-    // call back into the library, which must find the cell free.
-    let mut buf = LAST_ERROR.with(|e| std::mem::take(&mut *e.borrow_mut()));
-    buf.clear();
-    if buf.capacity() == 0 {
-        buf.reserve(LAST_ERROR_ROOM);
+    // A copy for the log sink, taken while the cell is borrowed: the sink
+    // may call back into the library, which must find the cell free.
+    let mut copy = [0u8; LAST_ERROR_ROOM];
+    let short = LAST_ERROR_SHORT.with(|c| {
+        let mut m = c.borrow_mut();
+        m.len = 0;
+        m.long = false;
+        let _ = m.write_fmt(msg);
+        if m.long {
+            m.len = 0;
+            return None;
+        }
+        copy[..m.len].copy_from_slice(&m.bytes[..m.len]);
+        Some(m.len)
+    });
+    match short {
+        Some(0) => {}
+        Some(n) => {
+            // Copied from whole `str` pieces: UTF-8.
+            if let Ok(text) = std::str::from_utf8(&copy[..n]) {
+                console::log_message(EKT_LOG_DEBUG, text);
+            }
+        }
+        None => {
+            // Taken out while it is written and logged, as above.
+            let mut buf = LAST_ERROR.with(|e| std::mem::take(&mut *e.borrow_mut()));
+            buf.clear();
+            // Writing to a `String` cannot fail.
+            let _ = buf.write_fmt(msg);
+            console::log_message(EKT_LOG_DEBUG, &buf);
+            LAST_ERROR.with(|e| *e.borrow_mut() = buf);
+        }
     }
-    // Writing to a `String` cannot fail.
-    let _ = buf.write_fmt(msg);
-    if !buf.is_empty() {
-        console::log_message(EKT_LOG_DEBUG, &buf);
-    }
-    LAST_ERROR.with(|e| *e.borrow_mut() = buf);
 }
 
 fn map_err(e: CoreError) -> EktStatus {
@@ -2248,23 +2310,27 @@ fn utf8_fit(bytes: &[u8], max: usize) -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn ekt_last_error_message(buf: *mut c_char, buf_len: usize) -> usize {
     catch_unwind(|| {
-        LAST_ERROR.with(|e| {
-            let e = e.borrow();
-            let bytes = LAST_ERROR_STATIC
-                .with(Cell::get)
-                .map_or(e.as_bytes(), str::as_bytes);
+        let copy = |bytes: &[u8]| {
             if !buf.is_null() && buf_len > 0 {
                 let n = utf8_fit(bytes, buf_len - 1);
                 // SAFETY: `buf` is non-null and valid for `buf_len` bytes by
-                // contract; we write `n + 1 <= buf_len` bytes, and `bytes` is a
-                // separate Rust allocation so the ranges cannot overlap.
+                // contract; we write `n + 1 <= buf_len` bytes, and `bytes` is
+                // the library's own storage so the ranges cannot overlap.
                 unsafe {
                     ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), n);
                     buf.add(n).write(0);
                 }
             }
             bytes.len()
-        })
+        };
+        if let Some(s) = LAST_ERROR_STATIC.with(Cell::get) {
+            return copy(s.as_bytes());
+        }
+        let short = LAST_ERROR_SHORT.with(|m| {
+            let m = m.borrow();
+            (!m.long).then(|| copy(m.as_str().as_bytes()))
+        });
+        short.unwrap_or_else(|| LAST_ERROR.with(|e| copy(e.borrow().as_bytes())))
     })
     .unwrap_or(0)
 }
@@ -11814,6 +11880,11 @@ mod tests {
     fn panics_are_caught_at_the_boundary() {
         let s = guard(|| panic!("boom"));
         assert_eq!(s, EktStatus::Panic);
-        LAST_ERROR.with(|e| assert!(e.borrow().contains("boom")));
+        let mut buf = [0 as c_char; 64];
+        // SAFETY: `buf` is valid for its length.
+        unsafe { ekt_last_error_message(buf.as_mut_ptr(), buf.len()) };
+        // SAFETY: NUL-terminated by the call.
+        let got = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+        assert!(got.to_str().unwrap().contains("boom"));
     }
 }

@@ -107,8 +107,8 @@ fn main() {
         let n = allocs() - before;
         assert_eq!(n, 0, "ekt_think with every option allocated {n} times");
 
-        // Calls that fail: each writes its message into the thread's error
-        // buffer, which is allocated by the thread's first error and reused.
+        // Calls that fail: each writes its message into the thread's fixed
+        // error buffer (no heap, the first time on a thread too).
         let sorted = rows[1].npc_id;
         let aligned = a.out_decisions;
         let mut tick = 100u64;

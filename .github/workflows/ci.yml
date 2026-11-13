@@ -129,6 +129,10 @@ jobs:
             exit 1
           fi
           grep 'GPU adapter:' test.log | sort -u
+      - name: Allocation tests, release build (the optimized library must not allocate either)
+        run: |
+          cargo test --locked --release -p ekit-ffi --test alloc_hooks --test think_alloc --test compact_alloc
+          cargo test --locked --release -p ekit-core --test thinker_alloc
       - name: Name the failing tests
         # The raw log is long; put the failing tests and their panics in
         # the run's annotations so they show on the PR's checks page.

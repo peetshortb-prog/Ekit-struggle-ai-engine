@@ -41,7 +41,8 @@ static A: Counting = Counting;
 fn main() {
     think_batch_allocates_nothing();
     perception_allocates_nothing();
-    println!("thinker_alloc: think_batch, think (every option) and think_range, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record (life and think records too), training record and the perception helpers allocate nothing");
+    first_call_on_a_fresh_thread_allocates_nothing();
+    println!("thinker_alloc: think_batch, think (every option) and think_range, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record (life and think records too), training record and the perception helpers allocate nothing, from the first call on a fresh thread on");
 }
 
 /// Perceive (plain and recorded, rings wrapping), writing features and
@@ -724,5 +725,72 @@ fn think_batch_allocates_nothing() {
         0,
         "training record allocated {} times",
         after - before
+    );
+}
+
+/// A job system hands the batch to a thread that never decided before:
+/// its first call (a success and a failure) allocates nothing either. The
+/// count starts inside the thread, after std's own thread start-up; the
+/// spawning thread waits in `join` meanwhile.
+fn first_call_on_a_fresh_thread_allocates_nothing() {
+    let brain = Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();
+    let adapter = ObservationAdapter::from_text(
+        include_str!("../../../examples/sample_role.adapter"),
+        &brain,
+    )
+    .unwrap();
+    const ROWS: usize = 64;
+    let fields = adapter.num_fields() as usize;
+    let mut thinker = CpuThinker::new(&brain, ROWS as u32, ROWS as u32).unwrap();
+    let raw: Vec<f32> = (0..ROWS * fields).map(|i| (i % 11) as f32).collect();
+    let cands: Vec<NpcCandidates> = (0..ROWS)
+        .map(|r| {
+            let mut c = NpcCandidates {
+                npc_id: r as u32,
+                trace_sample: 1,
+                legal_count: 4,
+                ..NpcCandidates::default()
+            };
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+            c
+        })
+        .collect();
+    let mut out = vec![Decision::default(); ROWS];
+    let n = std::thread::scope(|s| {
+        s.spawn(|| {
+            let before = ALLOCS.load(Ordering::Relaxed);
+            thinker
+                .think_batch(
+                    &brain,
+                    1,
+                    Some(&adapter),
+                    &raw,
+                    fields,
+                    &cands,
+                    &mut out,
+                    ROWS as u32,
+                )
+                .unwrap();
+            // Rows of the wrong length: refused.
+            assert!(thinker
+                .think_batch(
+                    &brain,
+                    2,
+                    Some(&adapter),
+                    &raw,
+                    fields + 1,
+                    &cands,
+                    &mut out,
+                    ROWS as u32
+                )
+                .is_err());
+            ALLOCS.load(Ordering::Relaxed) - before
+        })
+        .join()
+        .unwrap()
+    });
+    assert_eq!(
+        n, 0,
+        "the first think_batch calls on a fresh thread allocated {n} times"
     );
 }
