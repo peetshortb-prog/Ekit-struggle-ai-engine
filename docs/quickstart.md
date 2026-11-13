@@ -1,6 +1,6 @@
 # Quickstart: your first decision in 10 minutes
 
-You will build the Ekit library, compile a 66-line C program that asks the
+You will build the Ekit library, compile a 76-line C program that asks the
 sample rifleman brain what one soldier should do, then change one weight in
 the brain and watch the decision change. No GPU, no game, no engine plugin.
 
@@ -232,6 +232,16 @@ Errors name the line.
   option of `ekt_think` (fixed-point rows, candidates, outcomes, why
   snapshots, ranges); `think_cpu.c` walks the experimental calls (life,
   hot-swap, budgets, squads) through the older, deprecated think calls.
+- Record calls for a replay: `ekt_replay_create`, then after each
+  `ekt_think` that returned OK, `ekt_replay_record_think(replay, &args,
+  before, NULL, NULL)` (`before` = the decisions the call started from),
+  and `ekt_replay_write` (see `core_fixed_point.c`). Porting a host written
+  for an earlier release: `ekt_replay_record` is **not** in `ekt_core.h`
+  (it records only the deprecated think calls and is declared in `ekt.h` /
+  `ekt_experimental.h`); a program that includes `ekt_core.h` gets an
+  implicit-declaration error for it. Replace the call with
+  `ekt_replay_record_think`, which takes the same `EktThinkArgs` you gave
+  `ekt_think` and writes the same file format.
 - Start from your genre: [genres/README.md](genres/README.md) has a guide
   per kind of game (stealth, squad shooter, lockstep RTS, colony or life
   sim, companions, rollback fighting game, open-world crowds), each with a

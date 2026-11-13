@@ -266,7 +266,13 @@ until this change), `ekt_thinker_think_budget` and
   tool-side; a game loads the brain and reads the error.
 - **`ekt_replay_record`, `ekt_replay_record_life`**: the record calls of
   the deprecated think calls. `ekt_replay_record_think` records every
-  call they could, in the same file format.
+  call they could, in the same file format. A program that includes only
+  `ekt_core.h` does not see them (an implicit-declaration error in C):
+  `ekt_replay_record(rp, tick, raw, stride, npcs, n, before, after, &rep)`
+  after an `ekt_think` call becomes
+  `ekt_replay_record_think(rp, &args, before, NULL, NULL)` with the same
+  `args` (its `out_decisions` and `out_report` are the `after` and the
+  report).
 - **Name lookups beyond verbs** (`ekt_brain_feature_id` and the other
   `ekt_brain_*_id`): `ekt_brain_name_count` + `ekt_brain_name` cover them
   generically.
