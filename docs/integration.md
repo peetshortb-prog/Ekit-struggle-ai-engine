@@ -231,6 +231,7 @@ long walk-through run in CI on all three platforms, still uses them.
       sum.rows_processed += parts[w].rows_processed;
       sum.rows_failed    += parts[w].rows_failed;
       sum.rows_no_legal  += parts[w].rows_no_legal;
+      sum.rows_nonfinite += parts[w].rows_nonfinite;
   }
   sum.state_version = parts[0].state_version;
   sum.think_options = parts[0].think_options;

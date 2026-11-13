@@ -846,6 +846,11 @@ fn an_overflowing_row_is_decided_with_the_nonfinite_note() {
         assert_eq!(status, want, "{threads} thread(s)");
         assert_eq!(thinker_status(th, N), want);
         assert_eq!(rep.rows_failed, 0, "a note fails no row");
+        let noted = want
+            .iter()
+            .filter(|&&w| w == EktRowStatus::Nonfinite as u32)
+            .count();
+        assert_eq!(rep.rows_nonfinite as usize, noted, "{threads} thread(s)");
         assert_eq!(rep.rows_processed, plain_rep.rows_processed);
         let bits = |d: &[EktDecision]| {
             d.iter()
@@ -881,6 +886,41 @@ fn an_overflowing_row_is_decided_with_the_nonfinite_note() {
             ekt_thinker_destroy(tr);
             ekt_thinker_destroy(th);
         }
+    }
+    // Every way one feature overflows a legal verb's weighted sum gets the
+    // note (buyers round 4, finding 4: `cover_dist` at -3e38 makes flank's
+    // logit -inf while hold_cover's stays finite, so the probabilities were
+    // finite and the row had no note; +3e38 made one +inf and the row NaN).
+    // `cover_dist` is feature 2; flank weighs it 1.5, hold_cover -1.0.
+    for big in [3.0e38f32, -3.0e38] {
+        let mut f: Vec<f32> = (0..4 * FEATURES).map(|i| 0.25 + i as f32 / 100.0).collect();
+        f[FEATURES + 2] = big;
+        let r4: Vec<EktNpcCandidates> = (0..4).map(|r| row(r, 4)).collect();
+        let th = thinker(brain, 4, 1);
+        let mut d = vec![EktDecision::default(); 4];
+        let mut rep = EktThinkReport::default();
+        let mut status = vec![UNWRITTEN; 4];
+        let mut a = args(brain, &f, &r4, &mut d, &mut rep);
+        a.out_row_status = status.as_mut_ptr();
+        // SAFETY: live handles, arrays of 4 rows.
+        assert_eq!(unsafe { ekt_think(th, &a) }, EktStatus::Ok);
+        assert_eq!(status, [0, 8, 0, 0], "cover_dist = {big:e}");
+        assert_eq!((rep.rows_nonfinite, rep.rows_failed), (1, 0));
+        // Every row overflowing: no row failed, yet nothing was decided
+        // normally, and the documented test says so.
+        for r in 0..4 {
+            f[r * FEATURES + 2] = big;
+        }
+        let mut a = args(brain, &f, &r4, &mut d, &mut rep);
+        a.out_row_status = status.as_mut_ptr();
+        a.state_version = 1;
+        // SAFETY: as above.
+        assert_eq!(unsafe { ekt_think(th, &a) }, EktStatus::Ok);
+        assert_eq!(status, [8; 4]);
+        assert_eq!(rep.rows_failed, 0);
+        assert_eq!(rep.rows_failed + rep.rows_nonfinite, a.batch_rows);
+        // SAFETY: live handle, destroyed once.
+        unsafe { ekt_thinker_destroy(th) };
     }
     // STRICT does not refuse a row that was decided with a note.
     let ts = thinker(brain, N as u32, 1);

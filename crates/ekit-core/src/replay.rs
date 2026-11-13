@@ -1750,7 +1750,9 @@ fn dec_from_words(w: &[u32]) -> Decision {
 
 fn report_from_words(w: &[u32]) -> ThinkReport {
     ThinkReport {
-        reserved_tail2: Default::default(),
+        reserved_tail3: Default::default(),
+        // Not stored: a replay check re-counts it.
+        rows_nonfinite: 0,
         used_threads: 0,
         think_options: 0,
         rows_processed: w[0],

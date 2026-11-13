@@ -550,8 +550,16 @@ pub struct ThinkReport {
     /// record ([`crate::ReplayLog::record_think`]) holds them: the older
     /// record calls refuse a report with any set.
     pub think_options: u32,
+    /// Decided rows whose logits or score were not finite: their row status
+    /// is [`RowStatus::Nonfinite`] (or [`RowStatus::UnknownVerb`] when that
+    /// came first). They are counted in `rows_processed`, not in
+    /// `rows_failed`; `rows_failed + rows_nonfinite == batch_rows` says
+    /// that no row of the call was decided normally. The same count as
+    /// [`CpuThinker::nonfinite_rows`]. A reserved word before the freeze's
+    /// round 4 (0 in older libraries, which did not count them).
+    pub rows_nonfinite: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail2: [u32; 6],
+    pub reserved_tail3: [u32; 5],
 }
 
 /// Copy `fresh` decisions into `live` only if the game is still at the
@@ -742,9 +750,10 @@ pub enum RowStatus {
     /// Valid, but no legal verb was left: it kept its last decision.
     NoLegalVerb = 7,
     /// Decided, with a note: a legal verb's logit or score was not finite
-    /// (finite features whose weighted sum overflows), so the row got the
-    /// supervisor's fallback with score `0.0` (see
-    /// [`CpuThinker::nonfinite_rows`]). Not a failure.
+    /// (finite features whose weighted sum overflows to +inf or -inf), so
+    /// the row got the supervisor's fallback with score `0.0`, or the best
+    /// of the verbs that stayed finite (see [`CpuThinker::nonfinite_rows`]
+    /// and [`ThinkReport::rows_nonfinite`]). Not a failure.
     Nonfinite = 8,
 }
 
@@ -1074,11 +1083,13 @@ impl CpuThinker {
         batch_rows >= self.gpu_cutoff_rows
     }
 
-    /// Rows of the most recent call where a legal verb's score was not finite
-    /// (for example features that are each finite but whose weighted sum
-    /// overflows, so the softmax is NaN). Such a row still gets a decision,
-    /// the supervisor's fallback with score `0.0`, so callers that must know,
-    /// like the hot-swap replay, check this count.
+    /// Rows of the most recent call where a legal verb's logit or score was
+    /// not finite (for example features that are each finite but whose
+    /// weighted sum overflows: to +inf, so the softmax is NaN, or to -inf).
+    /// Such a row still gets a decision, the supervisor's fallback with
+    /// score `0.0` or the best verb that stayed finite, so callers that must
+    /// know, like the hot-swap replay, check this count. The report of the
+    /// call carries it too ([`ThinkReport::rows_nonfinite`]).
     pub fn nonfinite_rows(&self) -> u32 {
         self.nonfinite_rows
     }
@@ -1954,6 +1965,7 @@ impl CpuThinker {
                     }
                     *nonfinite += w.nonfinite_rows;
                     rep.rows_processed += r.rows_processed;
+                    rep.rows_nonfinite += r.rows_nonfinite;
                     rep.rows_failed += r.rows_failed;
                     rep.rows_no_legal += r.rows_no_legal;
                     let room = max_trace - traces.len();
@@ -2987,9 +2999,10 @@ impl CpuThinker {
         let measured_cpu_ns = t0.map_or(0, |t| t.elapsed().as_nanos().min(u64::MAX as u128) as u64);
         self.mode_rows = batch_rows;
         Ok(ThinkReport {
-            reserved_tail2: Default::default(),
+            reserved_tail3: Default::default(),
             used_threads: 0,
             think_options: 0,
+            rows_nonfinite: self.nonfinite_rows,
             rows_processed,
             rows_failed,
             rows_no_legal,
@@ -3596,11 +3609,8 @@ impl CpuThinker {
         // What the supervisor ranks and reports: the probability, or
         // under considerations the score itself (bounded, so
         // `confidence_threshold` reads as "no verb scores this well").
-        let row_rank = if sel.cons {
-            &self.logits[r * a..(r + 1) * a]
-        } else {
-            row_probs
-        };
+        let row_logits = &self.logits[r * a..(r + 1) * a];
+        let row_rank = if sel.cons { row_logits } else { row_probs };
         let cons = sel.cons;
         let (safe_id, survive_id) = (sel.safe_id, sel.survive_id);
 
@@ -3619,7 +3629,10 @@ impl CpuThinker {
             };
             let m = row_mask[col];
             if is_legal(m) {
-                nonfinite |= !row_rank[col].is_finite();
+                // The note covers the logit too: a legal verb's sum that
+                // overflowed to -inf leaves its probability a finite 0
+                // (masked verbs are -inf on purpose, but they are not legal).
+                nonfinite |= !row_rank[col].is_finite() || !row_logits[col].is_finite();
                 legal_sum += p;
                 if legal_best_verb.is_none() || p > legal_best_prob {
                     legal_best_prob = p;
@@ -5003,7 +5016,7 @@ mod tests {
             r.decisions[1].action_id, 9,
             "the row keeps its last decision"
         );
-        assert_eq!(r.report.reserved_tail2, [0; 6]);
+        assert_eq!(r.report.reserved_tail3, [0; 5]);
     }
 
     /// Eight rows, one per [`RowStatus`], in code order.

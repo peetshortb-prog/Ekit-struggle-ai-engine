@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **`EktThinkReport.rows_nonfinite`: decided rows whose scores were not
+  finite are counted, and every way of overflowing gets the note**
+  (buyers round 4, finding 4; decision Q5 of the round-3 API review). The
+  note `EKT_ROW_STATUS_NONFINITE` looked at the probabilities only, so a
+  legal verb whose weighted sum overflowed to -inf (an input at -3e38)
+  left a finite probability of 0 and no note, while +3e38 (a NaN row) had
+  one; the note now covers a legal verb's logit too. The count of such rows
+  takes the first word of the report's reserved tail (`reserved_tail2[6]`
+  is now `rows_nonfinite` and `reserved_tail3[5]`; size, alignment and
+  every other offset unchanged; 0 from an older library). "Did this frame
+  blow up?" is `rows_failed + rows_nonfinite == batch_rows`
+  (`rows_failed == batch_rows` passed while every NPC stood in its safe
+  verb); the quickstart's check is now that test. No decision changes and
+  no golden changes; the work per row is one more `is_finite` in the loop
+  that already set the note. The hot-swap replay, which refuses a pair
+  whose scores are not finite, now also refuses one whose sums overflow to
+  -inf (its documented rule). Not carried by the `ekt-host` protocol yet
+  (0 from a remote call). Rust: `ThinkReport` gained the field and its
+  `reserved_tail2` is `reserved_tail3: [u32; 5]`.
 - **The format-13 reader no longer allocates for words a file cannot hold**
   (review round 4, tester finding 1; `spec/replay-v13.md` section 3,
   "Bounds"). A hostile key frame whose section claimed `0xFFFFFFFF` words

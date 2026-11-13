@@ -77,10 +77,16 @@ reads a code it does not know by its band: `status >= 16` (or 1 to 5) is
 a failed row, whatever the library version. Code 8,
 `EKT_ROW_STATUS_NONFINITE`, marks a row that was decided although a legal
 verb's logit or score was not finite (finite inputs whose weighted sum
-overflows, such as values near +-3e38): it got the supervisor's fallback
-with score 0. It is not counted in `rows_failed`, `EKT_THINK_STRICT` does
-not refuse it, and it changes no decision (the thinker already counted
-such rows; it now also says which).
+overflows to +inf or -inf, such as values near +-3e38): it got the supervisor's fallback
+with score 0, or, when only some legal verbs overflowed (a sum at -inf),
+the best of the others. It is not counted in `rows_failed`,
+`EKT_THINK_STRICT` does not refuse it, and it changes no decision (the
+thinker already counted such rows; it now also says which). The report
+counts them: `EktThinkReport.rows_nonfinite` (a former reserved word; 0
+from an older library). A game that wants to know "did this frame blow
+up?" tests `rows_failed + rows_nonfinite == batch_rows`: then no row was
+decided normally; `rows_failed == batch_rows` alone misses a frame whose
+every row overflowed.
 
 ### Experimental for 1.0, although the brain language has them
 

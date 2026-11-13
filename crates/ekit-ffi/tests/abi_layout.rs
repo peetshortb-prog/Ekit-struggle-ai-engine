@@ -91,7 +91,7 @@ fn items() -> Vec<Item> {
         struct EktCompactRow { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, verb_age_pulses, prev_verb_id, variety_seed, first_target, target_count, first_waypoint, waypoint_count, first_legal, legal_count, mode_id, mode_age_pulses, reserved }
         struct EktCompactTarget { id, score, features }
         struct EktCompactWaypoint { id, cost }
-        struct EktThinkReport { rows_processed, rows_failed, rows_no_legal, trace_count, used_gpu, reserved, measured_cpu_ns, state_version, used_threads, think_options, reserved_tail2 }
+        struct EktThinkReport { rows_processed, rows_failed, rows_no_legal, trace_count, used_gpu, reserved, measured_cpu_ns, state_version, used_threads, think_options, rows_nonfinite, reserved_tail3 }
         struct EktCandidate { id, action_id, score, features, reserved }
         struct EktCandidateRun { first, count }
         struct EktSourceSpan { line, column }

@@ -1194,10 +1194,11 @@ pub enum EktRowStatus {
     /// Valid, but no legal verb was left: it kept its last decision.
     NoLegalVerb = 7,
     /// Decided, with a note: a legal verb's logit or score was not finite
-    /// (each feature finite, the weighted sum overflowing, as with inputs
-    /// near +-3e38), so the row got the supervisor's fallback with score 0.
-    /// Not a failure: it is not counted in `rows_failed` and
-    /// `EKT_THINK_STRICT` does not refuse it.
+    /// (each feature finite, the weighted sum overflowing to +inf or -inf,
+    /// as with inputs near +-3e38), so the row got the supervisor's
+    /// fallback with score 0, or the best verb that stayed finite. Not a
+    /// failure: it is not counted in `rows_failed` (the report counts it in
+    /// `rows_nonfinite`) and `EKT_THINK_STRICT` does not refuse it.
     Nonfinite = 8,
     /// Never written. It fixes the enum at 32 bits on every compiler (even
     /// with `-fshort-enums`), so codes added after the freeze fit.
@@ -1458,8 +1459,16 @@ pub struct EktThinkReport {
     /// call with `ekt_replay_record_think`; the older record calls refuse a
     /// report with any bit set (they have no room for the options).
     pub think_options: u32,
+    /// Decided rows whose logits or score were not finite (row status
+    /// `EKT_ROW_STATUS_NONFINITE`, or `EKT_ROW_STATUS_UNKNOWN_VERB` when that
+    /// note came first): each got a decision, often the supervisor's
+    /// fallback. Counted in `rows_processed`, never in `rows_failed`. To ask
+    /// "did this frame blow up?", test
+    /// `rows_failed + rows_nonfinite == batch_rows`: no row was decided
+    /// normally. Was a reserved word: 0 from a library before it.
+    pub rows_nonfinite: u32,
     /// Reserved for fields added after the ABI freeze; always written as 0.
-    pub reserved_tail2: [u32; 6],
+    pub reserved_tail3: [u32; 5],
 }
 
 /// One game-supplied candidate (a point, a cover spot, an entity) a row's
@@ -5555,9 +5564,10 @@ unsafe fn think_with_args(
     }
     if !p.out_report.is_null() {
         let r = EktThinkReport {
-            reserved_tail2: Default::default(),
+            reserved_tail3: Default::default(),
             used_threads: rep.used_threads,
             think_options: rep.think_options,
+            rows_nonfinite: rep.rows_nonfinite,
             rows_processed: rep.rows_processed,
             rows_failed: rep.rows_failed,
             rows_no_legal: rep.rows_no_legal,
@@ -6560,9 +6570,10 @@ unsafe fn think_common(
         }
         if !out_report.is_null() {
             let r = EktThinkReport {
-                reserved_tail2: Default::default(),
+                reserved_tail3: Default::default(),
                 used_threads: rep.used_threads,
                 think_options: rep.think_options,
+                rows_nonfinite: rep.rows_nonfinite,
                 rows_processed: rep.rows_processed,
                 rows_failed: rep.rows_failed,
                 rows_no_legal: rep.rows_no_legal,
@@ -6622,9 +6633,10 @@ pub unsafe extern "C" fn ekt_decisions_apply(
             return Err(fail(EktStatus::InvalidArgument, "fresh overlaps live"));
         }
         let core_rep = ekit_core::ThinkReport {
-            reserved_tail2: Default::default(),
+            reserved_tail3: Default::default(),
             used_threads: rep.used_threads,
             think_options: rep.think_options,
+            rows_nonfinite: rep.rows_nonfinite,
             rows_processed: rep.rows_processed,
             rows_failed: rep.rows_failed,
             rows_no_legal: rep.rows_no_legal,
@@ -11221,7 +11233,8 @@ mirror!(
         state_version,
         used_threads,
         think_options,
-        reserved_tail2
+        rows_nonfinite,
+        reserved_tail3
     }
 );
 mirror!(
