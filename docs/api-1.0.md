@@ -168,10 +168,25 @@ records nothing for it. A range that starts past the batch is still
 as before, so a development build still catches a count that was never
 filled. The deprecated think calls keep refusing an empty batch.
 
+**Bounding a tick.** The core takes no time or cost budget: `ekt_think`
+decides every row it is given, and what a row costs depends on the brain's
+shape (measured from about 0.3 to 19 microseconds per row). A game that
+must bound a frame does it from its own side with a row budget it owns:
+decide `ekt_think_range(thinker, &args, first, n)` slices of a batch,
+`n` rows at a time, as many slices as the frame allows, and carry
+`first` over to the next frame (an empty slice at the end of the batch
+is fine, see above). Size `n` per brain from your own measurements on
+the target machine (`frame_cost`, `MEASUREMENTS.md` section 1.5), with
+room for load. The rows decided are then the game's decision, so the
+same split replays the same; a deterministic cost cap in the core may
+come later through a reserved word, with 0 meaning none.
+
 **Layout.** `EktThinkArgs` is 256 bytes where pointers are 64 bits and 176
 where they are 32 bits, and stays that size: a new field takes reserved
 words. The two pointers above took the first two (offsets 200 and 208; 120
-and 128 with 32-bit pointers), and five remain. With 32-bit pointers
+and 128 with 32-bit pointers), and five remain. A columnar input path (slimmer
+rows than the 1,156-byte `EktNpcCandidates`, as parallel arrays) is
+planned through one of them, with 0 meaning today's rows. With 32-bit pointers
 (`EKT_POINTER_32`, which the header defines from `UINTPTR_MAX`) each of
 them is followed by a `uint32_t` pad that must be 0, so a pointer takes
 the eight bytes of the word it replaced on every target. The header
@@ -238,6 +253,9 @@ split only a call with no
 option set (`EktThinkReport::used_threads` says when they did); split any
 other call with `ekt_think_range`.
 
+A replay file's size and layout are not part of the ABI: only the
+format number and the reader are (a later format, such as a compact
+recording, is read by the same `ekt_replay_check_file`).
 Replays record `ekt_think` calls with every option through
 `ekt_replay_record_think` (replay format 12 when the call used an option);
 the older record calls (`ekt_replay_record`, `ekt_replay_record_life`,
