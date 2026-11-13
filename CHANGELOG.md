@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Replay format 13 files carry a checksum** (review round 4, tester
+  finding 4: about 7 % of 1- to 8-bit flips were accepted as valid with 0
+  mismatches, because they fell in bytes nothing re-decides). Every file
+  the writer writes (`ekt_replay_write`, `_write_last`, `_write_memory`,
+  `to_bytes`, `upgrade_replay`, the trims) now ends with a 48-byte `RECK`
+  frame: the SHA-256 (the crate's own, no new dependency) of every byte
+  before it, the header's `words` read as 0 (`spec/replay-v13.md` section
+  2, revision 3). The reader refuses a file whose checksum does not match
+  ("checksum does not match: the file was changed or damaged after it was
+  written"); a format-13 file without the frame still reads, and
+  `expand_replay` gives older formats without it, as before. Bit flips
+  accepted: 86 of 2,000 before, 0 after (`bit_flips_in_a_written_file_are_
+  refused`). Recording costs the same; writing hashes the file (a full
+  1 GiB ring of 10,000 rows, a 20 MB file: about 0.1 s more). Conformance:
+  the format-13 vectors are re-recorded with the frame, two new malformed
+  vectors (`malformed-format13-checksum`, `-token-flood`), the generator's
+  own decoder checks the frame; fuzz seeds re-copied, plus
+  `compact13-battle-no-checksum` and `compact13-checksum-mismatch`.
 - **How big a replay ring is, written down** (review round 4, runtime
   engineer m2). `ekt_replay_create`'s header comment and
   `docs/integration.md` ("How big is a recording") now say that the whole
@@ -106,7 +124,7 @@
   gives a format-13 file back in the format the older writer chose and
   `upgrade_replay` turns any older file into format 13 (the
   `replay_convert` example does both from a shell). Conformance suite
-  2.6.0 (234 vectors, 12 new replay vectors); fuzz seeds under
+  2.6.0 (236 vectors, 14 new replay vectors); fuzz seeds under
   `fuzz/corpus/replay/compact13-*`.
 - **Row status bands, and `EKT_ROW_STATUS_NONFINITE` (8)** (decision Q5 of
   the round-3 API review). The header used to say "read every code of 8

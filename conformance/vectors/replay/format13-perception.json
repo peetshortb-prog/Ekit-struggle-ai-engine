@@ -6,7 +6,7 @@
   "description": "The format7-perception scenario in format 13: perception frames are coded against the previous perception frame, decision frames against the previous decision frame.",
   "covers": ["replay format 13", "replay perception"],
   "file": "format13-perception.uaereplay",
-  "bytes": 5384,
+  "bytes": 5432,
   "expect": {
     "status": 0,
     "report": {

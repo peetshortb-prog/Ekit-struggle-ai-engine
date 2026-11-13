@@ -1698,7 +1698,9 @@ impl ReplayLog {
             out.extend_from_slice(f);
             Ok::<(), std::convert::Infallible>(())
         });
-        out[32..36].copy_from_slice(&((bytes / 4) as u32).to_le_bytes());
+        out.extend_from_slice(&frames::check_frame(frames::file_hash(&out)));
+        let words = (bytes + frames::CHECK_FRAME) / 4;
+        out[32..36].copy_from_slice(&(words as u32).to_le_bytes());
         out
     }
 
@@ -1715,7 +1717,11 @@ impl ReplayLog {
             out.extend_from_slice(f);
             Ok(())
         })?;
-        out[32..36].copy_from_slice(&((bytes / 4) as u32).to_le_bytes());
+        out.try_reserve(frames::CHECK_FRAME)
+            .map_err(|_| out_of_memory())?;
+        out.extend_from_slice(&frames::check_frame(frames::file_hash(&out)));
+        let words = (bytes + frames::CHECK_FRAME) / 4;
+        out[32..36].copy_from_slice(&(words as u32).to_le_bytes());
         Ok(out)
     }
 
@@ -1752,8 +1758,12 @@ impl ReplayLog {
         out.try_reserve_exact(BUF).map_err(|_| out_of_memory())?;
         let mut f = std::fs::File::create(path).map_err(fail)?;
         f.write_all(&head).map_err(fail)?;
+        // The checksum runs as the frames go out (the header's words is 0
+        // in `head`, as the checksum reads it).
+        let mut hash = frames::file_hash(&head);
         let bytes = self
             .frames(&mut enc, &mut buf, window, |fr| {
+                hash.update(fr);
                 if out.len() + fr.len() > BUF {
                     f.write_all(&out)?;
                     out.clear();
@@ -1767,9 +1777,10 @@ impl ReplayLog {
             })
             .map_err(fail)?;
         f.write_all(&out).map_err(fail)?;
+        f.write_all(&frames::check_frame(hash)).map_err(fail)?;
+        let words = (bytes + frames::CHECK_FRAME) / 4;
         f.seek(SeekFrom::Start(32)).map_err(fail)?;
-        f.write_all(&((bytes / 4) as u32).to_le_bytes())
-            .map_err(fail)?;
+        f.write_all(&(words as u32).to_le_bytes()).map_err(fail)?;
         f.flush().map_err(fail)
     }
 
@@ -2937,6 +2948,30 @@ impl FrameEncoder {
     }
 }
 
+/// The checksum frame at byte `at` of the format-13 file `buf`: it must be
+/// the file's last 48 bytes, with no flags and a 32-byte payload, and the
+/// SHA-256 of every byte before it (the header's `words` read as 0) must
+/// be its payload (`spec/replay-v13.md` section 2).
+fn check_sum(buf: &[u8], at: usize) -> Result<()> {
+    let bad = |m: &'static str| CoreError::Replay(format!("replay file: {m}"));
+    let head = &buf[at..];
+    let word = |k: usize| {
+        head.get(4 * k..4 * k + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    if head.len() != frames::CHECK_FRAME || word(2) != Some(0) || word(3) != Some(32) {
+        return Err(bad(
+            "the checksum frame is not the file's last 48 bytes, or is malformed",
+        ));
+    }
+    if frames::check_frame(frames::file_hash(&buf[..at])) != head {
+        return Err(bad(
+            "checksum does not match: the file was changed or damaged after it was written",
+        ));
+    }
+    Ok(())
+}
+
 /// The refusal when the allocator has no room for what writing a file needs.
 fn out_of_memory() -> CoreError {
     CoreError::CapacityExceeded("not enough memory to write the replay file")
@@ -3048,8 +3083,14 @@ pub fn upgrade_replay(buf: &[u8]) -> Result<Vec<u8>> {
         })?;
         body.extend_from_slice(enc.frame(&rec));
     }
-    let mut out = file_head(buf, &lay, COMPACT_FORMAT, math, body.len() / 4)?;
+    let words = (body.len() + frames::CHECK_FRAME) / 4;
+    let mut out = file_head(buf, &lay, COMPACT_FORMAT, math, 0)?;
     out.extend_from_slice(&body);
+    out.extend_from_slice(&frames::check_frame(frames::file_hash(&out)));
+    let words = u32::try_from(words).map_err(|_| {
+        CoreError::Replay("replay file: more than 2^32 record words in one file".into())
+    })?;
+    out[frames::WORDS_AT..frames::WORDS_AT + 4].copy_from_slice(&words.to_le_bytes());
     Ok(out)
 }
 
@@ -3075,7 +3116,7 @@ pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
     let mut frames = FrameReader::new(head_record_words);
     let mut seen = [false; 6];
     let mut at = lay.body;
-    while at < buf.len() {
+    while at < buf.len() && !frames::is_check_frame(&buf[at..]) {
         // Decoded once already: it cannot fail now.
         let f = frames
             .next(&buf[at..])
@@ -3215,6 +3256,10 @@ impl ReplayFile {
             let mut at = 0;
             decoded = 0;
             while at < body.len() {
+                if frames::is_check_frame(&body[at..]) {
+                    check_sum(buf, off + at)?;
+                    break;
+                }
                 let f = frames.next(&body[at..]).map_err(bad)?;
                 let (n, decision) = st.one(&f.words)?;
                 if n != f.words.len() {

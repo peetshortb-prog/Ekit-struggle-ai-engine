@@ -6,7 +6,7 @@
   "description": "The format6-modes calls in format 13: RECM records in frames.",
   "covers": ["replay format 13", "replay modes"],
   "file": "format13-modes.uaereplay",
-  "bytes": 3463,
+  "bytes": 3511,
   "expect": {
     "status": 0,
     "report": {

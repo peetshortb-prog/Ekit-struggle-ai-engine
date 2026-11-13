@@ -6,7 +6,7 @@
   "description": "The format12-think file upgraded to format 13 (upgrade_replay): RECT records in frames, Q48.16 inputs and every option.",
   "covers": ["replay format 13", "replay think", "replay upgrade"],
   "file": "format13-think.uaereplay",
-  "bytes": 10306,
+  "bytes": 10354,
   "expect": {
     "status": 0,
     "report": {

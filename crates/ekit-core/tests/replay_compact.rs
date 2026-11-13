@@ -155,6 +155,22 @@ fn same_records(a: &ReplayFile, b: &ReplayFile, what: &str) {
     }
 }
 
+/// Whether a format-13 file ends with its checksum frame (`RECZ`, `RECK`).
+fn has_check(b: &[u8]) -> bool {
+    b.len() >= 48 && b[b.len() - 48..b.len() - 40] == *b"ZCERKCER"
+}
+
+/// A format-13 file without its checksum frame (the header's words too).
+fn without_check(b: &[u8]) -> Vec<u8> {
+    if !has_check(b) {
+        return b.to_vec();
+    }
+    let mut out = b[..b.len() - 48].to_vec();
+    let words = u32::from_le_bytes(out[32..36].try_into().unwrap()) - 12;
+    out[32..36].copy_from_slice(&words.to_le_bytes());
+    out
+}
+
 #[test]
 fn every_committed_replay_upgrades_and_expands_to_the_same_records() {
     let files = every_replay_file();
@@ -169,7 +185,11 @@ fn every_committed_replay_upgrades_and_expands_to_the_same_records() {
         let back = expand_replay(&up).unwrap();
         assert!(version(&back) <= 12, "{name}");
         same_records(&old, &ReplayFile::from_bytes(&back).unwrap(), name);
-        assert_eq!(upgrade_replay(&back).unwrap(), up, "{name}");
+        // (A format-13 file written before the checksum frame comes back
+        // with one.)
+        let again = upgrade_replay(&back).unwrap();
+        assert!(has_check(&again), "{name}");
+        assert_eq!(without_check(&again), without_check(&up), "{name}");
         // A file the format-12 writer wrote (formats 5 to 12 without
         // widened life rows) comes back byte for byte, but its format
         // number (the writer of formats 5 and 6 wrote the same records).
@@ -539,4 +559,41 @@ fn hostile_frames_are_refused_before_they_allocate() {
             "{seed}: {got} {msg}"
         );
     }
+}
+
+/// Review round 4, tester finding 4: about 7 % of 1- to 8-bit flips in a
+/// replay file were accepted as valid with 0 mismatches (they fell in
+/// bytes nothing re-decides: unused candidate slots, `dropped_before`,
+/// report words). A file the writer writes now ends with a checksum frame
+/// (`spec/replay-v13.md` section 2): every such flip is refused.
+#[test]
+fn bit_flips_in_a_written_file_are_refused() {
+    let bytes = battle(40, 12, 1, 4 << 20).to_bytes();
+    let mut rng = 0x2545_f491_4f6c_dd1du64;
+    let mut next = |n: usize| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng % n as u64) as usize
+    };
+    let (mut silent, trials) = (0, 2_000);
+    for _ in 0..trials {
+        let mut b = bytes.clone();
+        for _ in 0..1 + next(8) {
+            let at = next(b.len() * 8);
+            b[at / 8] ^= 1 << (at % 8);
+        }
+        if b == bytes {
+            continue;
+        }
+        if let Ok(f) = ReplayFile::from_bytes(&b) {
+            if f.replay().is_ok_and(|r| r.mismatched_records == 0) {
+                silent += 1;
+            }
+        }
+    }
+    assert_eq!(
+        silent, 0,
+        "{silent} of {trials} damaged files passed as valid"
+    );
 }

@@ -13,6 +13,45 @@ pub(crate) const FRAME_MARKER: u32 = 0x5245_435a;
 pub(crate) const FRAME_HEAD: usize = 16;
 /// Frame flag: a key frame (codes against nothing).
 pub(crate) const FLAG_KEY: u32 = 1;
+/// `RECK`: the marker of the checksum frame a written file ends with
+/// (`spec/replay-v13.md` section 2): no flags, a 32-byte payload.
+pub(crate) const MARKER_CHECK: u32 = 0x5245_434b;
+/// Bytes of the checksum frame: its head and the SHA-256.
+pub(crate) const CHECK_FRAME: usize = FRAME_HEAD + 32;
+/// Byte offset of the header's `words` field, which the checksum reads as
+/// 0 (a streaming writer fills it in last).
+pub(crate) const WORDS_AT: usize = 32;
+
+/// The checksum frame of a file whose bytes before it, with the header's
+/// `words` read as 0, went into `h`.
+pub(crate) fn check_frame(h: crate::sha256::Sha256) -> [u8; CHECK_FRAME] {
+    let mut f = [0u8; CHECK_FRAME];
+    for (k, w) in [FRAME_MARKER, MARKER_CHECK, 0, 32].into_iter().enumerate() {
+        f[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    f[FRAME_HEAD..].copy_from_slice(&h.finish());
+    f
+}
+
+/// SHA-256 of `bytes` (a file's first bytes, its header first) with the
+/// header's `words` read as 0.
+pub(crate) fn file_hash(bytes: &[u8]) -> crate::sha256::Sha256 {
+    let mut h = crate::sha256::Sha256::new();
+    h.update(&bytes[..WORDS_AT]);
+    h.update(&[0; 4]);
+    h.update(&bytes[WORDS_AT + 4..]);
+    h
+}
+
+/// Whether `body` (the rest of a format-13 body) starts with a checksum
+/// frame's head.
+pub(crate) fn is_check_frame(body: &[u8]) -> bool {
+    let w = |k: usize| {
+        body.get(4 * k..4 * k + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    w(0) == Some(FRAME_MARKER) && w(1) == Some(MARKER_CHECK)
+}
 /// Most sections a frame may hold.
 pub(crate) const MAX_SECTIONS: usize = 16;
 /// A zero run may reach at most this many words past its base section.
