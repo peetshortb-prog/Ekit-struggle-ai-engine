@@ -2202,7 +2202,7 @@ impl CpuThinker {
         }
         if batch_rows > self.max_batch {
             return Err(CoreError::CapacityExceeded(
-                "batch_rows exceeds CpuThinker::max_batch",
+                "batch_rows exceeds the thinker's max_batch",
             ));
         }
         let b = batch_rows as usize;

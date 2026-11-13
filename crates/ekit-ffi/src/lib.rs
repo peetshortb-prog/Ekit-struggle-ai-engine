@@ -2032,6 +2032,10 @@ fn map_err(e: CoreError) -> EktStatus {
              EKT_THINK_RESET_TICK on the first call; in a rollback ekt_restore the \
              frame's snapshot"
         )),
+        // The status text already says "shape mismatch" / "capacity
+        // exceeded", and a C caller prints it before the message: the
+        // message is the detail alone, as the library's own messages are.
+        CoreError::ShapeMismatch(m) | CoreError::CapacityExceeded(m) => set_last_error(m),
         _ => set_last_error_fmt(format_args!("{e}")),
     }
     match e {
@@ -5524,16 +5528,22 @@ unsafe fn prepare_think<'a>(
     if count == 0 || b == 0 {
         return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
     }
-    if count > th.inner.max_batch() {
-        return Err(fail(
-            EktStatus::CapacityExceeded,
-            "batch_rows exceeds CpuThinker::max_batch",
-        ));
-    }
+    // The range first: a range past the batch's end (one that wraps u32
+    // too) is a range error whatever `max_batch` is.
     if u64::from(first) + u64::from(count) > u64::from(a.batch_rows) {
         return Err(fail(
             EktStatus::InvalidArgument,
             "row range outside the batch",
+        ));
+    }
+    if count > th.inner.max_batch() {
+        return Err(fail(
+            EktStatus::CapacityExceeded,
+            if range.is_some() {
+                "row_count exceeds the thinker's max_batch"
+            } else {
+                "batch_rows exceeds the thinker's max_batch"
+            },
         ));
     }
     if range.is_some() && !a.life.is_null() {
@@ -6018,7 +6028,7 @@ pub unsafe extern "C" fn ekt_thinker_think_compact(
         if batch_rows as usize > max {
             return Err(fail(
                 EktStatus::CapacityExceeded,
-                "batch_rows exceeds CpuThinker::max_batch",
+                "batch_rows exceeds the thinker's max_batch",
             ));
         }
         let b = batch_rows as usize;
@@ -6215,7 +6225,7 @@ unsafe fn think_common(
         if batch_rows > th.inner.max_batch() {
             return Err(fail(
                 EktStatus::CapacityExceeded,
-                "batch_rows exceeds CpuThinker::max_batch",
+                "batch_rows exceeds the thinker's max_batch",
             ));
         }
         let one = [raw_or_features];

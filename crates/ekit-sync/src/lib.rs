@@ -276,7 +276,7 @@ impl fmt::Display for SyncError {
             Self::BadName => write!(f, "channel names are 1 to {MAX_NAME_LEN} UTF-8 bytes"),
             Self::BadLength => write!(
                 f,
-                "record length is over u32::MAX or not a whole number of elements"
+                "record length is over 4294967295 bytes or not a whole number of elements"
             ),
             Self::TooLarge(m) => write!(f, "sync log storage too large: {m}"),
             Self::BufferTooSmall { needed } => write!(f, "the file needs {needed} bytes"),
