@@ -150,7 +150,7 @@ fn think_errors_have_plain_c_texts() {
         check("think struct_size 3", ekt_think(f.thinker, &b));
         let mut b = a;
         b.batch_rows = 0;
-        check("think batch_rows 0", ekt_think(f.thinker, &b));
+        check("think batch_rows 0 with inputs", ekt_think(f.thinker, &b));
         let mut b = a;
         b.inputs.len -= 1;
         check("think short inputs", ekt_think(f.thinker, &b));
@@ -210,7 +210,12 @@ fn think_errors_have_plain_c_texts() {
         let s = ekt_think_range(f.thinker, &big, u32::MAX, 2);
         assert_eq!(s, EktStatus::InvalidArgument, "{}", last_error());
         check("think_range first u32::MAX", s);
-        check("think_range count 0", ekt_think_range(f.thinker, &a, 0, 0));
+        let mut b = a;
+        b.flags = EKT_THINK_STRICT;
+        check(
+            "think_range count 0, STRICT",
+            ekt_think_range(f.thinker, &b, 0, 0),
+        );
 
         // npc ids out of order, the tick going back.
         let mut swapped = npcs[..4].to_vec();

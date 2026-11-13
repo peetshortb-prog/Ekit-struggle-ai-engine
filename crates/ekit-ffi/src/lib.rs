@@ -1679,7 +1679,8 @@ pub struct EktThinkArgs {
     /// `sizeof(EktThinkArgs)` as the caller was compiled (see Versioning
     /// above).
     pub struct_size: u32,
-    /// Rows in the batch (`1..=max_batch` for `ekt_think`).
+    /// Rows in the batch (`0..=max_batch` for `ekt_think`; 0 is an empty
+    /// call that decides nothing, see `ekt_think`).
     pub batch_rows: u32,
     /// The brain the thinker was created for.
     pub brain: *const EktBrain,
@@ -5120,6 +5121,14 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 /// accepted and becomes the last tick. Not on every call: that is the tick
 /// check turned off.
 ///
+/// An empty batch (`batch_rows == 0`) succeeds and is not a tick: the
+/// report is written zeroed with `state_version` echoed, no other output is
+/// written, every array may be NULL, `inputs.len` and `fixed_input_len`
+/// must be 0 (`EKT_STATUS_SHAPE_MISMATCH` otherwise), and there is no tick
+/// check, no change to the thinker's last tick and no life pulse. With
+/// `EKT_THINK_STRICT` it is refused (`EKT_STATUS_SHAPE_MISMATCH`), so a
+/// development build still catches a count that was never filled.
+///
 /// Threads: a thinker with worker threads splits only a call with no
 /// option set (the report says `used_threads = 1`); a call with any option
 /// runs on the calling thread. Split such a call yourself with
@@ -5158,7 +5167,12 @@ pub unsafe extern "C" fn ekt_think(
 /// `out_traces`.
 ///
 /// `EKT_STATUS_INVALID_ARGUMENT` for a range outside the batch or with
-/// `life` set (a life batch is decided by one `ekt_think` call).
+/// `life` set (a life batch is decided by one `ekt_think` call). An empty
+/// range (`row_count == 0`, `first_row` at most `batch_rows`, so the tail
+/// worker of a split may get `first_row == batch_rows`) succeeds as an
+/// empty `ekt_think` does: report zeroed with `state_version` echoed,
+/// nothing else read or written, not a tick; `EKT_THINK_STRICT` refuses it.
+/// A range that starts past the batch is still outside it.
 ///
 /// Determinism checks (as `ekt_think`, unless `EKT_THINK_UNCHECKED`): the
 /// `npc_id` order check covers the range's rows and the boundary with the
@@ -5495,7 +5509,10 @@ unsafe fn think_with_args(
     range: Option<(u32, u32)>,
 ) -> Result<(), EktStatus> {
     // SAFETY: forwarded caller contract.
-    let p = unsafe { prepare_think(thinker, args, range) }?;
+    let Some(p) = unsafe { prepare_think(thinker, args, range) }? else {
+        // An empty batch or range: done, nothing decided.
+        return Ok(());
+    };
     let rep = match range {
         None => p.th.think(p.brain, p.args, p.out),
         Some((first, count)) => p.th.think_range(p.brain, p.args, p.out, first, count),
@@ -5564,14 +5581,57 @@ struct PreparedThink<'a> {
     n: usize,
 }
 
+/// An empty `ekt_think` (`batch_rows == 0`) or `ekt_think_range`
+/// (`row_count == 0`): not a tick and nothing decided. It succeeds unless
+/// `EKT_THINK_STRICT` is set (a count that was never filled is caught in a
+/// development build), the range starts past the batch, or an empty batch
+/// hands in input values for rows that are not there. The report (zeroed by the
+/// caller) gets the call's `state_version`; no array is read or written,
+/// so each may be NULL.
+///
+/// # Safety
+/// `a.out_report` NULL, or aligned and writable (checked by the caller).
+unsafe fn empty_call(a: &EktThinkArgs, first: u32) -> Result<(), EktStatus> {
+    if a.flags & EKT_THINK_STRICT != 0 {
+        return Err(fail(
+            EktStatus::ShapeMismatch,
+            "batch_rows (or row_count) must be >= 1 with EKT_THINK_STRICT",
+        ));
+    }
+    if first > a.batch_rows {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "row range outside the batch",
+        ));
+    }
+    // A range's arrays cover the whole batch; an empty batch has no rows.
+    if a.batch_rows == 0 && (a.inputs.len != 0 || a.fixed_input_len != 0) {
+        return Err(fail(
+            EktStatus::ShapeMismatch,
+            "an empty batch takes no input values (inputs.len and fixed_input_len must be 0)",
+        ));
+    }
+    if !a.out_report.is_null() {
+        let r = EktThinkReport {
+            state_version: a.state_version,
+            ..EktThinkReport::default()
+        };
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { a.out_report.write(r) };
+    }
+    Ok(())
+}
+
 /// `think_with_args`'s checks. Its own function so that its locals are off
 /// the stack while the thinker decides (unoptimized builds give every
 /// temporary its own slot, and a console job thread's stack is small).
+/// `None`: an empty batch or range, answered here (the report written,
+/// nothing else).
 unsafe fn prepare_think<'a>(
     thinker: *mut EktThinker,
     args: *const EktThinkArgs,
     range: Option<(u32, u32)>,
-) -> Result<PreparedThink<'a>, EktStatus> {
+) -> Result<Option<PreparedThink<'a>>, EktStatus> {
     // SAFETY: caller contract on `args`.
     let a = unsafe { read_think_args(args) }?;
     if !a.out_report.is_null() {
@@ -5591,8 +5651,10 @@ unsafe fn prepare_think<'a>(
     let ad = unsafe { a.adapter.as_ref() }.map(|x| &x.inner);
     let b = a.batch_rows as usize;
     let (first, count) = range.unwrap_or((0, a.batch_rows));
-    if count == 0 || b == 0 {
-        return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
+    if count == 0 {
+        // SAFETY: `a.out_report` checked above.
+        unsafe { empty_call(&a, first) }?;
+        return Ok(None);
     }
     // The range first: a range past the batch's end (one that wraps u32
     // too) is a range error whatever `max_batch` is.
@@ -5786,7 +5848,7 @@ unsafe fn prepare_think<'a>(
         candidate: out_candidate,
         why,
     };
-    Ok(PreparedThink {
+    Ok(Some(PreparedThink {
         th: &mut th.inner,
         brain: &br.inner,
         args: targs,
@@ -5798,7 +5860,7 @@ unsafe fn prepare_think<'a>(
         out_modes: a.out_modes,
         lo,
         n,
-    })
+    }))
 }
 
 /// Deprecated: use `ekt_think` (the same decisions, bit for bit; this call
@@ -9266,7 +9328,9 @@ pub unsafe extern "C" fn ekt_replay_record_life(
 /// `ekt_replay_check_file` re-decides the call with every option and
 /// checks the decisions, the report, the modes, the chosen candidates
 /// (`EKT_REPLAY_MISMATCH_CANDIDATE`) and the resident states bit for bit.
-/// The why snapshot (`out_why`) and traces are not recorded. A call with
+/// The why snapshot (`out_why`) and traces are not recorded. An empty
+/// call (`batch_rows == 0`) decided nothing: it returns OK and records
+/// nothing. A call with
 /// none of candidates, outcomes, chosen candidates or fixed-point rows is
 /// stored in the format the older record calls wrote (replay formats 7 to
 /// 11), so the file keeps its older format. `args->adapter` must be the replay's
@@ -9306,6 +9370,11 @@ pub unsafe extern "C" fn ekt_replay_record_think(
             .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
         // SAFETY: caller contract on `args`.
         let a = unsafe { read_think_args(args) }?;
+        if a.batch_rows == 0 {
+            // An empty `ekt_think` decided nothing and was not a tick:
+            // nothing to record (its arrays may be NULL).
+            return Ok(());
+        }
         // SAFETY: NULL or a live handle by contract.
         let same = unsafe { a.adapter.as_ref() }.is_some_and(|ad| ad.inner == r.adapter);
         if !same {
@@ -9321,9 +9390,6 @@ pub unsafe extern "C" fn ekt_replay_record_think(
             ));
         }
         let b = a.batch_rows as usize;
-        if b == 0 {
-            return Err(fail(EktStatus::ShapeMismatch, "batch_rows must be >= 1"));
-        }
         // SAFETY (all slices below): non-null where a count is non-zero,
         // aligned (checked), valid for their counts by contract; the Ekt*
         // types share their `#[repr(C)]` layout with the core types.

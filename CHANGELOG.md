@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **An empty `ekt_think` or `ekt_think_range` succeeds** (decision Q4 of
+  the round-3 API review). `batch_rows == 0`, or `row_count == 0` with
+  `first_row <= batch_rows`, returns `EKT_STATUS_OK` with the report
+  zeroed and `state_version` echoed, writes nothing else, accepts NULL
+  arrays, and is not a tick (no tick check, no life pulse);
+  `ekt_replay_record_think` records nothing for it. It was
+  `EKT_STATUS_SHAPE_MISMATCH`, and still is with `EKT_THINK_STRICT` or
+  when an empty batch hands in input values. The deprecated think calls
+  are unchanged.
 - **`EKT_THINK_STRICT` (flag bit 4 of `EktThinkArgs::flags`) and
   `EKT_STATUS_BAD_ROW` (20): refuse a call with a bad row.** A row that
   would fail (status 1 to 5) or names a legal verb outside the brain (6)

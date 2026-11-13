@@ -123,7 +123,7 @@ fn main() {
             a.out_decisions = aligned.cast::<u8>().add(1).cast();
             assert_eq!(ekt_think(th, a), EktStatus::InvalidArgument);
             a.out_decisions = aligned;
-            // A static message.
+            // A static message (an empty batch handing in inputs).
             a.batch_rows = 0;
             assert_eq!(ekt_think(th, a), EktStatus::ShapeMismatch);
             a.batch_rows = N as u32;

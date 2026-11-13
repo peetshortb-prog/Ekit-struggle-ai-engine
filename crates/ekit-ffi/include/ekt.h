@@ -1469,7 +1469,8 @@ typedef struct EktThinkArgs {
   // `sizeof(EktThinkArgs)` as the caller was compiled (see Versioning
   // above).
   uint32_t struct_size;
-  // Rows in the batch (`1..=max_batch` for `ekt_think`).
+  // Rows in the batch (`0..=max_batch` for `ekt_think`; 0 is an empty
+  // call that decides nothing, see `ekt_think`).
   uint32_t batch_rows;
   // The brain the thinker was created for.
   const struct EktBrain *brain;
@@ -3286,6 +3287,14 @@ void ekt_thinker_destroy(struct EktThinker *thinker);
 // accepted and becomes the last tick. Not on every call: that is the tick
 // check turned off.
 //
+// An empty batch (`batch_rows == 0`) succeeds and is not a tick: the
+// report is written zeroed with `state_version` echoed, no other output is
+// written, every array may be NULL, `inputs.len` and `fixed_input_len`
+// must be 0 (`EKT_STATUS_SHAPE_MISMATCH` otherwise), and there is no tick
+// check, no change to the thinker's last tick and no life pulse. With
+// `EKT_THINK_STRICT` it is refused (`EKT_STATUS_SHAPE_MISMATCH`), so a
+// development build still catches a count that was never filled.
+//
 // Threads: a thinker with worker threads splits only a call with no
 // option set (the report says `used_threads = 1`); a call with any option
 // runs on the calling thread. Split such a call yourself with
@@ -3317,7 +3326,12 @@ enum EktStatus ekt_think(struct EktThinker *thinker, const struct EktThinkArgs *
 // `out_traces`.
 //
 // `EKT_STATUS_INVALID_ARGUMENT` for a range outside the batch or with
-// `life` set (a life batch is decided by one `ekt_think` call).
+// `life` set (a life batch is decided by one `ekt_think` call). An empty
+// range (`row_count == 0`, `first_row` at most `batch_rows`, so the tail
+// worker of a split may get `first_row == batch_rows`) succeeds as an
+// empty `ekt_think` does: report zeroed with `state_version` echoed,
+// nothing else read or written, not a tick; `EKT_THINK_STRICT` refuses it.
+// A range that starts past the batch is still outside it.
 //
 // Determinism checks (as `ekt_think`, unless `EKT_THINK_UNCHECKED`): the
 // `npc_id` order check covers the range's rows and the boundary with the
@@ -4441,7 +4455,9 @@ enum EktStatus ekt_replay_record_life(struct EktReplay *replay,
 // `ekt_replay_check_file` re-decides the call with every option and
 // checks the decisions, the report, the modes, the chosen candidates
 // (`EKT_REPLAY_MISMATCH_CANDIDATE`) and the resident states bit for bit.
-// The why snapshot (`out_why`) and traces are not recorded. A call with
+// The why snapshot (`out_why`) and traces are not recorded. An empty
+// call (`batch_rows == 0`) decided nothing: it returns OK and records
+// nothing. A call with
 // none of candidates, outcomes, chosen candidates or fixed-point rows is
 // stored in the format the older record calls wrote (replay formats 7 to
 // 11), so the file keeps its older format. `args->adapter` must be the replay's

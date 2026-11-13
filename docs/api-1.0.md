@@ -148,6 +148,19 @@ the rows that happen to fit would hide it. `ekt_think_range` checks the
 whole batch's length the same way. The deprecated think calls keep their
 older rule (a row the buffer misses fails alone).
 
+**Empty batch or range.** `ekt_think` with `batch_rows == 0` and
+`ekt_think_range` with `row_count == 0` (including `first_row ==
+batch_rows`, the tail worker of a split) return `EKT_STATUS_OK`. The report
+is written zeroed with `state_version` echoed; no other output is written;
+every array may be NULL; for an empty batch `inputs.len` (and
+`fixed_input_len`) must be 0. The call is not a tick: no tick check, the
+thinker's last tick unchanged, no life pulse, and `ekt_replay_record_think`
+records nothing for it. A range that starts past the batch is still
+"row range outside the batch" (`EKT_STATUS_INVALID_ARGUMENT`). With
+`EKT_THINK_STRICT` an empty call is refused (`EKT_STATUS_SHAPE_MISMATCH`)
+as before, so a development build still catches a count that was never
+filled. The deprecated think calls keep refusing an empty batch.
+
 **Layout.** `EktThinkArgs` is 256 bytes where pointers are 64 bits and 176
 where they are 32 bits, and stays that size: a new field takes reserved
 words. The two pointers above took the first two (offsets 200 and 208; 120
