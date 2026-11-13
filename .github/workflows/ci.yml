@@ -763,6 +763,12 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # This job runs on the owner's PC with the owner's own ~/.cargo.
+          # With cache-bin on, the action's clean-up deletes every program
+          # that was in ~/.cargo/bin before the job (cbindgen, and the
+          # cargo/rustc links) so that only new ones are cached.
+          cache-bin: "false"
       - name: Probe GPU adapters
         run: cargo run --locked -p ekit-core --features gpu --example adapter_probe
       - name: cargo check
