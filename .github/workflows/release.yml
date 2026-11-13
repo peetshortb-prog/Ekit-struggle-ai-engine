@@ -206,7 +206,7 @@ jobs:
     name: macos-universal
     needs: meta
     if: github.event_name == 'push' || inputs.macos
-    runs-on: macos-latest
+    runs-on: macos-15
     env:
       VERSION: ${{ needs.meta.outputs.version }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
@@ -352,7 +352,7 @@ jobs:
     name: ios-arm64 (CPU-only)
     needs: meta
     if: github.event_name == 'push' || inputs.macos
-    runs-on: macos-latest
+    runs-on: macos-15
     # Tier 2, like the cross builds: a failure leaves the archive out.
     continue-on-error: true
     env:

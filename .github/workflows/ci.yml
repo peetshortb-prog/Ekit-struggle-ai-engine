@@ -528,7 +528,7 @@ jobs:
       github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.macos) ||
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     continue-on-error: true
     steps:
@@ -631,7 +631,7 @@ jobs:
       github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.macos) ||
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     env:
       EKT_REQUIRE_GPU: "1"
@@ -862,7 +862,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
+        os: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos) || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))) && '["ubuntu-latest", "windows-latest", "macos-15"]' || '["ubuntu-latest"]') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -999,7 +999,7 @@ jobs:
       github.event_name == 'push' ||
       (github.event_name == 'workflow_dispatch' && inputs.macos) ||
       (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'macos'))
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
