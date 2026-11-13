@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **Lint: a `min_format` below what the lines need is named** (review
+  round 4, tester finding 5, open since round 1). New lint code
+  `min-format`: "line L: declares min_format N but uses <construct>,
+  which needs M: set min_format = K (the highest level a line needs)",
+  one warning per construct, through `ekt_brain_lint` as every lint code
+  (no new function, no header change). `ekit_core::lint::format_needs`
+  lists every construct a brain uses with the level it needs and its line
+  (spec/brain-v1.md section 14's levels, and 16 to 18 for squad, routine
+  and planner lines), for tools such as the Workbench. It found five
+  shipped brains that under-declared, now fixed (`roles/guard_params`,
+  `census/soldier`, `census/villager`: 8 -> 13 for `times`; the two
+  pending genre brains: 16 -> 17 and 18), and one it cannot fix:
+  `sniper.brain` inherits the sample brain's `min_format = 8` through
+  `include` and cannot raise it after the included blocks.
 - **Replay format 13 files carry a checksum** (review round 4, tester
   finding 4: about 7 % of 1- to 8-bit flips were accepted as valid with 0
   mismatches, because they fell in bytes nothing re-decides). Every file
