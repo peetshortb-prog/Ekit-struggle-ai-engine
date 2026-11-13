@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.0.0-rc.1 (2026-11-13)
+
+The first release candidate of 1.0: the frozen C ABI 1 and the 1.0 core
+(`ekt_core.h`). Decision math 3, brain format 19, replay format 13 (this
+release writes compact recordings; it reads formats 1 to 13). The libraries
+are not code-signed yet; check downloads against `SHA256SUMS`.
+
 - **Replay format 13: compact recordings** (buyer 1's request, "under 100
   bytes a row"; `spec/replay-v13.md`). A replay file stores each record as
   a frame: XORed with the previous record of its kind and coded sparsely,

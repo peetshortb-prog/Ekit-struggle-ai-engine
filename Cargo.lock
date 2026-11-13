@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "ekit-core"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "ekit-ffi"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "ekit-core",
  "ekit-remote",
@@ -171,7 +171,7 @@ dependencies = [
 
 [[package]]
 name = "ekit-remote"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "ekit-core",
  "ekit-remote",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "ekit-sync"
-version = "0.1.0"
+version = "1.0.0-rc.1"
 
 [[package]]
 name = "equivalent"
