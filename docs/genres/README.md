@@ -1,7 +1,9 @@
 # Genre guides
 
 One page per kind of game: which Ekit features matter for it and why, a
-starter brain that loads and lints clean, the per-tick integration loop,
+starter brain that loads and that lint finds no fault in (a brain with goals
+or `remember` lines gets the `life-only` note: those lines need a think
+call with a life table), the per-tick integration loop,
 the `.checks` rules worth writing, how to record and replay a bug, and the
 usual mistakes. Read the [quickstart](../quickstart.md) first if you have
 not run a decision yet.

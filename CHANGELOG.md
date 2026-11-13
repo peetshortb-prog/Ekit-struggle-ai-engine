@@ -2,6 +2,136 @@
 
 ## Unreleased
 
+- **Large batches decide faster.** One call over a large batch walked
+  every row once per pass (about fifteen passes), so the rows left the
+  cache between passes. A call whose rows are independent (no life table,
+  not a squad or routine call, not a strict thinker) now runs the passes
+  over 256 rows at a time. Decisions, reports, traces, row scores and why
+  snapshots are bit-identical: every golden replay, the thread and range
+  equivalence tests and a new tile test pass, and 39 example and gallery
+  brains compared word for word against the previous build agree.
+  Measured with `cargo run --release -p ekit-core --example think_bench`
+  on a Windows laptop that was not idle (Intel Core i7-9750H), sample
+  role, one thread, lowest of 5 runs before and 5 after, interleaved: 627
+  -> 477 ns per row at 65,536 rows, 590 -> 459 at 8,192, no change at
+  1,024 and below. The 32x16 role moved less than the run-to-run noise in
+  that benchmark.
+- **A thinker's workspace is 4x smaller for a typical brain.** Each row
+  of `max_batch` was padded for 64 response-curve columns whatever the
+  brain had. For the 5-feature, 4-action sample brain, `ekt_memory_stats`
+  around `ekt_thinker_create` with `max_batch` 100,000 read 100.6 MB
+  (1,006 bytes per row; 186.5 MB with 6 threads); rows are now as wide as
+  the brain's own inputs and it reads 23.8 MB (238 bytes per row; 45.7 MB
+  with 6 threads). Decisions are bit-identical. One behaviour to know about: a
+  hot-swapped brain with more curve columns than the brain the thinker
+  was created with makes its first think call grow the row buffers (one
+  allocation per buffer, that call only; `docs/integration.md` section 8
+  says how to keep it off the tick). Before, that call allocated nothing.
+- **Docs: the sync tracer page marks the Workbench commands that are not
+  in this release.** `docs/sync-tracer.md` described `ekit-check
+  --first-divergence a.ekitsync b.ekitsync` and `ekit-view --sync`; the
+  released Workbench reads replay files only. The page now says so where
+  it shows them and points at what compares two `.ekitsync` files today:
+  `ekt_sync_first_divergence` (C) and `ekit_sync::first_divergence`
+  (Rust), which both demos call.
+- **Docs: the measurement commands work, and every number names its
+  machine and date.** `MEASUREMENTS.md` and the README gave `cargo run
+  --release -p ekit-core --example measure`, which cargo refuses (`target
+  'measure' requires the features: 'gpu'`); the commands now carry
+  `--features gpu`, and `think_bench` is named as the CPU-only benchmark
+  that needs no GPU build. `MEASUREMENTS.md` separates CPU numbers from
+  GPU numbers, states the program, hardware and date of each, and adds
+  the first x86_64 figures: the round-1 reviewer's `think_bench` runs on a
+  busy Windows laptop, labelled as such.
+- **Docs: the quickstart and the README use the 1.0 call.** Both showed
+  `ekt_thinker_think_cpu`, which the header marks deprecated, so the
+  quickstart's own `cc -std=c99 -Wall -Wextra -Werror` command failed with
+  `-Werror=deprecated-declarations`. The quickstart program now includes
+  `ekt_core.h` and calls `ekt_think` (compiled with those flags and run),
+  and the README snippet does the same. The quickstart built with
+  `--no-default-features`, which is not what "CPU-only" needs (the default
+  build is CPU-only) and drops `alloc-hooks`, so `console_smoke.c` failed
+  against that library; it now uses the plain `cargo build -p ekit-ffi
+  --release` the README shows, and says when `--no-default-features` is
+  wanted. The Windows section adds the MinGW gcc route (link
+  `ekt.dll.lib`).
+- **Lint points at `ekt_think`.** The `life-only` messages named
+  `ekt_thinker_think_life`, which the header marks deprecated; they now
+  say the lines need a think call given a life table (`ekt_think` with
+  `life`). The designer guide's lint table gains `routine-only` and says
+  that `life-only`, `squad-only` and `routine-only` are notes, not faults,
+  and the quickstart and genre pages no longer say the starter brains
+  "lint clean" without that exception (a brain with goals or `remember`
+  lines always gets the `life-only` note).
+- **Brain errors suggest the name you meant.** An unknown feature,
+  action, goal or mode name in a brain file now names the closest declared
+  one: `brain line 76: unknown feature 'threat_lvl' (did you mean
+  'threat_level'?)`. A name is close when it is within one edit per three
+  characters (a swapped pair counts as one), or when one name is the start
+  of the other (`ally_distance` for `ally_dist`); on a tie the name
+  declared first wins, so the message is the same on every machine. A name
+  close to nothing keeps the message it had. Load time only.
+- **Docs: `ekt_core.h` no longer describes the deprecated think calls.**
+  The comments of `ekt_thinker_create`, `ekt_think`, `EktThinkArgs::life`,
+  `EktThinkReport`, `ekt_replay_record` and `ekt_replay_record_life` named
+  `ekt_thinker_think_cpu` / `ekt_thinker_think_life`, which the core header
+  does not declare; they now describe `ekt_think`. `ekt_thinker_create`
+  also says which calls the worker threads split (plain ones; a call with
+  a life table or an option runs on the calling thread). The headers are
+  regenerated with cbindgen 0.29.4 (the committed `ekt.h` had drifted from
+  its output; no declaration changed). `docs/api-1.0.md` stated 248 and
+  209 functions for `ekt.h` and `ekt_experimental.h`; they declare 251
+  and 212, and `scripts/check-core-api.py` now fails when the document's
+  counts and the headers disagree.
+- **Fixed: `ekt_sync_close` is behind the panic boundary** like every
+  other destroy call (it dropped the log without `catch_unwind`). A new
+  test reads the C ABI's sources and fails for any `extern "C"` entry
+  point that is neither behind the boundary nor on a short reviewed list
+  of calls that cannot panic.
+- **Fixed: a failing `ekt_think` no longer allocates.** A call that
+  returned an error formatted its message into a temporary string (3
+  allocations per failed call), so a game that sent a bad batch every tick
+  (unsorted `npc_id`s, a misaligned array) paid the allocator every tick.
+  Error messages are now formatted straight into the thread's message
+  buffer, which is allocated once by the thread's first error (256 bytes,
+  growing only for a longer message) and reused. The allocation test
+  covers failing `ekt_think` and `ekt_think_range` calls.
+- **Fixed: `EktWhy` and `ekt_explain_row` hand out the canonical NaN.** A
+  row whose scores overflowed carried the hardware's NaN bits in the why
+  snapshot's logits and terms and in the explanation (`0xffc00000` on
+  x86, `0x7fc00000` on Arm), so a tool that hashed or compared them
+  across platforms saw a difference. Every float of both is now written
+  with the one canonical NaN (`0x7fc00000`), as `row_scores` and the
+  decision score already were. No other value changes.
+- **Fixed: a host thread with float exceptions unmasked no longer dies
+  inside a think call.** The float-mode guard reset flush-to-zero,
+  denormals-are-zero and the rounding mode but left the host's exception
+  masks alone, so on a thread with invalid, divide-by-zero or overflow
+  unmasked (`_controlfp_s`, `feenableexcept`; some engines' debug builds)
+  the first row whose weighted sum overflowed took a hardware trap inside
+  `ekt_think` (Windows exit code `0xC0000091`). Every decision call now
+  masks all float exceptions for its own duration and puts the host's
+  control word back on return, together with the host's sticky exception
+  flags: the flags the engine's maths raised are no longer left in the
+  host's status register either. Every other `ekt_` call that returns a
+  status (explain, perception, loading ...) masks the exceptions the same
+  way but keeps the host's float modes, so its results are what they
+  were. Covers x86_64 (MXCSR), 32-bit x86 (MXCSR and the x87 environment,
+  new: 32-bit x86 had no guard at all) and AArch64 (FPCR trap enables,
+  FPSR). Decisions are unchanged.
+- **Fixed: a snapshot or replay with a plan step past the plan no longer
+  panics think calls.** `ekt_restore` accepted a checksum-valid snapshot
+  whose resident had a plan step (or the step an interrupt saved) above 8,
+  and the replay reader accepted the same words in a life record; every
+  later think call on that resident then failed with `EKT_STATUS_PANIC`
+  (an abort under the console profile), and so did
+  `ekt_replay_check_file` / `ekt_replay_digest_file`. Such words are now
+  refused when loaded: `ekt_restore` changes nothing and returns an error,
+  a replay file is refused ("resident state out of range"), and the
+  replay log refuses to record them. A step inside 8 but past the
+  resident's own plan (possible after a brain swap) is accepted and
+  decides normally. Found in review round 1; the crashing file is a test
+  fixture and a `replay` fuzz seed.
 - **Replays record `ekt_think` with every option** (replay format 12):
   `ekt_replay_record_think(log, &args, before, modes_or_NULL,
   life_before_or_NULL)` (experimental; Rust `ReplayLog::record_think` with

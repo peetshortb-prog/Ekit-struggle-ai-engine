@@ -208,9 +208,11 @@ Game engines often switch a thread to flush-to-zero / denormals-are-zero
 (x86 MXCSR FTZ/DAZ, Arm FPCR FZ) for speed. Those modes belong to the
 thread, so a peer whose sim thread flushes subnormals could decide a row
 differently from one that does not wherever a value is subnormal. On
-x86_64 and AArch64 every decision call sets the IEEE defaults for its own
-duration and restores the host's modes afterwards (`ekit_core::fpenv`), so
-the host's float modes no longer matter. Elsewhere, or on an older build,
+x86_64, 32-bit x86 and AArch64 every decision call sets the IEEE defaults
+for its own duration, masks every float exception, and restores the host's
+control word and exception flags afterwards (`ekit_core::fpenv`), so the
+host's float modes no longer matter and a host that traps on float
+exceptions is not interrupted by the engine's maths. Elsewhere, or on an older build,
 call Ekit from a thread with the default float modes, or the same modes on
 every peer. The desync-check kit's FTZ probe
 ([desync-check.md](desync-check.md)) tells you which kind of build you

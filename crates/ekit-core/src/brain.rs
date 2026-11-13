@@ -27,6 +27,7 @@ use crate::cpu;
 use crate::curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 use crate::modes::{CmpOp, Condition, ModeDef, Modes, Transition};
 use crate::modes::{MAX_CONDITIONS, MAX_MODES, MAX_TRANSITIONS};
+use crate::suggest::did_you_mean;
 use std::path::Path;
 
 use crate::error::{CoreError, Result};
@@ -217,7 +218,10 @@ fn parse_transition(
             .iter()
             .position(|m| m == n)
             .map(|i| i as u32)
-            .ok_or_else(|| format!("unknown mode '{n}' (list it in 'modes = ...')"))
+            .ok_or_else(|| {
+                let hint = did_you_mean(n, modes, " (list it in 'modes = ...')");
+                format!("unknown mode '{n}'{hint}")
+            })
     };
     let (Some(&from), Some(&"->"), Some(&to)) = (words.first(), words.get(1), words.get(2)) else {
         return Err(TRANSITION_FORM.to_owned());
@@ -237,10 +241,11 @@ fn parse_transition(
                 ["not", "interrupt", ..] => (Condition::Interrupt(false), 2),
                 [f, op, v, ..] => {
                     let op = CmpOp::parse(op).ok_or_else(|| TRANSITION_FORM.to_owned())?;
-                    let fi = feats
-                        .iter()
-                        .position(|x| x == f)
-                        .ok_or_else(|| format!("unknown feature '{f}' in a transition (declare it in 'features = ...' first)"))?;
+                    let fi = feats.iter().position(|x| x == f).ok_or_else(|| {
+                        let hint =
+                            did_you_mean(f, feats, " (declare it in 'features = ...' first)");
+                        format!("unknown feature '{f}' in a transition{hint}")
+                    })?;
                     let value: f32 =
                         v.parse()
                             .ok()
@@ -2417,10 +2422,10 @@ impl Brain {
             let (Some(fname), Some(wtxt)) = (words.next(), words.next()) else {
                 return Err(err(ln, format!("expected '{form}'")));
             };
-            let fi = feats
-                .iter()
-                .position(|f| f == fname)
-                .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
+            let fi = feats.iter().position(|f| f == fname).ok_or_else(|| {
+                let hint = did_you_mean(fname, feats, "");
+                err(ln, format!("unknown feature '{fname}'{hint}"))
+            })?;
             let wv = utility(ln, "weight", num(ln, fname, wtxt)?)?;
             let rest: Vec<&str> = words.collect();
             let (rest, times) = match rest.iter().position(|&w| w == "times") {
@@ -2429,7 +2434,8 @@ impl Brain {
                         return Err(err(ln, "'times' needs exactly one feature name, last"));
                     };
                     let ti = feats.iter().position(|f| f == tname).ok_or_else(|| {
-                        err(ln, format!("unknown feature '{tname}' after 'times'"))
+                        let hint = did_you_mean(tname, feats, "");
+                        err(ln, format!("unknown feature '{tname}' after 'times'{hint}"))
                     })?;
                     (&rest[..p], Some(ti as u32))
                 }
@@ -2601,7 +2607,8 @@ impl Brain {
                         err(
                             ln,
                             format!(
-                                "a style line starts with an action name; '{h}' is not an action"
+                                "a style line starts with an action name; '{h}' is not an action{}",
+                                did_you_mean(h, actions.iter().map(|(a, _, _)| a), "")
                             ),
                         )
                     })?;
@@ -2720,7 +2727,10 @@ impl Brain {
                     let mi = names.iter().position(|n| n == name).ok_or_else(|| {
                         err(
                             ln,
-                            format!("unknown mode '{name}' (list it in 'modes = ...')"),
+                            format!(
+                                "unknown mode '{name}'{}",
+                                did_you_mean(name, names, " (list it in 'modes = ...')")
+                            ),
                         )
                     })?;
                     if src.mode_blocks[mi] != 0 {
@@ -2739,10 +2749,10 @@ impl Brain {
                     };
                     let mname = mode_defs[mi].name.clone();
                     let find_action = |n: &str| {
-                        actions
-                            .iter()
-                            .position(|(a, _, _)| a == n)
-                            .ok_or_else(|| err(ln, format!("unknown action '{n}'")))
+                        actions.iter().position(|(a, _, _)| a == n).ok_or_else(|| {
+                            let hint = did_you_mean(n, actions.iter().map(|(a, _, _)| a), "");
+                            err(ln, format!("unknown action '{n}'{hint}"))
+                        })
                     };
                     match head {
                         "legal" => {
@@ -3038,10 +3048,10 @@ impl Brain {
                         return Err(err(ln, "line outside a goal section"));
                     };
                     let find_action = |n: &str| {
-                        actions
-                            .iter()
-                            .position(|(a, _, _)| a == n)
-                            .ok_or_else(|| err(ln, format!("unknown action '{n}'")))
+                        actions.iter().position(|(a, _, _)| a == n).ok_or_else(|| {
+                            let hint = did_you_mean(n, actions.iter().map(|(a, _, _)| a), "");
+                            err(ln, format!("unknown action '{n}'{hint}"))
+                        })
                     };
                     match head {
                         "advance" => {
@@ -3407,10 +3417,10 @@ impl Brain {
                             "expected 'consider <feature> curve <kind> ...', e.g. 'consider noise_heard curve step at=0.2'",
                         ));
                     };
-                    let fi = feats
-                        .iter()
-                        .position(|f| f == fname)
-                        .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
+                    let fi = feats.iter().position(|f| f == fname).ok_or_else(|| {
+                        let hint = did_you_mean(fname, feats, "");
+                        err(ln, format!("unknown feature '{fname}'{hint}"))
+                    })?;
                     let kind = CurveKind::parse_words(words.by_ref()).map_err(|m| err(ln, m))?;
                     if considers.len() >= MAX_CONSIDERS {
                         return Err(err(ln, format!("more than {MAX_CONSIDERS} consider lines")));
@@ -3680,10 +3690,10 @@ impl Brain {
                             let (Some(fname), None) = (words.next(), words.next()) else {
                                 return Err(err(ln, "expected 'token_priority <feature>'"));
                             };
-                            let fi = feats
-                                .iter()
-                                .position(|f| f == fname)
-                                .ok_or_else(|| err(ln, format!("unknown feature '{fname}'")))?;
+                            let fi = feats.iter().position(|f| f == fname).ok_or_else(|| {
+                                let hint = did_you_mean(fname, feats, "");
+                                err(ln, format!("unknown feature '{fname}'{hint}"))
+                            })?;
                             if verb_token_prio.iter().any(|&(a2, _)| a2 == ai) {
                                 return Err(err(
                                     ln,
@@ -4156,15 +4166,25 @@ impl Brain {
             .ok_or_else(|| {
                 err(
                     safe_ln,
-                    format!("safe_action '{safe_name}' is not an action"),
+                    format!(
+                        "safe_action '{safe_name}' is not an action{}",
+                        did_you_mean(&safe_name, actions.iter().map(|(n, _, _)| n), "")
+                    ),
                 )
             })? as u32;
         let survive_id = match survive_action_name {
-            Some((ln, ref name)) => actions
-                .iter()
-                .position(|(n, _, _)| n == name)
-                .ok_or_else(|| err(ln, format!("survive_action '{name}' is not an action")))?
-                as u32,
+            Some((ln, ref name)) => {
+                actions
+                    .iter()
+                    .position(|(n, _, _)| n == name)
+                    .ok_or_else(|| {
+                        let hint = did_you_mean(name, actions.iter().map(|(n, _, _)| n), "");
+                        err(
+                            ln,
+                            format!("survive_action '{name}' is not an action{hint}"),
+                        )
+                    })? as u32
+            }
             None => safe_id,
         };
 
@@ -4270,8 +4290,10 @@ impl Brain {
             Some((ln, name)) => goal_defs
                 .iter()
                 .position(|g| g.name == name)
-                .ok_or_else(|| err(ln, format!("interrupt_goal '{name}' is not a goal")))?
-                as u32,
+                .ok_or_else(|| {
+                    let hint = did_you_mean(&name, goal_defs.iter().map(|g| &g.name), "");
+                    err(ln, format!("interrupt_goal '{name}' is not a goal{hint}"))
+                })? as u32,
             None => NO_ID,
         };
         let action_names: Vec<String> = actions.into_iter().map(|(n, _, _)| n).collect();
@@ -4394,8 +4416,13 @@ impl Brain {
                     .feature_names
                     .iter()
                     .position(|f| *f == fname)
-                    .ok_or_else(|| err(ln, format!("unknown feature '{fname}' after 'prefer'")))?
-                    as u32;
+                    .ok_or_else(|| {
+                        let hint = did_you_mean(&fname, &brain.feature_names, "");
+                        err(
+                            ln,
+                            format!("unknown feature '{fname}' after 'prefer'{hint}"),
+                        )
+                    })? as u32;
             }
         }
         let brain = brain

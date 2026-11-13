@@ -1369,7 +1369,7 @@ pub struct EktCompactWaypoint {
     pub cost: f32,
 }
 
-/// Summary of one `ekt_thinker_think_cpu` call, including self-timed CPU nanoseconds.
+/// Summary of one think call (`ekt_think`, `ekt_think_range`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg(not(ekt_core_h))]
@@ -1653,8 +1653,8 @@ pub struct EktThinkArgs {
     pub out_report: *mut EktThinkReport,
     /// The game's world version, echoed in the report.
     pub state_version: u64,
-    /// NULL, or the life table (goals, plans, `remember` lines) as
-    /// `ekt_thinker_think_life` uses it.
+    /// NULL, or the life table: the residents' goals, plans and remembered
+    /// events, which the call reads and advances.
     pub life: *mut EktLife,
     /// With `life`: `batch_rows` resident indices.
     pub residents: *const u32,
@@ -1871,19 +1871,38 @@ thread_local! {
 }
 
 fn set_last_error(msg: &str) {
+    set_last_error_fmt(format_args!("{msg}"));
+}
+
+/// Room the thread's message buffer gets the first time it is written:
+/// enough for the messages of the per-tick calls, so one allocation per
+/// thread is all an error on that path ever costs.
+const LAST_ERROR_ROOM: usize = 256;
+
+/// Format the thread's last error straight into its buffer. The buffer
+/// keeps its capacity between calls, so once it has grown to fit, a failing
+/// call allocates nothing: a game that sends a bad batch every tick must
+/// not pay the allocator every tick.
+fn set_last_error_fmt(msg: std::fmt::Arguments<'_>) {
+    use std::fmt::Write as _;
     LAST_ERROR_STATIC.with(|s| s.set(None));
-    if !msg.is_empty() {
-        console::log_message(EKT_LOG_DEBUG, msg);
+    // Taken out while it is written and logged: the game's log sink may
+    // call back into the library, which must find the cell free.
+    let mut buf = LAST_ERROR.with(|e| std::mem::take(&mut *e.borrow_mut()));
+    buf.clear();
+    if buf.capacity() == 0 {
+        buf.reserve(LAST_ERROR_ROOM);
     }
-    LAST_ERROR.with(|e| {
-        let mut e = e.borrow_mut();
-        e.clear();
-        e.push_str(msg);
-    });
+    // Writing to a `String` cannot fail.
+    let _ = buf.write_fmt(msg);
+    if !buf.is_empty() {
+        console::log_message(EKT_LOG_DEBUG, &buf);
+    }
+    LAST_ERROR.with(|e| *e.borrow_mut() = buf);
 }
 
 fn map_err(e: CoreError) -> EktStatus {
-    set_last_error(&e.to_string());
+    set_last_error_fmt(format_args!("{e}"));
     match e {
         CoreError::InvalidShape(_)
         | CoreError::ShapeMismatch(_)
@@ -1934,6 +1953,12 @@ fn fail(status: EktStatus, msg: &str) -> EktStatus {
     status
 }
 
+/// [`fail`] with a formatted message, written without a temporary string.
+fn fail_fmt(status: EktStatus, msg: std::fmt::Arguments<'_>) -> EktStatus {
+    set_last_error_fmt(msg);
+    status
+}
+
 /// `fail` that allocates nothing, for calls that must not allocate before
 /// the game's allocator is in (`ekt_set_allocator`, `ekt_memory_stats`): an
 /// allocation there would lock the system allocator in for good. Not logged.
@@ -1943,7 +1968,14 @@ fn fail_static(status: EktStatus, msg: &'static str) -> EktStatus {
 }
 
 /// Run `f`, converting `Err` into a status and any panic into `EKT_STATUS_PANIC`.
+///
+/// Float exceptions are masked for the call and the host's control word
+/// and flags put back after it: a host thread that traps on them (debug
+/// builds of some engines) must not take a hardware trap inside the
+/// library, which no `catch_unwind` would see. The float modes stay the
+/// host's here; the decision calls set their own (`ekit_core::fpenv`).
 fn guard(f: impl FnOnce() -> Result<(), EktStatus>) -> EktStatus {
+    let _fp = ekit_core::fpenv::FpGuard::mask_exceptions();
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(())) => {
             set_last_error("");
@@ -1956,7 +1988,7 @@ fn guard(f: impl FnOnce() -> Result<(), EktStatus>) -> EktStatus {
                 .copied()
                 .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
                 .unwrap_or("panic");
-            set_last_error(&format!("internal panic: {msg}"));
+            set_last_error_fmt(format_args!("internal panic: {msg}"));
             EktStatus::Panic
         }
     }
@@ -1971,9 +2003,9 @@ fn guard(f: impl FnOnce() -> Result<(), EktStatus>) -> EktStatus {
 /// `n` reads of `T` for `'a`.
 unsafe fn aligned_slice<'a, T>(p: *const T, n: usize, what: &str) -> Result<&'a [T], EktStatus> {
     if !p.is_aligned() {
-        return Err(fail(
+        return Err(fail_fmt(
             EktStatus::InvalidArgument,
-            &format!("{what} is misaligned for its element type"),
+            format_args!("{what} is misaligned for its element type"),
         ));
     }
     // SAFETY: aligned (checked); the rest is the caller's contract.
@@ -1991,9 +2023,9 @@ unsafe fn aligned_slice_mut<'a, T>(
     what: &str,
 ) -> Result<&'a mut [T], EktStatus> {
     if !p.is_aligned() {
-        return Err(fail(
+        return Err(fail_fmt(
             EktStatus::InvalidArgument,
-            &format!("{what} is misaligned for its element type"),
+            format_args!("{what} is misaligned for its element type"),
         ));
     }
     // SAFETY: aligned (checked); the rest is the caller's contract.
@@ -4256,15 +4288,17 @@ pub unsafe extern "C" fn ekt_adapter_destroy(adapter: *mut EktAdapter) {
 /// supporting up to `max_batch` rows and `max_trace` sampled trace records per
 /// call. Both must be at most 16777216 (`1 << 24`); a larger value returns
 /// `EKT_STATUS_CAPACITY_EXCEEDED` without allocating. `threads` threads decide
-/// each `ekt_thinker_think_cpu` call: `1` = the calling thread only, `0` = one
-/// per available core (at most 64).
+/// each `ekt_think` call: `1` = the calling thread only, `0` = one per
+/// available core (at most 64).
 ///
 /// The `threads - 1` worker threads are started here, once, and park between
 /// calls; a think call wakes them and waits for them, but never starts a
 /// thread and never allocates. A batch below 512 rows stays on the calling
 /// thread. Decisions, report and traces are bit-identical to one thread.
-/// `ekt_thinker_think_life` always runs on the calling thread. If the game
-/// forbids a library's own threads, pass `1`.
+/// A call with a life table or any option (candidate scoring, outcomes,
+/// fixed-point rows, why snapshots, chosen candidates) always runs on the
+/// calling thread; split such a batch yourself with `ekt_think_range`. If
+/// the game forbids a library's own threads, pass `1`.
 /// `ekt_thinker_destroy` stops and joins the workers.
 ///
 /// # Safety
@@ -4296,7 +4330,7 @@ pub unsafe extern "C" fn ekt_thinker_create(
     })
 }
 
-/// Threads that decide each `ekt_thinker_think_cpu` call: 1 plus the worker
+/// Threads that decide each plain `ekt_think` call: 1 plus the worker
 /// threads.
 ///
 /// # Safety
@@ -4843,9 +4877,8 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 /// Decide a batch: the one think call of the 1.0 API. `args` holds every
 /// input and output (see `EktThinkArgs`): the rows, the decisions, and the
 /// optional life table, candidate scoring, action outcomes, fixed-point
-/// rows and why snapshots. An option left NULL / 0 is off and decides
-/// exactly as `ekt_thinker_think_cpu` (or, with `life`,
-/// `ekt_thinker_think_life`) did, bit for bit.
+/// rows and why snapshots. An option left NULL / 0 is off, and the call
+/// decides exactly as it does without that option, bit for bit.
 ///
 /// Refused before anything is decided: a `struct_size` that is not a size
 /// of `EktThinkArgs` (see its Versioning note), or bytes past this
@@ -8489,22 +8522,22 @@ pub unsafe extern "C" fn ekt_replay_destroy(replay: *mut EktReplay) {
     }));
 }
 
-/// Record one `ekt_thinker_think_cpu` call: the arguments it was given
-/// (`state_version`, `raw_or_features` with `row_stride` floats per row,
-/// `candidates`, and `before`, the decisions it started from) and what it
-/// returned (`after`, `report`); all row arrays are `batch_rows` long.
-/// `row_stride` must be the adapter's field count
+/// Record one plain `ekt_think` call (no life table): the inputs it was
+/// given (`state_version`, `raw_or_features` with `row_stride` floats per
+/// row, `candidates` = the call's `npcs`, and `before`, the decisions it
+/// started from) and what it returned (`after`, `report`); all row arrays
+/// are `batch_rows` long. `row_stride` must be the adapter's field count
 /// (`EKT_STATUS_SHAPE_MISMATCH` otherwise, nothing recorded);
-/// `raw_or_features` is stored as given, as `ekt_thinker_think_cpu` took
-/// it (rows it does not cover failed and fail again when re-decided).
-/// Drops the oldest records to make room; a call larger than the whole
-/// ring is refused with `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
+/// `raw_or_features` is stored as given (rows it does not cover failed in
+/// the call and fail again when re-decided). Drops the oldest records to
+/// make room; a call larger than the whole ring is refused with
+/// `EKT_STATUS_CAPACITY_EXCEEDED`. Allocates nothing.
 ///
-/// Records an `ekt_think` call too, but not its candidate, outcome or
-/// fixed-point options: a call that used one (`report->think_options` not
-/// 0) is refused with `EKT_STATUS_INVALID_ARGUMENT` and nothing is
-/// recorded; record it with `ekt_replay_record_think`. The why snapshot
-/// changes no decision and records fine.
+/// It does not store the candidate, outcome or fixed-point options: a call
+/// that used one (`report->think_options` not 0) is refused with
+/// `EKT_STATUS_INVALID_ARGUMENT` and nothing is recorded; record it with
+/// `ekt_replay_record_think`. The why snapshot changes no decision and
+/// records fine.
 ///
 /// # Safety
 /// `replay` must be a live handle; `raw_or_features` valid for its `len`
@@ -8724,7 +8757,7 @@ pub unsafe extern "C" fn ekt_replay_record_squad(
     })
 }
 
-/// Record one `ekt_thinker_think_life` call (replay format 11): what
+/// Record one `ekt_think` call with a life table (replay format 11): what
 /// `ekt_replay_record` stores, each row's mode after the call (`modes`,
 /// `batch_rows` long from `ekt_thinker_modes`, or NULL for a brain without
 /// modes), the call's `pulse` and `residents`, each row's resident state
@@ -9730,6 +9763,9 @@ pub unsafe extern "C" fn ekt_memory_config_default(out: *mut EktMemoryConfig) ->
 /// `*_decay` fields of `EktMemoryConfig`.
 #[no_mangle]
 pub extern "C" fn ekt_memory_half_life_decay(pulses: u32) -> f32 {
+    // Not behind `guard` (it returns the value), so it masks float
+    // exceptions itself: the engine's `exp` is inexact by nature.
+    let _fp = ekit_core::fpenv::FpGuard::mask_exceptions();
     ekit_core::perception::half_life_decay(pulses)
 }
 

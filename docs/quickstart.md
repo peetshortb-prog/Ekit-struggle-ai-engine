@@ -1,26 +1,33 @@
 # Quickstart: your first decision in 10 minutes
 
-You will build the CPU-only Ekit library, compile a 60-line C program that
-asks the sample rifleman brain what one soldier should do, then change one
-weight in the brain and watch the decision change. No GPU, no game, no
-engine plugin.
+You will build the Ekit library, compile a 66-line C program that asks the
+sample rifleman brain what one soldier should do, then change one weight in
+the brain and watch the decision change. No GPU, no game, no engine plugin.
 
 You need: Rust 1.88 or later (`rustup`), a C compiler, and a clone of this
 repository. Every command below runs from the repository root. The commands
 are Linux/macOS shell; Windows has its own section after step 2. Unfamiliar
 words (pulse, brain, adapter, thinker) are in the [glossary](glossary.md).
 
-## 1. Build the CPU-only library (2-5 minutes)
+## 1. Build the library (2-5 minutes)
 
 ```sh
-cargo build -p ekit-ffi --release --no-default-features
+cargo build -p ekit-ffi --release
 ```
 
-This builds `libekt` without the GPU engine or the helper process: the same
+The default build is the CPU-only `libekt`: no GPU engine and no helper
+process (those are the opt-in features `gpu` and `remote`), with the same
 header and the same functions as the full build (a GPU call answers
-`EKT_STATUS_UNSUPPORTED`, "built without GPU support"). You get
+`EKT_STATUS_UNSUPPORTED`, "built without GPU support"). It is the library
+every C example in `crates/ekit-ffi/examples/c` links. You get
 `target/release/libekt.a` (static) and `target/release/libekt.so`
 (`libekt.dylib` on macOS; Windows names are in the Windows section).
+
+Do not add `--no-default-features` here: besides the GPU-free build you
+already have, it drops the `alloc-hooks` feature, and `ekt_set_allocator`
+(which `console_smoke.c` uses) then answers "built without the alloc-hooks
+feature". A Rust program that links the `ekt` crate is the one case that
+wants it off (its own global allocator would collide).
 
 ## 2. Compile the first program (1 minute)
 
@@ -30,7 +37,7 @@ Save this as `first_decision.c` in the repository root:
 /* first_decision.c: one soldier, one decision, from the sample brain. */
 #include <stdio.h>
 #include <string.h>
-#include "ekt.h"
+#include "ekt_core.h"
 
 static int fail(const char *what) {
     char msg[256];
@@ -46,8 +53,7 @@ int main(int argc, char **argv) {
     EktThinker *thinker = NULL;
     EktNpcCandidates npc;
     EktDecision decision;
-    EktThinkReport report;
-    EktTensorView view;
+    EktThinkArgs args = EKT_THINK_ARGS_INIT; /* every option off */
     uint32_t v;
     char name[64];
     size_t name_len = 0;
@@ -72,11 +78,16 @@ int main(int argc, char **argv) {
     for (v = 0; v < 4; ++v) npc.legal_verbs[v] = v;
     memset(&decision, 0, sizeof decision);
 
-    view.data = fields;
-    view.len = 5;
-    if (ekt_thinker_think_cpu(thinker, brain, 1, adapter, view, 5, &npc, 1,
-                              &decision, NULL, 0, &report))
-        return fail("think");
+    args.brain = brain;
+    args.adapter = adapter;
+    args.inputs.data = fields;             /* one row of 5 raw fields */
+    args.inputs.len = 5;
+    args.row_stride = 5;
+    args.batch_rows = 1;
+    args.npcs = &npc;
+    args.out_decisions = &decision;
+    args.state_version = 1;                /* the game's tick: it must advance */
+    if (ekt_think(thinker, &args)) return fail("think");
     if (ekt_brain_name(brain, EKT_NAME_VERB, decision.action_id, name,
                        sizeof name, &name_len))
         return fail("name");
@@ -102,8 +113,12 @@ On macOS the system libraries differ. This prints the exact ones the
 static library needs on any platform; put them after `libekt.a`:
 
 ```sh
-cargo rustc -p ekit-ffi --release --no-default-features --lib -- --print native-static-libs
+cargo rustc -p ekit-ffi --release --lib -- --print native-static-libs
 ```
+
+The program uses the 1.0 call, `ekt_think`, and includes `ekt_core.h`, the
+frozen core of the API ([api-1.0.md](api-1.0.md)); `ekt.h` holds the same
+declarations plus the experimental ones.
 
 ### On Windows (MSVC)
 
@@ -117,7 +132,7 @@ Static link, as CI does it. In an "x64 Native Tools Command Prompt for VS",
 print the system libraries, then pass them after `ekt.lib`:
 
 ```bat
-cargo rustc -p ekit-ffi --release --no-default-features --lib -- --print native-static-libs
+cargo rustc -p ekit-ffi --release --lib -- --print native-static-libs
 cl /std:c11 /MD /I crates\ekit-ffi\include first_decision.c ^
    /link target\release\ekt.lib <the libraries printed above>
 ```
@@ -125,6 +140,17 @@ cl /std:c11 /MD /I crates\ekit-ffi\include first_decision.c ^
 `/MD` matches the C runtime the Rust library is built against. To use the DLL instead, link `target\release\ekt.dll.lib` (no
 extra libraries needed) and put `ekt.dll` next to `first_decision.exe`.
 Run it as `first_decision.exe` in step 3.
+
+`cl` is only on the PATH inside that prompt (or after running
+`vcvars64.bat` in your own). With MinGW-w64 `gcc` instead (Git Bash, MSYS2),
+link the DLL's import library; the static `ekt.lib` is built against the
+MSVC runtime and does not link with gcc:
+
+```sh
+gcc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+    first_decision.c target/release/ekt.dll.lib -o first_decision.exe
+cp target/release/ekt.dll .
+```
 
 ## 3. Run it
 
@@ -182,20 +208,26 @@ Errors name the line.
 - Write your own brain: [designer-guide.md](designer-guide.md). Try a curve
   (`feature threat_level 8.0 curve logistic mid=0.7 k=8`) or a veto
   (`consider ammo_ratio curve step at=0.2`).
-- Wire it into a game: [integration.md](integration.md). The full C
-  walk-through (traces, life, hot-swap, replay, threads, budgets, squads) is
-  `crates/ekit-ffi/examples/c/think_cpu.c`:
+- Wire it into a game: [integration.md](integration.md). The 1.0 core end
+  to end from C (decide, hash, explain, sync trace, replay) is
+  `crates/ekit-ffi/examples/c/core_smoke.c`:
 
   ```sh
   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
-     crates/ekit-ffi/examples/c/think_cpu.c target/release/libekt.a \
-     -lpthread -ldl -lm -o target/ekt_think_cpu && ./target/ekt_think_cpu
+     crates/ekit-ffi/examples/c/core_smoke.c target/release/libekt.a \
+     -lpthread -ldl -lm -o target/ekt_core_smoke && ./target/ekt_core_smoke
   ```
 
-  It ends with a line starting `ok: `.
+  It ends with a line starting `ok: `. `think_args.c` beside it shows every
+  option of `ekt_think` (fixed-point rows, candidates, outcomes, why
+  snapshots, ranges); `think_cpu.c` walks the experimental calls (life,
+  hot-swap, budgets, squads) through the older, deprecated think calls.
 - Start from your genre: [genres/README.md](genres/README.md) has a guide
   per kind of game (stealth, squad shooter, lockstep RTS, colony or life
   sim, companions, rollback fighting game, open-world crowds), each with a
-  starter brain in `examples/genres/` that loads and lints clean.
+  starter brain in `examples/genres/` that loads and that lint finds no
+  fault in. The brains with goals or `remember` lines get lint's `life-only`
+  note: it says those lines need a think call with a life table, which is
+  how the guide uses them.
 - What "same decision on every machine" means exactly:
   [determinism.md](determinism.md).

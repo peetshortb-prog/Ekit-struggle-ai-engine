@@ -213,6 +213,55 @@ fn think_batch_allocates_nothing() {
         after - before
     );
 
+    // A hot-swapped brain with more response curves has wider rows than
+    // the workspace was created for: its first call grows the row buffers,
+    // once, and every call after that allocates nothing.
+    {
+        let curved = Brain::from_text(
+            &include_str!("../../../examples/sample_role.brain").replacen(
+                "  feature threat_level 1.5",
+                "  feature threat_level 1.5 curve logistic mid=0.7 k=8",
+                1,
+            ),
+        )
+        .unwrap();
+        assert!(curved.input_count() > brain.input_count());
+        let curved_ad = ObservationAdapter::from_text(
+            include_str!("../../../examples/sample_role.adapter"),
+            &curved,
+        )
+        .unwrap();
+        let mut th = CpuThinker::new(&brain, ROWS as u32, ROWS as u32).unwrap();
+        let mut d = vec![Decision::default(); ROWS];
+        let mut call = |pulse: u64| {
+            th.think_batch(
+                &curved,
+                pulse,
+                Some(&curved_ad),
+                &raw,
+                fields,
+                &cands,
+                &mut d,
+                ROWS as u32,
+            )
+            .unwrap();
+        };
+        let before = ALLOCS.load(Ordering::Relaxed);
+        call(0);
+        let grew = ALLOCS.load(Ordering::Relaxed) - before;
+        // The five row buffers, at most.
+        assert!(
+            (1..=5).contains(&grew),
+            "the first call with a wider brain allocated {grew} times"
+        );
+        let before = ALLOCS.load(Ordering::Relaxed);
+        for pulse in 1..100 {
+            call(pulse);
+        }
+        let n = ALLOCS.load(Ordering::Relaxed) - before;
+        assert_eq!(n, 0, "calls after the workspace grew allocated {n} times");
+    }
+
     // The args call with every option on (fixed-point rows, candidate
     // scoring, outcomes, why snapshots, candidate indices, life) and its
     // range form allocate nothing either.

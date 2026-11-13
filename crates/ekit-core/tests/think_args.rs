@@ -837,3 +837,49 @@ style angry
             .any(|v| v.action_id == idle && v.kind == ekit_core::thinker::WHY_VETO_CONSIDER));
     }
 }
+
+/// Finite inputs whose weighted sums overflow leave NaN in a row's logits,
+/// probabilities and terms. The hardware's NaN differs between platforms
+/// (x86 makes 0xffc00000, Arm 0x7fc00000); the snapshot must not.
+#[test]
+fn the_why_snapshot_of_an_overflowing_row_holds_only_the_canonical_nan() {
+    let brain = brain();
+    let mut c = NpcCandidates {
+        npc_id: 1,
+        ..NpcCandidates::default()
+    };
+    c.legal_count = brain.action_count();
+    for v in 0..c.legal_count {
+        c.legal_verbs[v as usize] = v;
+    }
+    let big = 3.0e38f32;
+    let (_, why, _) = decide_outcome_on(&brain, c, 0, [big, -big, big, -big, big]);
+    assert!(why.verb_count > 0);
+    let mut floats = Vec::new();
+    for v in &why.verbs {
+        floats.extend([
+            v.probability,
+            v.logit,
+            v.bias,
+            v.target_term,
+            v.switch_term,
+            v.mode_term,
+            v.other_term,
+            v.consider,
+        ]);
+    }
+    for t in &why.terms {
+        floats.extend([t.value, t.weight, t.contribution]);
+    }
+    let nans: Vec<u32> = floats
+        .iter()
+        .filter(|x| x.is_nan())
+        .map(|x| x.to_bits())
+        .collect();
+    assert!(nans.len() > 1, "the row did not overflow");
+    assert!(
+        nans.iter()
+            .all(|&b| b == ekit_core::dmath::CANONICAL_NAN_BITS),
+        "{nans:x?}"
+    );
+}

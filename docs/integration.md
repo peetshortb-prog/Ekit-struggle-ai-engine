@@ -624,8 +624,15 @@ anything else is refused with a plain error and the live pair stays.
 allocation); `ekt_slots_live` returns the handles to think with and the
 generation. Decisions, legal lists and `EktLife` goals, plans and memory
 survive a swap (`crates/ekit-core/tests/swap.rs`). A hot-swap keeps the
-style names, and may add or drop curves (the thinker's rows are sized for the
-maximum). CPU only; through the helper as `ekt_remote_slots_*`.
+style names, and may add or drop curves. A thinker's rows are as wide as
+the inputs of the brain it was created with (its features plus one column
+per curve), so the first think call with a swapped brain that has more
+curve columns grows the thinker's row buffers: one allocation per buffer,
+that call only (`EKT_STATUS_CAPACITY_EXCEEDED` if memory is short; nothing
+is decided). Every later call allocates nothing. To keep even that call
+off the tick, create the thinker with the widest brain it will be given,
+or create a new thinker after the swap. CPU only; through the helper as
+`ekt_remote_slots_*`.
 
 ## 9. Stability: C ABI 1
 

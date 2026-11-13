@@ -401,6 +401,18 @@ pub struct ThinkCallLife<'a> {
     pub after: LifeAfter<'a>,
 }
 
+impl ThinkCallLife<'_> {
+    /// Whether the states are ones the reader accepts ([`life_rows_ok`]).
+    fn states_ok(&self) -> bool {
+        life_rows_ok(self.before)
+            && match self.after {
+                LifeAfter::Words(w) => life_rows_ok(w),
+                // A table holds only states it accepted.
+                LifeAfter::Table(_) => true,
+            }
+    }
+}
+
 impl<'a> ThinkCall<'a> {
     /// A call with no option: these inputs, rows, decisions and report.
     #[allow(clippy::too_many_arguments)]
@@ -1025,6 +1037,9 @@ impl ReplayLog {
         if let Some(c) = &call.candidates {
             c.check(rows)?;
         }
+        if call.life.as_ref().is_some_and(|l| !l.states_ok()) {
+            return Err(CoreError::InvalidInput(BAD_LIFE_ROWS));
+        }
         // Checked on entry: `n_in == rows * row_stride`.
         let n_in = call.inputs.len();
         let list = call.candidates.map_or(0, |c| c.list.len());
@@ -1199,6 +1214,17 @@ impl ReplayLog {
             return Err(CoreError::InvalidShape("replay record of 0 rows"));
         }
         self.check_stride(row_stride)?;
+        if let Some((pulse, residents, before, after)) = life {
+            let l = ThinkCallLife {
+                pulse,
+                residents,
+                before,
+                after,
+            };
+            if !l.states_ok() {
+                return Err(CoreError::InvalidInput(BAD_LIFE_ROWS));
+            }
+        }
         let mode_words = if modes.is_some() {
             MODE_WORDS
         } else if squad.is_some() {
@@ -1982,6 +2008,20 @@ impl PerceptionRecord {
     }
 }
 
+/// Whether every resident state in `rows` ([`LIFE_ROW_WORDS`] words each)
+/// is one a life call can leave (no plan step past the plan, no memory ring
+/// out of range ...). The replay slices and indexes with these words, so the
+/// log refuses to record others and the reader refuses a file that holds
+/// them: a decoded file is safe to re-run.
+fn life_rows_ok(rows: &[u32]) -> bool {
+    rows.as_chunks::<LIFE_ROW_WORDS>()
+        .0
+        .iter()
+        .all(|w| LifeTable::check_row_words(w).is_ok())
+}
+
+const BAD_LIFE_ROWS: &str = "resident state out of range";
+
 /// Decode the think record at the start of `w` (`cw` candidate words per
 /// row): the record, and its words.
 fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usize), &'static str> {
@@ -2085,6 +2125,12 @@ fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usiz
         after: take(rows * LIFE_ROW_WORDS).to_vec(),
         plan_budget,
     });
+    if life
+        .as_ref()
+        .is_some_and(|l| !(life_rows_ok(&l.before) && life_rows_ok(&l.after)))
+    {
+        return Err(BAD_LIFE_ROWS);
+    }
     let report = report_from_words(take(REPORT_WORDS));
     let record = ReplayRecord {
         state_version,
@@ -2477,6 +2523,12 @@ impl ReplayFile {
                     plan_budget,
                 }
             });
+            if life
+                .as_ref()
+                .is_some_and(|l| !(life_rows_ok(&l.before) && life_rows_ok(&l.after)))
+            {
+                return Err(bad(BAD_LIFE_ROWS));
+            }
             let routine = with_routine.then(|| {
                 let rows_in: Vec<RoutineRow> = (0..rows)
                     .map(|i| rrow_from_words(&rec[q + i * RROW_WORDS..]))

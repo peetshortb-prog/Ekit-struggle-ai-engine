@@ -16,8 +16,10 @@
 //! ```
 //!
 //! With `out-dir`, the two logs are written there as `machine_a.ekitsync`
-//! and `machine_b.ekitsync` (for `ekit-check --first-divergence` and
-//! `ekit-view --sync`).
+//! and `machine_b.ekitsync`, to compare again with
+//! `ekit_sync::first_divergence` or `ekt_sync_first_divergence` (the
+//! Workbench's `ekit-check --first-divergence` and `ekit-view --sync` do
+//! not read `.ekitsync` files in this release).
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};

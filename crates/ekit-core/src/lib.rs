@@ -101,6 +101,7 @@ pub mod shares;
 pub mod snapshot;
 pub mod squad;
 pub mod statehash;
+mod suggest;
 pub mod swap;
 pub mod tensor;
 pub mod thinker;

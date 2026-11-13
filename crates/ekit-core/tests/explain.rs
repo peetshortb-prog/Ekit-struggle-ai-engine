@@ -144,3 +144,46 @@ fn vetoes_and_memory_are_named_and_the_table_is_left_alone() {
     assert!(x.verbs[1].timing_veto && x.verbs[3].timing_veto && !x.verbs[2].timing_veto);
     assert_eq!(x.decision.action_id, 2);
 }
+
+/// An overflowed row's explanation carries NaN; it is the canonical one on
+/// every platform (x86 would hand out 0xffc00000, Arm 0x7fc00000).
+#[test]
+fn an_overflowing_row_is_explained_with_the_canonical_nan() {
+    let brain = Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();
+    let big = 3.0e38f32;
+    let raw = [big, -big, big, -big, big];
+    let mut c = cand();
+    c.last_verb_id = NO_ID;
+    let x = explain_row(&brain, None, &raw, &c, Decision::default(), None).unwrap();
+    let mut floats = Vec::new();
+    for v in &x.verbs {
+        floats.extend([
+            v.bias,
+            v.target_term,
+            v.goal_term,
+            v.memory_term,
+            v.switch_term,
+            v.mode_term,
+            v.consider,
+            v.logit,
+            v.probability,
+        ]);
+        for t in &v.terms {
+            floats.extend([t.value, t.weight, t.contribution]);
+        }
+        for f in &v.factors {
+            floats.extend([f.value, f.response, f.factor]);
+        }
+    }
+    let nans: Vec<u32> = floats
+        .iter()
+        .filter(|x| x.is_nan())
+        .map(|x| x.to_bits())
+        .collect();
+    assert!(!nans.is_empty(), "the row did not overflow");
+    assert!(
+        nans.iter()
+            .all(|&b| b == ekit_core::dmath::CANONICAL_NAN_BITS),
+        "{nans:x?}"
+    );
+}
