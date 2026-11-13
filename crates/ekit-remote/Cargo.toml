@@ -3,7 +3,10 @@ name = "ekit-remote"
 description = "Optional out-of-process mode: a ekt-host helper process owns the GPU engine; the game talks to it over a shared-memory ring."
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
+# It always builds ekit-core with `gpu` (see [dependencies]), whose
+# dependencies need Rust 1.90; the workspace's 1.88 is for the CPU-only
+# ekit-core, ekit-ffi and ekit-sync.
+rust-version = "1.90"
 license.workspace = true
 publish.workspace = true
 

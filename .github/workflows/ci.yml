@@ -576,8 +576,9 @@ jobs:
         run: cargo test --locked -p ekit-ffi --no-default-features --test core_header
 
   msrv:
-    # README promises Rust 1.88 for the CPU library a game links. The GPU
-    # feature pulls in wgpu, whose dependencies need a newer compiler.
+    # README promises Rust 1.88 for the CPU library a game links (and the
+    # sync tracer). The GPU feature pulls in wgpu, whose dependencies need a
+    # newer compiler (ekit-remote, always GPU, states 1.90).
     name: MSRV (Rust 1.88) check
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -585,8 +586,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.88
       - uses: Swatinem/rust-cache@v2
-      - name: cargo check ekit-core and ekit-ffi
-        run: cargo check -p ekit-core -p ekit-ffi --no-default-features --features alloc-hooks --locked
+      - name: cargo check ekit-core, ekit-ffi and ekit-sync
+        run: cargo check -p ekit-core -p ekit-ffi -p ekit-sync --no-default-features --features alloc-hooks --locked
 
   docs:
     # Broken intra-doc links and malformed rustdoc fail the build.

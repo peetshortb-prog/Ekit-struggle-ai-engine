@@ -381,6 +381,14 @@ Training is not a feature: `ekt_train_*` has no dependency to cut, and
 compiling it out would turn calls that work in today's CPU-only library into
 `EKT_STATUS_UNSUPPORTED`. It is experimental in the header only.
 
+## Minimum Rust version
+
+The minimum supported Rust version, 1.88, is for the CPU-only build of
+`ekit-core`, `ekit-ffi` and `ekit-sync` (`--no-default-features --features
+alloc-hooks`, what a game links; CI's MSRV job checks exactly that). The
+GPU feature and `ekit-remote` (which always builds the GPU engine) need
+Rust 1.90, which `ekit-remote` states as its `rust-version`.
+
 ## Changing the core
 
 Adding, removing or renaming a core function is a decision, not a refactor:
