@@ -618,9 +618,9 @@ battles, whose inputs are random, take 46 to 154. A row whose every slot
 changes every tick cannot shrink: the worst case is about the format-12
 size (1,026 bytes a row measured; never more than 1,216 plus a few bytes
 a frame). Recording compares each call with the previous one instead of
-copying it: about 3.5 ms a tick at 10,000 rows (format 12: about 1.3 ms
-on the same machine), and about 10 to 18 ms on the one tick in 32 that
-writes a key frame. `ekt_replay_write` of such a file takes milliseconds,
+copying it: about 3.5 to 4 ms a tick at 10,000 rows (format 12: 1.6 to
+1.8 ms in the same runs on the same busy machine), and 11 to 13 ms on the
+one tick in 32 that writes a key frame. `ekt_replay_write` of such a file takes milliseconds,
 not seconds. Old tools that read only formats 1 to 12 take
 `expand_replay` (or `cargo run -p ekit-core --example replay_convert --
 expand IN OUT`).

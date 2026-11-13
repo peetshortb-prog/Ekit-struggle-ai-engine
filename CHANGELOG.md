@@ -10,8 +10,9 @@
   per tick instead of 1,216 (a 1 GiB ring: about 4,700 ticks instead of
   88); the goldens 46 to 154; the worst case (every slot new every tick)
   stays about the format-12 size. Recording a tick costs more: about
-  3.5 ms at 10,000 rows instead of about 1.3 ms on the same busy laptop,
-  10 to 18 ms on a key-frame tick; writing the file takes milliseconds.
+  3.5 to 4 ms at 10,000 rows instead of 1.6 to 1.8 ms in the same runs on
+  a busy laptop, 11 to 13 ms on a key-frame tick (one in 32), 20 to 35
+  times format 12 in the worst case; writing the file takes milliseconds.
   No function, signature or struct changed: `ekt_replay_write` simply
   writes format 13 for a log with a record (an empty log is still the
   format-6 file the live-attach hello carries). Readers read formats 1 to

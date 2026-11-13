@@ -43,7 +43,8 @@ So 95 % of a plain row is the candidate block, three quarters of it is 0
 next about 1 % of it changes. The goldens are short test battles with
 random inputs, so their inputs and decisions change far more than a game's;
 the synthetic battle (60 % of squads idle, 25 % moving, 15 % fighting) is
-the realistic case.
+the realistic case. Measured after the build (appendix A): 22.7 bytes a
+row at 10,000 rows, 45 to 150 for the goldens.
 
 **What reaches the target:** store each record as the XOR of its words with
 the same words of the previous record of its kind, and code that sparsely:
@@ -58,7 +59,7 @@ battle, 60 to 120 for the goldens (random inputs, short files). **Worst
 case**: every word new every tick cannot be under 100 bytes: a section that
 codes larger than its raw words is stored raw, so the worst case is the
 format-12 size plus 16 bytes a frame and 6 a section, **about 1,216 bytes a
-row** (measured in the appendix).
+row** (1,026 measured, appendix A).
 
 **The gate (feature freeze).** No existing function's signature, struct or
 size changes, and no function is added to `ekt_core.h` or
@@ -89,7 +90,9 @@ first call of each shape, and a delta tick at 10,000 realistic rows must
 cost no more than format 12's median on the same machine in the same run
 (it reads two copies of the rows instead of copying one: about the same
 memory traffic, and it writes 40 times fewer bytes). A key tick costs more
-(it codes every non-zero word); its cost is reported as the p99.
+(it codes every non-zero word); its cost is reported as the p99. **Measured
+(appendix A): not met** - about 2.2 to 2.5 times format 12's median at
+10,000 rows, key-frame ticks about 7 times.
 
 **Random access.** Every frame starts with its length and a key flag, so a
 viewer or bisect tool indexes a file by hopping frame headers (16 bytes
@@ -220,9 +223,103 @@ starts with a key.
 * A future record kind gets a marker and keeps this frame code; a reader
   refuses unknown markers.
 
+## 6. Readers outside this repository (the Workbench)
+
+A tool that links `ekit-core` at or after this format reads format 13 with
+no change: `ReplayFile::from_bytes`, `replay_file`, `trim_replay` and the
+C ABI's check calls decode it. What such a tool must still change:
+
+* Code that reads record words from the file bytes itself (offsets past
+  the header, record markers, `record_len`-style walkers, tampering in
+  tests) sees frames, not records: run `expand_replay` first and walk the
+  result, or decode with `ReplayFile`.
+* Code that checks `format_version <= 12`, or maps a format number to
+  features, must accept 13 (its records are format 12's).
+* Code that writes a replay file by concatenating raw records (the live
+  attach's `file_bytes`) is unaffected: an empty log is still written as
+  the format-6 hello, and records it appends are plain format-12 records
+  in a format-6 to 12 file.
+* Tests that compare a written file's bytes or format number with a
+  committed one: compare `expand_replay` of it, or the decoded records.
+* A reader written from the specs alone adds sections 2 and 3: frames,
+  the three base classes, key frames, sections, tokens and word classes,
+  and the refusals listed there.
+
 ## Appendix A. Measurements
 
-Filled in by the build (step 2).
+Machine: the owner's Windows 11 laptop, release build (Rust 1.100.0),
+13 November 2026, **under load**: the self-hosted CI runner and another
+session's `cargo test` were running at the same time, so absolute times
+are high and noisy. Format 12 was measured from the step-0 commit
+(`5131936`, the same `replay_size` program) **interleaved** with format 13,
+two runs each, so both saw the same load. Command:
+`EKT_TICKS=300 cargo run --release -p ekit-core --example replay_size -- record`
+(and `-- compare <files>` for the goldens). "Bytes per row" is the whole
+file (header, brain, adapter, records) divided by rows held times ticks
+held.
+
+### A.1 Synthetic RTS battle and the worst case (300 ticks, 1 GiB ring)
+
+| Workload | Format | Ticks held | Bytes per row | Bytes per tick | Record ms median (run 1 / 2) | Record ms p99 (run 1 / 2) | Key-frame tick ms | `to_bytes` ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| realistic, 2,000 rows | 12 | 300 | 1,216 | 2.43 MB | 0.30 / 0.40 | 0.69 / 2.29 | - | 1,580 / 1,977 |
+| realistic, 2,000 rows | **13** | 300 | **21.2** | 42 kB | 0.72 / 0.56 | 2.92 / 2.03 | 2.5 / 1.9 | 5 / 3 |
+| realistic, 10,000 rows | 12 | 88 (ring full) | 1,216 | 12.2 MB | 1.58 / 1.76 | 3.11 / 3.08 | - | 1,742 / 2,071 |
+| realistic, 10,000 rows | **13** | 300 | **22.7** | 227 kB | 4.01 / 3.50 | 13.8 / 13.9 | 13.4 / 11.0 | 31 / 27 |
+| worst case, 10,000 rows | 12 | 88 (ring full) | 1,216 | 12.2 MB | 1.47 / 1.81 | 2.50 / 3.72 | - | 1,440 / 2,155 |
+| worst case, 10,000 rows | **13** | 76 (ring full) | **1,026** | 10.3 MB | 28.8 / 53.8 | 50.7 / 92.2 | 31.9 / 52.9 | 338 / 322 |
+
+The realistic battle (`examples/common/rts.rs`: squads of ten, 60 % idle,
+25 % moving, 15 % fighting, a death every 500 fighting unit-ticks,
+`verb_age_pulses` counting every tick) is 54 to 57 times smaller. A 1 GiB
+ring holds about 4,700 ticks of 10,000 such units (format 12: 88). The
+worst case (every slot used and new every tick) is 1,026 bytes a row,
+smaller than format 12 only because legal verbs and small ids code in
+fewer bytes; no row can go above the raw size plus 6 bytes a section and
+16 a frame.
+
+**Cost.** The budget in section 0 (a delta tick no slower than format
+12's median) is **not met**: at 10,000 realistic rows a tick costs about
+3.5 to 4.0 ms against 1.6 to 1.8 ms for format 12 in the same runs (about
+2.2 to 2.5 times), and the one tick in 32 that writes a key frame 11 to
+13 ms. A micro-benchmark on the same machine puts the floor near format
+12's cost: comparing a 12 MB record with the previous one reads 24 MB
+(2.7 to 3.2 ms there, against 1.9 to 2.9 ms for copying 12 MB), so a
+delta frame cannot be much cheaper than a copy plus a compare; the rest is
+the per-change work (about 45,000 changed words a tick). The worst case
+costs 20 to 35 times format 12 (it codes every word, gives up and stores
+the sections raw). Writing the file is 50 to 70 times faster (31 ms
+instead of 1.7 s at 10,000 rows) because there is 50 times less of it.
+Allocation: none per tick after the first call of a shape (the existing
+allocation tests, with a warm-up call where the shape is new, and a
+plain-call test from the first call).
+
+### A.2 The golden battles (formats 4 to 12, upgraded)
+
+Body bytes (records only, without the embedded brain and adapter) per
+row. The goldens are short test battles (6 to 48 rows, 12 to 64 calls)
+with random inputs, so a key frame is a large share and inputs change
+almost every tick.
+
+| File | Rows | Format 12 | Format 13 | Ratio |
+|---|---:|---:|---:|---:|
+| `battle` | 576 | 1,217 | 101.2 | 12.0x |
+| `battle-considerations` | 576 | 1,217 | 102.2 | 11.9x |
+| `battle-modes` | 1,152 | 1,233 | 65.2 | 18.9x |
+| `battle-perception` | 896 | 2,237 | 150.2 | 14.9x |
+| `battle-life` | 384 | 1,601 | 93.7 | 17.1x |
+| `battle-squad` | 288 | 1,268 | 94.4 | 13.4x |
+| `village-routine` | 768 | 1,398 | 64.6 | 21.6x |
+| `company-orders` | 640 | 1,401 | 44.5 | 31.5x |
+| vector `format12-think` | 64 | 1,364 | 128.1 | 10.6x |
+
+**"Under 100 bytes a row":** met for the realistic battle at 2,000 and
+10,000 rows (21 to 23) and for five of the nine golden files (45 to 94);
+not met for `battle` and `battle-considerations` (101 to 102: random
+inputs every tick), `battle-perception` (150: a perception record of 968
+bytes a row beside every call) and `format12-think` (128: four calls, one
+of them a key frame); not met, and not meetable, for the worst case
+(1,026).
 
 ## Revision history
 
