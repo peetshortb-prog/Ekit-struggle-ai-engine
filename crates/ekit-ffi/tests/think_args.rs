@@ -430,7 +430,8 @@ fn malformed_args_are_refused_before_anything_is_decided() {
         EktStatus::InvalidArgument,
         "struct_size inside the reserved words",
     );
-    a.struct_size = std::mem::offset_of!(EktThinkArgs, out_traces) as u32 + 4;
+    // Two bytes in: inside the pointer whatever its width.
+    a.struct_size = std::mem::offset_of!(EktThinkArgs, out_traces) as u32 + 2;
     check(&a, EktStatus::InvalidArgument, "struct_size inside a field");
     a.struct_size = std::mem::offset_of!(EktThinkArgs, out_traces) as u32 - 8;
     check(
@@ -1025,6 +1026,197 @@ fn a_life_call_with_options_records_with_its_resident_states() {
     }
 }
 
+/// `ekt_think` and `ekt_think_range` take exactly `batch_rows` rows of
+/// input: a buffer one value short or long is refused before anything is
+/// decided, with floats or fixed point, with or without an adapter.
+#[test]
+fn inputs_must_be_exactly_the_batch() {
+    let h = load();
+    let (raw, cands) = batch(9, 12);
+    let n = cands.len();
+    let th = thinker(&h, 16);
+    let kept = EktDecision {
+        action_id: 3,
+        ..Default::default()
+    };
+    let mut d = vec![kept; n];
+    let mut tick = 0u64;
+    let mut check = |what: &str, a: &mut EktThinkArgs, exact: usize| {
+        let len = |a: &mut EktThinkArgs, v: usize| {
+            if a.input_format == EKT_INPUT_F32 {
+                a.inputs.len = v;
+            } else {
+                a.fixed_input_len = v;
+            }
+        };
+        // SAFETY: a refused call reads no row; the accepted ones are given
+        // buffers at least `exact` values long; `out_decisions` is a live
+        // array of `batch_rows` that nothing else borrows meanwhile.
+        unsafe {
+            for wrong in [exact - 1, exact + 1, exact - FIELDS, exact + FIELDS, 0] {
+                len(a, wrong);
+                assert_eq!(
+                    ekt_think(th, a),
+                    EktStatus::ShapeMismatch,
+                    "{what}: {wrong}"
+                );
+                assert_eq!(
+                    ekt_think_range(th, a, 2, 5),
+                    EktStatus::ShapeMismatch,
+                    "{what}: range, {wrong}"
+                );
+            }
+            // The batch's decisions, through the pointer the call was given.
+            let d = std::slice::from_raw_parts_mut(a.out_decisions, a.batch_rows as usize);
+            assert!(
+                d.iter().all(|x| *x == kept),
+                "{what}: a refused call decided"
+            );
+            len(a, exact);
+            tick += 1;
+            a.state_version = tick;
+            assert_eq!(ekt_think_range(th, a, 2, 5), EktStatus::Ok, "{what}: range");
+            tick += 1;
+            a.state_version = tick;
+            assert_eq!(ekt_think(th, a), EktStatus::Ok, "{what}");
+            std::slice::from_raw_parts_mut(a.out_decisions, a.batch_rows as usize).fill(kept);
+        }
+    };
+
+    // One more value than the batch needs, so "one long" reads owned memory.
+    let mut floats = raw.clone();
+    floats.extend([0.0; FIELDS]);
+    let mut a = args(&h, &floats, &cands, &mut d);
+    check("float rows through the adapter", &mut a, n * FIELDS);
+
+    // Without an adapter the width is the brain's feature count (5 too).
+    let feats: Vec<f32> = floats.iter().map(|x| x / 100.0).collect();
+    let mut a = args(&h, &feats, &cands, &mut d);
+    a.adapter = ptr::null();
+    a.row_stride = 0;
+    check("feature rows", &mut a, n * FIELDS);
+
+    let q16: Vec<i32> = floats.iter().map(|&x| (x * 65536.0) as i32).collect();
+    let mut a = args(&h, &[], &cands, &mut d);
+    a.input_format = EKT_INPUT_Q16_16;
+    a.fixed_inputs = q16.as_ptr().cast();
+    check("Q16.16 rows", &mut a, n * FIELDS);
+
+    let q48: Vec<i64> = q16.iter().map(|&x| i64::from(x)).collect();
+    let mut a = args(&h, &[], &cands, &mut d);
+    a.input_format = EKT_INPUT_Q48_16;
+    a.fixed_inputs = q48.as_ptr().cast();
+    check("Q48.16 rows", &mut a, n * FIELDS);
+
+    // The message names the field and the three numbers.
+    let mut a = args(&h, &floats, &cands, &mut d);
+    a.inputs.len = n * FIELDS + 3;
+    assert_eq!(status(th, &a), EktStatus::ShapeMismatch);
+    let mut msg = [0u8; 160];
+    // SAFETY: a live buffer of the given length.
+    let len = unsafe { ekt_last_error_message(msg.as_mut_ptr().cast(), msg.len()) };
+    assert_eq!(
+        std::str::from_utf8(&msg[..len]).unwrap(),
+        "inputs.len is 63 values; batch_rows 12 rows of 5 need exactly 60"
+    );
+    // SAFETY: live handle, destroyed once.
+    unsafe { ekt_thinker_destroy(th) };
+}
+
+/// Bounding a frame: a game that decides a slice of its NPCs each frame (a
+/// cursor over `ekt_think_range`, the tick advancing with every frame,
+/// the checks on) gets, for every row it decides, the bits one call over
+/// the whole batch writes that frame, and leaves every other row alone.
+#[test]
+fn cross_tick_range_slicing_decides_as_whole_batches() {
+    const N: usize = 300;
+    const SLICE: usize = 77;
+    let h = load();
+    let slicer = thinker(&h, SLICE as u32);
+    let whole = thinker(&h, N as u32);
+    // SAFETY: plain integers and floats; all zero is valid.
+    let zero_why = || unsafe { std::mem::zeroed::<EktWhy>() };
+    // SAFETY: `EktWhy` is `u32` and `f32` fields with no padding.
+    let bytes = |w: &EktWhy| unsafe {
+        std::slice::from_raw_parts(
+            (w as *const EktWhy).cast::<u8>(),
+            std::mem::size_of::<EktWhy>(),
+        )
+        .to_vec()
+    };
+    let mut dec = vec![EktDecision::default(); N];
+    let mut why = vec![zero_why(); N];
+    let mut row_status = vec![u32::MAX; N];
+    let mut cursor = 0usize;
+    let mut decided = vec![0u32; N];
+    for frame in 1..=25u64 {
+        let (raw, mut cands) = batch(frame, N);
+        for (c, d) in cands.iter_mut().zip(&dec) {
+            c.last_verb_id = d.action_id;
+            c.verb_age_pulses = (frame % 3) as u32;
+        }
+        let outcomes: Vec<u32> = (0..N).map(|r| ((r as u64 + frame) % 4) as u32).collect();
+        let with_options = |a: &mut EktThinkArgs, why: &mut [EktWhy], status: &mut [u32]| {
+            a.state_version = frame;
+            a.outcomes = outcomes.as_ptr();
+            a.out_why = why.as_mut_ptr();
+            a.why_size = std::mem::size_of::<EktWhy>() as u32;
+            a.out_row_status = status.as_mut_ptr();
+        };
+
+        // One call over everybody, from the same decisions.
+        let mut want = dec.clone();
+        let mut want_why = vec![zero_why(); N];
+        let mut want_status = vec![u32::MAX; N];
+        let mut a = args(&h, &raw, &cands, &mut want);
+        with_options(&mut a, &mut want_why, &mut want_status);
+        assert_eq!(status(whole, &a), EktStatus::Ok);
+
+        // This frame's slice: `SLICE` rows from the cursor, wrapping.
+        let before = dec.clone();
+        let mut a = args(&h, &raw, &cands, &mut dec);
+        with_options(&mut a, &mut why, &mut row_status);
+        let mut in_slice = vec![false; N];
+        let mut left = SLICE;
+        while left > 0 {
+            let count = left.min(N - cursor);
+            // SAFETY: live thinker; the range is inside the batch.
+            assert_eq!(
+                unsafe { ekt_think_range(slicer, &a, cursor as u32, count as u32) },
+                EktStatus::Ok,
+                "frame {frame}, rows {cursor}..{}",
+                cursor + count
+            );
+            in_slice[cursor..cursor + count].fill(true);
+            cursor = (cursor + count) % N;
+            left -= count;
+        }
+        for r in 0..N {
+            if in_slice[r] {
+                assert_eq!(dec[r], want[r], "frame {frame}, row {r}");
+                assert_eq!(row_status[r], want_status[r], "frame {frame}, row {r}");
+                assert!(
+                    bytes(&why[r]) == bytes(&want_why[r]),
+                    "frame {frame}, row {r}: why"
+                );
+                decided[r] += 1;
+            } else {
+                assert_eq!(
+                    dec[r], before[r],
+                    "frame {frame}, row {r} was not in the slice"
+                );
+            }
+        }
+    }
+    // 25 frames of 77 rows over 300: every row 6 or 7 times.
+    assert!(decided.iter().all(|&n| n == 6 || n == 7), "{decided:?}");
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        ekt_thinker_destroy(whole);
+        ekt_thinker_destroy(slicer);
+    }
+}
+
 /// Records held by `replay`.
 fn records(replay: *mut EktReplay) -> u64 {
     let mut n = u64::MAX;
@@ -1118,6 +1310,20 @@ fn a_record_whose_views_do_not_fit_its_rows_is_refused() {
             assert_eq!(records(replay), 0, "{what}, options {opts}");
         }
     }
+    // The refusal is `ekt_think`'s own (one rule, one message).
+    let mut short = a;
+    short.inputs = view(3);
+    assert_eq!(record(&short), EktStatus::ShapeMismatch);
+    let mut msg = [0u8; 160];
+    // SAFETY: a live buffer of the given length.
+    let len = unsafe { ekt_last_error_message(msg.as_mut_ptr().cast(), msg.len()) };
+    assert_eq!(
+        std::str::from_utf8(&msg[..len]).unwrap(),
+        format!(
+            "inputs.len is 3 values; batch_rows {n} rows of 5 need exactly {}",
+            n * 5
+        )
+    );
     // The older record call: a stride other than the adapter's is refused
     // too; its inputs are stored as given (as `ekt_thinker_think_cpu`
     // takes them, failing the rows they do not cover).

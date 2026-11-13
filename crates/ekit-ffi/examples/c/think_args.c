@@ -57,6 +57,7 @@ int main(int argc, char **argv) {
                                EKT_OUTCOME_SUCCEEDED, EKT_OUTCOME_NONE};
     EktDecision before[ROWS], dec[ROWS], split[ROWS];
     uint32_t spot[ROWS], split_spot[ROWS];
+    uint32_t status[ROWS], split_status[ROWS];
     static EktWhy why[ROWS], split_why[ROWS];
     EktThinkReport rep;
     EktThinkArgs args;
@@ -122,14 +123,21 @@ int main(int argc, char **argv) {
     args.outcomes = outcomes;
     args.out_why = why;
     args.why_size = (uint32_t)sizeof(EktWhy);
+    args.out_row_status = status;
     CHECK(ekt_think(thinker, &args));
-    if (rep.rows_processed != ROWS) {
-        fprintf(stderr, "expected %u decided rows, got %u\n", ROWS,
-                (unsigned)rep.rows_processed);
+    /* The call ran; did every row? A failed row keeps its last decision. */
+    if (rep.rows_processed != ROWS || rep.rows_failed != 0) {
+        fprintf(stderr, "expected %u decided rows, got %u (%u failed)\n", ROWS,
+                (unsigned)rep.rows_processed, (unsigned)rep.rows_failed);
         return 1;
     }
     for (r = 0; r < ROWS; ++r) {
         const EktWhy *w = &why[r];
+        if (status[r] != EKT_ROW_STATUS_OK) {
+            fprintf(stderr, "npc %u: row status %u\n", (unsigned)npc[r].npc_id,
+                    (unsigned)status[r]);
+            return 1;
+        }
         CHECK(ekt_brain_name(brain, EKT_NAME_VERB, dec[r].action_id, name, sizeof name,
                              NULL));
         printf("npc %u (outcome %u): %s", (unsigned)npc[r].npc_id, (unsigned)outcomes[r],
@@ -174,11 +182,13 @@ int main(int argc, char **argv) {
     args.out_decisions = split;
     args.out_candidate = split_spot;
     args.out_why = split_why;
+    args.out_row_status = split_status;
     args.out_report = NULL;
     CHECK(ekt_think_range(worker_b, &args, 2, 2));
     CHECK(ekt_think_range(worker_a, &args, 0, 2));
     if (memcmp(split, dec, sizeof dec) != 0 || memcmp(split_spot, spot, sizeof spot) != 0 ||
-        memcmp(split_why, why, sizeof why) != 0) {
+        memcmp(split_why, why, sizeof why) != 0 ||
+        memcmp(split_status, status, sizeof status) != 0) {
         fprintf(stderr, "a split batch decided differently\n");
         return 1;
     }

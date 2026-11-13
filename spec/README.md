@@ -13,6 +13,7 @@ same decisions as this engine, bit for bit:
 | [replay-v12.md](replay-v12.md) | Replay format 12: the `RECT` think record (an `ekt_think` call with candidates, outcomes, fixed-point rows, chosen candidates, modes and life) and its re-check; an addendum to the replay document of formats 1 to 11 | Replay format 12 | 1 |
 | [perception-v1.md](perception-v1.md) | The perception and memory helpers (`ekt_memory_*`): their structures word by word, vision, hearing, the suspicion meter, the rings, the outputs and how they are written into rows | Perception 1 | 1 |
 | [snapshot-v1.md](snapshot-v1.md) | The rollback snapshot of `ekt_snapshot` / `ekt_restore`: what it holds, its byte layout and checks | Snapshot 1 | 1 |
+| [sync-v1.md](sync-v1.md) | The sync trace file (`.ekitsync`, `EKITSYNC`) that `ekt_sync_write` produces, its record kinds, its checks, and EKIT-SYNCHASH v1 (the tick and channel hashes) | `.ekitsync` 1, SYNCHASH 1 | 1 |
 | [aihash-v1.md](aihash-v1.md) | EKIT-AIHASH v1, the lockstep hash of a tick's decisions (`ekt_decisions_hash`) and of the life table (`ekt_life_hash`) | AIHASH 1 (frozen; section 4 adds attribution hashes) | 2 |
 
 The [conformance suite](../conformance/README.md) turns these documents into
@@ -106,3 +107,4 @@ What each version means:
 | 5 | 2.3.0 | Decision-math r3 and brain-v1 r3: the options of the 1.0 args call `ekt_think` (fixed-point rows, candidate scoring, action outcomes, row ranges). No format or decision-math version changed. |
 | 6 | 2.4.0 | Brain-v1 r4 (section 18: brain hash, source map, binary brain format 19) and the new snapshot-v1. Binary brains in the vectors are format 19; decisions unchanged. |
 | 7 | 2.5.0 | The new replay-v12 (replay format 12, the `RECT` think record). |
+| 8 | 2.5.0 | The new sync-v1: the `.ekitsync` sync trace file and EKIT-SYNCHASH v1, described as shipped. No format, vector or decision changed. |

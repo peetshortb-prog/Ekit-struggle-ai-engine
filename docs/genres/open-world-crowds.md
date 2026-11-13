@@ -144,7 +144,7 @@ skittish`), and `gallery/town_guard/` a guard for the same streets.
 ekt_brain_load_file("open-world-crowds.brain", &brain);
 ekt_adapter_load_file("open-world-crowds.adapter", brain, &adapter);
 ekt_brain_style_id(brain, "tense", &TENSE);
-ekt_thinker_create(brain, 512, 0, 0, &thinker);   /* threads: batches of 512+ are split */
+ekt_thinker_create(brain, 512, 0, EKT_THREADS_PER_CORE, &thinker);   /* batches of 512+ are split */
 /* Rows 0..THINKERS-1: leaders and independents; followers after them. */
 ekt_crowd_create_prioritized(THINKERS, MAX_ROWS_PER_FRAME, STRIDE, &crowd);
 ekt_crowd_set_starvation_boost(crowd, 1.0f);

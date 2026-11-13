@@ -26,6 +26,14 @@ routine and planner lines, life records).
 | `curve` | 1 (12 curves x 24 inputs) | Every curve kind on edge inputs | no (reference-only) |
 | `brain_binary` | 5 | A text brain's binary form (format 19, with its source map), byte for byte, and its brain hash (EKIT-BRAINHASH v1, `ekt_brain_hash`) | no (reference-only) |
 
+Through the C ABI, `ekt_think` takes exactly `batch_rows` rows of input
+(`EKT_STATUS_SHAPE_MISMATCH`, status 3, otherwise). The second call of
+`think/args-fixed-q16` and `think/args-fixed-q48` gives a short buffer, to
+pin what the decision math does with one (the rows it misses fail). A
+runner that calls `ekt_think` checks that this call is refused with status
+3 and skips its expected outputs (the reference runner does); a runner on
+the Rust API, or on another implementation, checks the outputs.
+
 2.5.0 added 5 `replay` vectors of replay format 12
 ([replay-v12](../spec/replay-v12.md)): `format12-think` (four `ekt_think`
 calls with float, Q16.16 and Q48.16 rows, candidate runs, outcomes and

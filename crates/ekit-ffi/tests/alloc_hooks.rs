@@ -81,9 +81,10 @@ fn main() {
     allocator_is_refused_after_the_first_allocation();
     decision_calls_allocate_nothing_after_warm_up();
     a_think_call_fits_a_small_stack();
+    zero_threads_is_one_thread_and_one_workspace();
     println!(
         "alloc_hooks: ekt_set_allocator refused once allocated; think_cpu (1 and 4 threads), \
-         think_budget and replay_record allocate nothing after warm-up; think_cpu runs on a small stack"
+         think_budget and replay_record allocate nothing after warm-up; think_cpu runs on a small stack; threads = 0 allocates what threads = 1 does"
     );
 }
 
@@ -361,4 +362,38 @@ fn a_think_call_fits_a_small_stack() {
         ekt_brain_destroy(h.0);
     }
     drop((out, traces, raw, cands));
+}
+
+/// `threads = 0` is `threads = 1`: one thread, and exactly the heap one
+/// thread's workspace takes. A second thread adds a workspace.
+fn zero_threads_is_one_thread_and_one_workspace() {
+    const ROWS: u32 = 4096;
+    let brain_text = include_str!("../../../examples/sample_role.brain");
+    // SAFETY: every pointer below references a live local of the right size.
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(brain_text.as_ptr(), brain_text.len(), &mut br),
+            EktStatus::Ok
+        );
+        let workspace = |threads: u32| {
+            let before = stats().bytes_live;
+            let mut th: *mut EktThinker = ptr::null_mut();
+            assert_eq!(
+                ekt_thinker_create(br, ROWS, 0, threads, &mut th),
+                EktStatus::Ok
+            );
+            let bytes = stats().bytes_live - before;
+            let mut n = 0u32;
+            assert_eq!(ekt_thinker_threads(th, &mut n), EktStatus::Ok);
+            ekt_thinker_destroy(th);
+            (n, bytes)
+        };
+        let (zero, one, two) = (workspace(0), workspace(1), workspace(2));
+        assert_eq!(zero, one, "(threads, heap bytes) of threads = 0 and 1");
+        assert_eq!(one.0, 1);
+        assert_eq!(two.0, 2);
+        assert!(two.1 > one.1, "{two:?} against {one:?}");
+        ekt_brain_destroy(br);
+    }
 }

@@ -1343,6 +1343,9 @@ fn json_args_ext(call: &Json) -> Result<Option<ArgsExt>, String> {
     }))
 }
 
+/// `EKT_STATUS_SHAPE_MISMATCH`.
+const STATUS_SHAPE_MISMATCH: i32 = 3;
+
 /// One think call: `None` when everything matched, else what did not.
 fn run_call(
     own: &Owned,
@@ -1381,6 +1384,21 @@ fn run_call(
     }
     // The options of `ekt_think` (suite 2.3): such a call goes through it.
     let x = json_args_ext(call)?;
+    // `ekt_think` takes exactly `batch_rows` rows of input. A vector whose
+    // buffer is another length shows what the engine does with one (it
+    // fails the rows the buffer misses); the C call refuses to guess, so
+    // through C that refusal is what is checked, and nothing else of the
+    // call.
+    let given = x.as_ref().map(|x| match x.input_format {
+        1 => x.q16.len(),
+        2 => x.q48.len(),
+        _ => rows.len(),
+    });
+    let want_status = if given.is_some_and(|len| len != n * stride) {
+        STATUS_SHAPE_MISMATCH
+    } else {
+        want_status
+    };
     // Row-by-row only for whole, successful calls of independent rows.
     let split = opt.row_by_row && want_status == 0 && life.is_none() && n > 1 && x.is_none();
     let mut cand_index = vec![0u32; n];

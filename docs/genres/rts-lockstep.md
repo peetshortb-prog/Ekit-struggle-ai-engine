@@ -134,7 +134,7 @@ style defensive
 /* At match start, identical on every peer */
 ekt_brain_load_file("rts-lockstep.brain", &brain);   /* compare a hash of the files in the lobby */
 ekt_adapter_load_file("rts-lockstep.adapter", brain, &adapter);
-ekt_thinker_create(brain, MAX_UNITS, 0, 0, &thinker);    /* 0 = one thread per core: allowed */
+ekt_thinker_create(brain, MAX_UNITS, 0, EKT_THREADS_PER_CORE, &thinker);    /* one thread per core: allowed */
 ekt_squads_create(MAX_UNITS, &squads);
 ekt_replay_create(brain, adapter, 256u << 20, BATCH, &log);
 

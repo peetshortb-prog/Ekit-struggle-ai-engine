@@ -272,7 +272,7 @@ static int pulse_same(EktRemote *r) {
     CHECK(ekt_adapter_load_file(ap, brain, &ad));
     CHECK(ekt_thinker_create(brain, PBATCH, PBATCH, 1, &th));
     CHECK(ekt_life_create(PPOP, &life));
-    CHECK(ekt_remote_brain_load_file(r, bp, ap, PBATCH, PBATCH, 0, 0, &rb));
+    CHECK(ekt_remote_brain_load_file(r, bp, ap, PBATCH, PBATCH, EKT_THREADS_PER_CORE, 0, &rb));
     CHECK(ekt_remote_brain_threads(r, rb, &threads));
     CHECK(ekt_remote_life_create(r, PPOP, &rlife));
     /* Life: four pulses in batches, an event on resident 3 between them. */

@@ -172,7 +172,7 @@ fn npc_ids_out_of_order_or_repeated_are_refused() {
     assert_eq!(think(th, &a), EktStatus::Ok);
     // An unknown flag bit is refused.
     let mut a = args(&h, &raw, &cands, &mut decs, 1);
-    a.flags = 2;
+    a.flags = 1 << 63;
     assert_eq!(think(th, &a), EktStatus::InvalidArgument);
     // SAFETY: live thinker, destroyed once.
     unsafe { ekt_thinker_destroy(th) };
@@ -629,5 +629,194 @@ fn attribution_narrows_a_desync_to_the_npc_and_the_input() {
         assert!(c > 0 && hash != 0);
         ekt_thinker_destroy(ta);
         ekt_thinker_destroy(tb);
+    }
+}
+
+fn last_error() -> String {
+    let mut msg = [0u8; 256];
+    // SAFETY: a live buffer of the given length.
+    let len = unsafe { ekt_last_error_message(msg.as_mut_ptr().cast(), msg.len()) };
+    String::from_utf8_lossy(&msg[..len]).into_owned()
+}
+
+/// `EKT_THINK_RESET_TICK`: the first call after a load may have any tick,
+/// and from there the check is back.
+#[test]
+fn reset_tick_accepts_one_older_tick_and_keeps_the_checks() {
+    let h = load();
+    let th = thinker(&h, 64);
+    let fresh = thinker(&h, 64);
+    let (raw, mut cands) = tick_rows(3, 8, &[]);
+    let mut decs = vec![EktDecision::default(); 8];
+    let tick = |t: u64, flags: u64, decs: &mut [EktDecision], cands: &[NpcCandidates]| {
+        let mut a = args(&h, &raw, cands, decs, t);
+        a.flags = flags;
+        think(th, &a)
+    };
+    assert_eq!(tick(20, 0, &mut decs, &cands), EktStatus::Ok);
+    let at_20 = decs.clone();
+
+    // The game loads a save from tick 5.
+    assert_eq!(tick(5, 0, &mut decs, &cands), EktStatus::TickNotAdvancing);
+    let msg = last_error();
+    assert!(
+        msg.starts_with("tick 5 does not advance past the thinker's last tick 20")
+            && msg.contains("EKT_THINK_RESET_TICK")
+            && msg.contains("ekt_restore"),
+        "the message names both fixes: {msg}"
+    );
+    assert_eq!(decs, at_20, "nothing decided");
+    assert_eq!(
+        tick(5, EKT_THINK_RESET_TICK, &mut decs, &cands),
+        EktStatus::Ok
+    );
+    // 5 is the last tick now: the check is back on.
+    assert_eq!(tick(5, 0, &mut decs, &cands), EktStatus::TickNotAdvancing);
+    assert_eq!(tick(4, 0, &mut decs, &cands), EktStatus::TickNotAdvancing);
+    assert_eq!(tick(6, 0, &mut decs, &cands), EktStatus::Ok);
+
+    // The flag does not turn the order check off, and a call it refuses
+    // leaves the last tick alone.
+    let sorted = cands[3].npc_id;
+    cands[3].npc_id = cands[2].npc_id;
+    let before = decs.clone();
+    assert_eq!(
+        tick(2, EKT_THINK_RESET_TICK, &mut decs, &cands),
+        EktStatus::NpcOrder
+    );
+    assert_eq!(decs, before, "nothing decided");
+    cands[3].npc_id = sorted;
+    assert_eq!(tick(6, 0, &mut decs, &cands), EktStatus::TickNotAdvancing);
+    assert_eq!(tick(7, 0, &mut decs, &cands), EktStatus::Ok);
+
+    // With the checks off the flag does nothing: the last tick stays 7.
+    let both = EKT_THINK_UNCHECKED | EKT_THINK_RESET_TICK;
+    assert_eq!(tick(1, both, &mut decs, &cands), EktStatus::Ok);
+    assert_eq!(tick(3, 0, &mut decs, &cands), EktStatus::TickNotAdvancing);
+    assert_eq!(tick(8, 0, &mut decs, &cands), EktStatus::Ok);
+
+    // An unknown flag bit is still refused.
+    assert_eq!(
+        tick(9, EKT_THINK_RESET_TICK | 1 << 40, &mut decs, &cands),
+        EktStatus::InvalidArgument
+    );
+
+    // The flag changes no decision: a fresh thinker, with and without it.
+    let mut with = vec![EktDecision::default(); 8];
+    let mut without = vec![EktDecision::default(); 8];
+    let mut a = args(&h, &raw, &cands, &mut with, 5);
+    a.flags = EKT_THINK_RESET_TICK;
+    assert_eq!(think(th, &a), EktStatus::Ok);
+    assert_eq!(
+        think(fresh, &args(&h, &raw, &cands, &mut without, 5)),
+        EktStatus::Ok
+    );
+    assert_eq!(with, without);
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        ekt_thinker_destroy(fresh);
+        ekt_thinker_destroy(th);
+    }
+}
+
+/// After a load every thinker that decides needs the flag once: each
+/// worker's first `ekt_think_range` too.
+#[test]
+fn reset_tick_on_each_workers_first_range_call() {
+    let h = load();
+    let workers = [thinker(&h, 64), thinker(&h, 64)];
+    let (raw, cands) = tick_rows(3, 8, &[]);
+    let mut decs = vec![EktDecision::default(); 8];
+    let ranges = [(0u32, 4u32), (4, 4)];
+    let batch = |t: u64, flags: [u64; 2], decs: &mut [EktDecision]| {
+        let mut out = [EktStatus::Ok; 2];
+        for (k, (&th, &(first, count))) in workers.iter().zip(&ranges).enumerate() {
+            let mut a = args(&h, &raw, &cands, decs, t);
+            a.flags = flags[k];
+            // SAFETY: live thinker; the range is inside the batch.
+            out[k] = unsafe { ekt_think_range(th, &a, first, count) };
+        }
+        out
+    };
+    assert_eq!(batch(20, [0, 0], &mut decs), [EktStatus::Ok; 2]);
+    let at_20 = decs.clone();
+    // A load back to tick 5: a worker without the flag is refused.
+    assert_eq!(
+        batch(5, [EKT_THINK_RESET_TICK, 0], &mut decs),
+        [EktStatus::Ok, EktStatus::TickNotAdvancing]
+    );
+    assert_eq!(decs[4..], at_20[4..], "the refused range decided nothing");
+    assert_eq!(
+        batch(5, [0, EKT_THINK_RESET_TICK], &mut decs),
+        [EktStatus::Ok; 2],
+        "worker 0 is at tick 5 already; ranges of one tick may repeat it"
+    );
+    assert_eq!(
+        batch(4, [0, 0], &mut decs),
+        [EktStatus::TickNotAdvancing; 2]
+    );
+    assert_eq!(batch(6, [0, 0], &mut decs), [EktStatus::Ok; 2]);
+    // SAFETY: live handles, destroyed once.
+    unsafe {
+        for th in workers {
+            ekt_thinker_destroy(th);
+        }
+    }
+}
+
+/// The other way back to "no tick yet": a snapshot of the thinker alone,
+/// taken right after it was created. Restoring it resets the tick check.
+#[test]
+fn restoring_a_snapshot_taken_before_any_tick_resets_the_check() {
+    let h = load();
+    let th = thinker(&h, 64);
+    let (raw, cands) = tick_rows(3, 8, &[]);
+    let mut decs = vec![EktDecision::default(); 8];
+    let mut size = 0usize;
+    // SAFETY: live thinker; NULL life and memory are allowed with one.
+    unsafe {
+        assert_eq!(
+            ekt_snapshot(th, ptr::null(), ptr::null(), ptr::null_mut(), 0, &mut size),
+            EktStatus::Ok
+        );
+        let mut no_tick_yet = vec![0u8; size];
+        assert_eq!(
+            ekt_snapshot(
+                th,
+                ptr::null(),
+                ptr::null(),
+                no_tick_yet.as_mut_ptr(),
+                size,
+                ptr::null_mut()
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            think(th, &args(&h, &raw, &cands, &mut decs, 20)),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            think(th, &args(&h, &raw, &cands, &mut decs, 5)),
+            EktStatus::TickNotAdvancing
+        );
+        assert_eq!(
+            ekt_restore(
+                th,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                no_tick_yet.as_ptr(),
+                size
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            think(th, &args(&h, &raw, &cands, &mut decs, 5)),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            think(th, &args(&h, &raw, &cands, &mut decs, 5)),
+            EktStatus::TickNotAdvancing
+        );
+        ekt_thinker_destroy(th);
     }
 }

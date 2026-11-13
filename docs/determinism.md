@@ -192,7 +192,7 @@ Notes:
   unchanged, so the golden digests did not move. A kept decision (failed
   row) is the game's own bits, copied, never computed.
 - **wasm32-wasip1** has no threads: `ekt_thinker_create` with `threads` above
-  1 fails there (`0`, one per core, gives 1). File loading works in the
+  1 fails there (`EKT_THREADS_PER_CORE`, one per core, gives 1). File loading works in the
   directories the host preopens. The C library is `libekt.a` (link it into
   a C or C++ game built with wasi-sdk) or `ekt.wasm` (a module exporting
   every `ekt_*` function, for a host that loads it).

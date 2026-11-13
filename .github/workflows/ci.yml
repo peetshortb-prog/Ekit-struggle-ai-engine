@@ -185,13 +185,15 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_think_cpu
           ./target/ekt_think_cpu 2>&1 | tee think_cpu.log
           grep -q '^ok: ' think_cpu.log
-      - name: Build and run C core-tier smoke (ekt_core.h only)
+      - name: Build and run the C core-tier programs (ekt_core.h only)
         run: |
-          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
-            crates/ekit-ffi/examples/c/core_smoke.c target/debug/libekt.a \
-            -lpthread -ldl -lm -o target/ekt_core_smoke
-          ./target/ekt_core_smoke 2>&1 | tee core_smoke.log
-          grep -q '^ok: ' core_smoke.log
+          for ex in core_smoke core_life core_fixed_point core_memory_load core_rollback core_modes frame_budget; do
+            cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+              "crates/ekit-ffi/examples/c/$ex.c" target/debug/libekt.a \
+              -lpthread -ldl -lm -o "target/ekt_$ex"
+            "./target/ekt_$ex" 2>&1 | tee "$ex.log"
+            grep -q '^ok: ' "$ex.log"
+          done
       - name: Build and run C ekt_think example (args struct, every 1.0 option)
         run: |
           cc -std=c99 -Wall -Wextra -Werror -pedantic -I crates/ekit-ffi/include \
@@ -275,13 +277,15 @@ jobs:
             -lpthread -ldl -lm -o target/ekt_think_cpu_only
           ./target/ekt_think_cpu_only 2>&1 | tee think_cpu_only.log
           grep -q '^ok: ' think_cpu_only.log
-      - name: Build and run the C core-tier smoke against it (ekt_core.h only)
+      - name: Build and run the C core-tier programs against it (ekt_core.h only)
         run: |
-          cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
-            crates/ekit-ffi/examples/c/core_smoke.c target/release/libekt.a \
-            -lpthread -ldl -lm -o target/ekt_core_smoke_cpu_only
-          ./target/ekt_core_smoke_cpu_only 2>&1 | tee core_smoke_cpu_only.log
-          grep -q '^ok: ' core_smoke_cpu_only.log
+          for ex in core_smoke core_life core_fixed_point core_memory_load core_rollback core_modes frame_budget; do
+            cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
+              "crates/ekit-ffi/examples/c/$ex.c" target/release/libekt.a \
+              -lpthread -ldl -lm -o "target/ekt_${ex}_cpu_only"
+            "./target/ekt_${ex}_cpu_only" 2>&1 | tee "${ex}_cpu_only.log"
+            grep -q '^ok: ' "${ex}_cpu_only.log"
+          done
       - name: Build and run the C ekt_think example against it
         run: |
           cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -686,7 +690,7 @@ jobs:
           EKT_HOST_PATH: target/debug/ekt-host
         run: |
           read -r -a libs <<< "$EKT_NATIVE_LIBS"
-          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke think_args console_smoke; do
+          for ex in smoke async_smoke tick_loop remote_loop think_cpu core_smoke core_life core_fixed_point core_memory_load core_rollback core_modes frame_budget think_args console_smoke; do
             clang -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
               "crates/ekit-ffi/examples/c/$ex.c" target/debug/libekt.a "${libs[@]}" \
               -o "target/ekt_$ex"
@@ -803,7 +807,7 @@ jobs:
           EKT_HOST_PATH: target\debug\ekt-host.exe
         run: |
           $libs = $env:EKT_NATIVE_LIBS -split ' ' | Where-Object { $_ -ne '' }
-          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu', 'core_smoke', 'console_smoke') {
+          foreach ($ex in 'smoke', 'async_smoke', 'tick_loop', 'remote_loop', 'think_cpu', 'core_smoke', 'core_life', 'core_fixed_point', 'core_memory_load', 'core_rollback', 'core_modes', 'frame_budget', 'console_smoke') {
             # /MD matches the dynamic CRT the Rust staticlib is built against.
             $cl = cl /nologo /std:c11 /W4 /WX /MD /I crates\ekit-ffi\include `
               "crates\ekit-ffi\examples\c\$ex.c" "/Fo:target\$ex.obj" "/Fe:target\ekt_$ex.exe" `

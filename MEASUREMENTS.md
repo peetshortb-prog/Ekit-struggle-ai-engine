@@ -10,6 +10,8 @@ the programs on your own.
 | `think_bench` | CPU thinker: ns per NPC row at several batch sizes and thread counts. Needs no GPU build. | `cargo run --release -p ekit-core --example think_bench` |
 | `measure` | A Markdown report: CPU thinker (ns per decision, 1 thread and one per core), GPU warmup, measured CPU/GPU cutoff. | `cargo run --release -p ekit-core --features gpu --example measure` |
 | `crowd_vs_script` | One batch against one script per NPC (section 1.4). | `cargo run --release -p ekit-core --features gpu --example crowd_vs_script` |
+| `replay_record_bench` | What recording one 10,000-row tick costs, per record call (plain, life, format 12); with `EKT_RECORD_OUT=<dir>` it also writes the logs, to compare two builds byte for byte. | `cargo run --release -p ekit-core --example replay_record_bench` |
+| `frame_cost` | Per shape of call, ns per row of the median and of the slowest 256-row `think_range` slice: what sizes a frame's slice (section 1.5). Needs no GPU build. | `cargo run --release -p ekit-core --example frame_cost` |
 
 `measure` and `crowd_vs_script` drive the GPU engine, so they need the
 `gpu` feature (without it cargo answers `target 'measure' in package
@@ -85,6 +87,31 @@ this minimal script: it also selects waypoints, keeps rows legal, records
 traces and counts non-finite rows. Two threads bring it level on 2 cores.
 Use Ekit for the frame budget, determinism, replays and hot-swap, not for
 single-core speed; a real game script also costs more than this floor.
+
+### 1.5 Worst cost of a row, for bounding a frame: Windows x86_64 laptop, 2026-11-12 (library at commit 6e1b263)
+
+Program: `frame_cost`, two runs, 60 passes each (960 slices per shape).
+It decides 4,096 rows in slices of 256 through `think_range` on one
+thread, as a frame that decides 256 NPCs would ([docs/integration.md](docs/integration.md),
+"Bounding a frame"), and reports per row the median slice and the slowest
+slice it saw. The machine of 1.3 (Intel Core i7-9750H, Windows 11, rustc
+1.99, release build), **not idle**: other programs were running, which is
+what the slowest slice catches.
+
+| shape | median ns per row | slowest slice, ns per row |
+|---|---:|---:|
+| sample role 5f x 4a, 2 targets | 334 to 347 | 1,573 to 2,025 |
+| sample role, 32 targets, every row traced | 657 to 722 | 2,913 to 3,762 |
+| sample role, 2 targets, why snapshot | 855 to 1,021 | 3,005 to 3,386 |
+| sample role, 64 candidates per row | 4,464 to 4,497 | 23,541 to 51,923 |
+| role 32f x 16a, 8 targets | 1,489 to 1,568 | 5,665 to 7,570 |
+| role 32f x 16a, 32 targets, every row traced | 3,503 to 3,544 | 9,550 to 12,135 |
+| role 32f x 16a, 32 targets, why snapshot | 6,323 to 6,694 | 15,804 to 33,971 |
+
+The slowest slice is 3x to 12x the median here, and it moved between two
+runs minutes apart: it is an observation on a busy machine, not a bound.
+Size `rows_per_frame` from a run on the hardware you ship on, with your
+brain, and leave room.
 
 ## 2. GPU profile (experimental)
 

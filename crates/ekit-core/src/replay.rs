@@ -1074,14 +1074,11 @@ impl ReplayLog {
         while cap - self.len < need {
             self.drop_oldest();
         }
-        let mut pos = (self.head + self.len) % cap;
-        let mut put = |v: u32| {
-            self.ring[pos] = v;
-            pos = (pos + 1) % cap;
-        };
+        let pos = (self.head + self.len) % cap;
         let sv = call.state_version;
         let (pulse, budget) = call.life.map_or((0, 0), |l| (l.pulse, self.plan_budget));
-        for w in [
+        let mut w = RingWriter::new(&mut self.ring, pos);
+        w.put_all(&[
             RECORD_MARKER_THINK,
             rows as u32,
             call.row_stride as u32,
@@ -1094,55 +1091,41 @@ impl ReplayLog {
             pulse as u32,
             (pulse >> 32) as u32,
             budget,
-        ] {
-            put(w);
-        }
+        ]);
         match call.inputs {
-            Inputs::F32(x) => x.iter().for_each(|f| put(f.to_bits())),
-            Inputs::Q16_16(x) => x.iter().for_each(|&v| put(v as u32)),
+            Inputs::F32(x) => w.put_all(bytemuck::cast_slice(x)),
+            Inputs::Q16_16(x) => w.put_all(bytemuck::cast_slice(x)),
             Inputs::Q48_16(x) => x.iter().for_each(|&v| {
-                put(v as u32);
-                put((v as u64 >> 32) as u32);
+                w.put(v as u32);
+                w.put((v as u64 >> 32) as u32);
             }),
         }
-        for c in call.npcs {
-            cand_words(c).iter().for_each(|&w| put(w));
-        }
-        for d in call.before.iter().chain(call.after) {
-            dec_words(d).iter().for_each(|&w| put(w));
-        }
+        w.put_all(bytemuck::cast_slice(call.npcs));
+        w.put_all(bytemuck::cast_slice(call.before));
+        w.put_all(bytemuck::cast_slice(call.after));
         for m in call.modes.unwrap_or(&[]) {
-            [m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition]
-                .into_iter()
-                .for_each(&mut put);
+            w.put_all(&[m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition]);
         }
         if let Some(c) = &call.candidates {
-            let runs: &[u32] = bytemuck::cast_slice(c.runs);
-            let cl: &[u32] = bytemuck::cast_slice(c.list);
-            runs.iter().chain(cl).for_each(|&w| put(w));
+            w.put_all(bytemuck::cast_slice(c.runs));
+            w.put_all(bytemuck::cast_slice(c.list));
         }
-        call.out_candidate
-            .unwrap_or(&[])
-            .iter()
-            .for_each(|&w| put(w));
-        call.outcomes.unwrap_or(&[]).iter().for_each(|&w| put(w));
+        w.put_all(call.out_candidate.unwrap_or(&[]));
+        w.put_all(call.outcomes.unwrap_or(&[]));
         if let Some(l) = &call.life {
-            l.residents.iter().for_each(|&r| put(r));
-            l.before.iter().for_each(|&w| put(w));
+            w.put_all(l.residents);
+            w.put_all(l.before);
             match l.after {
                 LifeAfter::Table(table) => {
                     for &r in l.residents {
                         // Checked above: every resident is in range.
-                        let w = table.row_words(r).unwrap_or([0; LIFE_ROW_WORDS]);
-                        w.iter().for_each(|&v| put(v));
+                        w.put_all(&table.row_words(r).unwrap_or([0; LIFE_ROW_WORDS]));
                     }
                 }
-                LifeAfter::Words(w) => w.iter().for_each(|&v| put(v)),
+                LifeAfter::Words(words) => w.put_all(words),
             }
         }
-        for &w in report_words(call.report) {
-            put(w);
-        }
+        w.put_all(report_words(call.report));
         self.len += need;
         self.records += 1;
         self.thinks += 1;
@@ -1174,9 +1157,7 @@ impl ReplayLog {
             value as u32,
             (value >> 32) as u32,
         ];
-        for (k, &v) in words[..n].iter().enumerate() {
-            self.ring[(pos + k) % cap] = v;
-        }
+        RingWriter::new(&mut self.ring, pos).put_all(&words[..n]);
         self.len += n;
         self.life_ops += 1;
         Ok(())
@@ -1248,96 +1229,75 @@ impl ReplayLog {
         while cap - self.len < need {
             self.drop_oldest();
         }
-        let mut pos = (self.head + self.len) % cap;
-        let mut put = |v: u32| {
-            self.ring[pos] = v;
-            pos = (pos + 1) % cap;
-        };
-        put(match (&life, modes.is_some(), squad.is_some()) {
+        let pos = (self.head + self.len) % cap;
+        let plan_budget = self.plan_budget;
+        let mut w = RingWriter::new(&mut self.ring, pos);
+        w.put(match (&life, modes.is_some(), squad.is_some()) {
             _ if routine.is_some() => RECORD_MARKER_ROUTINE,
             (Some(_), ..) => RECORD_MARKER_LIFE,
             (None, true, _) => RECORD_MARKER_MODES,
             (None, false, true) => RECORD_MARKER_SQUAD,
             (None, false, false) => RECORD_MARKER,
         });
-        put(rows as u32);
-        put(row_stride as u32);
-        put(raw.len() as u32);
-        put(state_version as u32);
-        put((state_version >> 32) as u32);
+        w.put_all(&[
+            rows as u32,
+            row_stride as u32,
+            raw.len() as u32,
+            state_version as u32,
+            (state_version >> 32) as u32,
+        ]);
         if let Some((pulse, _, _, board)) = routine {
-            put(pulse as u32);
-            put((pulse >> 32) as u32);
-            put(board.len() as u32);
+            w.put_all(&[pulse as u32, (pulse >> 32) as u32, board.len() as u32]);
         }
         if let Some((pulse, ..)) = life {
-            put(if modes.is_some() { LIFE_FLAG_MODES } else { 0 });
-            put(pulse as u32);
-            put((pulse >> 32) as u32);
-            put(self.plan_budget);
+            w.put_all(&[
+                if modes.is_some() { LIFE_FLAG_MODES } else { 0 },
+                pulse as u32,
+                (pulse >> 32) as u32,
+                plan_budget,
+            ]);
         }
-        for &f in raw {
-            put(f.to_bits());
-        }
-        for c in candidates {
-            for &w in cand_words(c) {
-                put(w);
-            }
-        }
-        for d in before.iter().chain(after) {
-            for &w in dec_words(d) {
-                put(w);
-            }
-        }
+        w.put_all(bytemuck::cast_slice(raw));
+        w.put_all(bytemuck::cast_slice(candidates));
+        w.put_all(bytemuck::cast_slice(before));
+        w.put_all(bytemuck::cast_slice(after));
         for m in modes.unwrap_or(&[]) {
-            put(m.mode_id);
-            put(m.mode_age_pulses);
-            put(m.from_mode_id);
-            put(m.transition);
+            w.put_all(&[m.mode_id, m.mode_age_pulses, m.from_mode_id, m.transition]);
         }
         if let Some((_, rows_in, rows_out, board)) = routine {
             for r in rows_in.iter().chain(rows_out) {
-                for &w in rrow_words(r) {
-                    put(w);
-                }
+                w.put_all(rrow_words(r));
             }
             for sl in board {
-                for w in slot_words(sl) {
-                    put(w);
-                }
+                w.put_all(&slot_words(sl));
             }
         }
         if let Some((sb, sa)) = squad {
             for q in sb.iter().chain(sa) {
-                for w in [
+                w.put_all(&[
                     q.squad_id,
                     q.role_id,
                     q.role_age_pulses,
                     q.token_id,
                     q.target_id,
                     q.target_age_pulses,
-                ] {
-                    put(w);
-                }
+                ]);
             }
         }
         if let Some((_, residents, life_before, src)) = life {
-            residents.iter().for_each(|&r| put(r));
-            life_before.iter().for_each(|&w| put(w));
+            w.put_all(residents);
+            w.put_all(life_before);
             match src {
                 LifeAfter::Table(table) => {
                     for &r in residents {
                         // Checked by `record_life`: every resident is in range.
-                        let w = table.row_words(r).unwrap_or([0; LIFE_ROW_WORDS]);
-                        w.iter().for_each(|&v| put(v));
+                        w.put_all(&table.row_words(r).unwrap_or([0; LIFE_ROW_WORDS]));
                     }
                 }
-                LifeAfter::Words(w) => w.iter().for_each(|&v| put(v)),
+                LifeAfter::Words(words) => w.put_all(words),
             }
         }
-        for &w in report_words(report) {
-            put(w);
-        }
+        w.put_all(report_words(report));
         self.len += need;
         self.records += 1;
         self.squad_records += u64::from(squad.is_some());
@@ -1371,23 +1331,22 @@ impl ReplayLog {
         while cap - self.len < need {
             self.drop_oldest();
         }
-        let mut pos = (self.head + self.len) % cap;
-        let mut put = |v: u32| {
-            self.ring[pos] = v;
-            pos = (pos + 1) % cap;
-        };
-        put(RECORD_MARKER_PERCEPTION);
-        put(inputs.len() as u32);
-        put(noises.len() as u32);
-        put(first_row);
-        words_of(memory.config()).iter().for_each(|&w| put(w));
-        words_of(binding).iter().for_each(|&w| put(w));
+        let pos = (self.head + self.len) % cap;
+        let mut w = RingWriter::new(&mut self.ring, pos);
+        w.put_all(&[
+            RECORD_MARKER_PERCEPTION,
+            inputs.len() as u32,
+            noises.len() as u32,
+            first_row,
+        ]);
+        w.put_all(words_of(memory.config()));
+        w.put_all(words_of(binding));
         for inp in inputs {
-            memory.row_words(inp.row)?.iter().for_each(|&w| put(w));
-            words_of(inp).iter().for_each(|&w| put(w));
+            w.put_all(memory.row_words(inp.row)?);
+            w.put_all(words_of(inp));
         }
         for ev in noises {
-            words_of(ev).iter().for_each(|&w| put(w));
+            w.put_all(words_of(ev));
         }
         self.len += need;
         self.perceptions += 1;
@@ -1536,12 +1495,44 @@ fn record_words(rows: usize, stride: usize) -> usize {
     HEAD_WORDS + rows * stride + rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS
 }
 
-fn cand_words(c: &NpcCandidates) -> &[u32] {
-    bytemuck::cast_slice(std::slice::from_ref(c))
+/// Appends words to the replay ring from `pos`, wrapping at its end; the
+/// caller has made room for everything it appends. One compare per word
+/// and no division (a `% capacity` per word was most of a record's cost),
+/// and a slice is copied in at most two pieces: the words land exactly
+/// where the word-at-a-time loop put them.
+struct RingWriter<'a> {
+    ring: &'a mut [u32],
+    pos: usize,
 }
 
-fn dec_words(d: &Decision) -> &[u32] {
-    bytemuck::cast_slice(std::slice::from_ref(d))
+impl<'a> RingWriter<'a> {
+    fn new(ring: &'a mut [u32], pos: usize) -> Self {
+        Self { ring, pos }
+    }
+
+    #[inline]
+    fn put(&mut self, v: u32) {
+        self.ring[self.pos] = v;
+        self.pos += 1;
+        if self.pos == self.ring.len() {
+            self.pos = 0;
+        }
+    }
+
+    fn put_all(&mut self, words: &[u32]) {
+        let cap = self.ring.len();
+        let (head, tail) = words.split_at(words.len().min(cap - self.pos));
+        self.ring[self.pos..self.pos + head.len()].copy_from_slice(head);
+        self.ring[..tail.len()].copy_from_slice(tail);
+        self.pos = if tail.is_empty() {
+            self.pos + head.len()
+        } else {
+            tail.len()
+        };
+        if self.pos == cap {
+            self.pos = 0;
+        }
+    }
 }
 
 /// The report's first `REPORT_WORDS` words (the reserved tail is not stored).
@@ -2922,4 +2913,36 @@ pub fn replay_file_with_digest(path: &Path) -> Result<(ReplayReport, u64)> {
     let bytes = std::fs::read(path)
         .map_err(|e| CoreError::file("replay file", path, e.kind(), "cannot be read"))?;
     ReplayFile::from_bytes(&bytes)?.replay_with_digest()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RingWriter;
+
+    /// Slices and single words land exactly where a word-at-a-time
+    /// `pos = (pos + 1) % cap` loop puts them, across the end of the ring.
+    #[test]
+    fn ring_writer_wraps_like_the_word_loop() {
+        let cap = 7;
+        let words: Vec<u32> = (1..=6).collect();
+        for start in 0..cap {
+            for split in 0..=words.len() {
+                let mut want = vec![0u32; cap];
+                let mut pos = start;
+                for &v in &words {
+                    want[pos] = v;
+                    pos = (pos + 1) % cap;
+                }
+                let mut got = vec![0u32; cap];
+                let mut w = RingWriter::new(&mut got, start);
+                w.put_all(&words[..split]);
+                for &v in &words[split..] {
+                    w.put(v);
+                }
+                let end = w.pos;
+                assert_eq!(got, want, "start {start}, split {split}");
+                assert_eq!(end, pos, "start {start}, split {split}");
+            }
+        }
+    }
 }

@@ -130,7 +130,7 @@ own stderr; it is not part of the console build.
 
 | call | threads |
 |---|---|
-| `ekt_thinker_create(..., threads, ...)` | `threads - 1` workers, started here and parked between calls, joined by `ekt_thinker_destroy`. **`threads = 1` starts none** (`0` means one per core). A decision call never starts a thread. |
+| `ekt_thinker_create(..., threads, ...)` | `threads - 1` workers, started here and parked between calls, joined by `ekt_thinker_destroy`. **`threads = 0` or `1` starts none** (`EKT_THREADS_PER_CORE` means one per core). A decision call never starts a thread. |
 | GPU engine (`ekt_engine_*`, `ekt_gpu_thinker_*`) | whatever `wgpu` and the driver start. Compiled out by `--no-default-features`. |
 | helper process (`ekt_remote_*`) | a child process with its own threads. Compiled out by `--no-default-features`. |
 | everything else | none |

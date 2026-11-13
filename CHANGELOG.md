@@ -2,6 +2,162 @@
 
 ## Unreleased
 
+- **`EKT_THINK_STRICT` (flag bit 4 of `EktThinkArgs::flags`) and
+  `EKT_STATUS_BAD_ROW` (20): refuse a call with a bad row.** A row that
+  would fail (status 1 to 5) or names a legal verb outside the brain (6)
+  refuses the whole call before anything is decided; the message names
+  the row, its `npc_id` and the reason, and decisions, the life table and
+  the tick are left as they were. `out_row_status` is still filled. A row
+  with no legal verb is not a failure; on `ekt_think_range` the flag
+  refuses that range only. For development builds: until now only the
+  experimental `ekt_thinker_set_strict` did this. Rust:
+  `ThinkArgs::strict(true)` and `CoreError::BadRow`. Without the flag
+  nothing changes.
+- **Recording a tick is about 25x faster.** Each record call pushed its
+  words into the replay ring one at a time with a `% capacity` per word,
+  a hardware division, and that division was most of the cost (a probe
+  that only changes the division into a compare drops a 3 M-word push
+  from about 30 ms to 4 ms). Records are now copied in slices, wrapping
+  at the end of the ring in at most two pieces. The bytes are identical:
+  the logs of the three record calls below, written before and after,
+  have the same SHA-256, and every golden replay passes. Measured with
+  `cargo run --release -p ekit-core --example replay_record_bench`
+  (new; 10,000 rows of the sample role into a 256 MiB ring, median of 40
+  ticks, three runs before and three after) on the laptop of
+  `MEASUREMENTS.md` section 1.3, not idle: `record` 34.9-45.6 ms ->
+  1.4-1.6 ms per tick, `record_life` 46.1-46.7 -> 2.4-3.3 ms,
+  `record_think` with candidates and outcomes 37.4-43.4 -> 1.7-2.2 ms.
+  The format, the files and `ekt_replay_write` are unchanged.
+- **Docs and samples check every row, not only the call.** The
+  quickstart program, `core_smoke.c`, `core_modes.c` and `think_args.c`
+  now check the report's `rows_failed` and read `out_row_status`: a call
+  that returns `EKT_STATUS_OK` can still have a row that failed (an
+  infinite input, a reserved word set) and kept its last decision.
+- **Docs: when to record.** `docs/integration.md` section 7 describes
+  three recording workflows: hash every tick and record only a
+  deterministic re-run after a mismatch; record the next N ticks on
+  demand; record only some NPCs by re-thinking them on a spare thinker
+  (not with a life table). Its replay bullet now records `ekt_think`
+  calls with `ekt_replay_record_think`.
+- **Docs: `docs/lockstep.md` agrees with the 1.0 core.** Its rollback
+  table said the thinker needs no snapshot and copied the life table with
+  `ekt_life_copy` (experimental); the thinker's last checked tick is
+  state, and `ekt_snapshot` / `ekt_restore` hold it with the life table.
+  The page now shows the "state in your frame" step (restore from the
+  previous frame, think, snapshot into this frame; `core_rollback.c`),
+  the rule that each worker's thinker checks its own ticks (reset or
+  restore each one), the frame cursor as game state, and hashes after
+  `ekt_think` instead of the deprecated calls.
+- **Docs: what a call reads from a row, and what `EKT_THINK_UNCHECKED`
+  gives up.** `docs/integration.md` lists every field a call reads per
+  row, says the rows are caller-owned and may be updated in place, and
+  names what goes unnoticed without the checks: a repeated or rewound
+  tick, and rows out of order or listed twice (which changes decisions
+  only with a life table, where a resident's second row sees its first
+  row's goal pass). It also gave the row as 1,140 bytes (1,156) and the
+  core as 37 functions with `ekt_explain_row` (39, explanations through
+  `out_why`).
+- **Docs: bounding a frame with the 1.0 core.** `docs/integration.md`
+  ("Bounding a frame") shows a cursor of the game's own over
+  `ekt_think_range`: a fixed number of NPCs per frame, the tick advancing
+  every frame, the checks on, and each decided row the bits a whole-batch
+  call writes that frame (new test
+  `cross_tick_range_slicing_decides_as_whole_batches`, new core-only C
+  program `frame_budget.c`, run in CI). A life batch is sliced as
+  sub-batches on advancing pulses. New example `frame_cost` prints the
+  median and the slowest slice per row for seven shapes of call; one
+  machine's numbers are in `MEASUREMENTS.md` section 1.5.
+- New specification `spec/sync-v1.md`: the `.ekitsync` sync trace file
+  (`ekt_sync_write`), its record kinds, every check a reader makes, and
+  EKIT-SYNCHASH v1 with a worked example. It describes the file as it has
+  always been written; nothing about the format changes.
+- **`EKT_THINK_RESET_TICK` (flag bit 2 of `EktThinkArgs::flags`): the
+  first call after a loaded save or a new match may have any tick.** The
+  tick check refused a game that went back in time on purpose
+  (`EKT_STATUS_TICK_NOT_ADVANCING`), and the workaround at hand,
+  `EKT_THINK_UNCHECKED`, also drops the `npc_id` order check. With the
+  flag the call's tick is accepted whatever the last tick was and becomes
+  the last tick; the order check still runs. Set it once per thinker (each
+  worker's first `ekt_think_range` too), never every tick. It has no
+  effect with `EKT_THINK_UNCHECKED`, changes no decision and is not
+  recorded. The other way is documented too: a snapshot taken right after
+  `ekt_thinker_create` (`ekt_snapshot(thinker, NULL, NULL, ...)`) holds
+  "no tick yet", and restoring it resets the check. The refusal's message
+  and the status's comment now name both. Rust:
+  `ThinkArgs::reset_tick(true)`.
+- **`ekt_think` and `ekt_think_range` take exactly `batch_rows` rows of
+  input.** `inputs.len` (or `fixed_input_len`) must equal `batch_rows *
+  row_stride` (`* feature_count` without an adapter); any other length is
+  `EKT_STATUS_SHAPE_MISMATCH` and nothing is decided. A longer buffer was
+  accepted and its tail ignored, and a shorter one failed only the rows it
+  missed: both usually mean the game's row width and the brain's disagree,
+  which the call now says. The deprecated think calls and replay
+  re-decision are unchanged. The conformance vectors are unchanged too:
+  the second call of `think/args-fixed-q16` and `-q48` gives a short
+  buffer, and a runner on the C ABI now checks that it is refused
+  (`conformance/README.md`).
+- **Behaviour change: `ekt_thinker_create` with `threads = 0` now means
+  the calling thread only**, as `1` does (no thread is started, one
+  workspace). It meant one thread per core, so a zeroed setting or a
+  forgotten argument started threads in a game whose engine forbids a
+  library its own. One per core (at most 64) is now asked for by name:
+  `#define EKT_THREADS_PER_CORE 0xFFFFFFFFu`. `2` to `64` are exact and
+  larger values still mean 64. A program that passed `0` to get one
+  thread per core passes `EKT_THREADS_PER_CORE`; its decisions are the
+  same bits either way. The experimental `ekt_remote_brain_load_file` and
+  `ekt_remote_slots_create` read `threads` the same way. The Rust API
+  (`CpuThinker::with_threads`) is unchanged.
+- **`ekt_think` says what happened to each row, and gives each row's
+  mode.** Two reserved words of `EktThinkArgs` get a meaning (NULL, the
+  zeroed default, is off and decides as before, bit for bit):
+  `out_row_status`, one `EktRowStatus` code per row, and `out_modes`, one
+  `EktModeState` per row. Until now both needed a second, experimental
+  call on the thinker (`ekt_thinker_row_status`, `ekt_thinker_modes`), so
+  a program on the core alone could not run a brain with modes or tell
+  which NPC failed. `ekt_think_range` writes only its range's entries;
+  neither array sets a `think_options` bit. The struct keeps its size
+  (256 bytes; 176 where pointers are 32 bits, where each new pointer is
+  followed by a pad word that must be 0); `reserved2` is now 5 words at
+  offset 216. New core-only C program `core_modes.c`.
+- The headers define `EKT_POINTER_32` where pointers are 32 bits and
+  assert the 32-bit layout of `EktThinkArgs` too. A layout check for
+  another pointer width no longer leaves a stray `;` (strict C refused
+  the header on a 32-bit compiler).
+- `ekt.h` compiles as C11 with 32-bit pointers: the layout checks of
+  `EktCensusBuffers` and `EktAllocator` (both hold pointers) asserted
+  their 64-bit sizes on every target. Found by building the header with
+  32-bit MSVC; the layout tests now pass on `i686-pc-windows-msvc`.
+- **The 1.0 core list is final: 39 functions and one reserved slot.**
+  `ekt_core.h` was never in a release, so this is the last time functions
+  can move without breaking anyone. Five leave it (they stay in `ekt.h`
+  and `ekt_experimental.h`, signatures unchanged): `ekt_replay_record`,
+  `ekt_replay_record_life`, `ekt_memory_hash`, `ekt_brain_check_file` and
+  `ekt_explain_row` with its `EktExplain*` structs. Five existing
+  functions join it: `ekt_replay_record_think` (records an `ekt_think`
+  call with every option), `ekt_adapter_load_text`, `ekt_life_push_event`,
+  `ekt_life_clear` and `ekt_life_save_rows`, with `EktRowStatus`,
+  `EKT_LIFE_ROW_WORDS` and `EKT_NAME_MODE`. The 40th slot is reserved for
+  `ekt_sync_describe_channel`. A program that includes `ekt.h` is not
+  affected; one that includes only `ekt_core.h` and calls a function that
+  left adds `#include "ekt_experimental.h"`. In the core, why a row
+  decided what it did is `EktThinkArgs::out_why`.
+- `EktRowStatus` has a 32-bit `EKT_ROW_STATUS_RESERVED_MAX` (never
+  written) and a rule for codes added later: an unknown code means the row
+  kept its last decision, and a new failing code is 8 or above.
+- `docs/api-1.0.md` says which parts of the brain language have
+  experimental C calls in 1.0: the planner, the perception memory table
+  and the `_recorded` life calls.
+- New core-only C programs, built with `ekt_core.h` alone and run in CI:
+  `core_life.c` (life events and a recorded life replay),
+  `core_fixed_point.c` (Q16.16 rows, recorded), `core_memory_load.c`
+  (brain and adapter from memory) and `core_rollback.c` (the AI snapshot
+  kept in the game's saved frames). `core_smoke.c` reads the why snapshot
+  instead of calling `ekt_explain_row`.
+- New check (`tests/core_header.rs`): every `ekt_*` function a comment in
+  `ekt_core.h` names is a core function or is marked `(experimental)`
+  where it is named. It found one name that never existed
+  (`ekt_thinker_set_threads`).
+
 - **Large batches decide faster.** One call over a large batch walked
   every row once per pass (about fifteen passes), so the rows left the
   cache between passes. A call whose rows are independent (no life table,

@@ -182,6 +182,32 @@ pub const EKT_OUTCOME_FAILED: u32 = 3;
 /// check.
 pub const EKT_THINK_UNCHECKED: u64 = 1;
 
+/// `EktThinkArgs::flags`: this call's tick is accepted whatever the
+/// thinker's last tick was, and becomes its last tick. Set it on the first
+/// call after the game went back on purpose (a loaded save, a new match),
+/// on each thinker that decides (each worker's first `ekt_think_range`
+/// too); never on every call, which would turn the tick check off. The
+/// `npc_id` order check still runs. No effect with `EKT_THINK_UNCHECKED`.
+/// Changes no decision and is not recorded in a replay. (A rollback does
+/// not need it: `ekt_restore` puts the thinker's last tick back.)
+pub const EKT_THINK_RESET_TICK: u64 = 2;
+
+/// `EktThinkArgs::flags`: refuse the call before anything is decided if a
+/// row would fail or names a legal verb outside the brain (row status 1 to
+/// 6; a row with no legal verb, 7, is not a failure): `EKT_STATUS_BAD_ROW`,
+/// and the message names the first such row, its `npc_id` and the reason.
+/// Decisions, the life table and the thinker's last tick are left as they
+/// were; `out_row_status`, when set, is still filled (a row that is not
+/// bad reads 0 there: "no legal verb" is known only once a call decides).
+/// On `ekt_think_range`
+/// it refuses that range only. Changes no decision of a call it lets
+/// through and is not recorded. For development builds.
+pub const EKT_THINK_STRICT: u64 = 4;
+
+/// `threads` of `ekt_thinker_create`: one thread per available core, at
+/// most 64.
+pub const EKT_THREADS_PER_CORE: u32 = 0xFFFF_FFFFu32;
+
 /// Most candidates one `EktCandidateRun` may hold.
 pub const EKT_MAX_RUN_CANDIDATES: u32 = 1024;
 
@@ -478,7 +504,8 @@ pub enum EktStatus {
     /// was never issued.
     InvalidTicket = 10,
     /// The `ekt-host` helper process crashed, was killed or stopped
-    /// answering (heartbeat timeout). Call `ekt_remote_respawn`.
+    /// answering (heartbeat timeout). Call `ekt_remote_respawn`
+    /// (experimental).
     HostLost = 11,
     /// The `ekt-host` executable could not be found or started.
     HostSpawnFailed = 12,
@@ -487,8 +514,9 @@ pub enum EktStatus {
     /// A result was computed for a `state_version` the game has moved past.
     /// It was not applied; every NPC keeps its last decision.
     StaleState = 14,
-    /// `ekt_set_allocator` came too late (the library had already allocated)
-    /// or a second time. Nothing changed: the allocator in use stays.
+    /// `ekt_set_allocator` (experimental) came too late (the library had
+    /// already allocated) or a second time. Nothing changed: the allocator
+    /// in use stays.
     AllocatorLocked = 15,
     /// The function's feature was compiled out of this library (a CPU-only
     /// build without the GPU engine or the helper process). Unlike
@@ -501,12 +529,22 @@ pub enum EktStatus {
     NpcOrder = 17,
     /// `ekt_think` (checks on): the call's tick (`pulse` with a life table,
     /// else `state_version`) is not past the last checked call's on this
-    /// thinker (`ekt_think_range`: not before it). Nothing was decided.
+    /// thinker (`ekt_think_range`: not before it). Nothing was decided. If
+    /// the game went back on purpose there are two fixes. After a loaded
+    /// save or a new match: `EKT_THINK_RESET_TICK` on the first call. In a
+    /// rollback: `ekt_restore` the snapshot of the frame gone back to (a
+    /// snapshot of the thinker taken right after `ekt_thinker_create`,
+    /// before any tick, puts back "no tick yet").
     TickNotAdvancing = 18,
     /// `ekt_restore`: the buffer is not a snapshot this library wrote, is
     /// cut short or corrupt, or was taken of tables of another size or
     /// tuning. Nothing was restored.
     BadSnapshot = 19,
+    /// `ekt_think` with `EKT_THINK_STRICT`: a row would fail or names a
+    /// legal verb outside the brain. Nothing was decided; the message names
+    /// the row, its `npc_id` and the reason, and `out_row_status` (when
+    /// set) has every row's code.
+    BadRow = 20,
     /// Never returned. It fixes the enum at 32 bits on every compiler (even
     /// with `-fshort-enums`), so codes added after the freeze fit; treat any
     /// code you do not know as an error.
@@ -817,7 +855,9 @@ pub struct EktLife {
 
 /// Opaque perception memory table: per-NPC suspicion, last-known position,
 /// recent stimuli, searched spots and known characters, for a fixed number
-/// of rows (`ekt_memory_create`).
+/// of rows. The table and every call that makes or fills one
+/// (`ekt_memory_*` (experimental), `ekt_perceive_*` (experimental)) are
+/// outside the 1.0 core: a core program passes NULL where a call takes one.
 #[cfg(not(ekt_core_h))]
 pub struct EktMemory {
     inner: ekit_core::MemoryTable,
@@ -1065,7 +1105,8 @@ pub struct EktReplayReport {
     /// Life records whose residents started from a state the previous
     /// records and the recorded life events do not explain: the table
     /// changed between calls without being recorded (`ekt_life_push_event`
-    /// instead of `ekt_life_push_event_recorded`), or calls are missing in
+    /// instead of `ekt_life_push_event_recorded` (experimental)), or calls
+    /// are missing in
     /// between (a live buffer with gaps). Not a mismatch: each call
     /// re-decides from the state it carries.
     pub unrecorded_life_records: u32,
@@ -1123,12 +1164,14 @@ pub enum EktTraceReason {
     Varied = 6,
 }
 
-/// What happened to one row of a thinker's last decision call
-/// (`ekt_thinker_row_status`). Codes 1 to 5 fail the row: it keeps its last
-/// decision and counts in `rows_failed`. New codes may be added; treat an
-/// unknown one as a failure.
+/// What happened to one row of a think call (`EktThinkArgs::out_row_status`,
+/// `EktWhy::status`). Codes 1 to 5 fail the row: it keeps its last decision
+/// and counts in `rows_failed`. A later library may add codes. A code you
+/// do not know means the row kept its last decision, and a new code that
+/// fails a row is 8 or above: read every code of 8 or more as a failed row.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(not(ekt_core_h))]
 pub enum EktRowStatus {
     /// Decided.
     Ok = 0,
@@ -1148,6 +1191,9 @@ pub enum EktRowStatus {
     UnknownVerb = 6,
     /// Valid, but no legal verb was left: it kept its last decision.
     NoLegalVerb = 7,
+    /// Never written. It fixes the enum at 32 bits on every compiler (even
+    /// with `-fshort-enums`), so codes added after the freeze fit.
+    ReservedMax = 0x7fff_ffff,
 }
 
 /// Three-ID decision output for one NPC row.
@@ -1237,8 +1283,9 @@ pub struct EktNpcCandidates {
     pub plan_step: u32,
     /// Pulses spent on the active goal (copied into trace).
     pub goal_age_pulses: u32,
-    /// Playstyle slice this row is scored with (`0..style_count`, from
-    /// `ekt_brain_style_id`; `0` is the default). While `interrupt` is up and
+    /// Playstyle slice this row is scored with (`0..style_count`: the index
+    /// of its name, `ekt_brain_name` with `EKT_NAME_STYLE`; `0` is the
+    /// default). While `interrupt` is up and
     /// the brain names an `interrupt_style`, that style is used instead, and
     /// this one returns when the flag clears. A style the brain lacks fails
     /// the row (it keeps its last decision).
@@ -1286,7 +1333,8 @@ pub struct EktNpcCandidates {
     pub variety_seed: u32,
     /// The NPC's mode, for a brain with `modes = ...` (`0` = the initial
     /// mode): send back the `mode_id` the last call returned for this NPC
-    /// (`ekt_thinker_modes`). Must be 0 for a brain without modes; a mode
+    /// (`EktThinkArgs::out_modes`). Must be 0 for a brain without modes; a
+    /// mode
     /// the brain lacks fails the row.
     pub mode_id: u32,
     /// Pulses the NPC has been decided in `mode_id` (`0` for a fresh NPC):
@@ -1392,7 +1440,7 @@ pub struct EktThinkReport {
     /// The game's `state_version` this batch was computed for (echoed).
     pub state_version: u64,
     /// `1` when the call was split across the thinker's worker threads
-    /// (`ekt_thinker_set_threads`), `0` when it ran on the calling thread
+    /// (the `threads` of `ekt_thinker_create`), `0` when it ran on the calling thread
     /// alone. `ekt_think` splits only a call with no option set (no
     /// candidates, outcomes, fixed-point rows, why or life); to run any
     /// other call in parallel, split it with `ekt_think_range`.
@@ -1452,7 +1500,8 @@ pub struct EktCandidateRun {
 
 /// Where a brain line is in its source text. All zero = not known (the
 /// brain carries no source map); line and column count from 1. The file is
-/// the rule's: `ekt_brain_rule_span` with the `rule_id` next to the span.
+/// the rule's: `ekt_brain_rule_span` (experimental) with the `rule_id`
+/// next to the span.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg(not(ekt_core_h))]
@@ -1501,8 +1550,8 @@ pub struct EktWhyVerb {
     /// Number of its terms (the largest by magnitude, at most
     /// `EKT_WHY_TERMS_PER_VERB`).
     pub term_count: u32,
-    /// The stable id of its `action` line (`ekt_brain_rule_span`), 0 when
-    /// the brain has no source map.
+    /// The stable id of its `action` line (for `ekt_brain_rule_span`
+    /// (experimental)), 0 when the brain has no source map.
     pub rule_id: u32,
 }
 
@@ -1531,7 +1580,8 @@ pub struct EktWhyTerm {
     /// (`EKT_RULE_STYLE`), or the `consider` line (all zero without a source
     /// map).
     pub span: EktSourceSpan,
-    /// That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
+    /// That line's stable id (for `ekt_brain_rule_span` (experimental)), 0
+    /// when unknown.
     pub rule_id: u32,
 }
 
@@ -1551,7 +1601,8 @@ pub struct EktWhyVeto {
     /// `min_commit` / `cooldown` line (all zero for other kinds or without a
     /// source map).
     pub span: EktSourceSpan,
-    /// That line's stable id (`ekt_brain_rule_span`), 0 when unknown.
+    /// That line's stable id (for `ekt_brain_rule_span` (experimental)), 0
+    /// when unknown.
     pub rule_id: u32,
     /// Always 0.
     pub reserved2: [u32; 2],
@@ -1623,7 +1674,7 @@ pub struct EktWhy {
 /// this library's `sizeof(EktThinkArgs)` is 0.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-#[cfg(not(ekt_core_h))]
+#[cfg(all(not(ekt_core_h), not(target_pointer_width = "32")))]
 pub struct EktThinkArgs {
     /// `sizeof(EktThinkArgs)` as the caller was compiled (see Versioning
     /// above).
@@ -1636,7 +1687,9 @@ pub struct EktThinkArgs {
     pub adapter: *const EktAdapter,
     /// `float` rows (`input_format` `EKT_INPUT_F32`): `row_stride` raw
     /// fields per row with an adapter, `feature_count` features without.
-    /// Empty for fixed-point rows.
+    /// `inputs.len` must be exactly `batch_rows` times that
+    /// (`EKT_STATUS_SHAPE_MISMATCH` otherwise; nothing is decided). Empty
+    /// for fixed-point rows.
     pub inputs: EktTensorView,
     /// Raw fields per row with an adapter (its field count); ignored without.
     pub row_stride: usize,
@@ -1670,7 +1723,7 @@ pub struct EktThinkArgs {
     /// Fixed-point rows (`int32_t` or `int64_t` by `input_format`), laid out
     /// as `inputs`. NULL for float rows.
     pub fixed_inputs: *const c_void,
-    /// Values in `fixed_inputs`.
+    /// Values in `fixed_inputs`: exactly `batch_rows` rows, as `inputs.len`.
     pub fixed_input_len: usize,
     /// NULL, or `batch_rows` runs: candidate scoring. Each row's verbs are
     /// scored against its run of `candidate_list` instead of its target
@@ -1691,9 +1744,79 @@ pub struct EktThinkArgs {
     pub out_why: *mut EktWhy,
     /// `EKT_THINK_*` flags; 0 = the determinism checks on.
     pub flags: u64,
+    /// NULL (off), or `batch_rows` entries: what happened to each row, an
+    /// `EktRowStatus` code as a `uint32_t`. Written when the call returns
+    /// `EKT_STATUS_OK`; a call refused before it looked at the rows writes
+    /// nothing. `ekt_think_range` writes only its range's entries. Changes
+    /// no decision and sets no `think_options` bit.
+    pub out_row_status: *mut u32,
+    /// NULL (off), or `batch_rows` entries: each row's mode after the call.
+    /// Store each and send its `mode_id` and `mode_age_pulses` back in the
+    /// NPC's next `EktNpcCandidates`. Written when the call returns
+    /// `EKT_STATUS_OK`; `ekt_think_range` writes only its range's entries.
+    /// Changes no decision and sets no `think_options` bit.
+    pub out_modes: *mut EktModeState,
     /// Must be 0.
-    pub reserved2: [u64; 7],
+    pub reserved2: [u64; 5],
 }
+
+/// `EktThinkArgs` where pointers are 32 bits (`EKT_POINTER_32`): the same
+/// fields with the same meaning as above, in the same order, and after each
+/// pointer the struct gained from its reserved words (`out_row_status`,
+/// `out_modes`) a pad word that must be 0. The pointer and its pad take
+/// the eight bytes of the reserved word they replaced, so `reserved2` and
+/// the struct's size (176 bytes) stay where they were.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+#[cfg(all(not(ekt_core_h), target_pointer_width = "32"))]
+pub struct EktThinkArgs {
+    pub struct_size: u32,
+    pub batch_rows: u32,
+    pub brain: *const EktBrain,
+    pub adapter: *const EktAdapter,
+    pub inputs: EktTensorView,
+    pub row_stride: usize,
+    pub npcs: *const EktNpcCandidates,
+    pub out_decisions: *mut EktDecision,
+    pub out_traces: *mut EktTraceEntry,
+    pub max_traces_out: usize,
+    pub out_report: *mut EktThinkReport,
+    pub state_version: u64,
+    pub life: *mut EktLife,
+    pub residents: *const u32,
+    pub pulse: u64,
+    pub input_format: u32,
+    pub why_size: u32,
+    pub fixed_inputs: *const c_void,
+    pub fixed_input_len: usize,
+    pub candidate_runs: *const EktCandidateRun,
+    pub candidate_list: *const EktCandidate,
+    pub candidate_count: usize,
+    pub out_candidate: *mut u32,
+    pub outcomes: *const u32,
+    pub out_why: *mut EktWhy,
+    pub flags: u64,
+    pub out_row_status: *mut u32,
+    /// Must be 0.
+    pub out_row_status_pad: u32,
+    pub out_modes: *mut EktModeState,
+    /// Must be 0.
+    pub out_modes_pad: u32,
+    pub reserved2: [u64; 5],
+}
+
+// `EktThinkArgs` has one size per pointer width, whatever fields its
+// reserved words become: 256 bytes with 64-bit pointers, 176 with 32-bit
+// ones (a pointer added there is followed by a pad word, so it takes the
+// eight bytes of the reserved word it replaces).
+const _: () = assert!(
+    std::mem::size_of::<EktThinkArgs>()
+        == if cfg!(target_pointer_width = "64") {
+            256
+        } else {
+            176
+        }
+);
 
 /// One input column times its weight, for one verb (`ekt_explain_row`).
 ///
@@ -1705,7 +1828,6 @@ pub struct EktThinkArgs {
 /// `contribution` the compensated factor that multiplies the score.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg(not(ekt_core_h))]
 pub struct EktExplainTerm {
     /// Input column: a feature id, or `feature_count + i` for the brain's
     /// `i`-th curve column.
@@ -1725,7 +1847,6 @@ pub struct EktExplainTerm {
 /// Everything behind one verb's score (`ekt_explain_row`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg(not(ekt_core_h))]
 pub struct EktExplainVerb {
     /// Brain action id.
     pub action_id: u32,
@@ -1769,7 +1890,6 @@ pub struct EktExplainVerb {
 /// Summary of `ekt_explain_row`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg(not(ekt_core_h))]
 pub struct EktExplainReport {
     /// The engine's decision for the row.
     pub decision: EktDecision,
@@ -1795,7 +1915,8 @@ pub struct EktExplainReport {
     pub reserved_tail: [u32; 4],
 }
 
-/// One NPC row's mode after a think call (`ekt_thinker_modes`). Store it
+/// One NPC row's mode after a think call (`EktThinkArgs::out_modes`). Store
+/// it
 /// and send `mode_id` and `mode_age_pulses` back in the NPC's next
 /// `EktNpcCandidates`. A failed row keeps what it sent; all zero for a
 /// brain without modes.
@@ -1902,7 +2023,17 @@ fn set_last_error_fmt(msg: std::fmt::Arguments<'_>) {
 }
 
 fn map_err(e: CoreError) -> EktStatus {
-    set_last_error_fmt(format_args!("{e}"));
+    match e {
+        // The refusal a game meets when it goes back in time on purpose:
+        // say what to do, the status alone sends people to
+        // EKT_THINK_UNCHECKED, which also drops the order check.
+        CoreError::TickNotAdvancing { .. } => set_last_error_fmt(format_args!(
+            "{e}. Going back on purpose? After a load or a new match set \
+             EKT_THINK_RESET_TICK on the first call; in a rollback ekt_restore the \
+             frame's snapshot"
+        )),
+        _ => set_last_error_fmt(format_args!("{e}")),
+    }
     match e {
         CoreError::InvalidShape(_)
         | CoreError::ShapeMismatch(_)
@@ -1917,6 +2048,7 @@ fn map_err(e: CoreError) -> EktStatus {
         | CoreError::Replay(_) => EktStatus::InvalidArgument,
         CoreError::StaleState { .. } => EktStatus::StaleState,
         CoreError::InvalidRow { .. } => EktStatus::InvalidArgument,
+        CoreError::BadRow { .. } => EktStatus::BadRow,
         CoreError::NpcOrder { .. } => EktStatus::NpcOrder,
         CoreError::TickNotAdvancing { .. } => EktStatus::TickNotAdvancing,
         #[cfg(feature = "gpu")]
@@ -2077,6 +2209,7 @@ pub extern "C" fn ekt_status_str(status: i32) -> *const c_char {
         17 => b"npc ids not strictly increasing\0",
         18 => b"tick does not advance\0",
         19 => b"bad snapshot\0",
+        20 => b"bad row (EKT_THINK_STRICT): nothing decided\0",
         _ => b"unknown status\0",
     };
     s.as_ptr().cast()
@@ -3306,8 +3439,8 @@ fn refuse_borrowed(addr: usize, what: &str) -> bool {
 }
 
 /// Destroy a brain handle. NULL is a no-op. Never pass a handle from
-/// `ekt_slots_live`: it is borrowed (a debug build refuses it and sets the
-/// last error).
+/// `ekt_slots_live` (experimental): it is borrowed (a debug build refuses
+/// it and sets the last error).
 ///
 /// # Safety
 /// `brain` must be NULL or a live handle from `ekt_brain_load` that is not
@@ -4268,8 +4401,8 @@ pub unsafe extern "C" fn ekt_adapter_check_file(
 }
 
 /// Destroy an observation adapter handle. NULL is a no-op. Never pass a
-/// handle from `ekt_slots_live`: it is borrowed (a debug build refuses it
-/// and sets the last error).
+/// handle from `ekt_slots_live` (experimental): it is borrowed (a debug
+/// build refuses it and sets the last error).
 ///
 /// # Safety
 /// `adapter` must be NULL or a live handle from `ekt_adapter_load_*`.
@@ -4288,8 +4421,10 @@ pub unsafe extern "C" fn ekt_adapter_destroy(adapter: *mut EktAdapter) {
 /// supporting up to `max_batch` rows and `max_trace` sampled trace records per
 /// call. Both must be at most 16777216 (`1 << 24`); a larger value returns
 /// `EKT_STATUS_CAPACITY_EXCEEDED` without allocating. `threads` threads decide
-/// each `ekt_think` call: `1` = the calling thread only, `0` = one per
-/// available core (at most 64).
+/// each `ekt_think` call: `0` and `1` both mean the calling thread only (no
+/// thread is started, one workspace), so a zeroed setting never starts a
+/// thread; `2` to `64` mean that many; a larger value means 64, except
+/// `EKT_THREADS_PER_CORE`: one per available core, at most 64.
 ///
 /// The `threads - 1` worker threads are started here, once, and park between
 /// calls; a think call wakes them and waits for them, but never starts a
@@ -4320,14 +4455,27 @@ pub unsafe extern "C" fn ekt_thinker_create(
         // SAFETY: NULL rejected; liveness is caller contract.
         let b = unsafe { brain.as_ref() }
             .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
-        let t =
-            CpuThinker::with_threads(&b.inner, max_batch, max_trace, threads).map_err(map_err)?;
+        let t = CpuThinker::with_threads(&b.inner, max_batch, max_trace, core_threads(threads))
+            .map_err(map_err)?;
         let compact = compact_buf(max_batch.min(COMPACT_DEFAULT_ROWS) as usize)?;
         let handle = Box::into_raw(Box::new(EktThinker { inner: t, compact }));
         // SAFETY: as above.
         unsafe { out.write(handle) };
         Ok(())
     })
+}
+
+/// The C API's `threads` as `CpuThinker::with_threads` takes it. In C, `0`
+/// is the calling thread alone, as `1` is: a zeroed config struct or a
+/// forgotten argument must not start threads in a game whose engine
+/// forbids a library its own. One per core is asked for by name
+/// (`EKT_THREADS_PER_CORE`), which is the Rust API's `0`.
+pub(crate) fn core_threads(threads: u32) -> u32 {
+    match threads {
+        0 => 1,
+        EKT_THREADS_PER_CORE => 0,
+        n => n,
+    }
 }
 
 /// Threads that decide each plain `ekt_think` call: 1 plus the worker
@@ -4883,7 +5031,8 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 /// Refused before anything is decided: a `struct_size` that is not a size
 /// of `EktThinkArgs` (see its Versioning note), or bytes past this
 /// library's struct that are not 0, a non-zero `reserved` word, an unknown
-/// `flags` bit, an unknown `input_format`, a `why_size` that is not a
+/// `flags` bit, an unknown `input_format`, rows that are not exactly
+/// `batch_rows` rows long (`EKT_STATUS_SHAPE_MISMATCH`), a `why_size` that is not a
 /// published `EktWhy` size, a candidate run past the end of
 /// `candidate_list` or longer than `EKT_MAX_RUN_CANDIDATES`, a candidate's
 /// reserved word set. A row with an outcome above `EKT_OUTCOME_FAILED`
@@ -4895,7 +5044,11 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 /// (`EKT_STATUS_NPC_ORDER`), and a tick (`pulse` with a life table, else
 /// `state_version`) not greater than the last checked call's on this
 /// thinker (`EKT_STATUS_TICK_NOT_ADVANCING`). `ekt_restore` puts the
-/// thinker's last tick back with the rest of a snapshot.
+/// thinker's last tick back with the rest of a snapshot. A game that goes
+/// back without a snapshot (a loaded save, a new match) sets
+/// `EKT_THINK_RESET_TICK` on the first call after it: that call's tick is
+/// accepted and becomes the last tick. Not on every call: that is the tick
+/// check turned off.
 ///
 /// Threads: a thinker with worker threads splits only a call with no
 /// option set (the report says `used_threads = 1`); a call with any option
@@ -4905,10 +5058,8 @@ pub unsafe extern "C" fn ekt_thinker_destroy(thinker: *mut EktThinker) {
 ///
 /// Replays: `ekt_replay_record_think` records a call with every option
 /// (replay format 12). The report says which options a call used
-/// (`think_options`); `ekt_replay_record` and `ekt_replay_record_life`
-/// have no room for them and refuse such a call
-/// (`EKT_STATUS_INVALID_ARGUMENT`). A why snapshot changes no decision and
-/// is not recorded.
+/// (`think_options`). A why snapshot changes no decision and is not
+/// recorded.
 ///
 /// # Safety
 /// `thinker` a live handle used by one thread; `args` valid for
@@ -5026,13 +5177,19 @@ impl EktThinkArgs {
         outcomes: ptr::null(),
         out_why: ptr::null_mut(),
         flags: 0,
-        reserved2: [0; 7],
+        out_row_status: ptr::null_mut(),
+        #[cfg(target_pointer_width = "32")]
+        out_row_status_pad: 0,
+        out_modes: ptr::null_mut(),
+        #[cfg(target_pointer_width = "32")]
+        out_modes_pad: 0,
+        reserved2: [0; 5],
     };
 
     /// The smaller `struct_size`s accepted (an older header's): where each
     /// field from `out_traces` on starts. A size ending at `flags` (a
     /// header from before it) reads `flags` as 0: the checks on.
-    const FIELD_STARTS: [usize; 19] = {
+    const FIELD_STARTS: [usize; 21] = {
         use std::mem::offset_of;
         [
             offset_of!(Self, out_traces),
@@ -5053,6 +5210,8 @@ impl EktThinkArgs {
             offset_of!(Self, outcomes),
             offset_of!(Self, out_why),
             offset_of!(Self, flags),
+            offset_of!(Self, out_row_status),
+            offset_of!(Self, out_modes),
             offset_of!(Self, reserved2),
         ]
     };
@@ -5105,16 +5264,159 @@ unsafe fn read_think_args(args: *const EktThinkArgs) -> Result<EktThinkArgs, Ekt
             size.min(known),
         );
     }
-    if a.reserved2 != [0; 7] {
+    if a.reserved2 != [0; 5] {
         return Err(fail(EktStatus::InvalidArgument, "args->reserved2 is not 0"));
     }
-    if a.flags & !EKT_THINK_UNCHECKED != 0 {
+    #[cfg(target_pointer_width = "32")]
+    if a.out_row_status_pad != 0 || a.out_modes_pad != 0 {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "args: the pad word after out_row_status or out_modes is not 0",
+        ));
+    }
+    if a.flags & !(EKT_THINK_UNCHECKED | EKT_THINK_RESET_TICK | EKT_THINK_STRICT) != 0 {
         return Err(fail(
             EktStatus::InvalidArgument,
             "args->flags has an unknown bit",
         ));
     }
     Ok(a)
+}
+
+/// The rows of an `ekt_think` call are exactly the batch: `given` values
+/// for `rows` rows of `width`. A buffer of another length means the
+/// caller's row width and the brain's disagree (or its row count and
+/// `batch_rows` do): deciding the rows that happen to fit would hide it.
+///
+/// Out of line, like the two copies below: a think call must fit a small
+/// job-thread stack, and in an unoptimised build every local of
+/// `think_with_args` is in its frame for the whole call.
+#[inline(never)]
+fn check_input_len(
+    float_rows: bool,
+    given: usize,
+    rows: usize,
+    width: usize,
+) -> Result<(), EktStatus> {
+    if rows.checked_mul(width) == Some(given) {
+        return Ok(());
+    }
+    Err(fail_fmt(
+        EktStatus::ShapeMismatch,
+        format_args!(
+            "{} is {given} values; batch_rows {rows} rows of {width} need exactly {}",
+            if float_rows {
+                "inputs.len"
+            } else {
+                "fixed_input_len"
+            },
+            rows as u128 * width as u128,
+        ),
+    ))
+}
+
+/// No output byte range of a think call overlaps an input's or another
+/// output's (empty ranges aside).
+#[inline(never)]
+fn check_outputs_apart(outs: &[(usize, usize)], ins: &[(usize, usize)]) -> Result<(), EktStatus> {
+    let nonempty = |r: &(usize, usize)| r.1 > r.0;
+    for (i, o) in outs.iter().enumerate().filter(|(_, o)| nonempty(o)) {
+        let clash = ins.iter().filter(|r| nonempty(r)).any(|r| overlaps(*o, *r))
+            || outs[i + 1..]
+                .iter()
+                .filter(|r| nonempty(r))
+                .any(|r| overlaps(*o, *r));
+        if clash {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "an output of args overlaps an input or another output",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The pointer checks of `args` that need no slice: no output overlaps an
+/// input or another output, and the two per-row status arrays are aligned.
+/// `b` is `batch_rows`; `in_range` the input rows' bytes; `runs`,
+/// `outcomes` and `residents` what the call reads of those arrays.
+#[inline(never)]
+fn check_args_apart(
+    a: &EktThinkArgs,
+    b: usize,
+    in_range: (usize, usize),
+    runs: bool,
+    outcomes: bool,
+    residents: usize,
+) -> Result<(), EktStatus> {
+    let rows_if = |set: bool| if set { b } else { 0 };
+    let outs = [
+        range_of(a.out_decisions, b)?,
+        range_of(a.out_candidate, rows_if(!a.out_candidate.is_null()))?,
+        range_of(a.out_why, rows_if(!a.out_why.is_null()))?,
+        range_of(a.out_traces, a.max_traces_out)?,
+        range_of(a.out_report, usize::from(!a.out_report.is_null()))?,
+        range_of(a.out_row_status, rows_if(!a.out_row_status.is_null()))?,
+        range_of(a.out_modes, rows_if(!a.out_modes.is_null()))?,
+    ];
+    let ins = [
+        in_range,
+        range_of(a.npcs, b)?,
+        range_of(a.candidate_runs, rows_if(runs))?,
+        range_of(a.candidate_list, a.candidate_count)?,
+        range_of(a.outcomes, rows_if(outcomes))?,
+        range_of(a.residents, residents)?,
+    ];
+    check_outputs_apart(&outs, &ins)?;
+    if !a.out_row_status.is_aligned() {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "out_row_status is misaligned for its element type",
+        ));
+    }
+    if !a.out_modes.is_aligned() {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "out_modes is misaligned for its element type",
+        ));
+    }
+    Ok(())
+}
+
+/// `EktThinkArgs::out_row_status` and `out_modes` after the call: the
+/// thinker keeps a status and a mode per row of the call it just decided
+/// (a range call: per row of the range), written at `lo..lo + n` of the
+/// caller's arrays. The slices are made here, after the think call, so they
+/// are not in `think_with_args`'s frame while it runs.
+///
+/// # Safety
+/// Each pointer NULL, or aligned ([`check_args_apart`]) and valid for
+/// `lo + n` writes that nothing else uses during the call.
+#[inline(never)]
+unsafe fn copy_row_status_and_modes(
+    thinker: &CpuThinker,
+    status: *mut u32,
+    modes: *mut EktModeState,
+    lo: usize,
+    n: usize,
+) {
+    if !status.is_null() {
+        // SAFETY: the function's contract.
+        let out = unsafe { std::slice::from_raw_parts_mut(status.add(lo), n) };
+        for (d, &s) in out.iter_mut().zip(thinker.row_status()) {
+            *d = s as u32;
+        }
+    }
+    if !modes.is_null() {
+        // SAFETY: the function's contract; `EktModeState` mirrors the core
+        // type.
+        let out = unsafe {
+            std::slice::from_raw_parts_mut(modes.cast::<ekit_core::ModeState>().add(lo), n)
+        };
+        for (d, &m) in out.iter_mut().zip(thinker.row_modes()) {
+            *d = m;
+        }
+    }
 }
 
 unsafe fn think_with_args(
@@ -5127,8 +5429,23 @@ unsafe fn think_with_args(
     let rep = match range {
         None => p.th.think(p.brain, p.args, p.out),
         Some((first, count)) => p.th.think_range(p.brain, p.args, p.out, first, count),
-    }
-    .map_err(map_err)?;
+    };
+    let rep = match rep {
+        Ok(rep) => rep,
+        Err(e) => {
+            if matches!(e, CoreError::BadRow { .. }) {
+                // The rows were looked at: every row's status is known.
+                // SAFETY: as below.
+                unsafe {
+                    copy_row_status_and_modes(p.th, p.out_row_status, ptr::null_mut(), p.lo, p.n)
+                };
+            }
+            return Err(map_err(e));
+        }
+    };
+    // SAFETY: checked by `check_args_apart`; `lo + n <= b` entries valid
+    // by contract, apart from every other array.
+    unsafe { copy_row_status_and_modes(p.th, p.out_row_status, p.out_modes, p.lo, p.n) };
     let traces = p.th.traces();
     let n_copy = traces.len().min(p.max_traces_out);
     if n_copy > 0 {
@@ -5170,6 +5487,11 @@ struct PreparedThink<'a> {
     out_traces: *mut EktTraceEntry,
     max_traces_out: usize,
     out_report: *mut EktThinkReport,
+    out_row_status: *mut u32,
+    out_modes: *mut EktModeState,
+    /// The rows this call writes: `lo..lo + n` of the caller's arrays.
+    lo: usize,
+    n: usize,
 }
 
 /// `think_with_args`'s checks. Its own function so that its locals are off
@@ -5276,6 +5598,11 @@ unsafe fn prepare_think<'a>(
         }
     };
     debug_assert!(float_rows == matches!(inputs, Inputs::F32(_)));
+    let width = match ad {
+        Some(_) => a.row_stride,
+        None => br.inner.feature_count() as usize,
+    };
+    check_input_len(float_rows, inputs.len(), b, width)?;
     let npcs: &[NpcCandidates] =
         unsafe { aligned_slice(a.npcs.cast::<NpcCandidates>(), b, "npcs")? };
     let runs: Option<&[ekit_core::CandidateRun]> = if a.candidate_runs.is_null() {
@@ -5325,41 +5652,14 @@ unsafe fn prepare_think<'a>(
         return Err(fail(EktStatus::InvalidArgument, "out_traces is misaligned"));
     }
     // No output may overlap an input or another output.
-    let outs = [
-        range_of(a.out_decisions, b)?,
-        range_of(
-            a.out_candidate,
-            if a.out_candidate.is_null() { 0 } else { b },
-        )?,
-        range_of(a.out_why, if a.out_why.is_null() { 0 } else { b })?,
-        range_of(a.out_traces, a.max_traces_out)?,
-        range_of(a.out_report, usize::from(!a.out_report.is_null()))?,
-    ];
-    let ins_r = [
+    check_args_apart(
+        &a,
+        b,
         in_range,
-        range_of(a.npcs, b)?,
-        range_of(a.candidate_runs, if runs.is_some() { b } else { 0 })?,
-        range_of(a.candidate_list, a.candidate_count)?,
-        range_of(a.outcomes, if outcomes.is_some() { b } else { 0 })?,
-        range_of(a.residents, residents.len())?,
-    ];
-    let nonempty = |r: &(usize, usize)| r.1 > r.0;
-    for (i, o) in outs.iter().enumerate().filter(|(_, o)| nonempty(o)) {
-        let clash = ins_r
-            .iter()
-            .filter(|r| nonempty(r))
-            .any(|r| overlaps(*o, *r))
-            || outs[i + 1..]
-                .iter()
-                .filter(|r| nonempty(r))
-                .any(|r| overlaps(*o, *r));
-        if clash {
-            return Err(fail(
-                EktStatus::InvalidArgument,
-                "an output of args overlaps an input or another output",
-            ));
-        }
-    }
+        runs.is_some(),
+        outcomes.is_some(),
+        residents.len(),
+    )?;
     // The `&mut` output slices cover only the rows this call writes
     // (`first..first + count`): `ekt_think_range` workers share the
     // caller's output arrays, so a slice over the whole batch would alias
@@ -5391,7 +5691,9 @@ unsafe fn prepare_think<'a>(
     let mut targs = ThinkArgs::new(npcs, inputs)
         .maybe_adapter(ad, a.row_stride)
         .state_version(a.state_version)
-        .checked(a.flags & EKT_THINK_UNCHECKED == 0);
+        .checked(a.flags & EKT_THINK_UNCHECKED == 0)
+        .reset_tick(a.flags & EKT_THINK_RESET_TICK != 0)
+        .strict(a.flags & EKT_THINK_STRICT != 0);
     if let Some(r) = runs {
         targs = targs.candidates(r, list);
     }
@@ -5416,6 +5718,10 @@ unsafe fn prepare_think<'a>(
         out_traces: a.out_traces,
         max_traces_out: a.max_traces_out,
         out_report: a.out_report,
+        out_row_status: a.out_row_status,
+        out_modes: a.out_modes,
+        lo,
+        n,
     })
 }
 
@@ -6548,9 +6854,9 @@ pub unsafe extern "C" fn ekt_life_clear_recorded(
 /// Copy the whole state of the `count` residents in `residents` into
 /// `out_words`, `EKT_LIFE_ROW_WORDS` opaque words each, in order
 /// (`out_len` words in all, at least `count * EKT_LIFE_ROW_WORDS`). Call it
-/// right before `ekt_thinker_think_life` with the call's residents: that is
-/// the `life_before` of `ekt_replay_record_life` (and of a live-stream life
-/// record). Allocates nothing.
+/// right before a think call with a life table, with the call's residents:
+/// that is the `life_before` of `ekt_replay_record_think` (and of a
+/// live-stream life record). Allocates nothing.
 ///
 /// # Safety
 /// `life` must be a live handle; `residents` valid for `count` reads;
@@ -8876,7 +9182,8 @@ pub unsafe extern "C" fn ekt_replay_record_life(
 /// (`out_decisions`) and its report (`out_report`, required), plus what the
 /// args do not hold: `before`, the decisions the call started from
 /// (`batch_rows`, copied before the call: `out_decisions` is in/out);
-/// `modes`, each row's mode after the call (`ekt_thinker_modes`), or NULL;
+/// `modes`, each row's mode after the call (the array the call filled
+/// through `args->out_modes`), or NULL;
 /// and for a life call (`args->life` set) `life_before`, each row's resident
 /// state before the call (`batch_rows * EKT_LIFE_ROW_WORDS` words from
 /// `ekt_life_save_rows`), the states after are read from `args->life` now.
@@ -8885,8 +9192,8 @@ pub unsafe extern "C" fn ekt_replay_record_life(
 /// (`EKT_REPLAY_MISMATCH_CANDIDATE`) and the resident states bit for bit.
 /// The why snapshot (`out_why`) and traces are not recorded. A call with
 /// none of candidates, outcomes, chosen candidates or fixed-point rows is
-/// stored as `ekt_replay_record`, `_modes` or `_life` would store it, so
-/// the file keeps its older format. `args->adapter` must be the replay's
+/// stored in the format the older record calls wrote (replay formats 7 to
+/// 11), so the file keeps its older format. `args->adapter` must be the replay's
 /// adapter (the one given to `ekt_replay_create`, or one equal to it):
 /// `EKT_STATUS_INVALID_ARGUMENT` otherwise (also for NULL), since the
 /// replay re-decides every call with its own adapter. `row_stride` must be
@@ -8896,8 +9203,8 @@ pub unsafe extern "C" fn ekt_replay_record_life(
 /// recorded. A batch decided with
 /// `ekt_think_range` is recorded once, whole, after every range returned:
 /// the whole batch's `args` (as given to the ranges), `before` copied
-/// before the first range ran, `modes` gathered from each worker's
-/// `ekt_thinker_modes` into the batch's slots (or NULL), and `out_report`
+/// before the first range ran, `modes` as the ranges filled it through
+/// `out_modes` (or NULL), and `out_report`
 /// pointing at one report that sums the ranges' `rows_processed`,
 /// `rows_failed` and `rows_no_legal`, with their (shared) `state_version`
 /// and `think_options`. Drops the oldest records to make room; a call
@@ -8970,6 +9277,15 @@ pub unsafe extern "C" fn ekt_replay_record_think(
                 _ => return Err(fail(EktStatus::InvalidArgument, "unknown input_format")),
             }
         };
+        // The rule `ekt_think` applies (the args carry the replay's adapter,
+        // so the width is `row_stride`); the core checks it again, with the
+        // stride against the adapter's field count.
+        check_input_len(
+            a.input_format == EKT_INPUT_F32,
+            inputs.len(),
+            b,
+            a.row_stride,
+        )?;
         let npcs: &[NpcCandidates] =
             unsafe { aligned_slice(a.npcs.cast::<NpcCandidates>(), b, "npcs")? };
         let after: &[Decision] =
