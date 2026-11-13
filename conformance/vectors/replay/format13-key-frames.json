@@ -1,0 +1,31 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.6.0",
+  "id": "replay/format13-key-frames",
+  "kind": "replay",
+  "description": "Forty calls of the sample battle in format 13: a key frame starts the file and again after 32 decision records.",
+  "covers": ["replay format 13", "replay frames", "key frames"],
+  "file": "format13-key-frames.uaereplay",
+  "bytes": 28510,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 40,
+      "rows": 240,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "first_mismatch_kind": 0,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 13,
+    "math_version": 3,
+    "records": 40,
+    "mode_records": 0,
+    "perception_records": 0,
+    "think_records": 0,
+    "after_digest_fnv1a64": "0x969548871c0b30a8"
+  }
+}

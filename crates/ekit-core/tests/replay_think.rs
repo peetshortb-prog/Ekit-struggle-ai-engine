@@ -208,9 +208,12 @@ fn every_option_records_writes_reads_and_re_decides_with_no_mismatch() {
     let mut log = ReplayLog::new(&brain, &ad, 1 << 22, 24).unwrap();
     record_battle(&mut log, &brain, &ad, 9);
     assert_eq!((log.records(), log.dropped()), (9, 0));
-    let bytes = log.to_bytes();
+    // The log writes format 13; expanded it is the format-12 file.
+    let compact = log.to_bytes();
+    assert_eq!(u32::from_le_bytes(compact[8..12].try_into().unwrap()), 13);
+    assert_eq!(REPLAY_FORMAT_VERSION, 13);
+    let bytes = ekit_core::expand_replay(&compact).unwrap();
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 12);
-    assert_eq!(REPLAY_FORMAT_VERSION, 12);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.records.len(), 9);
     for (t, r) in file.records.iter().enumerate() {
@@ -250,7 +253,7 @@ fn a_tampered_candidate_or_chosen_index_in_the_file_is_caught() {
     let (brain, ad) = load();
     let mut log = ReplayLog::new(&brain, &ad, 1 << 22, 24).unwrap();
     record_battle(&mut log, &brain, &ad, 6);
-    let bytes = log.to_bytes();
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     // Record 4's first row that chose a candidate: change that candidate's
     // id in the file.
@@ -418,7 +421,7 @@ fn calls_without_options_keep_the_older_records_and_formats() {
         .checked(true);
         log.record_think(&call).unwrap();
     }
-    let bytes = log.to_bytes();
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
     // A plain RECD record: the file stays format 6, readable by older
     // engines.
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 6);
@@ -445,7 +448,7 @@ fn a_think_record_in_an_older_format_or_with_unknown_flags_is_refused() {
     let (brain, ad) = load();
     let mut log = ReplayLog::new(&brain, &ad, 1 << 22, 24).unwrap();
     record_battle(&mut log, &brain, &ad, 2);
-    let bytes = log.to_bytes();
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
     let mut old = bytes.clone();
     old[8..12].copy_from_slice(&11u32.to_le_bytes());
     let err = ReplayFile::from_bytes(&old).unwrap_err();
@@ -470,7 +473,7 @@ fn a_think_record_whose_inputs_are_not_rows_times_row_stride_is_refused() {
     let (brain, ad) = load();
     let mut log = ReplayLog::new(&brain, &ad, 1 << 22, 24).unwrap();
     record_battle(&mut log, &brain, &ad, 2);
-    let bytes = log.to_bytes();
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
     // The first record's row_stride word (word 2): in_len no longer fits.
     let body = bytes.len() - u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize * 4;
     let mut bad = bytes.clone();
@@ -545,7 +548,7 @@ fn tiny_think_file() -> Vec<u8> {
         .out_candidate(&chosen)
         .modes(th.row_modes());
     log.record_think(&call).unwrap();
-    log.to_bytes()
+    ekit_core::expand_replay(&log.to_bytes()).unwrap()
 }
 
 /// Decode `bytes` (and replay it when it decodes) on this thread; the

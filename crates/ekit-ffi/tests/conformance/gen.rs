@@ -479,6 +479,7 @@ pub fn generate() -> Out {
                 "spec/decision-math-v3.md".into(),
                 "spec/replay-v7.md".into(),
                 "spec/replay-v12.md".into(),
+                "spec/replay-v13.md".into(),
                 "spec/perception-v1.md".into(),
                 "spec/aihash-v1.md".into(),
             ]),
@@ -4001,7 +4002,7 @@ fn check_memory_rows(table: &MemoryTable, inputs: &[PerceiveInput]) {
     t.perceive_recorded(&mut log, &PerceptionBinding::default(), NO_ID, inputs, &[])
         .unwrap();
     // The record holds the rows before the call: compare with `table`.
-    let bytes = log.to_bytes();
+    let bytes = legacy(&log);
     let words: Vec<u32> = bytes
         .as_chunks::<4>()
         .0
@@ -4074,36 +4075,148 @@ fn modes_replay_calls(pulses: u64) -> (Brain, ObservationAdapter, Vec<Rec>) {
     (brain, ad, recs)
 }
 
+/// The log's file in the format of its records before format 13: what the
+/// format-12 writer wrote (`expand_replay` of the engine's format-13 file).
+fn legacy(log: &ReplayLog) -> Vec<u8> {
+    let compact = log.to_bytes();
+    let old = ekit_core::expand_replay(&compact).unwrap();
+    // The spec's frame decoder gives back the same records word for word.
+    let words = u32::from_le_bytes(old[32..36].try_into().unwrap()) as usize;
+    assert_eq!(spec_expand13(&compact), old[old.len() - 4 * words..]);
+    old
+}
+
 /// The spec encoder against `ReplayLog::to_bytes` for every record kind
-/// the engine writes (the vectors are generated from the same calls).
+/// the engine writes (the vectors are generated from the same calls): the
+/// engine writes format 13, which expands, by the engine and by the
+/// spec's own frame decoder, to exactly what the spec encoder writes.
 pub fn spec_encoder_matches_engine() {
     let brain = Brain::from_text(&curved_sample()).unwrap();
     let ad = ObservationAdapter::from_text(SAMPLE_ADAPTER, &brain).unwrap();
     let recs = small_battle(&brain, &ad, 4, 6);
     assert_eq!(
-        log_of(&brain, &ad, &recs, 1 << 20).to_bytes(),
+        legacy(&log_of(&brain, &ad, &recs, 1 << 20)),
         encode_replay(6, &brain, &ad.to_text(&brain), &recs, 0),
         "plain records (RECD, format 6)"
     );
-    // A ring that wrapped and dropped records writes the same layout.
-    let wrapped = log_of(&brain, &ad, &recs, 2 * (6 * (5 + 289 + 10) + 16) * 4);
+    // A ring that wrapped and dropped records holds the latest ones (the
+    // smallest ring that takes a record: it keeps one).
+    let min = (4..1 << 16)
+        .step_by(4)
+        .find(|&c| ReplayLog::new(&brain, &ad, c, 6).is_ok())
+        .unwrap();
+    let wrapped = log_of(&brain, &ad, &recs, min);
+    let k = wrapped.dropped() as usize;
+    assert!(k > 0);
     assert_eq!(
-        wrapped.to_bytes(),
-        encode_replay(6, &brain, &ad.to_text(&brain), &recs[2..], 2),
+        legacy(&wrapped),
+        encode_replay(6, &brain, &ad.to_text(&brain), &recs[k..], k as u32),
         "a wrapped ring"
     );
     let (mbrain, mad, mrecs) = modes_replay_calls(8);
     assert_eq!(
-        log_of(&mbrain, &mad, &mrecs, 1 << 20).to_bytes(),
+        legacy(&log_of(&mbrain, &mad, &mrecs, 1 << 20)),
         encode_replay(6, &mbrain, &mad.to_text(&mbrain), &mrecs, 0),
         "mode records (RECM, format 6)"
     );
     let (plog, pbrain, pad, precs) = perception_replay(8);
     assert_eq!(
-        plog.to_bytes(),
+        legacy(&plog),
         encode_replay(7, &pbrain, &pad.to_text(&pbrain), &precs, 0),
         "perception records (RECP, format 7)"
     );
+}
+
+/// The records of a format-13 file as format-12 words, decoded straight
+/// from `spec/replay-v13.md` sections 2 and 3 (independent of the
+/// engine's decoder; it trusts its input).
+fn spec_expand13(file: &[u8]) -> Vec<u8> {
+    let u32_at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    assert_eq!(u32_at(file, 8), 13);
+    let body = file.len() - 4 * u32_at(file, 32) as usize;
+    let varint = |b: &[u8], at: &mut usize| {
+        let (mut v, mut s) = (0u32, 0);
+        loop {
+            let x = b[*at];
+            *at += 1;
+            v |= u32::from(x & 0x7f) << s;
+            s += 7;
+            if x & 0x80 == 0 {
+                return v;
+            }
+        }
+    };
+    // Bases by class (decision, perception, life event), by section.
+    let mut bases: [Vec<Vec<u32>>; 3] = Default::default();
+    let mut words: Vec<u32> = Vec::new();
+    let mut at = body;
+    while at < file.len() {
+        assert_eq!(u32_at(file, at), 0x5245_435a);
+        let marker = u32_at(file, at + 4);
+        if u32_at(file, at + 8) & 1 != 0 {
+            bases = Default::default();
+        }
+        let n = u32_at(file, at + 12) as usize;
+        let class = match marker {
+            0x5245_4350 => 1,
+            0x5245_434f => 2,
+            _ => 0,
+        };
+        let (mut p, end) = (at + 16, at + 16 + n);
+        let mut s = 0;
+        while p < end {
+            let len = varint(file, &mut p) as usize;
+            let mode = file[p];
+            p += 1;
+            if bases[class].len() <= s {
+                bases[class].resize(s + 1, Vec::new());
+            }
+            let base = bases[class][s].clone();
+            let b = |i: usize| base.get(i).copied().unwrap_or(0);
+            let mut sec = Vec::with_capacity(len);
+            if mode == 1 {
+                for _ in 0..len {
+                    sec.push(u32_at(file, p));
+                    p += 4;
+                }
+            }
+            while sec.len() < len {
+                let z = varint(file, &mut p) as usize;
+                let k = varint(file, &mut p) as usize;
+                for _ in 0..z {
+                    sec.push(b(sec.len()));
+                }
+                let mut j = 0;
+                while j < k {
+                    let tag = file[p];
+                    p += 1;
+                    for c in [tag & 15, tag >> 4].into_iter().take((k - j).min(2)) {
+                        // Classes 1 to 4: low bytes; 5 to 7: high bytes; 8: all ones.
+                        let (nb, shift) = match c {
+                            0 | 8 => (0, 0),
+                            1..=4 => (c as usize, 0),
+                            _ => (c as usize - 4, 32 - 8 * (c as u32 - 4)),
+                        };
+                        let mut w = [0u8; 4];
+                        w[..nb].copy_from_slice(&file[p..p + nb]);
+                        p += nb;
+                        let x = if c == 8 {
+                            u32::MAX
+                        } else {
+                            u32::from_le_bytes(w) << shift
+                        };
+                        sec.push(b(sec.len()) ^ x);
+                    }
+                    j += 2;
+                }
+            }
+            words.extend_from_slice(&sec);
+            bases[class][s] = sec;
+            s += 1;
+        }
+        at += (16 + n).div_ceil(4) * 4;
+    }
+    words.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
 /// Four `ekt_think` calls of the sample role with options, recorded with
@@ -4216,7 +4329,7 @@ fn think_replay() -> (Brain, ObservationAdapter, Vec<Rec>) {
         });
     }
     assert_eq!(
-        log.to_bytes(),
+        legacy(&log),
         encode_replay(12, &brain, &ad.to_text(&brain), &recs, 0),
         "the spec's RECT layout differs from ReplayLog::to_bytes"
     );
@@ -4230,7 +4343,7 @@ fn replay_vectors(out: &mut Out) {
     let recs = small_battle(&brain, &ad, 4, 6);
 
     // A log without modes or perception is written as format 6.
-    let from_log = log_of(&brain, &ad, &recs, 1 << 20).to_bytes();
+    let from_log = legacy(&log_of(&brain, &ad, &recs, 1 << 20));
     assert_eq!(
         from_log,
         encode_replay(6, &brain, &ad_text, &recs, 0),
@@ -4252,14 +4365,14 @@ fn replay_vectors(out: &mut Out) {
             encode_replay(f, &brain, &ad_text, &recs, 0),
         );
     }
-    // A ring that dropped its oldest records.
-    let small = log_of(&brain, &ad, &recs, 2 * (6 * (5 + 289 + 10) + 16) * 4);
+    // A ring that dropped its oldest records (as the format-6 writer wrote
+    // a ring of two records).
     replay_vector(
         out,
         "format6-dropped",
         "A ring too small for every call: the oldest records were dropped and the header counts them.",
         &["replay format 6", "replay dropped"],
-        small.to_bytes(),
+        encode_replay(6, &brain, &ad_text, &recs[2..], 2),
     );
     // A record whose stored decision differs from what the pair decides.
     let mut tampered: Vec<Rec> = small_battle(&brain, &ad, 3, 6);
@@ -4275,7 +4388,7 @@ fn replay_vectors(out: &mut Out) {
     // Modes: RECM records carry each row's mode after the call.
     let (mbrain, mad, mrecs) = modes_replay_calls(8);
     let mad_text = mad.to_text(&mbrain);
-    let mlog = log_of(&mbrain, &mad, &mrecs, 1 << 20).to_bytes();
+    let mlog = legacy(&log_of(&mbrain, &mad, &mrecs, 1 << 20));
     assert_eq!(
         mlog,
         encode_replay(6, &mbrain, &mad_text, &mrecs, 0),
@@ -4305,7 +4418,7 @@ fn replay_vectors(out: &mut Out) {
     // Perception: RECP records before the call they feed.
     let (plog, pbrain, pad, precs) = perception_replay(8);
     let pad_text = pad.to_text(&pbrain);
-    let pbytes = plog.to_bytes();
+    let pbytes = legacy(&plog);
     assert_eq!(
         pbytes,
         encode_replay(7, &pbrain, &pad_text, &precs, 0),
@@ -4378,6 +4491,113 @@ fn replay_vectors(out: &mut Out) {
         &["replay format 12", "replay think", "replay mismatch", "candidate index"],
         encode_replay(12, &tbrain, &tad_text, &tc, 0),
     );
+
+    // Format 13: the same calls in compact frames (spec/replay-v13.md).
+    let c13 = log_of(&brain, &ad, &recs, 1 << 20).to_bytes();
+    replay_vector(
+        out,
+        "format13-battle",
+        "The format6-battle calls as the engine writes them today (format 13): each record in a frame, the first a key frame, the others XORed with the record before and coded sparsely; the check expands them to the format-12 records and re-decides them bit for bit.",
+        &["replay format 13", "replay frames"],
+        c13.clone(),
+    );
+    let long = log_of(&brain, &ad, &small_battle(&brain, &ad, 40, 6), 1 << 20).to_bytes();
+    replay_vector(
+        out,
+        "format13-key-frames",
+        "Forty calls of the sample battle in format 13: a key frame starts the file and again after 32 decision records.",
+        &["replay format 13", "replay frames", "key frames"],
+        long,
+    );
+    replay_vector(
+        out,
+        "format13-modes",
+        "The format6-modes calls in format 13: RECM records in frames.",
+        &["replay format 13", "replay modes"],
+        log_of(&mbrain, &mad, &mrecs, 1 << 20).to_bytes(),
+    );
+    replay_vector(
+        out,
+        "format13-perception",
+        "The format7-perception scenario in format 13: perception frames are coded against the previous perception frame, decision frames against the previous decision frame.",
+        &["replay format 13", "replay perception"],
+        plog.to_bytes(),
+    );
+    replay_vector(
+        out,
+        "format13-think",
+        "The format12-think file upgraded to format 13 (upgrade_replay): RECT records in frames, Q48.16 inputs and every option.",
+        &["replay format 13", "replay think", "replay upgrade"],
+        ekit_core::upgrade_replay(&tbytes).unwrap(),
+    );
+    let min = (4..1 << 16)
+        .step_by(4)
+        .find(|&c| ReplayLog::new(&brain, &ad, c, 6).is_ok())
+        .unwrap();
+    replay_vector(
+        out,
+        "format13-dropped",
+        "The smallest ring that takes one call of 6 rows: it dropped whole key groups and holds the last call, starting with a key frame; the header counts the dropped calls.",
+        &["replay format 13", "replay dropped"],
+        log_of(&brain, &ad, &recs, min).to_bytes(),
+    );
+    // Malformed format-13 files.
+    let fbody = c13.len() - 4 * u32::from_le_bytes(c13[32..36].try_into().unwrap()) as usize;
+    let at = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let set = |o: usize, v: u32| {
+        let mut b = c13.clone();
+        b[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        b
+    };
+    let first = 16 + (at(&c13, fbody + 12) as usize).div_ceil(4) * 4;
+    let mut no_key = c13[..fbody].to_vec();
+    no_key.extend_from_slice(&c13[fbody + first..]);
+    let nk_words = ((no_key.len() - fbody) / 4) as u32;
+    no_key[24..28].copy_from_slice(&3u32.to_le_bytes());
+    no_key[32..36].copy_from_slice(&nk_words.to_le_bytes());
+    // The first section's mode byte: after its one-byte length.
+    let mut mode = c13.clone();
+    mode[fbody + 17] = 2;
+    for (name, bytes, what) in [
+        (
+            "frame-marker",
+            set(fbody, 0x5245_4344),
+            "a frame without its RECZ word",
+        ),
+        (
+            "frame-flags",
+            set(fbody + 8, 3),
+            "a frame flag bit no reader knows (2)",
+        ),
+        (
+            "frame-record-marker",
+            set(fbody + 4, 0x5245_4358),
+            "a frame holding an unknown record marker",
+        ),
+        (
+            "frame-cut-short",
+            set(fbody + 12, at(&c13, fbody + 12) + 4096),
+            "a frame whose payload runs past the end of the file",
+        ),
+        (
+            "first-frame-not-key",
+            no_key,
+            "a body whose first frame is a delta frame (no base to code against)",
+        ),
+        (
+            "frame-section-mode",
+            mode,
+            "a section mode no reader knows (2)",
+        ),
+    ] {
+        replay_vector(
+            out,
+            &format!("malformed-format13-{name}"),
+            &format!("A format-13 file with {what} is refused with a plain error, never a crash."),
+            &["replay error", "replay format 13"],
+            bytes,
+        );
+    }
 
     // Malformed files.
     let good = encode_replay(6, &brain, &ad_text, &recs, 0);

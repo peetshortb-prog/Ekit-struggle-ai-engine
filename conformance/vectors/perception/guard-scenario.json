@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.6.0",
   "id": "perception/guard-scenario",
   "kind": "perception",
   "description": "Three guards and a player walking past them (the default tuning): vision cones with light and cover, occlusion, a friend gaining familiarity, noises heard and not heard, a hit from the player, a guard searching; every output, the remembered characters and stimuli, the features written into raw rows and candidates, a marked spot, a reset row and search proposals.",

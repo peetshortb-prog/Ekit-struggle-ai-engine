@@ -1,0 +1,31 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.6.0",
+  "id": "replay/format13-perception",
+  "kind": "replay",
+  "description": "The format7-perception scenario in format 13: perception frames are coded against the previous perception frame, decision frames against the previous decision frame.",
+  "covers": ["replay format 13", "replay perception"],
+  "file": "format13-perception.uaereplay",
+  "bytes": 5384,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 8,
+      "rows": 24,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "first_mismatch_kind": 0,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 13,
+    "math_version": 3,
+    "records": 8,
+    "mode_records": 0,
+    "perception_records": 8,
+    "think_records": 0,
+    "after_digest_fnv1a64": "0x85b8ff9e9b9106e1"
+  }
+}

@@ -881,6 +881,9 @@ fn replays_record_every_think_option_and_re_decide_it() {
         EktStatus::Ok
     );
     let bytes = std::fs::read(path.to_str().unwrap()).unwrap();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 13);
+    // Expanded to format 12, the tampering below edits the stored words.
+    let bytes = ekit_core::expand_replay(&bytes).unwrap();
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 12);
     let rep = check_file(&path);
     assert_eq!((rep.records, rep.mismatched_records), (7, 0), "{rep:?}");

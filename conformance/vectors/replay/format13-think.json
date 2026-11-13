@@ -1,0 +1,31 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.6.0",
+  "id": "replay/format13-think",
+  "kind": "replay",
+  "description": "The format12-think file upgraded to format 13 (upgrade_replay): RECT records in frames, Q48.16 inputs and every option.",
+  "covers": ["replay format 13", "replay think", "replay upgrade"],
+  "file": "format13-think.uaereplay",
+  "bytes": 10306,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 4,
+      "rows": 64,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "first_mismatch_kind": 0,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 13,
+    "math_version": 3,
+    "records": 4,
+    "mode_records": 0,
+    "perception_records": 0,
+    "think_records": 4,
+    "after_digest_fnv1a64": "0x37cd7d2454d0a5b0"
+  }
+}

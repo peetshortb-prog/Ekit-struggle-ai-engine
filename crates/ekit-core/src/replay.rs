@@ -16,6 +16,9 @@
 
 use std::path::Path;
 
+mod frames;
+use frames::{Bases, FrameReader, FrameWriter};
+
 use crate::brain::Brain;
 use crate::brain::NO_ID;
 use crate::coord::SquadRow;
@@ -79,8 +82,18 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// action outcomes, fixed-point rows as their integers, the chosen
 /// candidates, the checks flag), with each row's mode and the life call
 /// (resident states before and after, pulse, node budget) when it had
-/// them; only a log that holds one is written as format 12.
-pub const REPLAY_FORMAT_VERSION: u32 = 12;
+/// them; only a log that holds one is written as format 12. Version 13
+/// (`spec/replay-v13.md`) keeps every record of format 12 but stores each
+/// in a compact frame: XORed with the previous record of its kind and coded
+/// sparsely, with a key frame every 32 calls. The log records frames into
+/// its ring, so the ring holds many more calls; every log with a record is
+/// written as format 13 ([`expand_replay`] gives back the older format,
+/// [`upgrade_replay`] turns an older file into format 13).
+pub const REPLAY_FORMAT_VERSION: u32 = 13;
+/// Format of a compact file (frames).
+const COMPACT_FORMAT: u32 = 13;
+/// The writer starts a key frame after this many decision records.
+const KEY_EVERY: u32 = 32;
 /// Format written when the log holds a routine record.
 pub const REPLAY_FORMAT_ROUTINE: u32 = 10;
 /// First replay format that may hold life records and events.
@@ -1429,49 +1442,122 @@ impl ReplayLog {
         self.dropped += 1;
     }
 
-    /// The whole log as one file: brain bytes, adapter text, then the records
-    /// oldest first. Call it off the pulse; it allocates the file image.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(64 + self.brain.len() + self.adapter.len() + self.len * 4);
+    /// The file header: format `version`, `words` body words.
+    fn head_bytes(&self, version: u32, words: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(36 + self.brain.len() + self.adapter.len());
         out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
-        // Format 12 when it holds think records; 11 when it holds life
-        // records or events (their rows carry
-        // the planner words), else 10 only with routine records, 9 only with
-        // squad records, 7 only with perception records: older readers still
-        // read every other log.
-        let version = if self.thinks > 0 {
-            THINK_FORMAT
-        } else if self.lives > 0 || self.life_ops > 0 {
-            LIFE_PLAN_FORMAT
-        } else if self.routines > 0 {
-            REPLAY_FORMAT_ROUTINE
-        } else if self.squad_records > 0 {
-            SQUAD_FORMAT
-        } else if self.perceptions > 0 {
-            7
-        } else {
-            6
-        };
-        out.extend_from_slice(&version.to_le_bytes());
-        out.extend_from_slice(&crate::dmath::DECISION_MATH_VERSION.to_le_bytes());
-        out.extend_from_slice(&(self.brain.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(self.adapter.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(self.records as u32).to_le_bytes());
-        out.extend_from_slice(&(self.dropped.min(u64::from(u32::MAX)) as u32).to_le_bytes());
-        out.extend_from_slice(&(self.len as u32).to_le_bytes());
+        for v in [
+            version,
+            crate::dmath::DECISION_MATH_VERSION,
+            self.brain.len() as u32,
+            self.adapter.len() as u32,
+            self.records as u32,
+            self.dropped.min(u64::from(u32::MAX)) as u32,
+            words as u32,
+        ] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
         out.extend_from_slice(&self.brain);
         out.extend_from_slice(self.adapter.as_bytes());
-        let cap = self.ring.len();
-        for i in 0..self.len {
-            out.extend_from_slice(&self.ring[(self.head + i) % cap].to_le_bytes());
-        }
         out
     }
 
-    /// Write [`Self::to_bytes`] to `path`.
+    /// The words of the record at ring word `at`.
+    fn words_at(&self, at: usize) -> usize {
+        let cap = self.ring.len();
+        let w = |k: usize| self.ring[(at + k) % cap];
+        let u = |k: usize| w(k) as usize;
+        match w(0) {
+            RECORD_MARKER_LIFE_OP => op_words(w(1)),
+            RECORD_MARKER_LIFE => {
+                life_record_words(u(1), u(3), w(HEAD_WORDS) & LIFE_FLAG_MODES != 0)
+            }
+            // The record was written with these counts: it fits the ring.
+            RECORD_MARKER_THINK => think_record_words(
+                u(1),
+                u(3),
+                w(HEAD_WORDS),
+                w(HEAD_WORDS + 1),
+                u(HEAD_WORDS + 2),
+            )
+            .unwrap_or(self.len),
+            RECORD_MARKER_ROUTINE => routine_record_words(u(1), u(3), u(HEAD_WORDS + 2)),
+            RECORD_MARKER_PERCEPTION => perception_words(u(1), u(2)),
+            m => {
+                let mw = match m {
+                    RECORD_MARKER_MODES => MODE_WORDS,
+                    RECORD_MARKER_SQUAD => 2 * SQUAD_WORDS,
+                    _ => 0,
+                };
+                HEAD_WORDS + u(3) + u(1) * (CAND_WORDS + 2 * DEC_WORDS + mw) + REPORT_WORDS
+            }
+        }
+    }
+
+    /// Code the ring's records, oldest first, as format-13 frames, handing
+    /// each frame to `emit`; the body's bytes. One record at a time: a
+    /// record that wraps the ring's end is copied once into a buffer.
+    fn frames<E>(
+        &self,
+        mut emit: impl FnMut(&[u8]) -> std::result::Result<(), E>,
+    ) -> std::result::Result<usize, E> {
+        let cap = self.ring.len();
+        let mut enc = FrameEncoder::default();
+        let mut buf = Vec::new();
+        let (mut at, mut left, mut bytes) = (self.head, self.len, 0);
+        while left > 0 {
+            let n = self.words_at(at);
+            let frame = if at + n <= cap {
+                enc.frame(&self.ring[at..at + n])
+            } else {
+                buf.clear();
+                buf.extend_from_slice(&self.ring[at..]);
+                buf.extend_from_slice(&self.ring[..n - (cap - at)]);
+                enc.frame(&buf)
+            };
+            emit(frame)?;
+            bytes += frame.len();
+            at = (at + n) % cap;
+            left -= n;
+        }
+        Ok(bytes)
+    }
+
+    /// The whole log as one file: brain bytes, adapter text, then the records
+    /// oldest first, as replay format 13 (compact frames, coded now from the
+    /// ring's plain records); a log with no record is the empty format-6
+    /// file (what live attach sends as its hello). Call it off the pulse; it
+    /// allocates the file image.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        if self.len == 0 {
+            return self.head_bytes(6, 0);
+        }
+        let mut out = self.head_bytes(COMPACT_FORMAT, 0);
+        let Ok(bytes) = self.frames(|f| {
+            out.extend_from_slice(f);
+            Ok::<(), std::convert::Infallible>(())
+        });
+        out[32..36].copy_from_slice(&((bytes / 4) as u32).to_le_bytes());
+        out
+    }
+
+    /// Write [`Self::to_bytes`] to `path`, frame by frame: the file is never
+    /// held whole in memory.
     pub fn write(&self, path: &Path) -> Result<()> {
-        std::fs::write(path, self.to_bytes())
-            .map_err(|e| CoreError::file("replay file", path, e.kind(), "cannot be written"))
+        use std::io::{Seek, SeekFrom, Write};
+        let fail =
+            |e: std::io::Error| CoreError::file("replay file", path, e.kind(), "cannot be written");
+        if self.len == 0 {
+            return std::fs::write(path, self.to_bytes()).map_err(fail);
+        }
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path).map_err(fail)?);
+        f.write_all(&self.head_bytes(COMPACT_FORMAT, 0))
+            .map_err(fail)?;
+        let bytes = self.frames(|fr| f.write_all(fr)).map_err(fail)?;
+        f.seek(SeekFrom::Start(32)).map_err(fail)?;
+        f.write_all(&((bytes / 4) as u32).to_le_bytes())
+            .map_err(fail)?;
+        f.flush().map_err(fail)
     }
 
     /// [`Self::to_bytes`] of the last `keep_calls` decision calls only
@@ -2149,6 +2235,288 @@ fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usiz
     Ok((record, total))
 }
 
+/// Parses records one at a time (formats 1 to 12; a format-13 frame's
+/// words are a format-12 record).
+struct Parser {
+    version: u32,
+    /// Candidate words per row.
+    cw: usize,
+    records: Vec<ReplayRecord>,
+    pending: Vec<PerceptionRecord>,
+    pending_ops: Vec<LifeOp>,
+}
+
+impl Parser {
+    /// Parse the record at the start of `w`: its words, and whether it is
+    /// a decision record (perception records and life events wait for the
+    /// next one).
+    fn one(&mut self, w: &[u32]) -> Result<(usize, bool)> {
+        let bad = |m: &'static str| CoreError::Replay(format!("replay file: {m}"));
+        if w[0] == RECORD_MARKER_LIFE_OP && self.version >= LIFE_FORMAT {
+            let op = *w.get(1).ok_or_else(|| bad("life event cut short"))?;
+            let n = op_words(op);
+            let rec = w.get(..n).ok_or_else(|| bad("life event cut short"))?;
+            self.pending_ops.push(match op {
+                OP_REMEMBER => LifeOp::Remember {
+                    resident: rec[2],
+                    event: rec[3],
+                },
+                OP_FORGET => LifeOp::Forget { resident: rec[2] },
+                OP_SET_FACTS if self.version >= LIFE_PLAN_FORMAT => LifeOp::SetFacts {
+                    resident: rec[2],
+                    facts: u64::from(rec[3]) | (u64::from(rec[4]) << 32),
+                },
+                _ => return Err(bad("unknown life event")),
+            });
+            return Ok((n, false));
+        }
+        if w[0] == RECORD_MARKER_PERCEPTION && self.version >= 7 {
+            let head = w
+                .get(..PHEAD_WORDS)
+                .ok_or_else(|| bad("perception record cut short"))?;
+            let (n, m) = (head[1] as usize, head[2] as usize);
+            let total = n
+                .checked_mul(ROW_WORDS + INPUT_WORDS)
+                .and_then(|x| m.checked_mul(NOISE_WORDS).and_then(|y| x.checked_add(y)))
+                .and_then(|x| x.checked_add(PHEAD_WORDS + CONFIG_WORDS + BINDING_WORDS))
+                .ok_or_else(|| bad("perception record cut short"))?;
+            let rec = w
+                .get(..total)
+                .ok_or_else(|| bad("perception record cut short"))?;
+            let mut q = PHEAD_WORDS;
+            let config: MemoryConfig = from_words(&rec[q..]);
+            q += CONFIG_WORDS;
+            let binding: PerceptionBinding = from_words(&rec[q..]);
+            q += BINDING_WORDS;
+            let mut memory_words = Vec::with_capacity(n * ROW_WORDS);
+            let mut inputs = Vec::with_capacity(n);
+            for _ in 0..n {
+                // Refuse rows no perceive call can produce here, so a
+                // decoded file is safe to re-run.
+                check_row_words(&rec[q..q + ROW_WORDS])
+                    .map_err(|_| bad("perception memory row out of range"))?;
+                memory_words.extend_from_slice(&rec[q..q + ROW_WORDS]);
+                q += ROW_WORDS;
+                inputs.push(from_words::<PerceiveInput>(&rec[q..]));
+                q += INPUT_WORDS;
+            }
+            let noises = (0..m)
+                .map(|i| from_words::<NoiseEvent>(&rec[q + i * NOISE_WORDS..]))
+                .collect();
+            self.pending.push(PerceptionRecord {
+                config,
+                binding,
+                first_row: head[3],
+                memory_words,
+                inputs,
+                noises,
+            });
+            return Ok((total, false));
+        }
+        if w[0] == RECORD_MARKER_THINK && self.version >= THINK_FORMAT {
+            let (mut rec, total) = decode_think(w, self.cw).map_err(bad)?;
+            rec.perception = std::mem::take(&mut self.pending);
+            rec.life_ops = std::mem::take(&mut self.pending_ops);
+            self.records.push(rec);
+            return Ok((total, true));
+        }
+        let head = w
+            .get(..HEAD_WORDS)
+            .ok_or_else(|| bad("record header cut short"))?;
+        let is_life = head[0] == RECORD_MARKER_LIFE && self.version >= LIFE_FORMAT;
+        let with_squad = head[0] == RECORD_MARKER_SQUAD && self.version >= SQUAD_FORMAT;
+        let with_routine =
+            head[0] == RECORD_MARKER_ROUTINE && self.version >= REPLAY_FORMAT_ROUTINE;
+        let mut with_modes = (head[0] == RECORD_MARKER_MODES && self.version >= 6) || with_routine;
+        if head[0] != RECORD_MARKER && !with_modes && !is_life && !with_squad {
+            return Err(bad("record marker missing"));
+        }
+        let mut q = HEAD_WORDS;
+        let mut pulse = 0u64;
+        let mut groups = 0usize;
+        if with_routine {
+            let x = w
+                .get(HEAD_WORDS..HEAD_WORDS + ROUTINE_HEAD_WORDS)
+                .ok_or_else(|| bad("record header cut short"))?;
+            pulse = u64::from(x[0]) | (u64::from(x[1]) << 32);
+            groups = x[2] as usize;
+            q = HEAD_WORDS + ROUTINE_HEAD_WORDS;
+        }
+        // Life rows: 34 words before format 11, then with the planner
+        // words (and the node budget in the header).
+        let (lhead, lrw) = if self.version >= LIFE_PLAN_FORMAT {
+            (LHEAD_WORDS, LIFE_ROW_WORDS)
+        } else {
+            (LHEAD_WORDS_V8, LIFE_ROW_WORDS_V8)
+        };
+        let mut plan_budget = 0u32;
+        if is_life {
+            let lh = w
+                .get(..lhead)
+                .ok_or_else(|| bad("life record header cut short"))?;
+            if lh[HEAD_WORDS] & !LIFE_FLAG_MODES != 0 {
+                return Err(bad("unknown life record flags"));
+            }
+            with_modes = lh[HEAD_WORDS] & LIFE_FLAG_MODES != 0;
+            pulse = u64::from(lh[HEAD_WORDS + 1]) | (u64::from(lh[HEAD_WORDS + 2]) << 32);
+            if lhead > LHEAD_WORDS_V8 {
+                plan_budget = lh[HEAD_WORDS + 3];
+            }
+            q = lhead;
+        }
+        let mw = if with_modes {
+            MODE_WORDS
+        } else if with_squad {
+            2 * SQUAD_WORDS
+        } else {
+            0
+        };
+        let lw = if is_life {
+            1 + 2 * lrw
+        } else if with_routine {
+            2 * RROW_WORDS
+        } else {
+            0
+        };
+        let rows = head[1] as usize;
+        let row_stride = head[2] as usize;
+        let raw_len = head[3] as usize;
+        let state_version = u64::from(head[4]) | (u64::from(head[5]) << 32);
+        if rows == 0 {
+            return Err(bad("record of 0 rows"));
+        }
+        let total = rows
+            .checked_mul(self.cw + 2 * DEC_WORDS + mw + lw)
+            .and_then(|n| n.checked_add(q + REPORT_WORDS))
+            .and_then(|n| n.checked_add(raw_len))
+            .and_then(|n| n.checked_add(groups.checked_mul(SLOT_WORDS)?))
+            .ok_or_else(|| bad("record cut short"))?;
+        let rec = w.get(..total).ok_or_else(|| bad("record cut short"))?;
+        let raw: Vec<f32> = rec[q..q + raw_len]
+            .iter()
+            .map(|&b| f32::from_bits(b))
+            .collect();
+        q += raw_len;
+        let candidates: Vec<NpcCandidates> = (0..rows)
+            .map(|i| cand_from_words(&rec[q + i * self.cw..], self.cw))
+            .collect();
+        q += rows * self.cw;
+        let before: Vec<Decision> = (0..rows)
+            .map(|i| dec_from_words(&rec[q + i * DEC_WORDS..]))
+            .collect();
+        q += rows * DEC_WORDS;
+        let after: Vec<Decision> = (0..rows)
+            .map(|i| dec_from_words(&rec[q + i * DEC_WORDS..]))
+            .collect();
+        q += rows * DEC_WORDS;
+        let modes = with_modes.then(|| {
+            (0..rows)
+                .map(|i| {
+                    let m = &rec[q + i * MODE_WORDS..];
+                    ModeState {
+                        mode_id: m[0],
+                        mode_age_pulses: m[1],
+                        from_mode_id: m[2],
+                        transition: m[3],
+                        reserved_tail: [0; 4],
+                    }
+                })
+                .collect()
+        });
+        let squad = with_squad.then(|| {
+            let row = |i: usize| {
+                let m = &rec[q + i * SQUAD_WORDS..];
+                SquadRow {
+                    squad_id: m[0],
+                    role_id: m[1],
+                    role_age_pulses: m[2],
+                    token_id: m[3],
+                    target_id: m[4],
+                    target_age_pulses: m[5],
+                    reserved: [0; 2],
+                }
+            };
+            (
+                (0..rows).map(row).collect(),
+                (rows..2 * rows).map(row).collect(),
+            )
+        });
+        q += rows * mw;
+        let life = is_life.then(|| {
+            let residents = rec[q..q + rows].to_vec();
+            let b = q + rows;
+            let a = b + rows * lrw;
+            // Older rows widen with the planner words 0 (no planner state).
+            let widen = |words: &[u32]| -> Vec<u32> {
+                if lrw == LIFE_ROW_WORDS {
+                    return words.to_vec();
+                }
+                let mut v = vec![0u32; rows * LIFE_ROW_WORDS];
+                for (dst, src) in v
+                    .as_chunks_mut::<LIFE_ROW_WORDS>()
+                    .0
+                    .iter_mut()
+                    .zip(words.chunks_exact(lrw))
+                {
+                    dst[..lrw].copy_from_slice(src);
+                }
+                v
+            };
+            LifeCall {
+                pulse,
+                residents,
+                before: widen(&rec[b..a]),
+                after: widen(&rec[a..a + rows * lrw]),
+                plan_budget,
+            }
+        });
+        if life
+            .as_ref()
+            .is_some_and(|l| !(life_rows_ok(&l.before) && life_rows_ok(&l.after)))
+        {
+            return Err(bad(BAD_LIFE_ROWS));
+        }
+        let routine = with_routine.then(|| {
+            let rows_in: Vec<RoutineRow> = (0..rows)
+                .map(|i| rrow_from_words(&rec[q + i * RROW_WORDS..]))
+                .collect();
+            let q2 = q + rows * RROW_WORDS;
+            let rows_out: Vec<RoutineRow> = (0..rows)
+                .map(|i| rrow_from_words(&rec[q2 + i * RROW_WORDS..]))
+                .collect();
+            let q3 = q2 + rows * RROW_WORDS;
+            let board = (0..groups)
+                .map(|g| slot_from_words(&rec[q3 + g * SLOT_WORDS..]))
+                .collect();
+            RoutineRecord {
+                pulse,
+                board,
+                rows_in,
+                rows_out,
+            }
+        });
+        q += rows * lw + groups * SLOT_WORDS;
+        let report = report_from_words(&rec[q..q + REPORT_WORDS]);
+        self.records.push(ReplayRecord {
+            state_version,
+            raw,
+            row_stride,
+            candidates,
+            before,
+            after,
+            report,
+            modes,
+            squad,
+            routine,
+            perception: std::mem::take(&mut self.pending),
+            life,
+            life_ops: std::mem::take(&mut self.pending_ops),
+            think: None,
+        });
+        Ok((total, true))
+    }
+}
+
 /// Where [`ReplayFile::decode`] found the records.
 struct Layout {
     /// Byte offset of the header's record count (then dropped, then words).
@@ -2157,6 +2525,12 @@ struct Layout {
     body: usize,
     /// Body word where each decision record's group starts.
     starts: Vec<usize>,
+    /// Each record's (format 13: each frame's) first body word and words.
+    spans: Vec<(usize, usize)>,
+    /// The file's format version.
+    version: u32,
+    /// Candidate words per row of its records.
+    cw: usize,
 }
 
 /// A replay file without its oldest decision calls: the last `keep_calls`
@@ -2166,13 +2540,18 @@ struct Layout {
 /// without the records before it (a life record carries the state its
 /// residents started from), so the window re-decides exactly as it did in
 /// the whole file. A file with no more calls than `keep_calls` comes back
-/// unchanged. Malformed files are refused as [`ReplayFile::from_bytes`]
-/// refuses them.
+/// unchanged. A format-13 file is trimmed to format 13 again. Malformed
+/// files are refused as [`ReplayFile::from_bytes`] refuses them.
 pub fn trim_replay(buf: &[u8], keep_calls: u64) -> Result<Vec<u8>> {
     let (file, lay) = ReplayFile::decode(buf)?;
     let n = file.records.len();
     if keep_calls >= n as u64 {
         return Ok(buf.to_vec());
+    }
+    if lay.version == COMPACT_FORMAT {
+        // A frame needs the frames before it since its key: trim the
+        // expanded file, and the window starts with a key frame again.
+        return upgrade_replay(&trim_replay(&expand_replay(buf)?, keep_calls)?);
     }
     let drop = n - keep_calls as usize;
     // Records dropped: the first `drop` groups; the body restarts at the
@@ -2193,6 +2572,285 @@ pub fn trim_replay(buf: &[u8], keep_calls: u64) -> Result<Vec<u8>> {
         dropped.min(u64::from(u32::MAX)) as u32,
     );
     put(&mut out, lay.counts + 8, (total_words - cut) as u32);
+    Ok(out)
+}
+
+/// The sections the writer cuts a format-12 record's words into
+/// (`spec/replay-v13.md` section 3): the same cuts the record calls make,
+/// so an upgraded file codes as the log would have. Lengths that do not add
+/// up to `w.len()` (they always do for a decoded record) give one section.
+fn split_sections(w: &[u32]) -> ([usize; frames::MAX_SECTIONS], usize) {
+    // In u64: the counts are any `u32` a record holds (a word that is not
+    // a count for this marker too: the parts of other markers are computed
+    // and dropped), and `u32 * 91` does not fit a 32-bit `usize`.
+    let mut lens = [0u64; frames::MAX_SECTIONS];
+    let mut n = 0;
+    let mut put = |len: u64| {
+        if n < lens.len() {
+            lens[n] = len;
+        }
+        n += 1;
+    };
+    let at = |k: usize| u64::from(w.get(k).copied().unwrap_or(0));
+    let (rows, raw) = (at(1), at(3));
+    let has = |on: bool, len: u64| if on { len } else { 0 };
+    let c = |k: usize| k as u64;
+    match w.first().copied().unwrap_or(0) {
+        RECORD_MARKER_THINK => {
+            let (flags, fmt, list) = (at(6) as u32, at(7) as u32, at(8));
+            let f = |b: u32| flags & b != 0;
+            put(c(THINK_HEAD_WORDS));
+            put(raw * if fmt == INPUT_Q48_16 { 2 } else { 1 });
+            put(rows * c(CAND_WORDS));
+            put(rows * c(DEC_WORDS));
+            put(rows * c(DEC_WORDS));
+            put(has(f(THINK_MODES), rows * c(MODE_WORDS)));
+            put(has(f(THINK_CANDIDATES), rows * c(RUN_WORDS)));
+            put(has(f(THINK_CANDIDATES), list * c(CANDIDATE_WORDS)));
+            put(has(f(THINK_OUT_CANDIDATE), rows));
+            put(has(f(THINK_OUTCOMES), rows));
+            put(has(f(THINK_LIFE), rows));
+            put(has(f(THINK_LIFE), rows * c(LIFE_ROW_WORDS)));
+            put(has(f(THINK_LIFE), rows * c(LIFE_ROW_WORDS)));
+            put(c(REPORT_WORDS));
+        }
+        m @ (RECORD_MARKER
+        | RECORD_MARKER_MODES
+        | RECORD_MARKER_SQUAD
+        | RECORD_MARKER_LIFE
+        | RECORD_MARKER_ROUTINE) => {
+            let life = m == RECORD_MARKER_LIFE;
+            let routine = m == RECORD_MARKER_ROUTINE;
+            let modes = m == RECORD_MARKER_MODES
+                || routine
+                || (life && at(HEAD_WORDS) as u32 & LIFE_FLAG_MODES != 0);
+            put(c(HEAD_WORDS)
+                + has(routine, c(ROUTINE_HEAD_WORDS))
+                + has(life, c(LHEAD_WORDS - HEAD_WORDS)));
+            put(raw);
+            put(rows * c(CAND_WORDS));
+            put(rows * c(DEC_WORDS));
+            put(rows * c(DEC_WORDS));
+            put(has(modes, rows * c(MODE_WORDS)));
+            put(has(routine, rows * 2 * c(RROW_WORDS)));
+            put(has(routine, at(HEAD_WORDS + 2) * c(SLOT_WORDS)));
+            put(has(m == RECORD_MARKER_SQUAD, rows * 2 * c(SQUAD_WORDS)));
+            put(has(life, rows));
+            put(has(life, rows * c(LIFE_ROW_WORDS)));
+            put(has(life, rows * c(LIFE_ROW_WORDS)));
+            put(c(REPORT_WORDS));
+        }
+        RECORD_MARKER_PERCEPTION => {
+            put(c(PHEAD_WORDS + CONFIG_WORDS + BINDING_WORDS));
+            put(at(1) * c(ROW_WORDS + INPUT_WORDS));
+            put(at(2) * c(NOISE_WORDS));
+        }
+        _ => put(c(w.len())),
+    }
+    let mut out = [0usize; frames::MAX_SECTIONS];
+    if n > lens.len() || lens[..n].iter().sum::<u64>() != c(w.len()) {
+        out[0] = w.len();
+        return (out, 1);
+    }
+    // Each length is at most their sum, `w.len()`: it fits a `usize`.
+    for (o, &l) in out.iter_mut().zip(&lens[..n]) {
+        *o = l as usize;
+    }
+    (out, n)
+}
+
+/// Codes records, oldest first, as format-13 frames with the reference
+/// writer's policy: a key frame first and after every [`KEY_EVERY`]
+/// decision records.
+#[derive(Default)]
+struct FrameEncoder {
+    bases: Bases,
+    frame: Vec<u8>,
+    /// Decision records since the last key frame (`None`: none yet).
+    since_key: Option<u32>,
+}
+
+impl FrameEncoder {
+    /// The frame of the record `rec` (format-12 words).
+    fn frame(&mut self, rec: &[u32]) -> &[u8] {
+        let marker = rec[0];
+        let key = self.since_key.is_none_or(|k| k >= KEY_EVERY);
+        if key {
+            self.bases.reset();
+            self.since_key = Some(0);
+        }
+        self.frame.clear();
+        let mut w = FrameWriter::new(&mut self.frame, marker, key, self.bases.of(marker));
+        let (cuts, k) = split_sections(rec);
+        let mut o = 0;
+        for &len in &cuts[..k] {
+            w.sec(&rec[o..o + len]);
+            o += len;
+        }
+        w.finish();
+        if let Some(k) = self.since_key.as_mut() {
+            *k += u32::from(frames::is_decision(marker));
+        }
+        &self.frame
+    }
+}
+
+/// A record of an older format as format 12 stores it: candidates of
+/// formats 1 to 4 widened to today's row, life records of formats 8 to 10
+/// given the node budget word (0) and the planner words (0), as the reader
+/// widens them. Any other record is already format 12's.
+fn widen_record(version: u32, cw: usize, w: &[u32]) -> Vec<u32> {
+    let rows = w[1] as usize;
+    let raw = w[3] as usize;
+    if w[0] == RECORD_MARKER && cw != CAND_WORDS {
+        let q = HEAD_WORDS + raw;
+        let mut out = w[..q].to_vec();
+        for i in 0..rows {
+            let c = cand_from_words(&w[q + i * cw..], cw);
+            out.extend_from_slice(bytemuck::cast_slice(std::slice::from_ref(&c)));
+        }
+        out.extend_from_slice(&w[q + rows * cw..]);
+        return out;
+    }
+    if w[0] == RECORD_MARKER_LIFE && version < LIFE_PLAN_FORMAT {
+        let modes = w[HEAD_WORDS] & LIFE_FLAG_MODES != 0;
+        let mut out = w[..LHEAD_WORDS_V8].to_vec();
+        out.push(0);
+        let q = LHEAD_WORDS_V8
+            + raw
+            + rows * (CAND_WORDS + 2 * DEC_WORDS)
+            + if modes { rows * MODE_WORDS } else { 0 }
+            + rows;
+        out.extend_from_slice(&w[LHEAD_WORDS_V8..q]);
+        for row in w[q..q + 2 * rows * LIFE_ROW_WORDS_V8]
+            .as_chunks::<LIFE_ROW_WORDS_V8>()
+            .0
+        {
+            out.extend_from_slice(row);
+            out.extend(std::iter::repeat_n(0, LIFE_ROW_WORDS - LIFE_ROW_WORDS_V8));
+        }
+        out.extend_from_slice(&w[q + 2 * rows * LIFE_ROW_WORDS_V8..]);
+        return out;
+    }
+    w.to_vec()
+}
+
+/// The header of a file of `version` with `body_words` body words, the
+/// counts, math version, brain and adapter of the decoded `lay` / `buf`;
+/// refused when the body is more words than the header's `u32` can say.
+fn file_head(
+    buf: &[u8],
+    lay: &Layout,
+    version: u32,
+    math: u32,
+    body_words: usize,
+) -> Result<Vec<u8>> {
+    let body_words = u32::try_from(body_words).map_err(|_| {
+        CoreError::Replay("replay file: more than 2^32 record words in one file".into())
+    })?;
+    let h = lay.counts - 8;
+    let u32_at = |o: usize| u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
+    let mut out = Vec::with_capacity(36 + lay.body - h - 20);
+    out.extend_from_slice(&REPLAY_MAGIC.to_le_bytes());
+    for v in [
+        version,
+        math,
+        u32_at(h),
+        u32_at(h + 4),
+        u32_at(h + 8),
+        u32_at(h + 12),
+    ] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(&body_words.to_le_bytes());
+    out.extend_from_slice(&buf[h + 20..lay.body]);
+    Ok(out)
+}
+
+/// Any replay file the reader reads (formats 1 to 13) as format 13
+/// (`spec/replay-v13.md` section 4): each record in its own frame, coded
+/// against the previous one of its kind, a key frame every 32 decision
+/// records. Records of formats 1 to 4 and life records of formats 8 to 10
+/// are widened the way the reader widens them. A format-13 file comes back
+/// unchanged. Malformed files are refused as [`ReplayFile::from_bytes`]
+/// refuses them.
+pub fn upgrade_replay(buf: &[u8]) -> Result<Vec<u8>> {
+    let (file, lay) = ReplayFile::decode(buf)?;
+    if lay.version == COMPACT_FORMAT {
+        return Ok(buf.to_vec());
+    }
+    let words: Vec<u32> = buf[lay.body..]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| u32::from_le_bytes(*c))
+        .collect();
+    let mut body = Vec::with_capacity(words.len());
+    let mut enc = FrameEncoder::default();
+    for &(p, n) in &lay.spans {
+        let rec = widen_record(lay.version, lay.cw, &words[p..p + n]);
+        body.extend_from_slice(enc.frame(&rec));
+    }
+    let mut out = file_head(buf, &lay, COMPACT_FORMAT, file.math_version, body.len() / 4)?;
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// A format-13 file as the format the format-12 writer would have written
+/// for the same records (`spec/replay-v13.md` section 4): 12 with a think
+/// record, else 11 with life records or events, 10 with routine records, 9
+/// with squad records, 7 with perception records, else 6; the same header,
+/// brain, adapter, counts and record words. For tools that read only
+/// formats 1 to 12. A file of formats 1 to 12 comes back unchanged.
+/// Malformed files are refused as [`ReplayFile::from_bytes`] refuses them.
+pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
+    let (file, lay) = ReplayFile::decode(buf)?;
+    if lay.version != COMPACT_FORMAT {
+        return Ok(buf.to_vec());
+    }
+    let mut frames = FrameReader::default();
+    let mut words = Vec::new();
+    let mut seen = [false; 6];
+    let mut at = lay.body;
+    while at < buf.len() {
+        // Decoded once already: it cannot fail now.
+        let f = frames
+            .next(&buf[at..])
+            .map_err(|m| CoreError::Replay(format!("replay file: {m}")))?;
+        for (k, m) in [
+            RECORD_MARKER_THINK,
+            RECORD_MARKER_LIFE,
+            RECORD_MARKER_LIFE_OP,
+            RECORD_MARKER_ROUTINE,
+            RECORD_MARKER_SQUAD,
+            RECORD_MARKER_PERCEPTION,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            seen[k] |= f.marker == m;
+        }
+        words.extend_from_slice(&f.words);
+        at += f.size;
+    }
+    let version = if seen[0] {
+        THINK_FORMAT
+    } else if seen[1] || seen[2] {
+        LIFE_PLAN_FORMAT
+    } else if seen[3] {
+        REPLAY_FORMAT_ROUTINE
+    } else if seen[4] {
+        SQUAD_FORMAT
+    } else if seen[5] {
+        7
+    } else {
+        6
+    };
+    let mut out = file_head(buf, &lay, version, file.math_version, words.len())?;
+    out.reserve(words.len() * 4);
+    words
+        .iter()
+        .for_each(|w| out.extend_from_slice(&w.to_le_bytes()));
     Ok(out)
 }
 
@@ -2268,299 +2926,59 @@ impl ReplayFile {
             &brain,
         )?;
         let body = buf.get(off..).ok_or_else(|| bad("records cut short"))?;
-        if body.len() != words * 4 {
+        // Checked: a hostile word count times 4 overflows a 32-bit usize.
+        if words.checked_mul(4) != Some(body.len()) {
             return Err(bad("record bytes do not match the header"));
         }
-        let w: Vec<u32> = body
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| u32::from_le_bytes(*c))
-            .collect();
         let version = u32_at(8);
-        // Every record is at least a header and a report: reserve no more
-        // records than the body can hold (the count is checked below).
-        let cap = n_records.min(w.len() / (HEAD_WORDS + REPORT_WORDS));
-        let mut records = Vec::with_capacity(cap);
+        // Every record (or frame) is at least a header and a report: reserve
+        // no more records than the body can hold (the count is checked below).
+        let cap = n_records.min(body.len() / 64);
+        let mut st = Parser {
+            version: version.min(THINK_FORMAT),
+            cw,
+            records: Vec::with_capacity(cap),
+            pending: Vec::new(),
+            pending_ops: Vec::new(),
+        };
         let mut starts = Vec::with_capacity(cap);
+        let mut spans = Vec::new();
         let mut group = 0usize;
-        let mut p = 0usize;
-        let mut pending: Vec<PerceptionRecord> = Vec::new();
-        let mut pending_ops: Vec<LifeOp> = Vec::new();
-        while p < w.len() {
-            if w[p] == RECORD_MARKER_LIFE_OP && version >= LIFE_FORMAT {
-                let op = *w.get(p + 1).ok_or_else(|| bad("life event cut short"))?;
-                let n = op_words(op);
-                let rec = w.get(p..p + n).ok_or_else(|| bad("life event cut short"))?;
-                pending_ops.push(match op {
-                    OP_REMEMBER => LifeOp::Remember {
-                        resident: rec[2],
-                        event: rec[3],
-                    },
-                    OP_FORGET => LifeOp::Forget { resident: rec[2] },
-                    OP_SET_FACTS if version >= LIFE_PLAN_FORMAT => LifeOp::SetFacts {
-                        resident: rec[2],
-                        facts: u64::from(rec[3]) | (u64::from(rec[4]) << 32),
-                    },
-                    _ => return Err(bad("unknown life event")),
-                });
-                p += n;
-                continue;
-            }
-            if w[p] == RECORD_MARKER_PERCEPTION && version >= 7 {
-                let head = w
-                    .get(p..p + PHEAD_WORDS)
-                    .ok_or_else(|| bad("perception record cut short"))?;
-                let (n, m) = (head[1] as usize, head[2] as usize);
-                let total = n
-                    .checked_mul(ROW_WORDS + INPUT_WORDS)
-                    .and_then(|x| m.checked_mul(NOISE_WORDS).and_then(|y| x.checked_add(y)))
-                    .and_then(|x| x.checked_add(PHEAD_WORDS + CONFIG_WORDS + BINDING_WORDS))
-                    .ok_or_else(|| bad("perception record cut short"))?;
-                let rec = p
-                    .checked_add(total)
-                    .and_then(|e| w.get(p..e))
-                    .ok_or_else(|| bad("perception record cut short"))?;
-                let mut q = PHEAD_WORDS;
-                let config: MemoryConfig = from_words(&rec[q..]);
-                q += CONFIG_WORDS;
-                let binding: PerceptionBinding = from_words(&rec[q..]);
-                q += BINDING_WORDS;
-                let mut memory_words = Vec::with_capacity(n * ROW_WORDS);
-                let mut inputs = Vec::with_capacity(n);
-                for _ in 0..n {
-                    // Refuse rows no perceive call can produce here, so a
-                    // decoded file is safe to re-run.
-                    check_row_words(&rec[q..q + ROW_WORDS])
-                        .map_err(|_| bad("perception memory row out of range"))?;
-                    memory_words.extend_from_slice(&rec[q..q + ROW_WORDS]);
-                    q += ROW_WORDS;
-                    inputs.push(from_words::<PerceiveInput>(&rec[q..]));
-                    q += INPUT_WORDS;
+        if version == COMPACT_FORMAT {
+            let mut frames = FrameReader::default();
+            let mut at = 0;
+            while at < body.len() {
+                let f = frames.next(&body[at..]).map_err(bad)?;
+                let (n, decision) = st.one(&f.words)?;
+                if n != f.words.len() {
+                    return Err(bad("a frame holds more than one record"));
                 }
-                let noises = (0..m)
-                    .map(|i| from_words::<NoiseEvent>(&rec[q + i * NOISE_WORDS..]))
-                    .collect();
-                pending.push(PerceptionRecord {
-                    config,
-                    binding,
-                    first_row: head[3],
-                    memory_words,
-                    inputs,
-                    noises,
-                });
-                p += total;
-                continue;
-            }
-            if w[p] == RECORD_MARKER_THINK && version >= THINK_FORMAT {
-                let (mut rec, total) = decode_think(&w[p..], cw).map_err(bad)?;
-                rec.perception = std::mem::take(&mut pending);
-                rec.life_ops = std::mem::take(&mut pending_ops);
-                records.push(rec);
-                starts.push(group);
-                p += total;
-                group = p;
-                continue;
-            }
-            let head = w
-                .get(p..p + HEAD_WORDS)
-                .ok_or_else(|| bad("record header cut short"))?;
-            let is_life = head[0] == RECORD_MARKER_LIFE && version >= LIFE_FORMAT;
-            let with_squad = head[0] == RECORD_MARKER_SQUAD && version >= SQUAD_FORMAT;
-            let with_routine = head[0] == RECORD_MARKER_ROUTINE && version >= REPLAY_FORMAT_ROUTINE;
-            let mut with_modes = (head[0] == RECORD_MARKER_MODES && version >= 6) || with_routine;
-            if head[0] != RECORD_MARKER && !with_modes && !is_life && !with_squad {
-                return Err(bad("record marker missing"));
-            }
-            let mut q = HEAD_WORDS;
-            let mut pulse = 0u64;
-            let mut groups = 0usize;
-            if with_routine {
-                let x = w
-                    .get(p + HEAD_WORDS..p + HEAD_WORDS + ROUTINE_HEAD_WORDS)
-                    .ok_or_else(|| bad("record header cut short"))?;
-                pulse = u64::from(x[0]) | (u64::from(x[1]) << 32);
-                groups = x[2] as usize;
-                q = HEAD_WORDS + ROUTINE_HEAD_WORDS;
-            }
-            // Life rows: 34 words before format 11, then with the planner
-            // words (and the node budget in the header).
-            let (lhead, lrw) = if version >= LIFE_PLAN_FORMAT {
-                (LHEAD_WORDS, LIFE_ROW_WORDS)
-            } else {
-                (LHEAD_WORDS_V8, LIFE_ROW_WORDS_V8)
-            };
-            let mut plan_budget = 0u32;
-            if is_life {
-                let lh = w
-                    .get(p..p + lhead)
-                    .ok_or_else(|| bad("life record header cut short"))?;
-                if lh[HEAD_WORDS] & !LIFE_FLAG_MODES != 0 {
-                    return Err(bad("unknown life record flags"));
+                spans.push((at / 4, f.size / 4));
+                at += f.size;
+                if decision {
+                    starts.push(group);
+                    group = at / 4;
                 }
-                with_modes = lh[HEAD_WORDS] & LIFE_FLAG_MODES != 0;
-                pulse = u64::from(lh[HEAD_WORDS + 1]) | (u64::from(lh[HEAD_WORDS + 2]) << 32);
-                if lhead > LHEAD_WORDS_V8 {
-                    plan_budget = lh[HEAD_WORDS + 3];
-                }
-                q = lhead;
             }
-            let mw = if with_modes {
-                MODE_WORDS
-            } else if with_squad {
-                2 * SQUAD_WORDS
-            } else {
-                0
-            };
-            let lw = if is_life {
-                1 + 2 * lrw
-            } else if with_routine {
-                2 * RROW_WORDS
-            } else {
-                0
-            };
-            let rows = head[1] as usize;
-            let row_stride = head[2] as usize;
-            let raw_len = head[3] as usize;
-            let state_version = u64::from(head[4]) | (u64::from(head[5]) << 32);
-            if rows == 0 {
-                return Err(bad("record of 0 rows"));
-            }
-            let total = rows
-                .checked_mul(cw + 2 * DEC_WORDS + mw + lw)
-                .and_then(|n| n.checked_add(q + REPORT_WORDS))
-                .and_then(|n| n.checked_add(raw_len))
-                .and_then(|n| n.checked_add(groups.checked_mul(SLOT_WORDS)?))
-                .ok_or_else(|| bad("record cut short"))?;
-            let rec = p
-                .checked_add(total)
-                .and_then(|e| w.get(p..e))
-                .ok_or_else(|| bad("record cut short"))?;
-            let raw: Vec<f32> = rec[q..q + raw_len]
+        } else {
+            let w: Vec<u32> = body
+                .as_chunks::<4>()
+                .0
                 .iter()
-                .map(|&b| f32::from_bits(b))
+                .map(|c| u32::from_le_bytes(*c))
                 .collect();
-            q += raw_len;
-            let candidates: Vec<NpcCandidates> = (0..rows)
-                .map(|i| cand_from_words(&rec[q + i * cw..], cw))
-                .collect();
-            q += rows * cw;
-            let before: Vec<Decision> = (0..rows)
-                .map(|i| dec_from_words(&rec[q + i * DEC_WORDS..]))
-                .collect();
-            q += rows * DEC_WORDS;
-            let after: Vec<Decision> = (0..rows)
-                .map(|i| dec_from_words(&rec[q + i * DEC_WORDS..]))
-                .collect();
-            q += rows * DEC_WORDS;
-            let modes = with_modes.then(|| {
-                (0..rows)
-                    .map(|i| {
-                        let m = &rec[q + i * MODE_WORDS..];
-                        ModeState {
-                            mode_id: m[0],
-                            mode_age_pulses: m[1],
-                            from_mode_id: m[2],
-                            transition: m[3],
-                            reserved_tail: [0; 4],
-                        }
-                    })
-                    .collect()
-            });
-            let squad = with_squad.then(|| {
-                let row = |i: usize| {
-                    let m = &rec[q + i * SQUAD_WORDS..];
-                    SquadRow {
-                        squad_id: m[0],
-                        role_id: m[1],
-                        role_age_pulses: m[2],
-                        token_id: m[3],
-                        target_id: m[4],
-                        target_age_pulses: m[5],
-                        reserved: [0; 2],
-                    }
-                };
-                (
-                    (0..rows).map(row).collect(),
-                    (rows..2 * rows).map(row).collect(),
-                )
-            });
-            q += rows * mw;
-            let life = is_life.then(|| {
-                let residents = rec[q..q + rows].to_vec();
-                let b = q + rows;
-                let a = b + rows * lrw;
-                // Older rows widen with the planner words 0 (no planner state).
-                let widen = |words: &[u32]| -> Vec<u32> {
-                    if lrw == LIFE_ROW_WORDS {
-                        return words.to_vec();
-                    }
-                    let mut v = vec![0u32; rows * LIFE_ROW_WORDS];
-                    for (dst, src) in v
-                        .as_chunks_mut::<LIFE_ROW_WORDS>()
-                        .0
-                        .iter_mut()
-                        .zip(words.chunks_exact(lrw))
-                    {
-                        dst[..lrw].copy_from_slice(src);
-                    }
-                    v
-                };
-                LifeCall {
-                    pulse,
-                    residents,
-                    before: widen(&rec[b..a]),
-                    after: widen(&rec[a..a + rows * lrw]),
-                    plan_budget,
+            let mut p = 0usize;
+            while p < w.len() {
+                let (n, decision) = st.one(&w[p..])?;
+                spans.push((p, n));
+                p += n;
+                if decision {
+                    starts.push(group);
+                    group = p;
                 }
-            });
-            if life
-                .as_ref()
-                .is_some_and(|l| !(life_rows_ok(&l.before) && life_rows_ok(&l.after)))
-            {
-                return Err(bad(BAD_LIFE_ROWS));
             }
-            let routine = with_routine.then(|| {
-                let rows_in: Vec<RoutineRow> = (0..rows)
-                    .map(|i| rrow_from_words(&rec[q + i * RROW_WORDS..]))
-                    .collect();
-                let q2 = q + rows * RROW_WORDS;
-                let rows_out: Vec<RoutineRow> = (0..rows)
-                    .map(|i| rrow_from_words(&rec[q2 + i * RROW_WORDS..]))
-                    .collect();
-                let q3 = q2 + rows * RROW_WORDS;
-                let board = (0..groups)
-                    .map(|g| slot_from_words(&rec[q3 + g * SLOT_WORDS..]))
-                    .collect();
-                RoutineRecord {
-                    pulse,
-                    board,
-                    rows_in,
-                    rows_out,
-                }
-            });
-            q += rows * lw + groups * SLOT_WORDS;
-            let report = report_from_words(&rec[q..q + REPORT_WORDS]);
-            records.push(ReplayRecord {
-                state_version,
-                raw,
-                row_stride,
-                candidates,
-                before,
-                after,
-                report,
-                modes,
-                squad,
-                routine,
-                perception: std::mem::take(&mut pending),
-                life,
-                life_ops: std::mem::take(&mut pending_ops),
-                think: None,
-            });
-            starts.push(group);
-            p += total;
-            group = p;
         }
+        let records = st.records;
         if records.len() != n_records {
             return Err(bad("record count does not match the header"));
         }
@@ -2576,6 +2994,9 @@ impl ReplayFile {
                 counts: h + 8,
                 body: buf.len() - words * 4,
                 starts,
+                spans,
+                version,
+                cw,
             },
         ))
     }
@@ -2917,32 +3338,48 @@ pub fn replay_file_with_digest(path: &Path) -> Result<(ReplayReport, u64)> {
 
 #[cfg(test)]
 mod tests {
-    use super::RingWriter;
+    use super::*;
 
-    /// Slices and single words land exactly where a word-at-a-time
-    /// `pos = (pos + 1) % cap` loop puts them, across the end of the ring.
+    /// A plain record whose input words hold large values (here word 8, a
+    /// routine record's board size, read for every marker): the cuts must
+    /// not overflow a 32-bit `usize` (they did on wasm32 and i686, in
+    /// `rows * ... * SLOT_WORDS`-style products of words that are not
+    /// counts for this marker).
     #[test]
-    fn ring_writer_wraps_like_the_word_loop() {
-        let cap = 7;
-        let words: Vec<u32> = (1..=6).collect();
-        for start in 0..cap {
-            for split in 0..=words.len() {
-                let mut want = vec![0u32; cap];
-                let mut pos = start;
-                for &v in &words {
-                    want[pos] = v;
-                    pos = (pos + 1) % cap;
-                }
-                let mut got = vec![0u32; cap];
-                let mut w = RingWriter::new(&mut got, start);
-                w.put_all(&words[..split]);
-                for &v in &words[split..] {
-                    w.put(v);
-                }
-                let end = w.pos;
-                assert_eq!(got, want, "start {start}, split {split}");
-                assert_eq!(end, pos, "start {start}, split {split}");
-            }
+    fn sections_of_any_record_words_do_not_overflow() {
+        let (rows, stride) = (2usize, 5usize);
+        let mut w = vec![RECORD_MARKER, rows as u32, stride as u32, 10, 7, 0];
+        w.extend([u32::MAX; 10]);
+        w.extend(vec![0; rows * (CAND_WORDS + 2 * DEC_WORDS) + REPORT_WORDS]);
+        let (cuts, n) = split_sections(&w);
+        assert_eq!(n, 13);
+        assert_eq!(cuts[..5], [HEAD_WORDS, 10, rows * CAND_WORDS, 10, 10]);
+        assert_eq!(cuts[..n].iter().sum::<usize>(), w.len());
+        // Counts no record of this length can hold: one section, no panic.
+        for m in [
+            RECORD_MARKER,
+            RECORD_MARKER_LIFE,
+            RECORD_MARKER_ROUTINE,
+            RECORD_MARKER_SQUAD,
+            RECORD_MARKER_THINK,
+            RECORD_MARKER_PERCEPTION,
+        ] {
+            let w = [
+                m,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                63,
+                2,
+                u32::MAX,
+                u32::MAX,
+            ];
+            assert_eq!(
+                split_sections(&w),
+                ([w.len(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1)
+            );
         }
     }
 }

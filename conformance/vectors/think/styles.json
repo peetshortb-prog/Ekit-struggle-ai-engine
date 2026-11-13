@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.6.0",
   "id": "think/styles",
   "kind": "think",
   "description": "styles = a, b, c names the playstyles (the first is the action blocks); a style block overrides '<action> feature|bias|target'; interrupt_style scores a row while its interrupt is up; a style_id the brain lacks fails the row.",

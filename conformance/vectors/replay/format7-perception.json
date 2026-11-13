@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.6.0",
   "id": "replay/format7-perception",
   "kind": "replay",
   "description": "A guard scenario recorded with ekt_memory_perceive_recorded: each RECP record holds the memory tuning, the binding, the rows' memory before the call, the inputs and the noises; the check re-runs perception, writes the features into the recorded rows and compares them bit for bit before re-deciding.",

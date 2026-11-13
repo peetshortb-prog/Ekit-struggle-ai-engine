@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.6.0",
   "id": "think/adapter-row-stride-mismatch",
   "kind": "think",
   "description": "A row_stride other than the adapter's field count refuses the whole call (EKT_STATUS_SHAPE_MISMATCH).",

@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.6.0",
   "id": "math/exp",
   "kind": "exp",
   "description": "The engine's exp (spec/decision-math-v3.md section 'exp'): [x bits, exp(x) bits] pairs, bit-exact.",

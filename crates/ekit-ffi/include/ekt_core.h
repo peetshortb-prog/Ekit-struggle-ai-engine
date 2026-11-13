@@ -1400,6 +1400,7 @@ enum EktStatus ekt_life_hash(const struct EktLife *life, uint64_t seed, uint64_t
 // of `capacity_bytes` (at most 1 GiB) that must fit one record of
 // `max_rows` rows. Recording copies plain data and allocates nothing; when
 // the ring is full the oldest records go, so the log holds the latest calls.
+// The file is compacted when it is written (replay format 13).
 // The log is bound to this pair: after a hot-swap, write it and create a
 // new one.
 //
@@ -1418,7 +1419,7 @@ enum EktStatus ekt_replay_create(const struct EktBrain *brain,
 void ekt_replay_destroy(struct EktReplay *replay);
 
 // Record one `ekt_think` call after it returned `EKT_STATUS_OK`, from the
-// same `args` (replay format 12 when it used an option): the rows as given
+// same `args` (a format-12 think record when it used an option): the rows as given
 // (floats, or the Q16.16 / Q48.16 integers), `npcs`, the candidate runs
 // and list, the outcomes, the chosen candidates (`out_candidate`, when
 // set), the determinism-checks flag, the decisions it wrote
@@ -1437,8 +1438,8 @@ void ekt_replay_destroy(struct EktReplay *replay);
 // call (`batch_rows == 0`) decided nothing: it returns OK and records
 // nothing. A call with
 // none of candidates, outcomes, chosen candidates or fixed-point rows is
-// stored in the format the older record calls wrote (replay formats 7 to
-// 11), so the file keeps its older format. `args->adapter` must be the replay's
+// stored as the record the older record calls wrote (replay formats 7 to
+// 11; `expand_replay` gives a file of that format back). `args->adapter` must be the replay's
 // adapter (the one given to `ekt_replay_create`, or one equal to it):
 // `EKT_STATUS_INVALID_ARGUMENT` otherwise (also for NULL), since the
 // replay re-decides every call with its own adapter. `row_stride` must be
@@ -1470,7 +1471,10 @@ enum EktStatus ekt_replay_record_think(struct EktReplay *replay,
 // Write the log to `path` as one self-contained file: the brain, the
 // adapter and the recorded calls, oldest first. Call it off the pulse (it
 // allocates the file image). This file is the bug report: `ekt_replay_check_file`
-// re-decides it anywhere.
+// re-decides it anywhere. It is replay format 13 (compact frames,
+// `spec/replay-v13.md`, coded from the ring's records as it is written,
+// frame by frame) when the log holds a call, and the empty format-6 file
+// when it holds none.
 //
 // # Safety
 // `replay` must be a live handle; `path` a valid NUL-terminated string.
@@ -1483,7 +1487,7 @@ enum EktStatus ekt_replay_write(const struct EktReplay *replay, const char *path
 // call, and its state before the call against what the previous records
 // and the recorded life events left, counted in `unrecorded_life_records`).
 // The first mismatch is named in `*out_report`, with its kind
-// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 11 reads. A file that cannot be read or decoded returns
+// (`EKT_REPLAY_MISMATCH_*`). Every replay format from 1 to 13 reads. A file that cannot be read or decoded returns
 // `EKT_STATUS_INVALID_ARGUMENT` with a plain message.
 //
 // # Safety

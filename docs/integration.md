@@ -606,6 +606,23 @@ brains of one chain together.
 
 ## 7. Replays and training logs
 
+**How big is a recording.** The log's ring holds each call as plain
+rows, as it always did: recording copies the call (about 1.4 ms a tick at
+10,000 rows on a busy laptop, nothing allocated) and a 1 GiB ring holds 88
+ticks of 10,000 units. When the file is written (`ekt_replay_write`,
+which streams it frame by frame), each call is stored as what changed
+since the previous one, with a key frame every 32 calls (replay format
+13, `spec/replay-v13.md`). Measured (`cargo run --release -p ekit-core
+--example replay_size -- record`, appendix A of the spec): a synthetic RTS
+battle of 10,000 units (60 % of squads idle, 25 % moving, 15 % fighting)
+is **about 24 bytes a row** per tick in the file (format 12: 1,216), and
+writing 88 such ticks takes about a third of a second instead of 1.5 to 2
+seconds; the golden test battles, whose inputs are random, take 45 to
+150. A row whose every slot changes every tick cannot shrink: the worst
+case stays the format-12 size, and takes as long to write. Old tools that
+read only formats 1 to 12 take `expand_replay` (or `cargo run -p ekit-core
+--example replay_convert -- expand IN OUT`).
+
 **When to record.** Recording copies every row of a call (1,156 bytes of
 candidates plus its inputs) into the log's ring; hashing reads the
 decisions only. Because the same inputs give the same bits, a recording
@@ -836,11 +853,12 @@ it at 1; only a breaking change would make it 2.
   error. Boolean outputs are `uint32_t`.
 
 Format versions in brief: brain format 18 (older binary brains still load),
-replay format 12 (written only when a log holds `ekt_think` records with
-options; 11 when it holds life records or events; 10
-with routine records, 9 with squad records, 7 with perception records,
-otherwise 6; older files, format 8 life records among them, are widened on
-read), training format 2,
+replay format 13 (compact frames, written for every log that holds a
+record; an empty log is the format-6 file; `expand_replay` gives the
+format the older writer chose: 12 with `ekt_think` records with options,
+11 with life records or events, 10 with routine records, 9 with squad
+records, 7 with perception records, otherwise 6; older files, format 8
+life records among them, are widened on read), training format 2,
 helper protocol 10, decision-math version 3.
 
 ## 10. C examples

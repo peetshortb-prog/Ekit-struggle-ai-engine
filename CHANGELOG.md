@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Replay format 13: compact recordings** (buyer 1's request, "under 100
+  bytes a row"; `spec/replay-v13.md`). A replay file stores each record as
+  a frame: XORed with the previous record of its kind and coded sparsely,
+  a key frame every 32 calls. A synthetic 10,000-unit RTS battle takes
+  about 24 bytes a row per tick instead of 1,216; the goldens 45 to 150;
+  the worst case (every slot new every tick) stays the format-12 size.
+  The ring still holds plain records, so recording costs what it did
+  (decision `replay13-tie-break`: coding frames in the ring at record time
+  missed the per-tick budget, appendix A); the frames are coded when the
+  file is written, and `ekt_replay_write` streams them (88 ticks of 10,000
+  rows: about 0.33 s instead of 1.5 to 2 s). No function, signature or
+  struct changed: `ekt_replay_write` simply writes format 13 for a log
+  with a record (an empty log is still the format-6 file the live-attach
+  hello carries). Readers read formats 1 to 13; `ekit_core::expand_replay`
+  gives a format-13 file back in the format the older writer chose and
+  `upgrade_replay` turns any older file into format 13 (the
+  `replay_convert` example does both from a shell). Conformance suite
+  2.6.0 (234 vectors, 12 new replay vectors); fuzz seeds under
+  `fuzz/corpus/replay/compact13-*`.
 - **Row status bands, and `EKT_ROW_STATUS_NONFINITE` (8)** (decision Q5 of
   the round-3 API review). The header used to say "read every code of 8
   or more as a failed row", which left no room for a note on a decided
