@@ -1729,7 +1729,7 @@ impl ReplayLog {
     /// held whole in memory. What it allocates, all of it before the file is
     /// opened and from the allocator's answer (a refusal is
     /// [`CoreError::CapacityExceeded`] and the file is not touched): the
-    /// header, a 64 KiB write buffer and [`Self::frame_room`]'s scratch,
+    /// header, a 64 KiB write buffer and `frame_room`'s scratch,
     /// which scales with the longest recorded call, not with the ring
     /// (3.3 to 4.3 times its size: 40 to 52 MiB at 10,000 rows).
     pub fn write(&self, path: &Path) -> Result<()> {

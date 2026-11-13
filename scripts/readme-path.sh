@@ -60,7 +60,7 @@ sh -e -c "$cmd"
 step "2. compile the first program"
 block "$doc" c 1 > first_decision.c
 echo "first_decision.c: $(wc -l < first_decision.c) lines"
-grep -q "compile a $(wc -l < first_decision.c | tr -d ' ')-line C program" "$doc" || fail "the stated line count is wrong"
+grep -Eq "compile an? $(wc -l < first_decision.c | tr -d ' ')-line C program" "$doc" || fail "the stated line count is wrong"
 cmd=$(block "$doc" sh -m "first_decision.c target/release/libekt.a")
 echo "$cmd"
 sh -e -c "$cmd"
