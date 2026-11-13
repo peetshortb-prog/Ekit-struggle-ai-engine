@@ -10,8 +10,9 @@ name: Release checks
 #             with: that comparison is skipped with a warning, so the pull
 #             request that repairs main is not blocked by main
 #   c-abi-release
-#             the same check against the latest release tag's ekt.h: the
-#             promise made to games already shipped. Never skipped: no tag,
+#             the same check against the latest release tag's ekt.h (final
+#             releases only, not -rc tags): the promise made to games
+#             already shipped. Never skipped: no tag,
 #             or a tag whose header does not compile, fails
 #             Both jobs fail on two enumerators of one enum with the same
 #             value, whatever the base looks like
@@ -78,7 +79,10 @@ jobs:
       - name: Latest release tag's ekt.h
         run: |
           git fetch --no-tags --depth=1 origin 'refs/tags/v*:refs/tags/v*'
-          tag=$(git tag --list 'v*' --sort=-version:refname | head -n 1)
+          # The latest final release: a pre-release (v1.0.0-rc.1) promises
+          # nothing yet, so a fix between rc.1 and 1.0.0 may still change
+          # what rc.1 added (the c-abi job still compares with main).
+          tag=$(git tag --list 'v*' | grep -Ev -- '-' | sort -V | tail -n 1 || true)
           if [ -z "$tag" ]; then
             echo "::error::no release tag found"
             exit 1

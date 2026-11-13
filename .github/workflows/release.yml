@@ -20,13 +20,18 @@ name: Release
 #   ekit-VERSION-ios-arm64-cpu.tar.gz        libekt.a
 #   ekit-VERSION-wasm32-wasip1-cpu.tar.gz    libekt.a, ekt.wasm
 #   ekit-VERSION-wasm32-unknown-unknown-cpu.tar.gz
-#   ekit-VERSION.cdx.json                    CycloneDX SBOM of ekit-ffi
+#   ekit-VERSION-*.BUILD-INFO.txt            each archive's provenance (also inside it)
+#   ekit-VERSION.cdx.json                    CycloneDX SBOM of ekit-ffi (scripts/sbom.py)
 #   SHA256SUMS                               of every file above
 # Each archive: include/ekt.h, ekt_core.h and ekt_experimental.h, lib/,
 # bin/ (full builds), README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE, CHANGELOG.md (this
 # version's section), BUILD-INFO.txt, docs/ and the C examples with the
 # sample brains. Every file also gets a build-provenance attestation (where
 # the repository's plan supports attestations; see docs/releasing.md).
+# The builds take the reproducible settings of scripts/build-release.sh
+# (--print-env: SOURCE_DATE_EPOCH, --remap-path-prefix, /Brepro on Windows),
+# the one command that makes the same archive on a developer's machine and
+# in the Release dry run.
 #
 # Optional signing, each skipped with a notice while its secrets are absent:
 #   Windows Authenticode via Azure Artifact Signing: AZURE_TENANT_ID,
@@ -138,6 +143,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.triple }}
+      - name: Reproducible build settings
+        run: scripts/build-release.sh --print-env >> "$GITHUB_ENV"
       - name: Build the full library and the helper
         run: cargo build --locked --release -p ekit-ffi -p ekit-remote --features ekit-ffi/gpu,ekit-ffi/remote --target ${{ matrix.triple }}
       - name: Build the CPU-only library
@@ -178,21 +185,17 @@ jobs:
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
       - name: Package
+        env:
+          EKT_TRIPLE: ${{ matrix.triple }}
+          EKT_SIGNING: ${{ runner.os == 'Windows' && env.SIGN_WINDOWS == 'true' && 'Authenticode (Azure Artifact Signing) on ekt.dll and ekt-host.exe; static libraries are not signed' || '' }}
         run: |
           r=target/${{ matrix.triple }}/release
           scripts/package-release.sh "$VERSION" ${{ matrix.name }} "$r" "$r" dist
           scripts/package-release.sh "$VERSION" ${{ matrix.name }}-cpu "target-cpu/${{ matrix.triple }}/release" dist
           ls -l dist
-      - name: The packaged CPU-only library links and decides (C examples)
+      - name: Install check of the CPU-only archive (quickstart, core smoke, C++ lockstep)
         if: runner.os == 'Linux'
-        run: |
-          mkdir -p "$RUNNER_TEMP/smoke" && tar -xzf "dist/ekit-$VERSION-${{ matrix.name }}-cpu.tar.gz" -C "$RUNNER_TEMP/smoke"
-          cd "$RUNNER_TEMP/smoke/ekit-$VERSION-${{ matrix.name }}-cpu" && mkdir -p target
-          for ex in think_cpu core_smoke; do
-            cc -std=c99 -Wall -Wextra -Werror -I include "examples/c/$ex.c" lib/libekt.a -lpthread -ldl -lm -o "target/$ex"
-            "./target/$ex" | tee "target/$ex.log"
-            grep -q '^ok: ' "target/$ex.log"
-          done
+        run: scripts/check-archive.sh "dist/ekit-$VERSION-${{ matrix.name }}-cpu.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.name }}
@@ -216,6 +219,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-apple-darwin, aarch64-apple-darwin
+      - name: Reproducible build settings
+        run: scripts/build-release.sh --print-env >> "$GITHUB_ENV"
       - name: Build both architectures (full and CPU-only)
         run: |
           for t in x86_64-apple-darwin aarch64-apple-darwin; do
@@ -280,6 +285,9 @@ jobs:
             --password "$APPLE_APP_PASSWORD" --wait --timeout 30m | tee notary.log
           grep -q "status: Accepted" notary.log
       - name: Package
+        env:
+          EKT_TRIPLE: x86_64-apple-darwin + aarch64-apple-darwin (lipo)
+          EKT_SIGNING: ${{ env.SIGN_MACOS == 'true' && (env.NOTARIZE == 'true' && 'codesign (Developer ID, hardened runtime) and notarized, on libekt.dylib and ekt-host; static libraries are not signed' || 'codesign (Developer ID, hardened runtime), not notarized, on libekt.dylib and ekt-host; static libraries are not signed') || '' }}
         run: |
           scripts/package-release.sh "$VERSION" macos-universal universal-full universal-full dist
           scripts/package-release.sh "$VERSION" macos-universal-cpu universal-cpu dist
@@ -316,6 +324,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.triple }}
+      - name: Reproducible build settings
+        run: scripts/build-release.sh --print-env >> "$GITHUB_ENV"
       - name: Point cargo at the NDK
         if: matrix.triple == 'aarch64-linux-android'
         run: |
@@ -329,6 +339,8 @@ jobs:
       - name: Build the CPU-only library
         run: cargo build --locked --release -p ekit-ffi --no-default-features --features alloc-hooks --target ${{ matrix.triple }}
       - name: Package
+        env:
+          EKT_TRIPLE: ${{ matrix.triple }}
         run: scripts/package-release.sh "$VERSION" ${{ matrix.name }}-cpu "target/${{ matrix.triple }}/release" dist
       - uses: actions/upload-artifact@v4
         with:
@@ -353,11 +365,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
+      - name: Reproducible build settings
+        run: scripts/build-release.sh --print-env >> "$GITHUB_ENV"
       - name: Build the CPU-only static library
         run: |
           cargo build --locked --release -p ekit-ffi --no-default-features --features alloc-hooks --target aarch64-apple-ios
           lipo -info target/aarch64-apple-ios/release/libekt.a
       - name: Package
+        env:
+          EKT_TRIPLE: aarch64-apple-ios
         run: |
           # iOS links the static library only; a dylib cannot ship in an app.
           mkdir -p ios-lib && cp target/aarch64-apple-ios/release/libekt.a ios-lib/
@@ -379,14 +395,10 @@ jobs:
         with:
           ref: ${{ env.REF }}
       - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-cyclonedx
-      - name: cargo cyclonedx (ekit-ffi, every feature, every target)
+      - name: scripts/sbom.py (ekit-ffi and ekit-remote, every feature, every target)
         run: |
-          cargo cyclonedx --format json --spec-version 1.5 --all-features --target all --override-filename sbom
-          mkdir -p dist && cp crates/ekit-ffi/sbom.json "dist/ekit-$VERSION.cdx.json"
-          jq -r '"SBOM: \(.metadata.component.name) \(.metadata.component.version), \(.components | length) components"' "dist/ekit-$VERSION.cdx.json"
+          mkdir -p dist
+          python3 scripts/sbom.py --all-targets --all-features --version "$VERSION" --out "dist/ekit-$VERSION.cdx.json"
       - uses: actions/upload-artifact@v4
         with:
           name: dist-sbom

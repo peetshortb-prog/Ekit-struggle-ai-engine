@@ -29,6 +29,13 @@ already have, it drops the `alloc-hooks` feature, and `ekt_set_allocator`
 feature". A Rust program that links the `ekt` crate is the one case that
 wants it off (its own global allocator would collide).
 
+From a release archive instead of a clone: unpack it and run the commands
+below from its folder, with `include` for `crates/ekit-ffi/include` and
+`lib` for `target/release`. The program of step 2 is already there as
+`examples/c/first_decision.c`, and the `static link:` line of
+`BUILD-INFO.txt` lists the system libraries to put after the static
+library.
+
 ## 2. Compile the first program (1 minute)
 
 Save this as `first_decision.c` in the repository root:
@@ -207,10 +214,10 @@ Now break it on purpose: misspell the feature (`feature threat_lvl 5.0`) and
 run again:
 
 ```text
-brain failed: brain line 76: unknown feature 'threat_lvl'
+brain failed: brain line 76: unknown feature 'threat_lvl' (did you mean 'threat_level'?)
 ```
 
-Errors name the line.
+Errors name the line, and a misspelt name gets the nearest declared one.
 
 ## Where next
 
