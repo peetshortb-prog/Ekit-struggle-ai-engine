@@ -9,8 +9,8 @@ player's moment. The starter brain works on `main`; the planner (`facts`,
 
 Read [when-not-to-use.md](../when-not-to-use.md) first: a companion who
 banters, follows story beats and plays authored scenes belongs in a
-behaviour tree, StateTree or your scripting. Ekit fits *under* it: in the
-"free roam" and "combat" states, the tree asks Ekit for the next verb,
+behaviour tree, StateTree or your scripting. Fatelock fits *under* it: in the
+"free roam" and "combat" states, the tree asks Fatelock for the next verb,
 target and waypoint, lists the verbs that state allows, and raises the
 interrupt when the companion must react now.
 
@@ -374,8 +374,8 @@ check companion_waits_when_told
 
 ## Pitfalls
 
-- **Do not make Ekit the whole character.** Story beats, barks and
-  authored scenes stay in the tree; Ekit picks among the verbs the tree
+- **Do not make Fatelock the whole character.** Story beats, barks and
+  authored scenes stay in the tree; Fatelock picks among the verbs the tree
   allows. A cutscene is a legal list, not a weight.
 - **A goal's plan is a nudge, not an order.** On `main` the plan is fixed
   in the file and its next step only gets `plan_bonus`; the supervisor,
@@ -384,7 +384,7 @@ check companion_waits_when_told
 - **`consider` on `safe_action`.** A `consider` that vetoes `follow` would
   leave a low-confidence pulse with nothing safe to do. The starter vetoes
   `heal_player` (never heal a healthy player), never `follow`.
-- **The spotlight is a feature the game must send.** Ekit cannot know a
+- **The spotlight is a feature the game must send.** Fatelock cannot know a
   boss finisher is on; raise `spotlight` from the same trigger that starts
   the camera move.
 - **One resident per companion, for the whole session.** Residents hold

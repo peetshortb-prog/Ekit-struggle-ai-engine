@@ -1,12 +1,12 @@
 # Case study: Mount & Blade II: Bannerlord (in progress)
 
 **Status: in progress.** The mod is still being tuned and the numbers below
-will move. They are not a benchmark of Ekit; for those, see
+will move. They are not a benchmark of Fatelock; for those, see
 [MEASUREMENTS.md](../MEASUREMENTS.md).
 
 ## Method
 
-- Game: Bannerlord v1.4.8 with an Ekit mod (not in this repository).
+- Game: Bannerlord v1.4.8 with a Fatelock mod (not in this repository).
 - Machine: the owner's Windows PC. The CPU model was not recorded for this
   run; the next run will record it.
 - The mod prints engine ms per frame, decisions per frame and game fps

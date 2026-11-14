@@ -1,4 +1,4 @@
-# Ekit replay file, format 13: compact recordings
+# Fatelock replay file, format 13: compact recordings
 
 Status: normative. Document revision 3 of this addendum. It extends the
 replay file of formats 1 to 12 (`replay-v7.md`, `replay-v12.md`) with a

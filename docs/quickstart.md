@@ -1,6 +1,6 @@
 # Quickstart: your first decision in 10 minutes
 
-You will build the Ekit library, compile an 81-line C program that asks the
+You will build the Fatelock library, compile an 81-line C program that asks the
 sample rifleman brain what one soldier should do, then change one weight in
 the brain and watch the decision change. No GPU, no game, no engine plugin.
 

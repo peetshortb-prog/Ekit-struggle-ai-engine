@@ -1,6 +1,6 @@
 # Integration guide: the C API
 
-For the programmer who wires Ekit into a game or engine. If you have not run
+For the programmer who wires Fatelock into a game or engine. If you have not run
 a decision yet, do the [10-minute quickstart](quickstart.md) first. The brain
 language itself is in the [designer guide](designer-guide.md); the exact
 determinism promise in [determinism.md](determinism.md).
@@ -709,7 +709,7 @@ does not have to be made the first time:
   (decisions), `RECM` (decisions with modes) or `RECP` (perception) read as
   big-endian ASCII (`0x52454344`, `0x5245434d`, `0x52454350`); those are
   frozen too. The separate,
-  commercial Ekit Workbench builds on these files: a decision viewer and
+  commercial Fatelock Workbench builds on these files: a decision viewer and
   designers' rules (`.checks`) run as pass/fail decision tests in CI.
 - **Replays of life (format 8; 11 with the planner).** A call on the life path records too, so a
   companion, a schedule or a Nemesis-style NPC re-decides from a bug report

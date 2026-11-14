@@ -1,6 +1,6 @@
 # Genre guides
 
-One page per kind of game: which Ekit features matter for it and why, a
+One page per kind of game: which Fatelock features matter for it and why, a
 starter brain that loads and that lint finds no fault in (a brain with goals
 or `remember` lines gets the `life-only` note: those lines need a think
 call with a life table), the per-tick integration loop,
@@ -48,7 +48,7 @@ follows whatever lands.
 ## The `.checks` rules
 
 The rules in each guide are for `ekit-check`, part of the separate,
-commercial Ekit Workbench: designers' rules run as pass/fail decision tests
+commercial Fatelock Workbench: designers' rules run as pass/fail decision tests
 over recorded battles, in CI. Every rule block in these guides was checked
 with `ekit-check --lint --brain <starter brain>` against its starter brain.
 A `.checks` `where` line reads features, `style`, `verb`, `recorded`,

@@ -1,6 +1,6 @@
 # The 1.0 C API: a small frozen core, everything else experimental
 
-Ekit (product name Fatelock) promises that its C ABI does not break. That
+Fatelock promises that its C ABI does not break. That
 promise is only worth something if it covers a surface small enough to keep
 forever. `ekt.h` has 251 functions; nobody can promise all of them. So 1.0
 splits the API in two:

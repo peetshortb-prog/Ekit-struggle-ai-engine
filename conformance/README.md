@@ -1,9 +1,9 @@
-# Ekit conformance suite
+# Fatelock conformance suite
 
-Language-neutral test vectors for the [Ekit specifications](../spec/README.md):
+Language-neutral test vectors for the [Fatelock specifications](../spec/README.md):
 inputs (a brain, an adapter, rows, candidates, the decisions a call starts
 from) and the exact outputs the reference engine produced (decision bits,
-report counts, traces, statuses). An implementation of Ekit, in any
+report counts, traces, statuses). An implementation of Fatelock, in any
 language, conforms to a suite version when it passes every vector of it.
 
 Suite 2.6.0: **236 vectors**, for brain feature level 18 (binary brain
@@ -281,7 +281,7 @@ A binding is `{"columns": [10 ids], "familiarity_slot": ...,
 
 ## Running the suite against your library: `certify`
 
-If your implementation is a C library exporting the Ekit C ABI 1 entry
+If your implementation is a C library exporting the Fatelock C ABI 1 entry
 points below, `certify` runs everything for you:
 
 ```sh
@@ -369,7 +369,7 @@ assert hashlib.sha256(json.dumps(r, separators=(",", ":"), ensure_ascii=False).e
 
 ### Signing (the vendor's step)
 
-`certify` does not sign. Ekit holds an **Ed25519** signing key and signs
+`certify` does not sign. Fatelock holds an **Ed25519** signing key and signs
 reports it has verified; the public key is published with the
 specifications. The signature covers the same canonical bytes as `sha256`:
 
@@ -386,12 +386,12 @@ with a retired key stay valid for the suite version they name.
 
 ## The Verified mark
 
-"**Ekit Verified**" (to become "Fatelock Verified") may be used for an
-implementation, on a named platform, for a named suite version, when Ekit
+"**Fatelock Verified**" may be used for an
+implementation, on a named platform, for a named suite version, when Fatelock
 has signed a report for it whose `verdict` is `pass`. The mark names what was
-verified: "Ekit Verified: suite 2.2.0, linux/x86_64, clang 18". It is not
+verified: "Fatelock Verified: suite 2.2.0, linux/x86_64, clang 18". It is not
 transferable to other platforms, compilers or suite versions; a new suite
-version requires a new report. Ekit maintains the specifications and the
+version requires a new report. Fatelock maintains the specifications and the
 suite, and decides what the mark means; implementing the specifications needs
 no permission.
 

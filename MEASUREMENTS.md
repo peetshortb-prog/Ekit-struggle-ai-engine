@@ -92,7 +92,7 @@ The 2-core sandbox of 1.2 (release), sample role:
 On one thread the engine's batch is about 1.5-2x slower per decision than
 this minimal script: it also selects waypoints, keeps rows legal, records
 traces and counts non-finite rows. Two threads bring it level on 2 cores.
-Use Ekit for the frame budget, determinism, replays and hot-swap, not for
+Use Fatelock for the frame budget, determinism, replays and hot-swap, not for
 single-core speed; a real game script also costs more than this floor.
 
 ### 1.5 Worst cost of a row, for bounding a frame: Windows x86_64 laptop, 2026-11-12 (library at commit 6e1b263)

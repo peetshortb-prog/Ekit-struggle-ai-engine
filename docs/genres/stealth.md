@@ -4,7 +4,7 @@ For a game whose guards patrol, notice, investigate, search and raise the
 alarm: a stealth game, an immersive sim, the stealth layer of an action
 game. Everything here is on `main`.
 
-Ekit does not see or path. The game raycasts, lights and moves; Ekit's
+Fatelock does not see or path. The game raycasts, lights and moves; Fatelock's
 perception helpers turn those facts into the same suspicion and memory
 numbers on every machine, and the brain picks the guard's next verb, the
 target and the search spot. The behaviour tree or animation layer still

@@ -1,4 +1,4 @@
-# Ekit brain gallery
+# Fatelock brain gallery
 
 Ready-to-use role brains. Each folder is one NPC role: a brain, the adapter
 that maps a game's fields onto it, and a short README with the verbs, the

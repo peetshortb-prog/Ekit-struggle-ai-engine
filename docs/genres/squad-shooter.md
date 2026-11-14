@@ -6,7 +6,7 @@ once. The starter brain and the token pattern below work on `main`; squad
 tokens, roles and target hysteresis inside the brain are **coming in PR
 #85** (`squad-coordination`).
 
-Ekit picks the verb, the target and the waypoint for every soldier in one
+Fatelock picks the verb, the target and the waypoint for every soldier in one
 batch call. The game nominates cover spots and flank routes (as waypoints
 with costs), runs the animation and the shooting, and decides who may
 attack.
@@ -393,7 +393,7 @@ nobody is starved of attack turns.
   decisions.** A soldier granted a token may still pick another verb that
   pulse; release it next pulse. The token is then idle for one pulse; PR
   #85 removes that gap by re-picking inside the batch.
-- **Order matters for your grant, not for Ekit.** Ekit decides each row
+- **Order matters for your grant, not for Fatelock.** Fatelock decides each row
   the same in any order, but a grant that walks a hash map does not.
   Grant in id order with an explicit tie-break.
 - **`consider` vetoes beat the supervisor.** A verb vetoed by a `consider`

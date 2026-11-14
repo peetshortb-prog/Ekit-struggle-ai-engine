@@ -1,6 +1,6 @@
-# Ekit specifications
+# Fatelock specifications
 
-Ekit (to be renamed Fatelock) decides what game characters do: one text
+Fatelock decides what game characters do: one text
 **brain** per role, the same decision bits on every machine, behind a C ABI.
 These documents specify everything another implementation needs to make the
 same decisions as this engine, bit for bit:
@@ -29,8 +29,8 @@ This repository's engine is the **reference implementation**. Where a
 document and the reference engine disagree, the disagreement is a bug in one
 of them and is fixed by a new document revision or suite version; until then
 the reference engine's behaviour, as captured in the conformance vectors, is
-normative. Ekit maintains the specifications, the conformance suite and the
-"Ekit Verified" mark (see the [conformance README](../conformance/README.md#the-verified-mark));
+normative. Fatelock maintains the specifications, the conformance suite and the
+"Fatelock Verified" mark (see the [conformance README](../conformance/README.md#the-verified-mark));
 anyone may implement them.
 
 ## Conventions

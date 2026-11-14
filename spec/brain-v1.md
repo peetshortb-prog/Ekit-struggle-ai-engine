@@ -1,4 +1,4 @@
-# Ekit brain language, version 1
+# Fatelock brain language, version 1
 
 Status: normative. Document revision 5 (feature level `min_format` 15;
 revision history at the end). Reference: `ekit-core` `brain.rs`

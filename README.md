@@ -1,9 +1,13 @@
-# Ekit
+# Fatelock
 
-**NPC decisions a designer can tune and a build can test.** Ekit is a C
+**NPC decisions a designer can tune and a build can test.** Fatelock is a C
 library that decides what every NPC of a role does (verb, target, waypoint)
 from one readable text file per role, inside the frame budget you give it,
 and gives the same answer, bit for bit, on every machine.
+
+Fatelock was called Ekit until 1.0.0-rc.1. The library, the tools and the
+file types keep the `ekt` / `ekit` names (`libekt`, `ekt_*`, `ekit-ffi`,
+`.ekreplay`).
 
 Think of it as **decision QA** for game AI:
 
@@ -19,7 +23,7 @@ Think of it as **decision QA** for game AI:
   can run the AI on every client, with a per-tick AI hash and a 4-peer
   lockstep / rollback demo to prove it ([docs/lockstep.md](docs/lockstep.md)).
 - **Testable behaviour.** A recorded battle is a regression test: a changed
-  weight shows up as the first differing row. The separate, commercial Ekit
+  weight shows up as the first differing row. The separate, commercial Fatelock
   Workbench builds on this: a decision viewer and designers' rules
   (`.checks`) run as pass/fail decision tests in CI.
 
@@ -141,7 +145,7 @@ weight.
 | spawning hundreds of NPCs that differ | [docs/census.md](docs/census.md): a seeded `.census` spec deals per-NPC parameters, styles and archetypes, the same population on every machine |
 | adding senses to guards or companions | [docs/perception.md](docs/perception.md): deterministic vision, hearing, suspicion and last-known-position memory that write plain feature columns |
 | relying on replays or lockstep | [docs/determinism.md](docs/determinism.md): exactly what is bit-identical, how it is tested, what the host must not do; [docs/desync-check.md](docs/desync-check.md): check it on your own hardware; [docs/lockstep.md](docs/lockstep.md): per-tick hashes and rollback |
-| hunting a desync in your own simulation | [docs/sync-tracer.md](docs/sync-tracer.md): record any game state per tick (positions, RNG, physics) and get the first tick, channel, entity and byte where two machines part ways; no Ekit AI required |
+| hunting a desync in your own simulation | [docs/sync-tracer.md](docs/sync-tracer.md): record any game state per tick (positions, RNG, physics) and get the first tick, channel, entity and byte where two machines part ways; no Fatelock AI required |
 | looking for a complete example | [docs/samples.md](docs/samples.md): a stealth guard (alert levels, perception) and a companion (goals, memory, familiarity), each a runnable level with a replay and `.checks`; [gallery/personalities](gallery/personalities/README.md): six personalities from one brain, measured |
 | pacing a whole level | [docs/samples-director.md](docs/samples-director.md): an AI director sample (Left 4 Dead-style build-up, peak, relax) from one brain row, with a guaranteed rhythm, tests and Workbench checks |
 | starting a game of a known genre | [docs/genres/](docs/genres/README.md): one guide each for stealth, squad shooters, lockstep RTS, colony and life sims, companions, rollback fighting games and open-world crowds, with a starter brain, the per-tick loop, `.checks` rules and pitfalls |
@@ -167,7 +171,7 @@ engine is the reference implementation. The [conformance suite](conformance/READ
 reference engine and checked in CI on every platform) and the `certify`
 tool (`cargo run -p ekit-ffi --example certify -- --lib <your library>`)
 test an implementation's C library and write a report ready to be signed
-for the "Ekit Verified" mark.
+for the "Fatelock Verified" mark.
 
 - [`spec/brain-v1.md`](spec/brain-v1.md): the text brain language (grammar, keywords, considerations scoring, modes, limits, errors, `min_format`, `include` / `const` / `override`)
 - [`spec/decision-math-v3.md`](spec/decision-math-v3.md): how a decision is computed, operation by operation
@@ -265,6 +269,6 @@ Apache-2.0 license, shall be dual licensed as above, without any additional
 terms or conditions. Contributors sign the [CLA](CLA.md) once (a bot asks on
 the first pull request; see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
-The Ekit Workbench (the designer tools in the separate `ekit-workbench`
+The Fatelock Workbench (the designer tools in the separate `ekit-workbench`
 repository) is a separate commercial product and is not covered by this
 licence.

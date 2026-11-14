@@ -2,7 +2,7 @@
 
 An AI director decides *pacing*, not what one NPC does: when to let the
 level fill, when to throw a horde at the players, when to back off and
-drop supplies. This sample builds one with an ordinary Ekit brain. Nothing
+drop supplies. This sample builds one with an ordinary Fatelock brain. Nothing
 in the engine is special-cased for it: it uses features and modes that
 are on main (brain format 15), and the usual replay format.
 
@@ -25,7 +25,7 @@ ekit-check --checks examples/samples/director/director.checks director.ekreplay
 
 ## One row is the director
 
-A game sends Ekit one candidates row per NPC. Here there is one row, and it
+A game sends Fatelock one candidates row per NPC. Here there is one row, and it
 is the director. It is decided once per pulse (2 pulses a second) and its
 features are aggregates over the whole level, not one character's view:
 
@@ -252,11 +252,11 @@ map enemies_near       -> enemies_near  scale=0.025  bias=0 default=0
   (reset to 0 whenever the decision is `peak`), and send back the mode
   (`mode_id`, `mode_age_pulses`) and the verb clock (`last_verb_id`,
   `prev_verb_id`, `verb_age_pulses`) the last call returned, like any
-  Ekit row.
+  Fatelock row.
 - **Tune the rhythm in the modes, the flavour in the scores.** Peak length,
   breather length and the "too long without a peak" fallback are the
   `min_stay` and `after` numbers; what build-up throws at the players is
   the weights. Re-run the tests and the checks after either.
-- **Record it.** The director's replay is an ordinary Ekit replay (one row
+- **Record it.** The director's replay is an ordinary Fatelock replay (one row
   per record), so `ekit-view` shows every pacing decision with its reasons
   and `ekit-check` runs the rhythm rules over every recorded session.

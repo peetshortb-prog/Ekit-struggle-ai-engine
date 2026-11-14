@@ -1,9 +1,9 @@
-# Ekit in lockstep and rollback games
+# Fatelock in lockstep and rollback games
 
 A lockstep game (most RTS, many fighting and co-op games) sends only player
 inputs over the network and has every peer simulate the whole world. That
 works only if every peer computes the same bits from the same inputs, every
-tick, for the whole match. Ekit's decision path is built for exactly that:
+tick, for the whole match. Fatelock's decision path is built for exactly that:
 given the same brain, adapter, rows and candidates, every machine decides the
 same verb, target, waypoint and score bits (see
 [determinism.md](determinism.md), and [desync-check.md](desync-check.md)
@@ -31,7 +31,7 @@ cargo run --release -p ekit-core --example lockstep -- --cross-platform hashes.l
 ```
 
 Each peer is a thread running the same toy battle: 200 units in two teams,
-integer physics (positions in centimetres, integer square roots), and Ekit
+integer physics (positions in centimetres, integer square roots), and Fatelock
 deciding every unit every tick with `examples/sample_role.brain` (four
 verbs, verb x target scoring over the four nearest enemies, two styles,
 goals with plans, and an interrupt below 35 health), a `LifeTable` per peer
@@ -135,7 +135,7 @@ Rust: `ekit_core::decisions_hash(&decisions, tick)`,
   microseconds per tick.
 - **Stable.** The algorithm is EKIT-AIHASH v1 and never changes. It is
   defined on field values, not on memory, so it is the same on little- and
-  big-endian machines and in every float mode. If you need it outside Ekit
+  big-endian machines and in every float mode. If you need it outside Fatelock
   (a server written in another language, a replay tool), here it is in full:
 
 ```text
@@ -198,7 +198,7 @@ fresh 3-row table with the default config, seed 0: `0xb5804fb9a3c5457b`.
 
 ## Lockstep: what the game must do
 
-1. **Same inputs to Ekit on every peer.** Ekit guarantees same output for
+1. **Same inputs to Fatelock on every peer.** Fatelock guarantees same output for
    same input; the observation rows and candidates are the game's. Build
    them only from simulated state and confirmed inputs, never from render
    state, wall-clock time, frame rate, local camera or anything only one
@@ -277,7 +277,7 @@ for its own duration, masks every float exception, and restores the host's
 control word and exception flags afterwards (`ekit_core::fpenv`), so the
 host's float modes no longer matter and a host that traps on float
 exceptions is not interrupted by the engine's maths. Elsewhere, or on an older build,
-call Ekit from a thread with the default float modes, or the same modes on
+call Fatelock from a thread with the default float modes, or the same modes on
 every peer. The desync-check kit's FTZ probe
 ([desync-check.md](desync-check.md)) tells you which kind of build you
 have. The hash itself is integer-only and unaffected either way.

@@ -1,16 +1,16 @@
 # Which features for which NPC
 
-Ekit has a lot of brain lines. Most NPCs need a handful of them. This page
+Fatelock has a lot of brain lines. Most NPCs need a handful of them. This page
 says, for thirteen common kinds of NPC, which ones to reach for, what the
 game has to sense and send in, what the game has to do with the decision,
 which `.checks` rules prove the NPC behaves, and which file to start from.
 
-The split is the same for every type. **Ekit chooses**: a verb, the target
+The split is the same for every type. **Fatelock chooses**: a verb, the target
 it is aimed at and the waypoint it moves to, once per pulse. **The game
 does everything else**: it senses the world, fills the rows, lists the
 legal verbs, and then moves, animates, paths and plays sounds for the verb
 it gets back. A verb is an order the game carries out with its own
-systems. Ekit never moves a character.
+systems. Fatelock never moves a character.
 
 Read the [designer guide](designer-guide.md) for what each brain line
 means and the [integration guide](integration.md) for the calls. Features
@@ -87,7 +87,7 @@ six personalities (**coming in PR #90**).
 - **Ids by name.** Look verbs, styles, goals and events up with
   `ekt_brain_*_id` at load, never by position.
 - **Rules.** The `.checks` rules below are for `ekit-check`, part of the
-  separate, commercial Ekit Workbench: designers' rules run as pass/fail
+  separate, commercial Fatelock Workbench: designers' rules run as pass/fail
   tests over recorded sessions, in CI. Every rule block on this page lints
   against the brain named next to it. For a life-path NPC, read
   `recorded` (what the NPC did in the session) rather than the re-decided
@@ -242,7 +242,7 @@ these from its own chain of command. The legal list gives `order_*` verbs
 to leaders only.
 
 **The game does.** Plays the order (a radio bark, a hand signal) and moves
-the leader like any soldier. The orders themselves travel inside Ekit.
+the leader like any soldier. The orders themselves travel inside Fatelock.
 
 **Features and why.**
 
@@ -764,7 +764,7 @@ to its claims, however it is built. Have a patent lawyer review your design agai
 before shipping. This page does not map engine features to this type, and
 this is not legal advice.
 
-What Ekit does and does not do here, plainly: it decides one pulse at a
+What Fatelock does and does not do here, plainly: it decides one pulse at a
 time from the rows the game sends. Its per-NPC state is small and
 fixed-size (a resident's goal, plan and last 8 events; the perception
 table's recent stimuli and known characters) and it invents no

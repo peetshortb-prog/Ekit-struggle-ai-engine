@@ -1,4 +1,4 @@
-# Releasing Ekit
+# Releasing Fatelock
 
 For maintainers. How versions are numbered, what bumps which number, how a
 release is cut, and what the release workflow needs.
@@ -51,7 +51,7 @@ pull request and, if it is large, an `rc.2` by the same steps)
 11. **Owner**: "merge #N" when green.
 12. **Owner**, if the certificates exist by then: add the signing secrets
     (table "Secrets" below). Without them 1.0 ships unsigned like rc1.
-13. **Owner**: `git tag -a v1.0.0 -m "Ekit 1.0.0"` and `git push origin
+13. **Owner**: `git tag -a v1.0.0 -m "Fatelock 1.0.0"` and `git push origin
     v1.0.0`.
 14. Automatic and helper: as steps 6 and 7 (a normal draft, not a
     pre-release).
@@ -222,7 +222,7 @@ on pull requests.
 4. **Merge it**, check that the C ABI jobs (`c-abi-release` on `main`) are
    green on the commit being tagged, then tag the merge commit and push the
    tag:
-   `git tag -a vX.Y.Z -m "Ekit X.Y.Z" && git push origin vX.Y.Z`.
+   `git tag -a vX.Y.Z -m "Fatelock X.Y.Z" && git push origin vX.Y.Z`.
    A pre-release is `vX.Y.Z-rc.1`: the crate version is `X.Y.Z-rc.1`
    (semver), and the release is drafted as a pre-release. A tag that does
    not match the crate version (for example `v1.0.0-rc.1` pushed while

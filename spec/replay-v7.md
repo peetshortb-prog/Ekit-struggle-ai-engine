@@ -1,4 +1,4 @@
-# Ekit replay file (format 7) and binary brain (format 15)
+# Fatelock replay file (format 7) and binary brain (format 15)
 
 Status: normative. Document revision 2 (revision history at the end; this
 document was `replay-v5.md` in revision 1). Reference: `ekit-core`

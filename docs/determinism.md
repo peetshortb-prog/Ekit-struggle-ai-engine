@@ -1,6 +1,6 @@
 # The determinism contract
 
-Ekit's central promise: **the same inputs give the same decisions, bit for
+Fatelock's central promise: **the same inputs give the same decisions, bit for
 bit, on every machine.** This page says exactly what that covers, what it
 does not, how it is tested, and what the game (the host) must not do to
 keep it.
@@ -238,7 +238,7 @@ or how the host's process is set up.
   flags afterwards, so a host that sets FTZ/DAZ (x86 MXCSR) or FZ (Arm
   FPCR) for speed, or unmasks float exceptions to catch its own bugs, still
   gets the same decisions and no trap. On other architectures, leave the
-  defaults on the thread that calls Ekit.
+  defaults on the thread that calls Fatelock.
 
 ## What this buys a game
 

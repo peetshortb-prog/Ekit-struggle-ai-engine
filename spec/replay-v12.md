@@ -1,4 +1,4 @@
-# Ekit replay file, format 12: think records
+# Fatelock replay file, format 12: think records
 
 Status: normative. Document revision 1 of this addendum. It extends the
 replay file of `replay-v11.md` (formats 1 to 11; on this branch's base the

@@ -8,7 +8,7 @@ bits. Everything here is on `main`.
 
 [when-not-to-use.md](../when-not-to-use.md) is honest about this genre: for
 one or two fighters with no rollback, replay or test needs, a script is
-simpler and, on one core, faster per decision. Ekit earns its place here
+simpler and, on one core, faster per decision. Fatelock earns its place here
 through determinism (the AI can live inside a rollback simulation), replays
 of a reported match, and `.checks` on the opponent's habits.
 
