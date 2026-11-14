@@ -17,103 +17,79 @@ weight.
 
 ## Install and first call
 
-Use it from any language that can call C: `#include "ekt.h"` (or
-`ekt_core.h`, the frozen 1.0 core), link `libekt` (`ekt.dll`). Each tagged
-release attaches prebuilt libraries for Windows, macOS and Linux
-x86_64/ARM64 (full and CPU-only, with the header, the C examples and the
-sample brains), and CPU-only ones for Android, iOS and WebAssembly. From
-source (Rust 1.88 or later):
+Any language that can call C: include `ekt_core.h` (the frozen 1.0 core) or
+`ekt.h` (everything), link `libekt` (`ekt.dll`). Releases attach prebuilt
+libraries for Windows, macOS and Linux x86_64/ARM64 (full and CPU-only, with
+headers, C examples and sample brains) and CPU-only ones for Android, iOS
+and WebAssembly. Build from source (Rust 1.88 or later):
 
 ```sh
-cargo build -p ekit-ffi --release                         # CPU-only libekt (default)
-cc -std=c99 -I crates/ekit-ffi/include game.c target/release/libekt.a \
-   -lpthread -ldl -lm                                     # Linux
+cargo build -p ekit-ffi --release        # CPU-only libekt (default)
+cc -std=c99 -I crates/ekit-ffi/include hello_brain.c target/release/libekt.a -lpthread -ldl -lm
 ```
 
+A complete first program. Every call that can fail returns an `EktStatus`;
+0 (`EKT_STATUS_OK`) is success, and `ekt_last_error_message` says why not:
+
 ```c
+/* hello_brain.c: load a brain, its adapter and a thinker; check every call. */
 #include <stdio.h>
 #include "ekt_core.h"
 
-/* Every call that can fail returns an EktStatus; EKT_STATUS_OK (0) is success. */
-#define CHECK(call)                                                    \
-    do {                                                               \
-        EktStatus s_ = (call);                                         \
-        if (s_ != EKT_STATUS_OK) {                                     \
-            char msg_[256];                                            \
-            ekt_last_error_message(msg_, sizeof msg_);                 \
-            fprintf(stderr, "%s: %s (%s)\n", #call,                    \
-                    ekt_status_str((int32_t)s_), msg_);                \
-            return 1;                                                  \
-        }                                                              \
-    } while (0)
-
-/* Once, at load time: */
-EktBrain *brain = NULL; EktAdapter *adapter = NULL; EktThinker *thinker = NULL;
-CHECK(ekt_brain_load_file("soldier.brain", &brain));
-CHECK(ekt_adapter_load_file("soldier.adapter", brain, &adapter));
-CHECK(ekt_thinker_create(brain, 512, 32, 1, &thinker));  /* 1 thread */
-
-/* Each tick: fill the rows (n NPCs, `fields` floats each) and npcs, then */
-EktThinkReport report;
-EktThinkArgs args = EKT_THINK_ARGS_INIT;          /* every option off */
-args.brain = brain;
-args.adapter = adapter;
-args.inputs.data = rows;
-args.inputs.len = (size_t)n * fields;
-args.row_stride = fields;
-args.batch_rows = n;
-args.npcs = npcs;                  /* sorted by npc_id */
-args.out_decisions = decisions;    /* in: last tick's, out: this tick's */
-args.out_report = &report;         /* counts: decided, failed, ... */
-args.state_version = tick;         /* must advance from call to call */
-CHECK(ekt_think(thinker, &args));
-/* OK means the call ran. A row can still fail alone (an infinite input)
-   and keep its last decision; per-row codes: args.out_row_status. */
-if (report.rows_failed + report.rows_nonfinite == args.batch_rows) {
-    fprintf(stderr, "no row decided normally\n");
+static int fail(const char *what) {
+    char msg[256];
+    ekt_last_error_message(msg, sizeof msg);
+    fprintf(stderr, "%s failed: %s\n", what, msg);
     return 1;
+}
+
+int main(void) {
+    EktBrain *brain = NULL; EktAdapter *adapter = NULL; EktThinker *thinker = NULL;
+    uint32_t verbs = 0;
+    if (ekt_brain_load_file("examples/sample_role.brain", &brain)) return fail("brain");
+    if (ekt_adapter_load_file("examples/sample_role.adapter", brain, &adapter)) return fail("adapter");
+    if (ekt_thinker_create(brain, 512, 0, 1, &thinker)) return fail("thinker");
+    if (ekt_brain_name_count(brain, EKT_NAME_VERB, &verbs)) return fail("verbs");
+    printf("sample_role.brain: %u verbs\n", (unsigned)verbs);
+    ekt_thinker_destroy(thinker); ekt_adapter_destroy(adapter); ekt_brain_destroy(brain);
+    return 0;
 }
 ```
 
-`ekt_think` is the one think call of the 1.0 API (`ekt_core.h`,
-[docs/api-1.0.md](docs/api-1.0.md)); the older `ekt_thinker_think_*` calls
+Then, each tick, one `ekt_think` call decides the whole batch (the
+quickstart's [`first_decision.c`](docs/quickstart.md#2-compile-the-first-program-1-minute)
+does it for one soldier):
+
+```c
+EktThinkReport report;
+EktThinkArgs args = EKT_THINK_ARGS_INIT;        /* every option off */
+args.brain = brain;  args.adapter = adapter;
+args.inputs.data = rows;  args.inputs.len = (size_t)n * fields;  /* n NPCs, `fields` floats each */
+args.row_stride = fields;  args.batch_rows = n;
+args.npcs = npcs;                               /* sorted by npc_id */
+args.out_decisions = decisions;                 /* in: last tick's, out: this tick's */
+args.out_report = &report;  args.state_version = tick;  /* tick must advance */
+if (ekt_think(thinker, &args)) return fail("think");
+/* OK means the call ran; a row can still fail alone and keep its last decision. */
+if (report.rows_failed + report.rows_nonfinite == args.batch_rows) return 1;  /* none decided */
+```
+
+`ekt_think` is the one think call of the 1.0 API
+([docs/api-1.0.md](docs/api-1.0.md)); the older `ekt_thinker_think_*` calls
 are deprecated. Walk-throughs: `crates/ekit-ffi/examples/c/core_smoke.c`
 (the 1.0 core end to end) and `think_args.c` (every option of `ekt_think`).
+C ABI 1 is frozen ([integration.md](docs/integration.md#9-stability-c-abi-1)).
 
-## Why use it
+## Why use it: decision QA for game AI
 
-Think of it as decision QA for game AI:
-
-- **Same bits everywhere.** The CPU decision path uses only exactly
-  specified math, including its own `exp`. Ids, scores and traces are the
-  same on Windows, macOS and Linux, x86_64 and ARM, at any thread count.
-- **Checked in CI.** A battle recorded on Linux re-decides to the same bits
-  on macOS ARM, Windows, Linux ARM64 and WebAssembly; Android and iOS build
-  in CI ([platform tiers](docs/determinism.md#platform-tiers)). The
-  contract, and what it does not cover:
-  [docs/determinism.md](docs/determinism.md).
-- **Replays.** The game records its calls into a `.ekreplay` file. Any
-  machine re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`),
-  life (goals, plans, remembered events) included. A player's bug report
-  reproduces on the developer's PC.
-- **Lockstep.** Every client can run the AI. A per-tick AI hash and a
-  4-peer lockstep / rollback demo show it ([docs/lockstep.md](docs/lockstep.md)).
-- **Regression tests.** A recorded battle is a test: a changed weight shows
-  up as the first differing row.
-- **One text brain per role.** Utility scores with response curves, a
-  supervisor (legal verbs, safe and survive actions, interrupts),
-  playstyles, goals with fixed plans or short plans a bounded,
-  deterministic planner finds at runtime (`plan auto`), verb x target
-  scoring, vetoes, commitment timing, memory, composition (`include`,
-  `const`, `override`), and a lint.
-- **Frame-safe.** Budgeted crowds with priority and starvation protection,
-  budget shares between roles, squad followers that cost nothing, and
-  hot-swap that replays held-out rows before a new brain goes live. No heap
-  allocation per call.
-- **CPU first.** The CPU-only build has no GPU dependencies. An optional,
-  experimental GPU path and helper process exist for very large crowds; the
-  engine measures on the player's machine whether the GPU pays off
-  ([MEASUREMENTS.md](MEASUREMENTS.md)).
+- **Same bits everywhere**: exactly specified math (its own `exp`) on Windows, macOS, Linux, x86_64 and ARM, any thread count.
+- **Checked in CI**: a battle recorded on Linux re-decides to the same bits on macOS ARM, Windows, Linux ARM64 and WebAssembly; Android and iOS build ([platform tiers](docs/determinism.md#platform-tiers); the contract and its limits: [docs/determinism.md](docs/determinism.md)).
+- **Replays**: the game records its calls into a `.ekreplay` file that re-decides bit for bit on any machine (`ReplayFile::replay`, `ekt_replay_*`), life (goals, plans, remembered events) included, so a player's bug report reproduces on the developer's PC.
+- **Lockstep**: every client can run the AI; a per-tick AI hash and a 4-peer lockstep / rollback demo show it ([docs/lockstep.md](docs/lockstep.md)).
+- **Regression tests**: in a recorded battle, a changed weight shows up as the first differing row.
+- **One text brain per role**: utility scores with response curves, a supervisor (legal verbs, safe and survive actions, interrupts), playstyles, goals with fixed plans or a bounded, deterministic planner (`plan auto`), verb x target scoring, vetoes, commitment timing, memory, composition (`include`, `const`, `override`), and a lint.
+- **Frame-safe**: budgeted crowds with priority and starvation protection, budget shares between roles, squad followers that cost nothing, hot-swap that replays held-out rows before a new brain goes live, no heap allocation per call.
+- **CPU first**: the CPU-only build has no GPU dependencies; an optional, experimental GPU path and helper process for very large crowds measure on the player's machine whether the GPU pays off ([MEASUREMENTS.md](MEASUREMENTS.md)).
 
 ## A taste of a brain
 
@@ -126,7 +102,7 @@ switch_cost = 1.0                    # don't flicker between close scores
 safe_action = hold_cover
 survive_action = flee                # forced while the game raises an interrupt
 features = hp_ratio, ammo_ratio, cover_dist, threat_level, goal_progress
-target_features = distance, threat
+target_features = distance
 
 action hold_cover
   bias 0.5
@@ -139,11 +115,6 @@ action advance
   target distance -0.5               # each verb picks its own best target
   consider ammo_ratio curve points 0:0 0.3:1   # no ammo: never advance
 
-action flank
-  feature cover_dist 1.5
-  target threat -1.0                 # flank the least dangerous enemy
-  min_commit 3                       # a flank is never cut short
-
 action flee
   feature hp_ratio -2.0
   feature threat_level 8.0 curve logistic mid=0.7 k=8   # fear kicks in, then saturates
@@ -152,15 +123,12 @@ action flee
 
 Each action scores `bias + sum(feature * weight)`; a supervisor then applies
 the game's legal verbs, low-confidence fallback and interrupts. Errors name
-the line: `brain line 42: unknown curve 'logistc'`. Every designer line in
-one file: `examples/showcase_soldier.brain`.
-Ready-to-use role brains (worker, soldier, archer, cavalry, guard,
-villager, ruler, companion, wildlife, boss), each with its adapter:
-`gallery/` ([index](gallery/index.md)); one soldier brain played as six
-measured personalities: [gallery/personalities](gallery/personalities/README.md).
-Two complete samples, a stealth guard and a companion, each in a small
-scripted level with a recorded replay and designer checks:
-[docs/samples.md](docs/samples.md).
+the line: `brain line 42: unknown curve 'logistc'`. Every designer line
+(`min_commit`, target scoring and the rest) is in `examples/showcase_soldier.brain`.
+Ready-to-use role brains with adapters (worker, soldier, archer, cavalry, guard,
+villager, ruler, companion, wildlife, boss): [gallery/](gallery/index.md); one
+soldier as six measured [personalities](gallery/personalities/README.md); a stealth
+guard and a companion in scripted levels with replays and checks: [docs/samples.md](docs/samples.md).
 
 ## Guides
 
@@ -183,16 +151,14 @@ scripted level with a recorded replay and designer checks:
 Words such as pulse, brain, adapter and thinker are defined in the
 [glossary](docs/glossary.md).
 
-Also: [MEASUREMENTS.md](MEASUREMENTS.md),
-[CHANGELOG.md](CHANGELOG.md), [CONTRIBUTING.md](CONTRIBUTING.md),
-[SECURITY.md](SECURITY.md).
+Also: [MEASUREMENTS.md](MEASUREMENTS.md) (and, in progress, [beside a real game](docs/case-study-bannerlord.md)), [CHANGELOG.md](CHANGELOG.md),
+[CONTRIBUTING.md](CONTRIBUTING.md) (building, testing, releasing, the
+repository layout), [SECURITY.md](SECURITY.md).
 
 ## Specifications and conformance
 
-The brain language, the decision math (down to the engine's own `exp`), the
-replay and binary brain formats, the perception helpers and the lockstep
-hash are written down as specifications in [`spec/`](spec/README.md), so
-anyone can implement them and make the same decisions bit for bit. This
+Everything that fixes a decision is specified in [`spec/`](spec/README.md),
+so anyone can implement it and make the same decisions bit for bit; this
 engine is the reference implementation. The [conformance suite](conformance/README.md)
 (236 language-neutral JSON vectors and replay files, suite 2.6.0, generated by the
 reference engine and checked in CI on every platform) and the `certify`
@@ -200,83 +166,7 @@ tool (`cargo run -p ekit-ffi --example certify -- --lib <your library>`)
 test an implementation's C library and write a report ready to be signed
 for the "Fatelock Verified" mark.
 
-- [`spec/brain-v1.md`](spec/brain-v1.md): the text brain language (grammar, keywords, considerations scoring, modes, limits, errors, `min_format`, `include` / `const` / `override`)
-- [`spec/decision-math-v3.md`](spec/decision-math-v3.md): how a decision is computed, operation by operation
-- [`spec/replay-v11.md`](spec/replay-v11.md): the replay file and the binary brain, byte by byte
-- [`spec/replay-v12.md`](spec/replay-v12.md) and [`spec/replay-v13.md`](spec/replay-v13.md): the `ekt_think` record (format 12) and the compact recording that `ekt_replay_write` writes today (format 13)
-- [`spec/perception-v1.md`](spec/perception-v1.md): the perception and memory helpers
-- [`spec/aihash-v1.md`](spec/aihash-v1.md): the lockstep hash (EKIT-AIHASH v1)
-
-## Layout
-
-```
-spec/          the specifications (brain language, decision math, file formats)
-conformance/   the conformance suite: manifest.json, vectors/
-crates/
-  ekit-core/   brains, CPU thinker, crowd, goals, replay, hot-swap; with the
-               `gpu` feature also the wgpu context, ring buffer and executor
-  ekit-ffi/    C ABI over ekit-core (libekt: cdylib + staticlib), headers include/ekt.h
-               (full), include/ekt_core.h (the frozen 1.0 core, docs/api-1.0.md) and
-               include/ekt_experimental.h (the rest, not covered by the ABI freeze)
-  ekit-remote/ optional helper process: ekt-host binary + client over shared memory
-  ekit-sync/   sync tracer: per-tick hashes of any game state, .ekitsync files, first divergence
-examples/      sample brains and adapters (sample_role, showcase_soldier, diplomat, roles/),
-               the runnable samples (samples/stealth, samples/companion,
-               samples/director: the AI director sample) and genres/ (the
-               genre guides' starter brains)
-gallery/       ready-to-use role brains with adapters and READMEs, and the
-               personalities showcase
-docs/          the guides above
-```
-
-Pinned: `wgpu = 30.0.1`. MSRV: Rust 1.88 for the CPU library (`--no-default-features`); the GPU feature needs Rust 1.90. C ABI 1, frozen (see
-[integration.md](docs/integration.md#9-stability-c-abi-1)).
-
-## Build and test
-
-```sh
-cargo check --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo fmt --check
-```
-
-The `ekit-ffi` GPU and helper paths are opt-in features; CI tests them with
-`cargo test --workspace --features ekit-ffi/gpu,ekit-ffi/remote`. GPU tests skip (print `SKIP`) when no adapter exists. Set `EKT_REQUIRE_GPU=1`
-to make a missing adapter fail instead. On headless Linux, Mesa's lavapipe
-works: `apt install mesa-vulkan-drivers`. CPU-only:
-`cargo test -p ekit-core` and `cargo test -p ekit-ffi --no-default-features`.
-
-**Releases.** Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`,
-which builds Linux (x86_64, aarch64), Windows x86_64 and a macOS universal
-binary, full and CPU-only, plus CPU-only Android, iOS and WebAssembly, and
-drafts a GitHub release with `ekit-<version>-<target>.tar.gz` (`.zip` on
-Windows: the library, `include/ekt.h`, `ekt_core.h` and `ekt_experimental.h`, the `ekt-host` helper
-in full builds, the C examples, the sample brains, these docs and
-`BUILD-INFO.txt`), `SHA256SUMS`, a CycloneDX SBOM and build-provenance
-attestations. Versioning, the release checklist and the signing secrets:
-[docs/releasing.md](docs/releasing.md).
-
-**Measurements.** `cargo run --release -p ekit-core --example think_bench`
-prints this machine's CPU thinker throughput (ns per NPC row at several
-batch sizes and thread counts) and needs no GPU build.
-`cargo run --release -p ekit-core --features gpu --example measure` prints
-a Markdown report of the CPU thinker (ns per decision, 1 thread and one per
-core), GPU warmup and measured CPU/GPU cutoff, with the adapter named (it
-drives the GPU engine, so it needs the `gpu` feature); CI posts that report
-from its Linux (lavapipe) and macOS (Apple GPU) runners as a notice
-annotation on every run. Recorded numbers, each with its machine and date:
-[MEASUREMENTS.md](MEASUREMENTS.md). Measurements beside
-a real game, still in progress:
-[docs/case-study-bannerlord.md](docs/case-study-bannerlord.md).
-
-**C header.** `include/ekt.h` is generated; regenerate it after changing the
-FFI:
-
-```sh
-cargo install cbindgen --version 0.29.4 --locked
-(cd crates/ekit-ffi && cbindgen --config cbindgen.toml --crate ekit-ffi --output include/ekt.h)
-```
+The documents and their versions are listed in [spec/README.md](spec/README.md).
 
 ## Workbench
 
