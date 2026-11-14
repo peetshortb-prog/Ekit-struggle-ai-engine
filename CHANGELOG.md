@@ -4,24 +4,27 @@
 
 - **Sync tracer: plain verdicts, text imports, a command line** (tool side
   only: no C API, header or `.ekitsync` format change). The
-  first-divergence report opens with a verdict: `not the AI: game state
+  first-divergence report gives a verdict on its second line, after
+  `DESYNC at tick ...`: `not the AI: game state
   channel 'physics' differs first, field 'vy' (A 1.5, B 1.25)`, or `the AI:
   decision channel 'ai' differs first, entity 7, field 'action'`, and a
   line saying why (a channel holding Ekit decision or AI-hash records is
   the AI's, any other channel with records is game state, a channel with
   none in either file is unknown). An AI verdict says everything recorded
-  before it agrees only when game state channels were recorded; otherwise
-  it says the cause may be upstream. Rust: `Culprit`,
+  before it agrees only when game state was recorded in both files at or
+  before the divergent tick; otherwise it says the cause may be upstream. Rust: `Culprit`,
   `Divergence::verdict`, `Divergence::{culprit, field}`. New
   `EKIT-SYNC-TEXT 1` interchange (`SyncFile::from_text` / `to_text`,
-  `channel <id|*> <name|-> [<fields>]`, header read in any case) to bring
-  in GGRS, Tickwise and Photon Quantum checksums, and `SyncFile::to_vec`.
+  `channel <id|*> <name|-> [<fields>]`, header read in any case; `flags 2`
+  canonicalises NaNs as a log does; a log's channel name the text form
+  cannot carry is written unnamed) to bring in GGRS, Tickwise and Photon
+  Quantum checksums, and `SyncFile::to_vec`.
   Field names from a text import live in memory only
   (`SyncFile::field_names`): a `.ekitsync` file stays version 1 and does
   not store them, so compare the text files to see them. New
   dependency-free `ekit-sync` command line (`diff`, `import`, `text`; exit
-  0 same, 1 diverged, 2 bad input) and `examples/ggrs_adapter.rs`, run in
-  CI.
+  0 same, 1 diverged, 2 bad input; UTF-8 text, a UTF-16 file is refused;
+  `import` never overwrites) and `examples/ggrs_adapter.rs`, run in CI.
 
 ## 1.0.0-rc.1 (2026-11-13)
 

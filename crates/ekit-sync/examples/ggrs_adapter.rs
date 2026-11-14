@@ -199,6 +199,7 @@ fn main() {
     // On the event: each peer writes its ring; one compares both.
     let files: Vec<Vec<u8>> = peers.iter().map(|p| p.trace.log.to_vec()).collect();
     if let Some(dir) = std::env::args().nth(1) {
+        std::fs::create_dir_all(&dir).unwrap();
         for (name, bytes) in ["ggrs_peer_a.ekitsync", "ggrs_peer_b.ekitsync"]
             .iter()
             .zip(&files)

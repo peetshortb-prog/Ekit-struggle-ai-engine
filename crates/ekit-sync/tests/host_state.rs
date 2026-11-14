@@ -249,12 +249,17 @@ fn mixed_divergences_report_whichever_came_first() {
     assert_eq!((d.tick, d.culprit), (5, Culprit::Ai));
 }
 
-/// A log with only the AI's decisions: no game state or inputs recorded.
-fn ai_only(action_at_3: u32) -> SyncFile {
+/// A log of the AI's decisions (they differ from tick 3), with game state
+/// recorded only from tick `state_from` on (never with `None`).
+fn ai_only(action_at_3: u32, state_from: Option<u64>) -> SyncFile {
     let mut log = SyncLog::new(SyncOptions::default()).unwrap();
     log.name_channel(AI, "ai").unwrap();
+    log.name_channel(PHYSICS, "physics").unwrap();
     for t in 0..6u64 {
         log.begin_tick(t).unwrap();
+        if state_from.is_some_and(|f| t >= f) {
+            log.record_f32s(PHYSICS, 100, &[1.0, 2.0]).unwrap();
+        }
         let action = if t >= 3 { action_at_3 } else { 2 };
         log.record_kind(AI, 7, KIND_DECISION, &decision(1, action, 3, 0.75))
             .unwrap();
@@ -265,20 +270,34 @@ fn ai_only(action_at_3: u32) -> SyncFile {
 
 #[test]
 fn an_ai_only_trace_does_not_claim_the_game_state_agrees() {
-    let (a, b) = (ai_only(2), ai_only(5));
+    // No game state at all, or game state only after the AI diverged.
+    for state_from in [None, Some(4)] {
+        let (a, b) = (ai_only(2, state_from), ai_only(5, state_from));
+        let d = first_divergence(&a, &b);
+        assert_eq!((d.tick, d.channel, d.culprit), (3, AI, Culprit::Ai));
+        let text = d.to_text(&a, &b, "host", "client");
+        assert!(
+            text.contains("VERDICT: the AI channel 'ai' differs first, entity 7, field 'action'"),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "no game state was recorded in both files at or before this tick, so the cause \
+                 may be upstream"
+            ),
+            "{text}"
+        );
+        assert!(
+            !text.contains("everything recorded before it agrees"),
+            "{text}"
+        );
+    }
+    // Game state recorded in both files from the divergent tick: it agrees.
+    let (a, b) = (ai_only(2, Some(3)), ai_only(5, Some(3)));
     let d = first_divergence(&a, &b);
-    assert_eq!((d.tick, d.channel, d.culprit), (3, AI, Culprit::Ai));
     let text = d.to_text(&a, &b, "host", "client");
     assert!(
-        text.contains("VERDICT: the AI channel 'ai' differs first, entity 7, field 'action'"),
-        "{text}"
-    );
-    assert!(
-        text.contains("no game state channels were recorded, so the cause may be upstream"),
-        "{text}"
-    );
-    assert!(
-        !text.contains("everything recorded before it agrees"),
+        text.contains("everything recorded before it agrees (game state)"),
         "{text}"
     );
 }
@@ -516,4 +535,120 @@ fn a_tickwise_style_export_names_the_dump_path_or_the_inputs() {
     assert_eq!(d.byte_offset, Some(1));
     // Round trip through the binary file.
     assert_eq!(SyncFile::parse(&a.to_vec()).unwrap(), a);
+}
+
+// ------------------------------------------------------- review fixes
+
+#[test]
+fn a_canonical_nan_import_hashes_and_stores_like_the_log() {
+    let nan32 = [0x7fc0_0001u32, 0xffc0_0000, 0x7f80_0001];
+    let nan64 = 0x7ff8_0000_0000_0042u64;
+    let mut log = SyncLog::new(SyncOptions {
+        flags: FLAG_CANONICAL_NAN,
+        ..SyncOptions::default()
+    })
+    .unwrap();
+    log.name_channel(1, "p").unwrap();
+    log.begin_tick(1).unwrap();
+    log.record_f32s(1, 1, &nan32.map(f32::from_bits)).unwrap();
+    log.record_f64s(1, 2, &[f64::from_bits(nan64), 0.5])
+        .unwrap();
+    let mut row = decision(1, 2, 3, 0.0);
+    row[16..].copy_from_slice(&0x7fc0_0005u32.to_le_bytes());
+    log.record_kind(1, 3, KIND_DECISION, &row).unwrap();
+    log.end_tick().unwrap();
+    let logged = SyncFile::parse(&log.to_vec()).unwrap();
+    let text = "ekit-sync-text 1
+flags 2
+channel 1 p
+tick 1
+r p 1 f32 0x7fc00001 0xffc00000 0x7f800001
+r p 2 f64 0x7ff8000000000042 0.5
+r p 3 decision 1 2 3 - 0x7fc00005
+";
+    let imported = SyncFile::from_text(text).unwrap();
+    assert_eq!(imported.ticks, logged.ticks);
+    // A plain `nan` and a NaN with a payload are the same under flags 2.
+    let plain = SyncFile::from_text(&text.replace("0x7fc00001", "nan")).unwrap();
+    assert_eq!(first_divergence(&imported, &plain).found, Found::Same);
+    // Without the flag the payloads are kept, and they differ.
+    let raw = SyncFile::from_text(&text.replace("flags 2\n", "")).unwrap();
+    assert_ne!(raw.ticks, logged.ticks);
+}
+
+#[test]
+fn names_the_text_form_cannot_carry_are_written_unnamed() {
+    let mut log = SyncLog::new(SyncOptions::default()).unwrap();
+    let names = ["my chan", "-", "123", "0x10", "ok", "ok"];
+    for (i, n) in names.iter().enumerate() {
+        log.name_channel(i as u32 + 1, n).unwrap();
+    }
+    log.begin_tick(1).unwrap();
+    for i in 1..=names.len() as u32 {
+        log.record_u32(i, 1, i).unwrap();
+    }
+    log.end_tick().unwrap();
+    let f = SyncFile::parse(&log.to_vec()).unwrap();
+    let text = f.to_text();
+    let back = SyncFile::from_text(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    // Ticks, records and hashes round-trip; names it cannot carry do not.
+    assert_eq!(back.ticks, f.ticks);
+    let got: Vec<&str> = back.channels.iter().map(|c| c.1.as_str()).collect();
+    assert_eq!(got, ["", "", "", "", "ok", ""]);
+    assert!(back.field_names.is_empty());
+    // And `from_text` refuses such names on a channel line.
+    for bad in ["123", "0x10", "-0"] {
+        let t = format!("ekit-sync-text 1\nchannel 1 {bad}\n");
+        if bad == "-0" {
+            assert!(SyncFile::from_text(&t).is_ok(), "{bad}");
+        } else {
+            let e = SyncFile::from_text(&t).unwrap_err().to_string();
+            assert!(e.contains("line 2"), "{bad}: {e}");
+        }
+    }
+}
+
+#[test]
+fn numbers_take_no_plus_sign() {
+    for v in [
+        "u32 +5", "u64 +5", "i32 +5", "i64 +5", "f32 +1.5", "f64 +1.5", "bytes +f", "u32 0x+5",
+        "i32 --5", "bytes 0g", "u32 5x", "i32 0x",
+    ] {
+        let t = format!("ekit-sync-text 1\nchannel 1 p\ntick 1\nr p - {v}\n");
+        let e = SyncFile::from_text(&t).unwrap_err().to_string();
+        assert!(e.contains("line 4"), "{v}: {e}");
+    }
+    for bad_line in ["tick +1", "r p +1 u32 1"] {
+        let t = format!("ekit-sync-text 1\nchannel 1 p\ntick 0\n{bad_line}\n");
+        assert!(SyncFile::from_text(&t).is_err(), "{bad_line}");
+    }
+    let ok = "ekit-sync-text 1\nchannel 1 p\ntick 1\nr p - i32 -5 0xffffffff\nr p - f32 -1.5 nan\n";
+    let f = SyncFile::from_text(ok).unwrap();
+    assert_eq!(
+        f.ticks[0].records[0].data,
+        [(-5i32).to_le_bytes(), [0xff; 4]].concat()
+    );
+}
+
+#[test]
+fn to_text_of_a_record_with_a_bad_length_does_not_panic() {
+    let mut f =
+        SyncFile::from_text("ekit-sync-text 1\nchannel 1 p\ntick 1\nr p - u32 1\n").unwrap();
+    for kind in [
+        KIND_U32,
+        KIND_U64,
+        KIND_I32,
+        KIND_I64,
+        KIND_F32,
+        KIND_F64,
+        KIND_DECISION,
+        KIND_AIHASH,
+    ] {
+        f.ticks[0].records[0].kind = kind;
+        f.ticks[0].records[0].data = vec![
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
+        ];
+        let text = f.to_text();
+        assert!(text.contains("\nr 1 - "), "{text}");
+    }
 }

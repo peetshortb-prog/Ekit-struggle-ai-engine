@@ -18,19 +18,28 @@
 //!   in lower case.
 //! * `<id>`: a number, or `*` for the id [`channel_id_for`] derives from
 //!   the name (the same on every machine, so two exports line up).
-//! * `<name>`: up to [`crate::MAX_NAME_LEN`] bytes, no whitespace and not
-//!   all digits; `-` for none. At most [`crate::MAX_CHANNELS`] channels.
+//! * `<name>`: 1 to [`crate::MAX_NAME_LEN`] bytes, no whitespace, not `-`
+//!   and not a number (decimal or `0x` hex: `r` and `sum` lines would read
+//!   it as an id); `-` for none. At most [`crate::MAX_CHANNELS`] channels.
+//!   A log may name a channel anything of 1 to 63 bytes: [`SyncFile::to_text`]
+//!   writes a name the text form cannot carry (or one already written) as
+//!   `-`, and the `r` and `sum` lines it writes use ids.
 //! * `<fields>`: element names joined by commas (`x,y,vx,vy`), no
 //!   whitespace. They name the differing element in a report
 //!   ([`SyncFile::field_names`]); a `.ekitsync` file does not store them.
 //! * `<channel>` in `r` and `sum`: the id or the name.
 //! * `<entity>`: a number, or `-` for [`crate::NO_ENTITY`].
-//! * `<kind>` and its values: `u32`, `u64`, `i32`, `i64` (decimal, or `0x`
-//!   hex bits); `f32`, `f64` (decimal as Rust prints and parses it, `inf`,
-//!   `-inf`, or `0x` hex bits, which a NaN must use to keep its payload);
-//!   `bytes` (hex digits, any number of tokens, none for empty); `decision`
+//! * Numbers: ASCII decimal digits, or `0x` and ASCII hex digits; no `+`.
+//! * `<kind>` and its values: `u32`, `u64`, `i32`, `i64` (decimal, a leading
+//!   `-` for `i32` and `i64`, or `0x` hex bits); `f32`, `f64` (decimal as
+//!   Rust prints and parses it but no leading `+`, `inf`, `-inf`, `nan`, or
+//!   `0x` hex bits, which a NaN must use to keep its payload); `bytes` (hex
+//!   digits, any number of tokens, none for empty); `decision`
 //!   (five values a row: verb, action, target, waypoint as u32 or `-` for
 //!   none, then the score as an f32); `aihash` (exactly one u64).
+//! * `flags 2` ([`crate::FLAG_CANONICAL_NAN`]): every f32 and f64 NaN, and
+//!   every decision score NaN, is stored and hashed as the canonical NaN,
+//!   as a log with that flag does.
 //! * `sum` lines stand in for a tick's records when only checksums are
 //!   known (a hash-only file, `flags 1`, or a tick marked `dropped`); a
 //!   tick has `r` lines or `sum` lines, not both. A `sum` hash is the
@@ -40,7 +49,8 @@
 //! as a [`crate::SyncLog`] computes them, so [`SyncFile::from_text`] then
 //! [`SyncFile::to_vec`] gives a file every `.ekitsync` reader takes, and a
 //! log's file written out with [`SyncFile::to_text`] reads back to the same
-//! ticks. There is no role column: a channel's role (game state or the
+//! ticks, records and hashes (a channel name the text form cannot carry
+//! comes back unnamed). There is no role column: a channel's role (game state or the
 //! AI) is inferred from its records ([`crate::Culprit`]).
 
 use alloc::collections::BTreeMap;
@@ -51,10 +61,11 @@ use core::fmt;
 use core::fmt::Write as _;
 
 use crate::file::{ChannelSum, Record, SyncFile, Tick};
+use crate::log::{canon_f32, canon_f64};
 use crate::{
-    fnv1a, kind_name, FLAG_HASH_ONLY, FNV_OFFSET, KIND_AIHASH, KIND_BYTES, KIND_DECISION, KIND_F32,
-    KIND_F64, KIND_I32, KIND_I64, KIND_U32, KIND_U64, KNOWN_FLAGS, MAX_CHANNELS, MAX_NAME_LEN,
-    NO_ENTITY, TICK_RECORDS_DROPPED,
+    fnv1a, kind_name, FLAG_CANONICAL_NAN, FLAG_HASH_ONLY, FNV_OFFSET, KIND_AIHASH, KIND_BYTES,
+    KIND_DECISION, KIND_F32, KIND_F64, KIND_I32, KIND_I64, KIND_U32, KIND_U64, KNOWN_FLAGS,
+    MAX_CHANNELS, MAX_NAME_LEN, NO_ENTITY, TICK_RECORDS_DROPPED,
 };
 
 /// The first line of every `EKIT-SYNC-TEXT 1` file, as written (reading
@@ -92,11 +103,31 @@ impl fmt::Display for TextError {
     }
 }
 
+/// `t` is non-empty and every byte passes `f` (no sign, no `+`).
+fn all(t: &str, f: fn(&u8) -> bool) -> bool {
+    !t.is_empty() && t.bytes().all(|b| f(&b))
+}
+
+/// A decimal or `0x` hex `u64`: ASCII digits only, no sign.
 fn parse_u64(t: &str) -> Option<u64> {
     match t.strip_prefix("0x") {
-        Some(h) => u64::from_str_radix(h, 16).ok(),
-        None => t.parse().ok(),
+        Some(h) if all(h, u8::is_ascii_hexdigit) => u64::from_str_radix(h, 16).ok(),
+        Some(_) => None,
+        None if all(t, u8::is_ascii_digit) => t.parse().ok(),
+        None => None,
     }
+}
+
+/// A decimal `i64` (ASCII digits, an optional leading `-`), or `0x` hex
+/// bits.
+fn parse_i64(t: &str) -> Option<u64> {
+    if t.starts_with("0x") {
+        return parse_u64(t);
+    }
+    if !all(t.strip_prefix('-').unwrap_or(t), u8::is_ascii_digit) {
+        return None;
+    }
+    t.parse::<i64>().ok().map(|v| v as u64)
 }
 
 fn parse_u32(t: &str) -> Option<u32> {
@@ -113,12 +144,12 @@ fn values(kind: u16, toks: &[&str]) -> Result<Vec<u8>, String> {
                 if !t.len().is_multiple_of(2) {
                     return Err(bad(t));
                 }
-                for i in (0..t.len()).step_by(2) {
-                    let b = t
-                        .get(i..i + 2)
-                        .and_then(|p| u8::from_str_radix(p, 16).ok())
-                        .ok_or_else(|| bad(t))?;
-                    d.push(b);
+                if !t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(bad(t));
+                }
+                for p in t.as_bytes().as_chunks::<2>().0 {
+                    let hex = |b: u8| (b as char).to_digit(16).unwrap_or(0) as u8;
+                    d.push(hex(p[0]) << 4 | hex(p[1]));
                 }
             }
         }
@@ -139,18 +170,16 @@ fn values(kind: u16, toks: &[&str]) -> Result<Vec<u8>, String> {
             for t in toks {
                 let v = match t.strip_prefix("0x") {
                     Some(_) => parse_u32(t),
-                    None => t.parse::<i32>().ok().map(|v| v as u32),
+                    None => parse_i64(t)
+                        .and_then(|v| i32::try_from(v as i64).ok())
+                        .map(|v| v as u32),
                 };
                 d.extend_from_slice(&v.ok_or_else(|| bad(t))?.to_le_bytes());
             }
         }
         KIND_I64 => {
             for t in toks {
-                let v = match t.strip_prefix("0x") {
-                    Some(_) => parse_u64(t),
-                    None => t.parse::<i64>().ok().map(|v| v as u64),
-                };
-                d.extend_from_slice(&v.ok_or_else(|| bad(t))?.to_le_bytes());
+                d.extend_from_slice(&parse_i64(t).ok_or_else(|| bad(t))?.to_le_bytes());
             }
         }
         KIND_F32 => {
@@ -162,6 +191,7 @@ fn values(kind: u16, toks: &[&str]) -> Result<Vec<u8>, String> {
             for t in toks {
                 let v = match t.strip_prefix("0x") {
                     Some(_) => parse_u64(t),
+                    None if t.starts_with('+') => None,
                     None => t.parse::<f64>().ok().map(f64::to_bits),
                 };
                 d.extend_from_slice(&v.ok_or_else(|| bad(t))?.to_le_bytes());
@@ -193,8 +223,44 @@ fn values(kind: u16, toks: &[&str]) -> Result<Vec<u8>, String> {
 fn f32_bits(t: &str) -> Option<u32> {
     match t.strip_prefix("0x") {
         Some(_) => parse_u32(t),
+        None if t.starts_with('+') => None,
         None => t.parse::<f32>().ok().map(f32::to_bits),
     }
+}
+
+/// Every NaN of a typed float record (and of a decision's score) as the
+/// canonical NaN, as a log with [`crate::FLAG_CANONICAL_NAN`] stores it.
+fn canonicalise(kind: u16, d: &mut [u8]) {
+    match kind {
+        KIND_F32 => {
+            for e in d.as_chunks_mut::<4>().0 {
+                *e = canon_f32(u32::from_le_bytes(*e)).to_le_bytes();
+            }
+        }
+        KIND_F64 => {
+            for e in d.as_chunks_mut::<8>().0 {
+                *e = canon_f64(u64::from_le_bytes(*e)).to_le_bytes();
+            }
+        }
+        KIND_DECISION => {
+            for e in d.as_chunks_mut::<20>().0 {
+                let s = u32::from_le_bytes([e[16], e[17], e[18], e[19]]);
+                e[16..].copy_from_slice(&canon_f32(s).to_le_bytes());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the text form can carry `name` as a channel name: 1 to
+/// [`MAX_NAME_LEN`] bytes, no whitespace, not `-`, and not a number (decimal
+/// or `0x` hex), which `r` and `sum` lines would read as an id.
+fn text_name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_NAME_LEN
+        && name != "-"
+        && !name.contains(char::is_whitespace)
+        && parse_u64(name).is_none()
 }
 
 fn kind_of(t: &str) -> Option<u16> {
@@ -327,12 +393,10 @@ impl SyncFile {
                 }
                 "channel" if (3..=4).contains(&toks.len()) => {
                     let name = toks[2];
-                    if name != "-" && name.bytes().all(|b| b.is_ascii_digit()) {
-                        return Err(fail(String::from("a channel name cannot be all digits")));
-                    }
-                    if name.len() > MAX_NAME_LEN {
+                    if name != "-" && !text_name_ok(name) {
                         return Err(fail(format!(
-                            "channel names are at most {MAX_NAME_LEN} bytes"
+                            "'{name}' cannot be a channel name: names are 1 to {MAX_NAME_LEN} \
+                             bytes and not a number"
                         )));
                     }
                     if names.len() == MAX_CHANNELS {
@@ -401,7 +465,10 @@ impl SyncFile {
                     };
                     let kind = kind_of(toks[3])
                         .ok_or_else(|| fail(format!("'{}' is not a record kind", toks[3])))?;
-                    let data = values(kind, &toks[4..]).map_err(fail)?;
+                    let mut data = values(kind, &toks[4..]).map_err(fail)?;
+                    if flags & FLAG_CANONICAL_NAN != 0 {
+                        canonicalise(kind, &mut data);
+                    }
                     let o = open
                         .as_mut()
                         .ok_or_else(|| fail(String::from("a record before the first tick")))?;
@@ -463,19 +530,27 @@ impl SyncFile {
 
     /// The file as `EKIT-SYNC-TEXT 1` (see [`crate::text`]): every channel
     /// (with its [`SyncFile::field_names`]), tick and record, readable by
-    /// eye and by [`SyncFile::from_text`].
+    /// eye and by [`SyncFile::from_text`]. A channel name the text form
+    /// cannot carry (whitespace, `-`, a number, or a name already written)
+    /// is written as `-` (unnamed); so are field lists it cannot carry.
     pub fn to_text(&self) -> String {
         let mut s = String::from(TEXT_HEADER);
         s.push('\n');
         if self.flags != 0 {
             let _ = writeln!(s, "flags {}", self.flags);
         }
+        let mut written: Vec<&str> = Vec::new();
         for (id, name) in &self.channels {
-            let name = if name.is_empty() { "-" } else { name };
+            let name = if text_name_ok(name) && !written.contains(&name.as_str()) {
+                written.push(name);
+                name.as_str()
+            } else {
+                "-"
+            };
             let _ = write!(s, "channel {id} {name}");
-            let fields = self.fields(*id);
-            if !fields.is_empty() {
-                let _ = write!(s, " {}", fields.join(","));
+            let fields = self.fields(*id).join(",");
+            if !fields.is_empty() && split_fields(&fields).is_some() {
+                let _ = write!(s, " {fields}");
             }
             s.push('\n');
         }
@@ -510,12 +585,10 @@ impl SyncFile {
 }
 
 fn write_values(s: &mut String, kind: u16, d: &[u8]) {
-    let u32_at = |o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]);
-    let u64_at = |o: usize| {
-        let mut w = [0u8; 8];
-        w.copy_from_slice(&d[o..o + 8]);
-        u64::from_le_bytes(w)
-    };
+    // Whole elements only: a record whose length is not a whole number of
+    // elements (only a hand-built `SyncFile` has one) loses its tail.
+    let u32s = || d.as_chunks::<4>().0.iter().map(|e| u32::from_le_bytes(*e));
+    let u64s = || d.as_chunks::<8>().0.iter().map(|e| u64::from_le_bytes(*e));
     let f32_text = |s: &mut String, b: u32| {
         let v = f32::from_bits(b);
         if v.is_nan() {
@@ -533,21 +606,20 @@ fn write_values(s: &mut String, kind: u16, d: &[u8]) {
                 }
             }
         }
-        KIND_U32 => (0..d.len()).step_by(4).for_each(|o| {
-            let _ = write!(s, " {}", u32_at(o));
+        KIND_U32 => u32s().for_each(|v| {
+            let _ = write!(s, " {v}");
         }),
-        KIND_I32 => (0..d.len()).step_by(4).for_each(|o| {
-            let _ = write!(s, " {}", u32_at(o) as i32);
+        KIND_I32 => u32s().for_each(|v| {
+            let _ = write!(s, " {}", v as i32);
         }),
-        KIND_U64 | KIND_AIHASH => (0..d.len()).step_by(8).for_each(|o| {
-            let _ = write!(s, " {}", u64_at(o));
+        KIND_U64 | KIND_AIHASH => u64s().for_each(|v| {
+            let _ = write!(s, " {v}");
         }),
-        KIND_I64 => (0..d.len()).step_by(8).for_each(|o| {
-            let _ = write!(s, " {}", u64_at(o) as i64);
+        KIND_I64 => u64s().for_each(|v| {
+            let _ = write!(s, " {}", v as i64);
         }),
-        KIND_F32 => (0..d.len()).step_by(4).for_each(|o| f32_text(s, u32_at(o))),
-        KIND_F64 => (0..d.len()).step_by(8).for_each(|o| {
-            let b = u64_at(o);
+        KIND_F32 => u32s().for_each(|b| f32_text(s, b)),
+        KIND_F64 => u64s().for_each(|b| {
             let v = f64::from_bits(b);
             if v.is_nan() {
                 let _ = write!(s, " {b:#x}");
@@ -556,16 +628,18 @@ fn write_values(s: &mut String, kind: u16, d: &[u8]) {
             }
         }),
         KIND_DECISION => {
-            for o in (0..d.len()).step_by(20) {
+            for row in d.as_chunks::<20>().0 {
+                let at =
+                    |o: usize| u32::from_le_bytes([row[o], row[o + 1], row[o + 2], row[o + 3]]);
                 for f in 0..4 {
-                    match u32_at(o + f * 4) {
+                    match at(f * 4) {
                         u32::MAX => s.push_str(" -"),
                         v => {
                             let _ = write!(s, " {v}");
                         }
                     }
                 }
-                f32_text(s, u32_at(o + 16));
+                f32_text(s, at(16));
             }
         }
         _ => {}

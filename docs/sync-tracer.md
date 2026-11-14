@@ -128,18 +128,21 @@ recorded first is blamed, and the other is listed with its role (`also
 differing this tick: 'ai' (channel 4, AI)`). Record inputs first, then the
 simulation, then the AI's decisions, or in whatever order your tick really
 runs. `the AI` is followed by `everything recorded before it agrees (game
-state)` only when game state channels with records exist. A trace with no
-game state channel at all cannot say that: it reads `VERDICT: the AI
-channel 'ai' differs first, ..., but no game state channels were recorded,
-so the cause may be upstream`. In hash-only files the order within a tick
-is not known: the lowest channel id is reported and a note says so.
+state)` only when a game state channel has records in both files at a
+common tick at or before the divergent one, and both files keep that
+tick's records. Otherwise (no game state channel, game state only in later
+ticks, or a hash-only or dropped tick) it reads `VERDICT: the AI channel
+'ai' differs first, ..., but no game state was recorded in both files at or
+before this tick, so the cause may be upstream`. In hash-only files the
+order within a tick is not known: the lowest channel id is reported and a
+note says so.
 
 **Field names.** A decision row always names its field (`verb`, `action`,
 `target`, `waypoint`, `score`). Other channels get field names from a text
 import ([Imports](#imports)): `channel 1 physics x,y,vx,vy` makes element 3
 of a record `vy`, and the report says `field 'vy'` with both values. Names
 live in memory only: a `.ekitsync` file stays version 1 and does not store
-them, so `ekit-sync import` drops them. To see them in a report, compare
+them, so `ekit-sync import` drops them (and says so). To see them in a report, compare
 the text files themselves (`ekit-sync diff a.txt b.txt`); a Rust tool can
 also fill `SyncFile::field_names` before comparing, as the GGRS example
 does.
@@ -308,35 +311,73 @@ line-based text form of a `.ekitsync` file that any language can write
 (the spec is in `crates/ekit-sync/src/text.rs`; `SyncFile::from_text` /
 `to_text` in Rust). The first line is the header `ekit-sync-text 1`; case
 does not matter (`EKIT-SYNC-TEXT 1` reads the same), and Fatelock writes it
-in lower case:
+in lower case. A trace with records, `peer_a.txt`:
 
 ```text
 ekit-sync-text 1
 # comments and blank lines are ignored
-flags 1                                     optional: 1 hash-only, 2 canonical NaN
-channel 1 physics x,y,vx,vy                 channel <id|*> <name|-> [fields]
-channel * inputs                            `*`: the id is derived from the name
-tick 120                                    tick <n> [dropped], ascending
-r inputs - bytes 0a01                       r <channel> <entity|-> <kind> <values...>
+channel 1 physics x,y,vx,vy
+channel * inputs
+tick 120
+r inputs - bytes 0a01
 r physics 100 f32 1.5 2 0.5 -0.25
-sum physics 1 0x9e3779b97f4a7c15            a summary instead of records (checksums only)
+tick 121
+r inputs - bytes 0a01
+r physics 100 f32 1.5 2 0.5 -0.5
 ```
 
-There is no role column: roles are read from the records
-([The verdict](#the-verdict)). Names are up to 63 bytes, at most 256
-channels, as in a log. Kinds and values: `u32 u64 i32 i64` (decimal or `0x`
-hex), `f32 f64` (decimal as Rust prints it, `inf`, or `0x` bits, which a
-NaN must use), `bytes` (hex), `decision` (verb action target waypoint score
-a row, `-` for none), `aihash` (one u64). Hashes are computed on import
-exactly as a log computes them, so an import is a real version 1
-`.ekitsync` file (without the field names):
+and one with checksums only (`flags 1`, hash-only: `sum` lines instead of
+`r` lines):
 
 ```text
-ekit-sync import peer_a.txt peer_a.ekitsync     # text -> file (field names dropped)
+ekit-sync-text 1
+flags 1
+channel * physics.system
+tick 120
+sum physics.system 1 0x9e3779b97f4a7c15
+tick 121
+sum physics.system 1 0x2545f4914f6cdd1d
+```
+
+The lines:
+
+- `flags <n>`, optional, before the first tick: 1 hash-only, 2 canonical
+  NaN (every f32, f64 and decision-score NaN is stored and hashed as the
+  canonical NaN, as a log with `EKT_SYNC_CANONICAL_NAN` does).
+- `channel <id|*> <name|-> [fields]` declares a channel before use; `*`
+  derives the id from the name, so two machines' exports line up.
+- `tick <n> [dropped]`, in ascending order.
+- `r <channel> <entity|-> <kind> <values...>`: one record, in recording
+  order; `<channel>` is the id or the name.
+- `sum <channel> <count> <hash>`: a channel's summary instead of its
+  records (a hash-only file, or a `dropped` tick). A tick has `r` lines or
+  `sum` lines, not both.
+
+There is no role column: roles are read from the records
+([The verdict](#the-verdict)). A name is 1 to 63 bytes with no whitespace,
+not `-` (that means unnamed) and not a number (decimal or `0x` hex, which
+`r` and `sum` lines would read as an id); at most 256 channels, as in a
+log. `ekit-sync text` writes a log's channel name that breaks these rules
+as `-` (unnamed): ticks, records and hashes still round-trip, that name
+does not. Numbers are ASCII digits (a leading `-` only for `i32` and
+`i64`) or `0x` and hex digits, never `+`. Kinds and values: `u32 u64 i32
+i64` (decimal or `0x` hex), `f32 f64` (decimal as Rust prints it, `inf`,
+`nan`, or `0x` bits, which a NaN must use to keep its payload), `bytes`
+(hex), `decision` (verb action target waypoint score a row, `-` for none),
+`aihash` (one u64). Hashes are computed on import exactly as a log
+computes them, so an import is a real version 1 `.ekitsync` file (without
+the field names). Files are UTF-8 (a byte order mark is skipped); UTF-16,
+which Windows PowerShell 5.1's `>` writes, is refused with a message.
+
+```text
+ekit-sync import peer_b.txt peer_b.ekitsync     # text -> new file (field names dropped)
 ekit-sync diff peer_a.txt peer_b.ekitsync       # either form, either side
 ekit-sync diff peer_a.txt peer_b.txt            # text on both sides keeps field names
-ekit-sync text capture.ekitsync                 # any trace as text, to read or edit
+ekit-sync text peer_b.ekitsync                  # any trace as text, to read or edit
 ```
+
+`import` never overwrites: it refuses (exit 2) when the output file
+already exists.
 
 ### Tickwise `.rec`
 
@@ -435,5 +476,6 @@ differs, in the order the systems ran, or the inputs channel.
   `ekt_sync_first_divergence`, decisions on a channel (per row and
   `ekt_decisions_hash`), error codes and messages.
 - `fuzz/fuzz_targets/sync_file.rs`: `SyncFile::parse` on untrusted bytes.
-- CI runs both demos (and the GGRS adapter) on Linux x86_64, CPU-only and Linux ARM64, and the
+- CI runs both demos on Linux x86_64, CPU-only and Linux ARM64 (the GGRS
+  adapter on Linux x86_64 only, next to the Rust demo), and the
   crate's tests under wasmtime (`wasm32-wasip1`).

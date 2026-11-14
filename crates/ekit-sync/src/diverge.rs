@@ -416,16 +416,26 @@ fn role_of(a: &SyncFile, b: &SyncFile, id: u32) -> Culprit {
     }
 }
 
-/// Whether `a` or `b` holds records on a game state channel other than
-/// `skip`.
-fn game_state_recorded(a: &SyncFile, b: &SyncFile, skip: u32) -> bool {
-    let mut ids: Vec<u32> = a
-        .ticks
-        .iter()
-        .chain(&b.ticks)
-        .flat_map(|t| t.records.iter().map(|r| r.channel))
-        .filter(|&id| id != skip)
-        .collect();
+/// Whether the game state before the AI's divergence is known to agree:
+/// tick `tick` keeps its records in both files, and a game state channel
+/// other than `skip` has records in both files at a common tick at or
+/// before `tick`.
+fn game_state_agrees_before(a: &SyncFile, b: &SyncFile, skip: u32, tick: u64) -> bool {
+    let (Some(ta), Some(tb)) = (a.tick(tick), b.tick(tick)) else {
+        return false;
+    };
+    if !ta.has_records() || !tb.has_records() {
+        return false;
+    }
+    let mut ids: Vec<u32> = Vec::new();
+    for ta in a.ticks.iter().take_while(|t| t.tick <= tick) {
+        let Some(tb) = b.tick(ta.tick) else { continue };
+        for r in &ta.records {
+            if r.channel != skip && tb.records.iter().any(|q| q.channel == r.channel) {
+                ids.push(r.channel);
+            }
+        }
+    }
     ids.sort_unstable();
     ids.dedup();
     ids.into_iter().any(|id| role_of(a, b, id) == Culprit::Host)
@@ -452,9 +462,10 @@ impl Divergence {
     /// taken for game state or the AI: `VERDICT: not the AI: game state
     /// channel 'physics' differs first, field 'vy' (A 1.5 (0x3fc00000), B
     /// 1.25 (0x3fa00000))`. An AI verdict claims everything recorded before
-    /// it agrees only when game state channels with records exist;
-    /// otherwise it says the cause may be upstream. Empty when the files
-    /// agree.
+    /// it agrees only when a game state channel has records in both files
+    /// at a common tick at or before the divergent one (whose records both
+    /// files keep); otherwise it says the cause may be upstream. Empty when
+    /// the files agree.
     pub fn verdict(&self, a: &SyncFile, b: &SyncFile) -> String {
         if self.found != Found::Diverged {
             return String::new();
@@ -487,11 +498,12 @@ impl Divergence {
                 let why = format!(
                     "\n  (channel {name} holds Ekit decision or AI-hash records, so it is taken for the AI's)"
                 );
-                if !game_state_recorded(a, b, self.channel) {
+                if !game_state_agrees_before(a, b, self.channel, self.tick) {
                     return format!(
                         "VERDICT: the AI channel {name} differs first{at}, but no game state \
-                         channels were recorded, so the cause may be upstream (in what the AI \
-                         read); record the game state on its own channels{why}"
+                         was recorded in both files at or before this tick, so the cause may \
+                         be upstream (in what the AI read); record the game state on its own \
+                         channels{why}"
                     );
                 }
                 let mut v = format!("VERDICT: the AI: decision channel {name} differs first{at}");
