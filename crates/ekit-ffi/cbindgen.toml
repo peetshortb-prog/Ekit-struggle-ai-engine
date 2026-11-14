@@ -9,7 +9,7 @@ sys_includes = ["stddef.h", "stdint.h"]
 no_includes = true
 after_includes = """
 
-// Ekit engine C ABI. Conventions that hold for every function:
+// Fatelock engine C ABI. Conventions that hold for every function:
 //
 // * Return value: every function that can fail returns a EktStatus;
 //   EKT_STATUS_OK (0) is success. Treat any code you do not know as an error.

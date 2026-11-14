@@ -242,7 +242,7 @@ enum Tier {
 
 const CORE_PREAMBLE: &str = "#ifndef EKT_CORE_H\n#define EKT_CORE_H\n\n\
 /* Generated from include/ekt.h by crates/ekit-ffi/tests/core_header.rs. Do not edit by hand. */\n\n\
-// Ekit 1.0 core: the {n} functions covered by the ABI freeze (docs/api-1.0.md,\n\
+// Fatelock 1.0 core: the {n} functions covered by the ABI freeze (docs/api-1.0.md,\n\
 // list in docs/api-1.0-core.txt). Load a brain and an adapter (from files\n\
 // or from memory), decide a batch (with or without a life table) and get\n\
 // each row's why, hash decisions and life, snapshot and restore for\n\
@@ -281,7 +281,7 @@ fn generate(ekt_h: &str, tier: Tier) -> String {
     let all = chunks(ekt_h);
     let prose = all
         .iter()
-        .find(|c| c.starts_with("// Ekit engine C ABI. Conventions"))
+        .find(|c| c.starts_with("// Fatelock engine C ABI. Conventions"))
         .expect("the conventions comment in ekt.h");
     let core = core();
     let mut seen = BTreeSet::new();

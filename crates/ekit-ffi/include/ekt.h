@@ -6,7 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Ekit engine C ABI. Conventions that hold for every function:
+// Fatelock engine C ABI. Conventions that hold for every function:
 //
 // * Return value: every function that can fail returns a EktStatus;
 //   EKT_STATUS_OK (0) is success. Treat any code you do not know as an error.
@@ -5793,7 +5793,7 @@ enum EktStatus ekt_sync_record_f64s(struct EktSyncLog *log,
                                     const double *values,
                                     size_t count);
 
-// Put this tick's Ekit decisions on channel `channel_id`, so the AI and
+// Put this tick's Fatelock decisions on channel `channel_id`, so the AI and
 // the game state share one timeline. `flags` 0: one record per row (kind
 // decision: verb, action, target, waypoint, score), for `entity_ids[r]`,
 // or row index `r` when `entity_ids` is NULL. `EKT_SYNC_DECISIONS_AIHASH`:
