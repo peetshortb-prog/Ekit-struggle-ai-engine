@@ -1,6 +1,6 @@
 # Quickstart: your first decision in 10 minutes
 
-You will build the Fatelock library, compile an 81-line C program that asks the
+You will build the Fatelock library, compile an 82-line C program that asks the
 sample rifleman brain what one soldier should do, then change one weight in
 the brain and watch the decision change. No GPU, no game, no engine plugin.
 
@@ -67,7 +67,8 @@ int main(int argc, char **argv) {
     if (ekt_brain_load_file(brain_path, &brain)) return fail("brain");
     if (ekt_adapter_load_file("examples/sample_role.adapter", brain, &adapter))
         return fail("adapter");
-    if (ekt_thinker_create(brain, 1, 0, 1, &thinker)) return fail("thinker");
+    /* up to 512 rows a call, 0 traced rows, 1 thread (the calling one) */
+    if (ekt_thinker_create(brain, 512, 0, 1, &thinker)) return fail("thinker");
 
     memset(&npc, 0, sizeof npc);           /* reserved words must be 0 */
     npc.npc_id = 1;
@@ -107,7 +108,7 @@ int main(int argc, char **argv) {
     if (ekt_brain_name(brain, EKT_NAME_VERB, decision.action_id, name,
                        sizeof name, &name_len))
         return fail("name");
-    printf("npc 1: %s (probability %.2f), target %u, waypoint %u\n", name,
+    printf("npc 1: %s (confidence %.2f), target %u, waypoint %u\n", name,
            (double)decision.score, (unsigned)decision.target_id,
            (unsigned)decision.waypoint_id);
 
@@ -175,7 +176,7 @@ cp target/release/ekt.dll .
 ```
 
 ```text
-npc 1: flank (probability 0.69), target 7, waypoint 50
+npc 1: flank (confidence 0.69), target 7, waypoint 50
 ```
 
 What happened: the adapter turned the raw fields into features
@@ -183,8 +184,9 @@ What happened: the adapter turned the raw fields into features
 `cover_m 5 -> cover_dist 1.0`, `danger 1.0 -> threat_level 1.0`). Each
 action in `examples/sample_role.brain` scored `bias + sum(feature *
 weight)`: `flank` 2.75, `advance` 1.5, `flee` 0.5, `hold_cover` 0.0. The
-softmax gave `flank` a probability of 0.69, above the brain's
-`confidence_threshold` (the lowest probability it acts on) of 0.30, so the
+softmax turned the scores into probabilities and gave `flank` 0.69. That
+is the decision's `score`, its confidence. It is above the brain's
+`confidence_threshold` (the lowest confidence it acts on) of 0.30, so the
 supervisor let it through.
 
 ## 4. Change one weight, see the decision change
@@ -200,7 +202,7 @@ sed -i 's/^  feature threat_level 1.5$/  feature threat_level 5.0/' my_soldier.b
 ```
 
 ```text
-npc 1: flee (probability 0.72), target 7, waypoint 50
+npc 1: flee (confidence 0.72), target 7, waypoint 50
 ```
 
 `flee` now scores `-2.0 * 0.5 + 5.0 * 1.0 = 4.0`, above `flank`'s 2.75. Same

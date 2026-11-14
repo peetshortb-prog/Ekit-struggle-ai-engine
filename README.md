@@ -48,6 +48,7 @@ int main(void) {
     uint32_t verbs = 0;
     if (ekt_brain_load_file("examples/sample_role.brain", &brain)) return fail("brain");
     if (ekt_adapter_load_file("examples/sample_role.adapter", brain, &adapter)) return fail("adapter");
+    /* up to 512 rows a call, 0 traced rows, 1 thread (the calling one) */
     if (ekt_thinker_create(brain, 512, 0, 1, &thinker)) return fail("thinker");
     if (ekt_brain_name_count(brain, EKT_NAME_VERB, &verbs)) return fail("verbs");
     printf("sample_role.brain: %u verbs\n", (unsigned)verbs);
@@ -80,16 +81,15 @@ are deprecated. Walk-throughs: `crates/ekit-ffi/examples/c/core_smoke.c`
 (the 1.0 core end to end) and `think_args.c` (every option of `ekt_think`).
 C ABI 1 is frozen ([integration.md](docs/integration.md#9-stability-c-abi-1)).
 
-## Why use it: decision QA for game AI
+## Why use it
 
-- **Same bits everywhere**: exactly specified math (its own `exp`) on Windows, macOS, Linux, x86_64 and ARM, any thread count.
-- **Checked in CI**: a battle recorded on Linux re-decides to the same bits on macOS ARM, Windows, Linux ARM64 and WebAssembly; Android and iOS build ([platform tiers](docs/determinism.md#platform-tiers); the contract and its limits: [docs/determinism.md](docs/determinism.md)).
-- **Replays**: the game records its calls into a `.ekreplay` file that re-decides bit for bit on any machine (`ReplayFile::replay`, `ekt_replay_*`), life (goals, plans, remembered events) included, so a player's bug report reproduces on the developer's PC.
-- **Lockstep**: every client can run the AI; a per-tick AI hash and a 4-peer lockstep / rollback demo show it ([docs/lockstep.md](docs/lockstep.md)).
-- **Regression tests**: in a recorded battle, a changed weight shows up as the first differing row.
-- **One text brain per role**: utility scores with response curves, a supervisor (legal verbs, safe and survive actions, interrupts), playstyles, goals with fixed plans or a bounded, deterministic planner (`plan auto`), verb x target scoring, vetoes, commitment timing, memory, composition (`include`, `const`, `override`), and a lint.
-- **Frame-safe**: budgeted crowds with priority and starvation protection, budget shares between roles, squad followers that cost nothing, hot-swap that replays held-out rows before a new brain goes live, no heap allocation per call.
-- **CPU first**: the CPU-only build has no GPU dependencies; an optional, experimental GPU path and helper process for very large crowds measure on the player's machine whether the GPU pays off ([MEASUREMENTS.md](MEASUREMENTS.md)).
+- **Same bits everywhere**: Windows, macOS, Linux, x86_64, ARM and WebAssembly, checked in CI.
+- **Replays**: a player's bug report re-decides bit for bit on the developer's PC.
+- **Regression tests**: a changed weight shows up as the first differing row.
+- **Lockstep**: every client can run the AI; a per-tick hash catches a desync.
+- **Frame-safe**: decides within your frame budget, with no heap allocation per call.
+
+Every feature, with links: [docs/features.md](docs/features.md).
 
 ## A taste of a brain
 
@@ -134,19 +134,20 @@ guard and a companion in scripted levels with replays and checks: [docs/samples.
 
 | you are | read |
 |---|---|
-| choosing features for an NPC | [docs/npc-types.md](docs/npc-types.md): guard, soldier, squad leader, companion, villager, shopkeeper, crowd, boss, wildlife, RTS unit, faction AI, AI director: what to sense, which brain lines, which rules prove it, where to start |
-| a designer writing brains | [docs/designer-guide.md](docs/designer-guide.md): actions, features, curves, supervisor, styles, targets, goals and plans, errors and lint |
-| a programmer wiring it in | [docs/integration.md](docs/integration.md): the C API, threading, budgets and crowds, replays, hot-swap; GPU and helper process (experimental) |
-| spawning hundreds of NPCs that differ | [docs/census.md](docs/census.md): a seeded `.census` spec deals per-NPC parameters, styles and archetypes, the same population on every machine |
-| adding senses to guards or companions | [docs/perception.md](docs/perception.md): deterministic vision, hearing, suspicion and last-known-position memory that write plain feature columns |
-| relying on replays or lockstep | [docs/determinism.md](docs/determinism.md): exactly what is bit-identical, how it is tested, what the host must not do; [docs/desync-check.md](docs/desync-check.md): check it on your own hardware; [docs/lockstep.md](docs/lockstep.md): per-tick hashes and rollback |
-| hunting a desync in your own simulation | [docs/sync-tracer.md](docs/sync-tracer.md): record any game state per tick (positions, RNG, physics) and get the first tick, channel, entity and byte where two machines part ways; no Fatelock AI required |
-| looking for a complete example | [docs/samples.md](docs/samples.md): a stealth guard (alert levels, perception) and a companion (goals, memory, familiarity), each a runnable level with a replay and `.checks`; [gallery/personalities](gallery/personalities/README.md): six personalities from one brain, measured |
-| pacing a whole level | [docs/samples-director.md](docs/samples-director.md): an AI director sample (Left 4 Dead-style build-up, peak, relax) from one brain row, with a guaranteed rhythm, tests and Workbench checks |
-| starting a game of a known genre | [docs/genres/](docs/genres/README.md): one guide each for stealth, squad shooters, lockstep RTS, colony and life sims, companions, rollback fighting games and open-world crowds, with a starter brain, the per-tick loop, `.checks` rules and pitfalls |
-| deciding whether to use it | [docs/when-not-to-use.md](docs/when-not-to-use.md): where a behaviour tree or StateTree is the better tool |
-| shipping on a console | [docs/consoles.md](docs/consoles.md): the game's allocator, log sink and clock, no threads or files on the decision path, panics, building with a console SDK |
-| curious about the GPU engine | [docs/gpu-engine.md](docs/gpu-engine.md): ring buffer, kernels, budgets and caps (experimental) |
+| choosing features for an NPC | [docs/npc-types.md](docs/npc-types.md): thirteen NPC types, what each needs |
+| a designer writing brains | [docs/designer-guide.md](docs/designer-guide.md): every brain line, errors and lint |
+| a programmer wiring it in | [docs/integration.md](docs/integration.md): the C API, threads, budgets, replays |
+| comparing what it does | [docs/features.md](docs/features.md): every feature, one line each |
+| spawning hundreds of NPCs that differ | [docs/census.md](docs/census.md): seeded per-NPC parameters and styles |
+| adding senses to guards or companions | [docs/perception.md](docs/perception.md): vision, hearing, suspicion, memory |
+| relying on replays or lockstep | [docs/determinism.md](docs/determinism.md), [desync-check.md](docs/desync-check.md), [lockstep.md](docs/lockstep.md) |
+| hunting a desync in your own simulation | [docs/sync-tracer.md](docs/sync-tracer.md): the first tick and byte where machines differ |
+| looking for a complete example | [docs/samples.md](docs/samples.md) and [gallery/personalities](gallery/personalities/README.md) |
+| pacing a whole level | [docs/samples-director.md](docs/samples-director.md): an AI director sample |
+| starting a game of a known genre | [docs/genres/](docs/genres/README.md): seven genre guides with starter brains |
+| deciding whether to use it | [docs/when-not-to-use.md](docs/when-not-to-use.md): when a behaviour tree fits better |
+| shipping on a console | [docs/consoles.md](docs/consoles.md): allocator, log sink, clock, no threads |
+| curious about the GPU engine | [docs/gpu-engine.md](docs/gpu-engine.md): the experimental GPU path |
 
 Words such as pulse, brain, adapter and thinker are defined in the
 [glossary](docs/glossary.md).
@@ -154,19 +155,6 @@ Words such as pulse, brain, adapter and thinker are defined in the
 Also: [MEASUREMENTS.md](MEASUREMENTS.md) (and [first measurements in a real game](docs/case-study-bannerlord.md)), [CHANGELOG.md](CHANGELOG.md),
 [CONTRIBUTING.md](CONTRIBUTING.md) (building, testing, releasing, the
 repository layout), [SECURITY.md](SECURITY.md).
-
-## Specifications and conformance
-
-Everything that fixes a decision is specified in [`spec/`](spec/README.md),
-so anyone can implement it and make the same decisions bit for bit; this
-engine is the reference implementation. The [conformance suite](conformance/README.md)
-(236 language-neutral JSON vectors and replay files, suite 2.6.0, generated by the
-reference engine and checked in CI on every platform) and the `certify`
-tool (`cargo run -p ekit-ffi --example certify -- --lib <your library>`)
-test an implementation's C library and write a report ready to be signed
-for the "Fatelock Verified" mark.
-
-The documents and their versions are listed in [spec/README.md](spec/README.md).
 
 ## Workbench
 
@@ -195,3 +183,11 @@ the first pull request; see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 The Fatelock Workbench is a separate commercial product and is not
 covered by this licence.
+
+## Specifications and conformance
+
+Everything that fixes a decision is specified in [`spec/`](spec/README.md);
+this engine is the reference implementation. The
+[conformance suite](conformance/README.md) (236 vectors, suite 2.6.0) and
+the `certify` tool test an implementation's C library and write a report
+ready to be signed for the "Fatelock Verified" mark.

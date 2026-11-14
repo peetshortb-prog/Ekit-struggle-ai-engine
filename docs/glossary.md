@@ -3,16 +3,17 @@
 One meaning per word in these docs. Where the API spells it differently,
 the API word is given.
 
-**Pulse.** One decision step of the game's simulation: every NPC that is
-due decides once. A game may pulse every frame, every few frames, or once a
-day of game time in a strategy game. API: `pulse` (the argument of
+**Tick.** One step of the game's simulation. The game's tick count is
+the `state_version` of a think call and must advance from call to call;
+lockstep peers compare their state per tick. (`ekt_engine_tick` is not a
+tick in this sense: it advances the experimental GPU engine's queued work
+and makes no decision.)
+
+**Pulse.** One decision step: every NPC that is due decides once. A game
+may pulse every tick, every few ticks, or once a day of game time in a
+strategy game. Brain timings count pulses. API: `pulse` (the argument of
 `ekt_thinker_think_life`), `verb_age_pulses`, `mode_age_pulses`,
 `after <n> pulses` in a brain.
-
-**Tick.** The lockstep docs ([lockstep.md](lockstep.md)) call the shared
-simulation step a tick; there it is the same thing as a pulse. One API name
-uses the word differently: `ekt_engine_tick` advances the experimental GPU
-engine's queued work within a frame and makes no decision.
 
 **Frame.** One rendered frame. Budgets (`budget_ns`, crowds) are per frame,
 because that is the time the game has to spend.
