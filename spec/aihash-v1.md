@@ -105,5 +105,5 @@ Two hashes narrow a mismatching tick hash down, built from the same lanes
 
 | Revision | Suite | Changes |
 |---|---|---|
-| 1 | 2.0.0 | First version (engine PR #79). |
+| 1 | 2.0.0 | First version. |
 | 2 | 2.4.0 | Section 4: the per-NPC decision hash and the row input hash (attribution). Sections 1 to 3 unchanged. |

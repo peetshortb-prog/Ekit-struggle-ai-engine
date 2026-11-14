@@ -15,11 +15,11 @@ truncated, has bytes after its end or breaks a rule below. Through the C ABI a r
 
 ## 0. Why, and the one-page check
 
-**The request** (buyer 1, a lockstep RTS network programmer, review round
-3): a recording costs 1,216 bytes per row per tick (1.07 GB for 88 ticks of
-10,000 units, which is exactly the 1 GiB ring cap); he asks for "under 100
-bytes a row". The runtime engineer measured 11.6 MB per tick at 10,000 rows
-and found the 1,156-byte `EktNpcCandidates` row is the volume.
+**The problem.** A format-12 recording costs 1,216 bytes per row per tick:
+1.07 GB for 88 ticks of 10,000 units, which is exactly the 1 GiB ring cap.
+At 10,000 rows that is 11.6 MB per tick, and the 1,156-byte
+`EktNpcCandidates` row is most of it. The target for lockstep games is
+under 100 bytes a row.
 
 **Where the bytes go today** (measured with
 `cargo run --release -p ekit-core --example replay_size -- groups|record`,
@@ -66,14 +66,14 @@ size changes, and no function is added to `ekt_core.h` or
 `ekt_experimental.h`. `ekt_replay_create` and the write path have no flag
 bit or reserved word to ask for a format, so **format 13 is simply what the
 writer produces** for any log that holds a record. This is acceptable
-because (a) the 1.0 API decision (api-1.0-round3 Q3) says the replay
-file's size and layout are not part of the ABI, only the format number and
+because (a) the 1.0 API ([api-1.0.md](../docs/api-1.0.md)) does not make
+the replay file's size and layout part of the ABI, only the format number and
 the reader; (b) every reader in this repository (`ReplayFile`,
 `ekt_replay_check_file`, `_digest_file`, `_check_memory`, `_trim_file`,
 the desync-check kit) goes through one decoder that reads formats 1 to 13;
 (c) old files stay readable forever and `expand_replay` turns a format-13
 file back into the exact format the old writer chose, for old tools; (d)
-the buyer gets the smaller files with no code change. Exceptions kept on
+existing hosts get the smaller files with no code change. Exceptions kept on
 purpose: a log with **no** records is still written as format 6 (the
 "empty replay file" the Workbench's live-attach hello carries, followed by
 plain records), and `expand_replay` / the `replay_convert` example give
@@ -150,8 +150,8 @@ document) is read as before. The checksum covers the header, the brain,
 the adapter and every frame, so a damaged byte that no record re-decides
 (an unused candidate slot, `dropped_before`, a report word) is refused
 too: of 2,000 files with 1 to 8 random bits flipped, 86 passed as valid
-before the checksum frame (4.3 %; the round-4 tester measured 7.4 % on
-other files), 0 after. It costs nothing at record time; writing a full
+before the checksum frame (4.3 %; 7.4 % on
+another set of files), 0 after. It costs nothing at record time; writing a full
 1 GiB ring of 88 ticks of 10,000 rows (a 20 MB file) hashes it in about
 0.1 s (`to_bytes` 0.21 s before, 0.32 s after, same machine). A frame holds exactly
 one record: its payload decodes to words (section 3) whose first word MUST
@@ -231,7 +231,7 @@ words concerned**:
 A reader that keeps these rules allocates at most: one frame's words,
 reserved once their record's length is known (at most `B + 32 n` words);
 the bases (the previous frame of each class); and the decoded records (at
-most 1 GiB of words in all). The tester's hostile files of review round 4
+most 1 GiB of words in all). Hostile files
 (one key frame of 1 to 32 MB, a section `len` of `0x0FFFFFFF` or
 `0xFFFFFFFF`, the token `z = 64, k = 0` repeated) asked the reference
 reader for 134 MB to 4.3 GB before this rule and are refused now with no
@@ -311,7 +311,7 @@ C ABI's check calls decode it. What such a tool must still change:
 
 ## Appendix A. Measurements
 
-Machine: the owner's Windows 11 laptop, release build (Rust 1.100.0),
+Machine: a Windows 11 laptop, release build (Rust 1.100.0),
 13 November 2026, **under load** (the self-hosted CI runner and other
 sessions' builds ran at the same time), so absolute times are noisy; each
 format-13 build was run **interleaved** with the format-12 build (step-0
@@ -417,5 +417,6 @@ not meetable, for the worst case (1,210).
 | Revision | Suite | Changes |
 |---|---|---|
 | 1 | 2.6.0 | Replay format 13: compact frames, `upgrade_replay` and `expand_replay`. |
-| 3 | 2.6.0 | Section 2: the `RECK` checksum frame (SHA-256 of the file before it) that every written file ends with; a file without one still reads (review round 4, tester finding 4). |
-| 2 | 2.6.0 | Section 3 "Bounds": a section, a frame and a file are refused before they decode more words than their bytes, their record's head or the 1 GiB cap allow; the decision-frame count is checked frame by frame (review round 4, tester finding 1). No file the writer wrote changes. |
+| 3 | 2.6.0 | Section 2: the `RECK` checksum frame (SHA-256 of the file before it) that every written file ends with; a file without one still reads. |
+| 2 | 2.6.0 | Section 3 "Bounds": a section, a frame and a file are refused before they decode more words than their bytes, their record's head or the 1 GiB cap allow; the decision-frame count is checked frame by frame. No file the writer wrote changes. |
+| 4 | 2.6.0 | Editorial: section 0 states the motivation as measured sizes. No format, rule, vector or decision changed. |

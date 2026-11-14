@@ -367,4 +367,4 @@ that `inputs[0]` feeds (section 1.4 of [replay-v7](replay-v7.md)).
 
 | Revision | Suite | Changes |
 |---|---|---|
-| 1 | 2.0.0 | First version (engine PR #80). |
+| 1 | 2.0.0 | First version. |
