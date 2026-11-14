@@ -2,7 +2,7 @@
 
 For a game whose guards patrol, notice, investigate, search and raise the
 alarm: a stealth game, an immersive sim, the stealth layer of an action
-game. Everything here is on `main`.
+game.
 
 Fatelock does not see or path. The game raycasts, lights and moves; Fatelock's
 perception helpers turn those facts into the same suspicion and memory

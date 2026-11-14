@@ -2,7 +2,7 @@
 
 For a real-time strategy game (or any game with many units) whose
 multiplayer is lockstep: peers exchange only player commands and every peer
-simulates the whole world, AI included. Everything here is on `main`.
+simulates the whole world, AI included.
 
 The deal: Fatelock gives the same decision bits for the same rows on every
 peer, on any thread count. The game must give it the same rows. Most of

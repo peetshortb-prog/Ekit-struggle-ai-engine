@@ -2,10 +2,9 @@
 
 For a companion, sidekick or follower who travels with the player: keeps
 up, helps in a fight, heals, remembers what happened, and does not take the
-player's moment. The starter brain works on `main`; the planner (`facts`,
-`pre` / `eff`, `want`, `plan auto`) is **coming in PR #87**
-(`bounded-planner`), and replays of the life path are **coming in PR #82**
-(`replay-life`).
+player's moment. The starter brain uses goals with fixed plans; a second
+brain adds the planner (`facts`, `pre` / `eff`, `want`, `plan auto`). Life
+calls can be recorded for replays.
 
 Read [when-not-to-use.md](../when-not-to-use.md) first: a companion who
 banters, follows story beats and plays authored scenes belongs in a
@@ -42,7 +41,7 @@ interrupt when the companion must react now.
 5. **Per-companion parameters.** `feature player_hp -2.0 times loyalty`: a
    loyal companion shields a hurt player sooner. Player-picked stances are
    styles (`balanced`, `defensive`, `aggressive`).
-6. **The planner.** **Coming in PR #87.** For errands with preconditions
+6. **The planner.** For errands with preconditions
    ("the medkit is behind the door"): `facts = door_open, has_medkit, ...`,
    actions with `pre` and `eff`, a goal with `want player_healed` and `plan
    auto`. A bounded A* (at most `plan_len` steps, `plan_nodes` expansions)
@@ -58,15 +57,15 @@ interrupt when the companion must react now.
 ```text
 # Ekit Brain - starter companion (docs/genres/companions.md).
 #
-# Works on main today. The companion follows, helps in a fight without
+# The companion follows, helps in a fight without
 # stealing the player's kills, heals, and steps back when the game says
 # the player has the spotlight (a dialogue, a boss finisher, a set piece).
 # Goals with fixed plans give it intent; events the game pushes give it a
 # short memory. Goals and remember lines are read on the life path only
 # (ekt_thinker_think_life with a resident table).
 #
-# PR #87 adds a planner (facts, pre / eff, want, plan auto) for errands the
-# companion works out itself: examples/genres/pending/companions-planner.brain.
+# The bounded planner (facts, pre / eff, want, plan auto) handles errands
+# the companion works out itself: examples/genres/pending/companions-planner.brain.
 #
 # Features (0..1):
 #   player_far     distance to the player / the leash
@@ -185,18 +184,16 @@ goal stay_alive
 `loot` and stances, and `examples/companion_perception.brain` tells friends
 from threats with the perception helpers' `familiarity` and `threat`.
 
-## With PR #87: errands the companion works out itself
+## Errands the companion works out itself
 
-**Coming in PR #87.** `examples/genres/pending/companions-planner.brain`
-loads and lints on the `bounded-planner` branch (the only lint note is
-`life-only`). It does not load on `main`. From nothing true, `heal_up`
+`examples/genres/pending/companions-planner.brain` loads and lints (the
+only lint note is `life-only`). From nothing true, `heal_up`
 plans `open_door -> fetch_medkit -> regroup -> heal_player`; with the door
 open, `fetch_medkit -> regroup -> heal_player`.
 
 ```text
-# Ekit Brain - a companion that works out short errands itself. NEEDS
-# PR #87 (bounded-planner, brain format 16); it does not load on main yet,
-# so tests/genres.rs skips the pending/ folder.
+# Ekit Brain - a companion that works out short errands itself (brain
+# format 18).
 #
 # The game reports four facts per companion each pulse, one 64-bit word
 # set with ekt_life_set_facts before the life call (bit 0 door_open,
@@ -314,7 +311,7 @@ for (i = 0; i < n; i++) {
     c->trace_sample = 1;                          /* few rows: trace them all */
     out[i] = m->decision;
 }
-/* Coming in PR #87: ekt_life_set_facts(life, m->resident, facts_word(m)) per companion here. */
+/* With the planner brain: ekt_life_set_facts(life, m->resident, facts_word(m)) per companion here. */
 ekt_thinker_think_life(thinker, brain, life, residents, pulse, pulse, adapter,
                        view(raw, n * STRIDE), STRIDE, cands, n, out, traces, 8, &report);
 for (i = 0; i < n; i++) party[i].decision = out[i];   /* the tree runs the verb */
@@ -323,7 +320,7 @@ for (i = 0; i < n; i++) party[i].decision = out[i];   /* the tree runs the verb 
 For a debug overlay: `ekt_life_info(life, resident, &info)` gives the goal,
 the plan, the plan step, progress and the memory; the traces name the
 feature that moved the decision and the supervisor's reason
-(`EKT_TRACE_REASON_RESUMED_GOAL` after an interrupt). With PR #87,
+(`EKT_TRACE_REASON_RESUMED_GOAL` after an interrupt). With the planner,
 `ekt_life_explain_plan` prints the plan and why it was made.
 
 ## Checks to write
@@ -354,31 +351,24 @@ check companion_waits_when_told
 
 ## Record and replay a bug
 
-- **On `main`, a life call cannot be recorded** so that it re-decides: the
-  replay does not carry the resident table, and the engine plugins refuse
-  recording while life is on. What you can do today: log
-  `ekt_life_info` per companion next to the bug, and keep the starter
-  brain's combat choice reproducible by recording a plain-path variant
-  (the same file decides on `ekt_thinker_think_cpu`; goals and `remember`
-  are then ignored, which lint reports as `life-only`).
-- **Coming in PR #82**: `ekt_life_save_rows` before the life call,
+- **Life calls**: `ekt_life_save_rows` before the life call,
   `ekt_replay_record_life` after it, `ekt_life_push_event_recorded` for the
   events. Every recorded call then carries each touched resident's whole
   state before and after, so any window of the ring re-decides on its own:
   `ekt_replay_write_last(log, keep_calls, path)` is a crash dump of the
   last seconds, and `ekt_replay_check_file` checks decisions and every
   resident's goal, plan and memory bit for bit.
-- **Coming in PR #87**: the planner's state lives in the life table, so
-  rollback (`ekt_life_copy`) and the lockstep hash (`ekt_life_hash`) cover
-  it; its replay needs #82 and is to be joined at merge.
+- **The planner**: its state lives in the life table, so rollback
+  (`ekt_life_copy`), the lockstep hash (`ekt_life_hash`) and life replays
+  (format 11) cover it.
 
 ## Pitfalls
 
 - **Do not make Fatelock the whole character.** Story beats, barks and
   authored scenes stay in the tree; Fatelock picks among the verbs the tree
   allows. A cutscene is a legal list, not a weight.
-- **A goal's plan is a nudge, not an order.** On `main` the plan is fixed
-  in the file and its next step only gets `plan_bonus`; the supervisor,
+- **A goal's plan is a nudge, not an order.** Without `plan auto` the plan
+  is fixed in the file and its next step only gets `plan_bonus`; the supervisor,
   vetoes and stronger scores can still win, and a step whose verb is not
   legal is skipped. If a step must happen, make it the only legal verb.
 - **`consider` on `safe_action`.** A `consider` that vetoes `follow` would
@@ -390,14 +380,14 @@ check companion_waits_when_told
 - **One resident per companion, for the whole session.** Residents hold
   goals and memory; clear one (`ekt_life_clear`) only when the companion
   leaves for good.
-- **Planner facts are game truth** (PR #87). Report them every pulse; a
+- **Planner facts are game truth.** Report them every pulse; a
   stale `door_open` keeps a plan alive that the world already broke.
 
 ## Performance
 
 A party is a handful of rows, so the cost is small and not separately
 measured. The life path allocates nothing per call and runs on the calling
-thread (`crates/ekit-core/tests/life.rs`). For the planner, PR #87 bounds
+thread (`crates/ekit-core/tests/life.rs`). The planner bounds
 each search at `plan_nodes` expansions (at most 1024) and offers a per-call
 node budget across rows (`ekt_thinker_set_planner_budget`); a row that
 does not fit is deferred and keeps its previous plan.

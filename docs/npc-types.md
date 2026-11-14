@@ -13,10 +13,7 @@ it gets back. A verb is an order the game carries out with its own
 systems. Fatelock never moves a character.
 
 Read the [designer guide](designer-guide.md) for what each brain line
-means and the [integration guide](integration.md) for the calls. Features
-from open pull requests are marked **coming in PR #N**: their files exist
-only on that branch, so they are given as paths, not links, until it
-merges.
+means and the [integration guide](integration.md) for the calls.
 
 ## The matrix
 
@@ -43,7 +40,7 @@ See [its section](#rival--nemesis-style).
 
 What the columns mean, and where they are documented:
 
-| column | lines | on main? |
+| column | lines | available |
 |---|---|---|
 | curves | `feature ... curve clamp / step / logistic / points` ([guide](designer-guide.md#response-curves)) | yes |
 | `consider` | `consider <feature> curve ...`: vetoes and gates ([guide](designer-guide.md#consider-gates-vetoes)) | yes |
@@ -51,21 +48,20 @@ What the columns mean, and where they are documented:
 | styles | `styles =`, `style <name>`, `interrupt_style` ([guide](designer-guide.md#6-playstyles)) | yes |
 | per-NPC params | `feature ... times <param>` ([guide](designer-guide.md#per-npc-parameters-times)) | yes |
 | `variety` | `variety = N` with a per-row seed ([guide](designer-guide.md#variety)) | yes |
-| life | `goal`, `plan`, `events =`, `remember`, on the life path ([guide](designer-guide.md#7-goals-and-plans)) | yes; recording a life call is coming in PR #82 |
+| life | `goal`, `plan`, `events =`, `remember`, on the life path ([guide](designer-guide.md#7-goals-and-plans)) | yes; life calls can be recorded |
 | considerations scoring | `scoring = considerations` ([guide](designer-guide.md#bounded-scoring-scoring--considerations)) | yes |
 | modes | `modes =`, `transition`, `mode <name>` ([guide](designer-guide.md#9-modes-alert-levels-and-other-states)) | yes |
 | perception | the `ekt_memory_*` helpers: vision, hearing, suspicion, last-known position ([perception.md](perception.md)) | yes |
-| squad | `token`, `needs_token`, `role`, `only_role`, `role_bias`, `target_switch_cost` / `target_keep_bonus` / `target_min_commit` | coming in PR #85 |
-| schedules, needs, orders | `schedule`, `block`, `need`, `issue`, `when order`, `ignore_orders` | coming in PR #86 |
-| planner | `facts =`, `pre`, `eff`, `cost`, `want`, `plan auto` | coming in PR #87 |
-| census | `.census` specs that generate per-NPC params, styles and names | coming in PR #91 |
+| squad | `token`, `needs_token`, `role`, `only_role`, `role_bias`, `target_switch_cost` / `target_keep_bonus` / `target_min_commit` | yes |
+| schedules, needs, orders | `schedule`, `block`, `need`, `issue`, `when order`, `ignore_orders` | yes |
+| planner | `facts =`, `pre`, `eff`, `cost`, `want`, `plan auto` | yes |
+| census | `.census` specs that generate per-NPC params, styles and names | yes |
 | budgets, followers | the budgeted crowd, priorities, budget shares, squad followers ([integration](integration.md#5-budgets-and-crowds)) | yes |
 
-Two more open pull requests matter to several types: the genre guides and
-their starter brains (**coming in PR #88**, `docs/genres/` and
-`examples/genres/`), and complete runnable samples: the AI director
-(**coming in PR #89**) and a stealth guard, a companion and one soldier as
-six personalities (**coming in PR #90**).
+Two more resources matter to several types: the genre guides and their
+starter brains (`docs/genres/` and `examples/genres/`), and complete
+runnable samples: the AI director and a stealth guard, a companion and one
+soldier as six personalities.
 
 ### Things that hold for every type
 
@@ -82,8 +78,7 @@ six personalities (**coming in PR #90**).
   (`ekt_thinker_think_cpu`, `_compact`, the budgeted crowd). Goals, plans
   and `remember` are read only by `ekt_thinker_think_life` with a resident
   table; lint says `life-only` when a brain has them. Squad lines are read
-  only by the squad call and needs and orders only by the routine call
-  (both coming, see above).
+  only by the squad call and needs and orders only by the routine call.
 - **Ids by name.** Look verbs, styles, goals and events up with
   `ekt_brain_*_id` at load, never by position.
 - **Rules.** The `.checks` rules below are for `ekit-check`, part of the
@@ -91,8 +86,7 @@ six personalities (**coming in PR #90**).
   tests over recorded sessions, in CI. Every rule block on this page lints
   against the brain named next to it. For a life-path NPC, read
   `recorded` (what the NPC did in the session) rather than the re-decided
-  verb until life replays land (PR #82): the Workbench re-decides a replay
-  through the plain path, without goal and memory terms.
+  verb.
 
 ---
 
@@ -133,11 +127,11 @@ It marks searched spots (`EKT_PERCEIVE_SEARCHING`, or
   is carried through; a long `cooldown` on `raise_alarm`.
 - *Optional:* `remember` of events (a heard noise, a lost sighting, an ally
   calling) on the life path, as the gallery's town guard does; a per-NPC
-  `times vigilance`; a `schedule` for guard shifts (PR #86); tokens so only
-  one guard investigates a noise (PR #85); the planner for immersive-sim
-  guards with errands (PR #87).
+  `times vigilance`; a `schedule` for guard shifts; tokens so only
+  one guard investigates a noise; the planner for immersive-sim
+  guards with errands.
 
-**Rules that prove it** (from the stealth sample, PR #90; they lint
+**Rules that prove it** (from the stealth sample; they lint
 against its `guard.brain`):
 
 ```text
@@ -162,9 +156,8 @@ verbs each mode allows, or from the features that drive the transitions.
 with its adapter (modes driven by the helpers),
 [`gallery/town_guard/`](../gallery/town_guard/) (life path, memory). The
 complete stealth sample with a level, a replay and `stealth.checks` is
-coming in PR #90 (`examples/samples/stealth/`, `docs/samples.md`); the
-stealth genre guide in PR #88 (`docs/genres/stealth.md`,
-`examples/genres/stealth.brain`).
+`examples/samples/stealth/` (`docs/samples.md`); the stealth genre guide is
+`docs/genres/stealth.md` (with `examples/genres/stealth.brain`).
 
 ## Soldier (squad shooter)
 
@@ -191,17 +184,17 @@ aims and fires at the chosen target, runs the flank path.
 - **Styles** (`disciplined`, `reckless`) and `interrupt_style` for how the
   squad fights under fire.
 - **`variety`** so six soldiers with the same numbers do not move as one.
-- **Squad (coming in PR #85)**: `token attack_player max 2` so only two
+- **Squad**: `token attack_player max 2` so only two
   attack at once and the rest suppress; roles (leader, flankers, support);
   target hysteresis (`target_keep_bonus`, `target_min_commit`) so a
   soldier does not ping-pong between two enemies. These run in
   `ekt_thinker_think_squad`; the game stores one `EktSquadRow` per NPC
   and passes it back each pulse.
 - *Optional:* per-NPC params (`times bravery`, `times caution`) for
-  personalities; a census of 2,000 soldiers (PR #91); orders from a squad
-  leader (PR #86); squad followers for extras that copy a leader for free.
+  personalities; a census of 2,000 soldiers; orders from a squad
+  leader; squad followers for extras that copy a leader for free.
 
-**Rules that prove it** (squad-shooter genre guide, PR #88):
+**Rules that prove it** (squad-shooter genre guide):
 
 ```text
 check hurt_soldiers_do_not_attack
@@ -219,23 +212,23 @@ check targets_are_stable
 ```
 
 "Never more than two attackers at once" is a count across soldiers in
-one pulse, which a `.checks` rule does not express; the squad test in
-PR #85 asserts it.
+one pulse, which a `.checks` rule does not express; the squad test
+(`crates/ekit-core/tests/squad.rs`) asserts it.
 
 **Start from.** [`gallery/squad_soldier/`](../gallery/squad_soldier/),
 [`examples/showcase_soldier.brain`](../examples/showcase_soldier.brain)
 (every designer line), [`examples/considerations_soldier.brain`](../examples/considerations_soldier.brain)
-(bounded scoring). Coming: `examples/squad_tokens.brain` (PR #85),
-`gallery/personalities/` (one brain, six characters, PR #90),
-`examples/census/soldiers.census` (PR #91), `docs/genres/squad-shooter.md`
-and `examples/genres/pending/squad-shooter-tokens.brain` (PR #88).
+(bounded scoring), `examples/squad_tokens.brain`,
+`gallery/personalities/` (one brain, six characters),
+`examples/census/soldiers.census`, `docs/genres/squad-shooter.md`
+and `examples/genres/pending/squad-shooter-tokens.brain`.
 
 ## Squad leader / commander
 
 An NPC that decides for a group: when to attack, when to fall back.
 
 **The game senses and sends.** Side-level numbers as this NPC sees them:
-own strength, enemy strength, fire on it, cover. With orders (PR #86),
+own strength, enemy strength, fire on it, cover. With orders,
 each NPC's `EktRoutineRow` names the group whose orders it follows
 (`group_id`) and the group it commands (`lead_group_id`); the game sets
 these from its own chain of command. The legal list gives `order_*` verbs
@@ -246,14 +239,14 @@ the leader like any soldier. The orders themselves travel inside Fatelock.
 
 **Features and why.**
 
-- **Orders (coming in PR #86)**: `issue fall_back priority 5 expires 8`
+- **Orders**: `issue fall_back priority 5 expires 8`
   on a leader's verb posts the order for its group; members read it with
   `when order = fall_back legal ...; bias ...`, and `ignore_orders when
   threat > 0.8 cost 2.5` lets a rifleman under direct fire break orders
   at a price. One file plays every rank. An order issued at pulse P is
   active from P+1, so a commander, its leaders and their members take one
   pulse per rank, whatever the order of the rows.
-- **Roles (coming in PR #85)**: `role leader max 1 prefer leadership`
+- **Roles**: `role leader max 1 prefer leadership`
   picks the leader inside a squad, `only_role leader` limits a `command`
   verb to it, `role_switch_cost` stops the seat churning.
 - **Commitment**: `keep_bonus` on an order verb keeps the order alive (a
@@ -261,7 +254,7 @@ the leader like any soldier. The orders themselves travel inside Fatelock.
 - *Optional:* goals with plans for a multi-step objective (life path).
 
 **Rules that prove it** (written for this page; they lint against
-`squad_orders.brain` from PR #86):
+`squad_orders.brain`):
 
 ```text
 check leaders_call_fall_back
@@ -275,11 +268,11 @@ check members_do_not_charge_when_outgunned
 ```
 
 That the order reaches every member one pulse per rank is asserted by the
-golden replay `crates/ekit-core/tests/golden/company-orders.ekreplay` on PR #86.
+golden replay `crates/ekit-core/tests/golden/company-orders.ekreplay`.
 
-**Start from.** Coming: `examples/squad_orders.brain` (commander, squad
-leaders and members in one file, PR #86) and the leader role in
-`examples/squad_tokens.brain` (PR #85).
+**Start from.** `examples/squad_orders.brain` (commander, squad
+leaders and members in one file) and the leader role in
+`examples/squad_tokens.brain`.
 
 ## Companion
 
@@ -312,15 +305,15 @@ line of fire.
 - **Styles** for player-picked stances (balanced, defensive, aggressive);
   **`times loyalty`** for how close it sticks.
 - **Commitment**: a `cooldown` on heals so it does not spam them.
-- *Optional:* the planner (coming in PR #87) for short errands chosen at
+- *Optional:* the planner for short errands chosen at
   runtime ("the medkit is behind a locked door: open it, fetch it, come
   back, heal"): the game reports facts as a 64-bit word per resident
   (`ekt_life_set_facts`), actions carry `pre` / `eff` / `cost`, a goal
   `want`s facts with `plan auto`. Bounded by `plan_len` and `plan_nodes`,
   the same plan on every machine.
 
-**Rules that prove it** (companion sample, PR #90; they read `recorded`
-because a life call is not re-decided on main):
+**Rules that prove it** (companion sample; they read `recorded`,
+what the companion did in the session):
 
 ```text
 check stays_with_the_player
@@ -342,9 +335,9 @@ check takes_cover_in_an_ambush
 
 **Start from.** [`gallery/companion/`](../gallery/companion/) (plain
 path, stances), [`examples/companion_perception.brain`](../examples/companion_perception.brain)
-(friends from threats). Coming: the companion sample with a level and a
-replay (`examples/samples/companion/`, PR #90), `docs/genres/companions.md`
-(PR #88), `examples/companion_planner.brain` (PR #87).
+(friends from threats), the companion sample with a level and a replay
+(`examples/samples/companion/`), `docs/genres/companions.md`,
+`examples/companion_planner.brain`.
 
 ## Villager / townsperson
 
@@ -355,7 +348,7 @@ danger.
 friends nearby, food nearby, work waiting, and per-NPC traits
 (`industry`, `sociability`, `curiosity`) from the character sheet or a
 census. A style per NPC (`day_person`, `night_owl`). With needs
-(PR #86), the `EktRoutineRow.needs` the engine returned last pulse; the
+in the brain, the `EktRoutineRow.needs` the engine returned last pulse; the
 game saves them with the NPC.
 
 **The game does.** Paths to the bed, the table, the workplace; plays the
@@ -363,12 +356,12 @@ eat, sleep and talk animations; pairs up two NPCs that both chose `talk`.
 
 **Features and why.**
 
-- **Schedules (coming in PR #86)**: `schedule day_hour period 24 offset
+- **Schedules**: `schedule day_hour period 24 offset
   schedule_offset` and `block 22..6 night legal sleep, rest, idle, flee`
   give a day in half-open blocks; a per-NPC offset makes a night
   watchman from the same file, and `for night_owl` gives one style its own
   block. A schedule is only features, so it works on every think call.
-- **Needs (coming in PR #86)**: `need hunger decay 0.02 satisfied_by eat
+- **Needs**: `need hunger decay 0.02 satisfied_by eat
   0.25` climbs every pulse and falls when the NPC eats; an action reads it
   with `need hunger 5.0 curve logistic mid=0.4 k=10`. Needs are read and
   updated by `ekt_thinker_think_routine`.
@@ -379,11 +372,11 @@ eat, sleep and talk animations; pairs up two NPCs that both chose `talk`.
   village does not move in lockstep.
 - **Budgets**: a prioritised crowd so villagers near the camera think
   often and far ones rarely, nobody starving.
-- **Census (coming in PR #91)**: `examples/census/villagers.census` deals
+- **Census**: `examples/census/villagers.census` deals
   out 500 villagers' params, styles, archetypes (elder, child) and names
   from one seed, the same on every machine.
 
-**Rules that prove it** (colony and life-sim genre guide, PR #88):
+**Rules that prove it** (colony and life-sim genre guide):
 
 ```text
 check nobody_works_while_starving
@@ -406,11 +399,11 @@ check day_people_sleep_at_night
 on the average.
 
 **Start from.** [`gallery/villager/`](../gallery/villager/) (goals and
-plans on main). Coming: `examples/villager_schedule.brain` (schedules and
-needs, PR #86), `docs/genres/colony-life-sim.md` with
+plans), `examples/villager_schedule.brain` (schedules and
+needs), `docs/genres/colony-life-sim.md` with
 `examples/genres/colony-life-sim.brain` and
-`examples/genres/pending/colony-life-sim-routine.brain` (PR #88),
-`examples/census/villagers.census` (PR #91).
+`examples/genres/pending/colony-life-sim-routine.brain`,
+`examples/census/villagers.census`.
 
 ## Shopkeeper / service NPC
 
@@ -435,12 +428,12 @@ chosen customer, walks to the store room, locks the door at closing.
   dropped for a slightly better one.
 - **Targets**: `target patience` serves the customer about to leave
   first.
-- **Opening hours**: a `schedule` block (coming in PR #86, `block 9..17
-  open legal serve_customer, restock, ...`), or on main a goal with a plan
+- **Opening hours**: a `schedule` block (`block 9..17
+  open legal serve_customer, restock, ...`), or a goal with a plan
   on the life path (`work_day`) or a game feature `shop_open`.
 - *Optional:* `scoring = considerations` when the role is mostly hard
   rules; a mode for open and closed; with several clerks, `token serve
-  max 1 per_target` so two never serve one customer (PR #85).
+  max 1 per_target` so two never serve one customer.
 
 **Rules that prove it** (written for this page; they lint against
 `gallery/villager/villager.brain`, a life-path brain, so they read
@@ -490,14 +483,14 @@ animates, and decides which NPCs are followers of which.
   file plays a gawker and a passer-by.
 - **Commitment**: `min_commit` on errands (not dropped for nothing), a
   `cooldown` on chatting, a cheap per-verb `switch_cost` on `flee`.
-- **Census (coming in PR #91)** to generate the population.
+- **Census** to generate the population.
 - Avoid modes here unless needed: per-row modes are not returned after
   `ekt_thinker_think_budget` yet (decide a mode brain with plain calls).
   A time budget is not repeatable (which NPCs a frame reaches depends on
   the machine); for a recording, pick the frame's rows yourself or use
   fixed rows.
 
-**Rules that prove it** (open-world crowds genre guide, PR #88):
+**Rules that prove it** (open-world crowds genre guide):
 
 ```text
 check crowds_flee_danger
@@ -511,8 +504,8 @@ check nobody_stares_forever
   never watch for more than 40 pulses
 ```
 
-**Start from.** Coming: `docs/genres/open-world-crowds.md` and
-`examples/genres/open-world-crowds.brain` (PR #88). The budgeted crowd
+**Start from.** `docs/genres/open-world-crowds.md` and
+`examples/genres/open-world-crowds.brain`. The budgeted crowd
 itself is in [integration.md](integration.md#5-budgets-and-crowds).
 
 ## Boss / monster
@@ -583,10 +576,10 @@ for followers.
   one leader for free; far herds think rarely.
 - **Commitment**: `keep_bonus` on resting, `cooldown` on wandering, a
   zero per-verb `switch_cost` on `flee` so bolting starts at once.
-- *Optional:* needs (coming in PR #86) for hunger and thirst that the
+- *Optional:* needs for hunger and thirst that the
   engine carries instead of the game; `remember` of a hunt on the life
   path; a calm and alarmed mode; hearing from the perception helpers;
-  a census for the herd (PR #91).
+  a census for the herd.
 
 **Rules that prove it** (written for this page; they lint against
 `gallery/wildlife/wildlife.brain`):
@@ -630,11 +623,11 @@ every peer feeds the same rows in the same order each tick and compares
   `switch_cost` on `retreat`).
 - **Determinism** is the point: see [lockstep.md](lockstep.md) and
   [determinism.md](determinism.md).
-- *Optional:* target hysteresis and `per_target` tokens (PR #85) to keep
-  focus fire stable or spread it; orders (PR #86) for the AI side's own
+- *Optional:* target hysteresis and `per_target` tokens to keep
+  focus fire stable or spread it; orders for the AI side's own
   chain of command.
 
-**Rules that prove it** (RTS lockstep genre guide, PR #88):
+**Rules that prove it** (RTS lockstep genre guide):
 
 ```text
 check hurt_outnumbered_units_retreat
@@ -655,9 +648,8 @@ hash and the desync-check kit ([desync-check.md](desync-check.md)).
 
 **Start from.** [`gallery/rts_worker/`](../gallery/rts_worker/),
 [`gallery/archer/`](../gallery/archer/), [`gallery/cavalry/`](../gallery/cavalry/),
-the lockstep demo [`examples/lockstep/`](../examples/lockstep/). Coming:
-`docs/genres/rts-lockstep.md` and `examples/genres/rts-lockstep.brain`
-(PR #88).
+the lockstep demo [`examples/lockstep/`](../examples/lockstep/),
+`docs/genres/rts-lockstep.md` and `examples/genres/rts-lockstep.brain`.
 
 ## Faction / strategy AI
 
@@ -682,9 +674,9 @@ diplomacy systems: raises the army, sends the envoy, signs the treaty.
 - **Commitment**: a long `cooldown` on alliances, shorter ones on
   fortifying.
 - **Fixed rows** so the daily pulse is repeatable.
-- *Optional:* the planner (PR #87) when the chain must be found at runtime
-  from facts; orders (PR #86) to command armies; a census of rulers
-  (PR #91); a war and peace mode.
+- *Optional:* the planner when the chain must be found at runtime
+  from facts; orders to command armies; a census of rulers
+ ; a war and peace mode.
 
 **Rules that prove it** (written for this page; they lint against
 `gallery/faction_ruler/faction_ruler.brain`, a life-path brain):
@@ -727,7 +719,7 @@ It keeps the `since_peak` clock.
   rewards. A `cooldown` reads only the verb before the current one, so
   space spawns with modes as well.
 
-**Rules that prove it** (director sample, PR #89):
+**Rules that prove it** (director sample):
 
 ```text
 check a_peak_comes_round
@@ -743,9 +735,9 @@ check waves_are_committed
   stays spawn_wave for at least 2 pulses once entered
 ```
 
-**Start from.** Coming in PR #89: `docs/samples-director.md` and
+**Start from.** `docs/samples-director.md` and
 `examples/samples/director/` (brain, adapter, a seeded level and
-`director.checks`). The open-world crowds guide (PR #88) shows a game-side
+`director.checks`). The open-world crowds guide shows a game-side
 director feeding styles and features to a crowd.
 
 ## Rival / nemesis-style

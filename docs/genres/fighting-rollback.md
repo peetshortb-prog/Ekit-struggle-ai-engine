@@ -4,7 +4,7 @@ For a fighting game (or any small, fast game) with rollback netcode whose
 CPU opponents, assist characters or training dummies decide inside the
 simulation. Rollback means the simulation, AI included, is re-run for past
 frames whenever a late input arrives, and every peer must land on the same
-bits. Everything here is on `main`.
+bits.
 
 [when-not-to-use.md](../when-not-to-use.md) is honest about this genre: for
 one or two fighters with no rollback, replay or test needs, a script is

@@ -18,32 +18,22 @@ not run a decision yet.
 | Fighting game with rollback netcode: re-deciding past frames | [fighting-rollback.md](fighting-rollback.md) | `examples/genres/fighting-rollback.brain` |
 | Open world: crowds with level of detail, variety and pacing | [open-world-crowds.md](open-world-crowds.md) | `examples/genres/open-world-crowds.brain` |
 
-## What is on main and what is coming
+## Every starter brain is tested
 
-Every starter brain in `examples/genres/` works on `main` today, with its
-adapter. `crates/ekit-core/tests/genres.rs` loads each one with its adapter,
+Every starter brain in `examples/genres/` loads with its adapter.
+`crates/ekit-core/tests/genres.rs` loads each one with its adapter,
 lints it (only the `life-only` note is allowed, for brains that use goals or
 memory), decides 60 seeded pulses of 600 NPCs carrying modes, the verb clock
 and residents like a game, checks one thread against two bit for bit, and
 fails if any verb is never chosen. The same test checks that every guide
 carries its brains verbatim.
 
-Some guides recommend features from open pull requests. They are marked
-**coming in PR #N** where they appear, and their brains live in
-`examples/genres/pending/`. Those files need the pull request's brain format
-and do not load on `main`, so the test skips them; each was loaded and
-linted on its own branch when this page was written.
-
-| feature | pull request | used by |
-|---|---|---|
-| Replays that record life (goals, plans, memory) | #82 `replay-life` | companions, colony, any brain with goals or `remember` |
-| Squad tokens, roles, target hysteresis | #85 `squad-coordination` | `pending/squad-shooter-tokens.brain` |
-| Schedules, needs, orders | #86 `schedules-needs-hierarchy` | `pending/colony-life-sim-routine.brain` |
-| Bounded planner (facts, `pre`/`eff`, `want`, `plan auto`) | #87 `bounded-planner` | `pending/companions-planner.brain` |
-
-Brain format numbers in those pull requests may change at merge (#85, #86
-and #87 each claim format 16); the `min_format` line of a pending brain
-follows whatever lands.
+The brains in `examples/genres/pending/` use squad tokens
+(`squad-shooter-tokens`), schedules and needs (`colony-life-sim-routine`)
+and the bounded planner (`companions-planner`). They are decided by the
+squad, routine and life calls, not the plain call the test above runs, so
+the test loads and lints them only: lint's one note for each says which
+call reads those lines (`squad-only`, `routine-only`, `life-only`).
 
 ## The `.checks` rules
 
@@ -67,4 +57,4 @@ drive the modes.
 - **Recording**: `ekt_replay_create` + `ekt_replay_record` (or
   `_record_modes` for a brain with modes) after each think call, then
   `ekt_replay_write`. `ekt_replay_check_file` re-decides the file bit for
-  bit. On `main` a life call cannot be recorded; that is PR #82.
+  bit. A life call is recorded with `ekt_replay_record_life`.

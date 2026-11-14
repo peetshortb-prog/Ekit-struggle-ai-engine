@@ -2,23 +2,22 @@
 
 For a game of many people living a day: colonists, villagers, townsfolk,
 residents of a sim. They work, eat, sleep, talk, sulk and run from danger,
-each a little differently. The starter brain works on `main`; needs and
-schedules inside the brain are **coming in PR #86**
-(`schedules-needs-hierarchy`), and replays of the life path (goals, plans,
-memory) are **coming in PR #82** (`replay-life`).
+each a little differently. The starter brain keeps needs and the hour in
+the game; a second brain moves needs and schedules into the brain, and
+life calls (goals, plans, memory) can be recorded for replays.
 
 ## The features that matter
 
-1. **Needs.** On `main` the game owns each need (hunger, fatigue, boredom:
+1. **Needs.** In the starter brain the game owns each need (hunger, fatigue, boredom:
    0 satisfied, 1 desperate), steps it, and sends it as a feature; a
    logistic curve turns it into urgency (`feature hunger 4.0 curve logistic
-   mid=0.6 k=10`: barely matters, then suddenly does). **Coming in PR
-   #86**: `need hunger decay 0.02 satisfied_by eat 0.25` in the brain. The
+   mid=0.6 k=10`: barely matters, then suddenly does). In the brain
+   instead: `need hunger decay 0.02 satisfied_by eat 0.25`. The
    need lives in a game-owned `EktRoutineRow` and the engine steps it each
    decided pulse.
-2. **Schedules.** On `main` the hour is a feature (`night`) and a goal's
+2. **Schedules.** In the starter brain the hour is a feature (`night`) and a goal's
    `feature night -2.0` makes the work day unattractive after dark.
-   **Coming in PR #86**: `schedule hour period 24 offset shift_offset` with
+   In the brain instead: `schedule hour period 24 offset shift_offset` with
    `block 9..17 work legal work, ...` lines: half-open hour blocks that
    narrow the legal verbs and add biases, a per-colonist offset (the night
    shift lives the same day 12 hours later), and `for <style>` blocks.
@@ -49,7 +48,7 @@ memory) are **coming in PR #82** (`replay-life`).
 # Ekit Brain - starter colonist for a colony or life sim
 # (docs/genres/colony-life-sim.md).
 #
-# Works on main today: the game keeps each colonist's needs and sends them
+# The game keeps each colonist's needs and sends them
 # as features (0 = satisfied, 1 = desperate); the hour is a feature too.
 # Personality is per-colonist parameters (industry, sociability: 0..2,
 # 1 = the file's plain weight) multiplied in with 'times', and the
@@ -58,7 +57,7 @@ memory) are **coming in PR #82** (`replay-life`).
 # Goals and remember lines are read on the life path only
 # (ekt_thinker_think_life with a resident table).
 #
-# PR #86 moves needs and schedules into the brain:
+# Needs and schedules can live in the brain instead:
 # examples/genres/pending/colony-life-sim-routine.brain.
 #
 # Features:
@@ -176,20 +175,16 @@ goal stay_safe
 `gallery/villager/` is a tested shopkeeper with a work-day plan, and
 `examples/roles/guard_params.brain` the smallest example of `times`.
 
-## With PR #86: needs and a schedule in the brain
+## Needs and a schedule in the brain
 
-**Coming in PR #86.** `examples/genres/pending/colony-life-sim-routine.brain`
-loads and lints on the `schedules-needs-hierarchy` branch (the only lint
-note is `routine-only`: needs are read by `ekt_thinker_think_routine`
-alone). It does not load on `main`. On that branch needs are not yet read
-on the life path, so this version trades goals and `remember` for needs and
-the schedule.
+`examples/genres/pending/colony-life-sim-routine.brain` loads and lints
+(the only lint note is `routine-only`: needs are read by
+`ekt_thinker_think_routine` alone). Needs are not read on the life path,
+so this version trades goals and `remember` for needs and the schedule.
 
 ```text
 # Ekit Brain - the colonist of examples/genres/colony-life-sim.brain with
-# needs and a schedule in the brain. NEEDS PR #86
-# (schedules-needs-hierarchy, brain format 16); it does not load on main
-# yet, so tests/genres.rs skips the pending/ folder.
+# needs and a schedule in the brain (brain format 17).
 #
 # Needs live in the game's EktRoutineRow (needs[0..8], 0 = satisfied,
 # 1 = desperate); the engine steps them every decided pulse
@@ -272,7 +267,7 @@ block 22..6 night legal sleep, relax, idle, flee; bias sleep 1.0
 
 ## The loop, per tick
 
-On `main`, life path, a fixed number of colonists per tick:
+On the life path, a fixed number of colonists per tick:
 
 ```c
 /* At load */
@@ -291,7 +286,7 @@ ekt_life_push_event(life, colonist->resident, EV_INSULTED);   /* the last 8 are 
 first = (tick * BATCH) % colonist_count;
 for (k = 0; k < BATCH; k++) {
     Colonist *p = &colonists[(first + k) % colonist_count];
-    step_needs(p);                                /* yours on main: hunger += ..., ... */
+    step_needs(p);                                /* yours: hunger += ..., ...       */
     residents[k] = p->resident;                   /* its row in the life table */
     fill_raw_row(&raw[k * STRIDE], p);            /* hunger, fatigue, boredom, night, ...,
                                                      trait_industry, trait_sociability */
@@ -316,7 +311,7 @@ through the budgeted crowd, so pick the batch yourself as above.
 panel; `ekt_life_clear` resets a resident when a colonist dies and the slot
 is reused.
 
-**Coming in PR #86**: keep one `EktRoutineRow` per colonist (start it with
+With the routine brain, keep one `EktRoutineRow` per colonist (start it with
 `ekt_routine_row_default`; save it with the colonist: its `needs` come back
 stepped), and call
 
@@ -325,8 +320,8 @@ ekt_thinker_think_routine(thinker, brain, routine_rows, board, tick, tick, adapt
                           view(raw, BATCH * STRIDE), STRIDE, cands, BATCH, out, NULL, 0, &report);
 ```
 
-`block_id` in each routine row says which schedule block applied. The same
-pull request adds orders (`issue`, `when order = ...`) for a chain of
+`block_id` in each routine row says which schedule block applied. The
+routine call also reads orders (`issue`, `when order = ...`) for a chain of
 command; a colony foreman could post `fall_back` to a work group. The order
 board (`ekt_order_board_create`) is game-owned and saved with the game.
 
@@ -364,19 +359,14 @@ so with a fixed batch per tick each colonist's timeline has one row every
 
 ## Record and replay a bug
 
-- **On `main`, a life call cannot be recorded** so that it re-decides: the
-  replay does not carry the resident table (the Unity, Unreal and Godot
-  plugins refuse recording while life is on). If you need recordings
-  today, decide the colonists on the plain path (move the goals' intent
-  into features and styles) and record with `ekt_replay_record`.
-- **Coming in PR #82**: copy the batch's residents with
+- **Life calls**: copy the batch's residents with
   `ekt_life_save_rows` right before `ekt_thinker_think_life`, record the
   call with `ekt_replay_record_life`, and push events with
   `ekt_life_push_event_recorded`. `ekt_replay_check_file` then re-decides
   every life call and checks every resident's goal, plan, progress and
   memory after it, bit for bit; `ekt_replay_write_last(log, keep_calls,
   path)` writes only the last seconds for a crash dump.
-- **Coming in PR #86**: `ekt_replay_record_routine` records the order board
+- **Routine calls**: `ekt_replay_record_routine` records the order board
   and every routine row before and after, so needs and orders re-decide too.
 
 ## Pitfalls
@@ -396,7 +386,7 @@ so with a fixed batch per tick each colonist's timeline has one row every
 - **Events are the game's.** The engine keeps the last 8 events a resident
   was pushed; it does not invent biography. Push them where the game
   decides they happened, in a fixed order.
-- **Schedules on PR #86 are half-open.** `block 9..17` holds 9:00 but not
+- **Schedules are half-open.** `block 9..17` holds 9:00 but not
   17:00, and the first matching block in file order wins; lint reports
   `schedule-overlap` and `schedule-gap`.
 
@@ -406,6 +396,6 @@ No measurement of a colony brain exists yet. The life path runs on the
 calling thread, allocates nothing per call, and the resident table is sized
 once (`crates/ekit-core/tests/life.rs`). For the plain-path cost of the
 measured shapes see [MEASUREMENTS.md](../../MEASUREMENTS.md); each call
-reports its own `EktThinkReport.measured_cpu_ns`. With PR #82, recording
+reports its own `EktThinkReport.measured_cpu_ns`. Recording
 a life call costs 276 bytes more per row than a plain record (each touched
 resident's state before and after).

@@ -1,14 +1,14 @@
 # Ekit Brain - starter companion (docs/genres/companions.md).
 #
-# Works on main today. The companion follows, helps in a fight without
+# The companion follows, helps in a fight without
 # stealing the player's kills, heals, and steps back when the game says
 # the player has the spotlight (a dialogue, a boss finisher, a set piece).
 # Goals with fixed plans give it intent; events the game pushes give it a
 # short memory. Goals and remember lines are read on the life path only
 # (ekt_thinker_think_life with a resident table).
 #
-# PR #87 adds a planner (facts, pre / eff, want, plan auto) for errands the
-# companion works out itself: examples/genres/pending/companions-planner.brain.
+# The bounded planner (facts, pre / eff, want, plan auto) handles errands
+# the companion works out itself: examples/genres/pending/companions-planner.brain.
 #
 # Features (0..1):
 #   player_far     distance to the player / the leash

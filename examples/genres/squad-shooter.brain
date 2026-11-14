@@ -1,12 +1,12 @@
 # Ekit Brain - starter squad member for a cover shooter
 # (docs/genres/squad-shooter.md).
 #
-# Works on main today. Attack tokens are the game's: it keeps a pool per
+# Here attack tokens are the game's: it keeps a pool per
 # player (say 2) and lists 'attack' as legal only for the soldiers holding
 # one, so at most two soldiers ever attack at once; the others suppress,
 # flank or hold cover. Target hysteresis is the game's too: it adds a small
 # bonus to the target_scores entry of the target a soldier aimed at last
-# pulse. (PR #85 moves both into the brain: see
+# pulse. (Both can live in the brain instead: see
 # examples/genres/pending/squad-shooter-tokens.brain.)
 #
 # Features (0..1 unless noted):

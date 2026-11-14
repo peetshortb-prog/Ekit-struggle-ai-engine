@@ -209,16 +209,14 @@ and CI gets `ekit-check`:
 | `every_relax_relaxes` | `during since_peak > 0 and since_peak < 15 expect relax` |
 | `waves_are_committed` | `stays spawn_wave for at least 2 pulses once entered` |
 
-The rules name verbs and features, not modes: on workbench main a `where`
-does not take a mode name yet (workbench PR #35 adds that). The phase is
-read from the verbs (only the peak mode allows `peak`; relax allows only
-`relax`, `reward` and `hold`) and from `since_peak`, which the game resets
+The rules name verbs and features, not modes: a `where` does not take a
+mode name. The phase is read from the verbs (only the peak mode allows
+`peak`; relax allows only `relax`, `reward` and `hold`) and from `since_peak`, which the game resets
 on every peak pulse, so it reads under 15 s exactly while the peak runs and
 through relax's first 30 pulses. With mode conditions, the last three
 become `during mode = relax ...` one-liners.
 
-Run with `ekit-check` built from workbench main against this branch, all 8
-checks pass on the golden level and on seeds 1 to 3 together (4 levels,
+Run with `ekit-check`, all 8 checks pass on the golden level and on seeds 1 to 3 together (4 levels,
 4800 decisions). A deliberately broken brain (spawn_wave legal and biased
 in relax, peaks allowed 40 pulses), re-deciding the same recorded level
 with `--brain`, fails 5 of the 8.

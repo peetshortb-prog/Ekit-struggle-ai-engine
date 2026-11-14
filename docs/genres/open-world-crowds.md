@@ -3,7 +3,7 @@
 For a single-player open world full of ambient people: thousands of
 townsfolk who wander, run errands, chat, shelter from rain, stop to watch a
 fight and flee from danger, with the ones near the camera thinking often and
-the far ones rarely. Everything here is on `main`.
+the far ones rarely.
 
 Fatelock decides; the game streams NPCs in and out, paths, animates and owns the
 level of detail. A crowd of followers (a family, a tour group) costs one

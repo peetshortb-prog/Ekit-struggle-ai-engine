@@ -1,7 +1,7 @@
 # Ekit Brain - starter colonist for a colony or life sim
 # (docs/genres/colony-life-sim.md).
 #
-# Works on main today: the game keeps each colonist's needs and sends them
+# The game keeps each colonist's needs and sends them
 # as features (0 = satisfied, 1 = desperate); the hour is a feature too.
 # Personality is per-colonist parameters (industry, sociability: 0..2,
 # 1 = the file's plain weight) multiplied in with 'times', and the
@@ -10,7 +10,7 @@
 # Goals and remember lines are read on the life path only
 # (ekt_thinker_think_life with a resident table).
 #
-# PR #86 moves needs and schedules into the brain:
+# Needs and schedules can live in the brain instead:
 # examples/genres/pending/colony-life-sim-routine.brain.
 #
 # Features:
