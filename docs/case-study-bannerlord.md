@@ -7,7 +7,7 @@ will move. They are not a benchmark of Fatelock; for those, see
 ## Method
 
 - Game: Bannerlord v1.4.8 with a Fatelock mod (not in this repository).
-- Machine: the owner's Windows PC. The CPU model was not recorded for this
+- Machine: a Windows PC. The CPU model was not recorded for this
   run; the next run will record it.
 - The mod prints engine ms per frame, decisions per frame and game fps
   every 5 s. The same battle was run with the engine off and on, and the

@@ -880,7 +880,7 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
     `console_smoke.c` (custom allocator, log sink, clock) runs in CI on
     Linux (also against the console library), macOS and Windows.
   - C ABI stays 1 (new functions and a new status code only).
-- Release packaging: `release.yml` drafts the release (the owner publishes)
+- Release packaging: `release.yml` drafts the release (the release manager publishes)
   with `ekit-<version>-<target>` archives for Linux x86_64/aarch64 (built on
   Ubuntu 22.04), Windows x86_64, macOS universal (x86_64 + arm64), Android,
   iOS and WebAssembly, `SHA256SUMS`, a CycloneDX SBOM, build-provenance

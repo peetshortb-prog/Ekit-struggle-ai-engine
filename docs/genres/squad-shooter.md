@@ -406,7 +406,7 @@ nobody is starved of attack turns.
 
 ## Performance
 
-From [MEASUREMENTS.md](../../MEASUREMENTS.md): on the owner's Windows PC,
+From [MEASUREMENTS.md](../../MEASUREMENTS.md): on a Windows PC,
 the preliminary Bannerlord II mod (300-500 soldiers in 7-8 formations,
 128-512 decision rows per frame) spent 0.3-0.6 ms per frame in the engine;
 the frame-rate gap in that run came from the mod's own work (gathering
