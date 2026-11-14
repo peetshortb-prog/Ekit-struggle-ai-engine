@@ -92,7 +92,8 @@ What each version means:
   alter a decision's bits for the same inputs. It is written into every
   replay file. Considerations scoring and modes did not bump it: a brain
   without them decides exactly as before.
-* **Replay format** (`replay-v11`) and **binary brain format** (18): bumped
+* **Replay format** (`replay-v11` to `replay-v13`) and **binary brain
+  format** (19, brain-v1 section 18): bumped
   when bytes change. Readers keep reading the older formats listed.
 * **Perception** (`perception-v1`) and **AIHASH** (`aihash-v1`, frozen).
 * **Conformance suite** (`suite_version` in `conformance/manifest.json`):
@@ -115,13 +116,7 @@ What each version means:
 
 | Revision | Suite | Changes |
 |---|---|---|
-| 1 | 1.0.0 | Brain-v1 r1, decision-math-v3 r1, replay-v5 r1; an appendix listed the engine features not yet specified (considerations, desync kit, semantic lint, modes, per-tick hash, perception and memory). |
-| 2 | 2.0.0 | Every pending extension is in the engine and now specified: considerations and modes in brain-v1 r2 and decision-math-v3 r2, declared ranges and lint codes in brain-v1 r2, perception and memory in perception-v1 and replay-v7 (format 7), the per-tick hash in aihash-v1, the desync kit's replay digest in replay-v7 section 1.4. The appendix is gone. Not specified: engine features with no effect on decisions or files (the console hooks, release packaging), and anything not yet merged on the reference engine. |
-| 3 | 2.1.0 | The Workbench's `.checks` language is no longer specified here: the Workbench is a separate product, and its checks vectors moved to the Workbench. The engine documents are unchanged. |
-| 4 | 2.2.0 | Vectors re-recorded for brain format 18 / replay format 11: binary brains (and the brain inside every replay file) are format 18 bytes, the too-new refusals moved to 19; decisions unchanged. The documents are unchanged and do not yet describe brain formats 16 to 18 or replay formats 8 to 11. |
-| 5 | 2.3.0 | Decision-math r3 and brain-v1 r3: the options of the 1.0 args call `ekt_think` (fixed-point rows, candidate scoring, action outcomes, row ranges). No format or decision-math version changed. |
-| 6 | 2.4.0 | Brain-v1 r4 (section 18: brain hash, source map, binary brain format 19) and the new snapshot-v1. Binary brains in the vectors are format 19; decisions unchanged. |
-| 7 | 2.5.0 | The new replay-v12 (replay format 12, the `RECT` think record). |
-| 8 | 2.5.0 | The new sync-v1: the `.ekitsync` sync trace file and EKIT-SYNCHASH v1, described as shipped. No format, vector or decision changed. |
+| 1 to 8 | 1.0.0 to 2.5.0 | History before suite 2.6.0: the set grew from brain-v1, decision-math-v3 and replay-v5 to the documents listed above (replay-v7, perception-v1, aihash-v1, snapshot-v1, replay-v12, sync-v1); the Workbench's `.checks` language moved to the Workbench (2.1.0). Not specified here: engine features with no effect on decisions or files (the console hooks, release packaging). |
 | 9 | 2.6.0 | The new replay-v13: replay format 13, compact recordings (the reference writer's format for every log with a record). |
 | 10 | 2.6.0 | Brain-v1 r6 (feature levels 16 to 18: squad lines, routines, the planner; sections 19 to 21) and the new replay-v11 (replay formats 8 to 11, binary brain formats 16 to 18); replay-v7 stays as the format-7 document. They describe what the engine already writes: no format, vector or decision changed. Decision math for the new lines is not yet specified. |
+| 11 | 2.6.0 | Editorial: rows 1 to 8 collapsed into one; the versioning notes name binary brain format 19 and replay-v11 to v13. No format, vector or decision changed. |

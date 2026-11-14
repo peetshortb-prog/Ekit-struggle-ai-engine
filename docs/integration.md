@@ -888,7 +888,7 @@ it at 1; only a breaking change would make it 2.
   look-alike value); `ekt_remote_slots_destroy` returns the host's unload
   error. Boolean outputs are `uint32_t`.
 
-Format versions in brief: brain format 18 (older binary brains still load),
+Format versions in brief: brain format 19 (older binary brains still load),
 replay format 13 (compact frames, written for every log that holds a
 record; an empty log is the format-6 file; `expand_replay` gives the
 format the older writer chose: 12 with `ekt_think` records with options,

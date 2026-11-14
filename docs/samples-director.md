@@ -3,8 +3,8 @@
 An AI director decides *pacing*, not what one NPC does: when to let the
 level fill, when to throw a horde at the players, when to back off and
 drop supplies. This sample builds one with an ordinary Fatelock brain. Nothing
-in the engine is special-cased for it: it uses features and modes that
-are on main (brain format 15), and the usual replay format.
+in the engine is special-cased for it: it uses features and modes of
+feature level 15 (`min_format = 15`), and the usual replay format.
 
 Files:
 

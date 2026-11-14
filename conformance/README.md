@@ -16,18 +16,20 @@ routine and planner lines, life records) are in
 [replay-v11](../spec/replay-v11.md). No vector yet covers the squad,
 routine or planner lines or replay formats 8 to 11.
 
-| Kind | Vectors | Checks | Reachable through the C ABI |
+| Kind | Vectors | Checks | Through the C ABI |
 |---|---|---|---|
-| `think` | 56 (118 calls, 1,657 rows) | Decisions, reports, traces and (brains with modes) each row's mode of `ekt_thinker_think_cpu`; with the 1.0 options (candidates, outcomes, fixed-point rows), of `ekt_think` and its candidate indices | yes |
-| `life` | 4 (25 life calls) | `ekt_thinker_think_life` sequences, events, the resident table after each call (`ekt_life_info`) and its EKIT-AIHASH (`ekt_life_hash`) | yes |
-| `brain_reject` | 108 | Text, composed and binary brains that MUST be refused | yes |
-| `adapter_reject` | 11 | Adapters that MUST be refused | yes |
-| `replay` | 38 | Replay files of formats 1 to 7 (plain, mode and perception records, mismatches), format 12 (`ekt_think` records with candidates, outcomes, fixed-point rows and chosen candidates; a tampered candidate and a wrong chosen index), format 13 (compact frames: plain, modes, perception, think, key frames, a wrapped ring) and malformed files, through `ekt_replay_check_file` | yes |
-| `hash` | 1 (38 cases) | `ekt_decisions_hash` (EKIT-AIHASH v1) | yes |
-| `perception` | 9 (249 steps) | The memory helpers: `ekt_memory_create`, `_perceive`, `_view`, `_known_target`, `_stimulus`, `_write_features`, `_write_target_features`, `_mark_searched`, `_reset_row`, `_propose_search` | yes |
-| `exp` | 1 (2,306 cases) | The engine's `exp`, bit for bit | no (reference-only) |
-| `curve` | 1 (12 curves x 24 inputs) | Every curve kind on edge inputs | no (reference-only) |
-| `brain_binary` | 5 | A text brain's binary form (format 19, with its source map), byte for byte, and its brain hash (EKIT-BRAINHASH v1, `ekt_brain_hash`) | no (reference-only) |
+| `think` | 56 (118 calls, 1,657 rows) | decisions, reports, traces, modes | yes |
+| `life` | 4 (25 life calls) | life sequences and the resident table | yes |
+| `brain_reject` | 108 | brains that MUST be refused | yes |
+| `adapter_reject` | 11 | adapters that MUST be refused | yes |
+| `replay` | 40 | replay files, re-decided or refused | yes |
+| `hash` | 1 (38 cases) | `ekt_decisions_hash` | yes |
+| `perception` | 9 (249 steps) | the memory helpers | yes |
+| `exp` | 1 (2,306 cases) | the engine's `exp`, bit for bit | no (reference-only) |
+| `curve` | 1 (12 curves x 24 inputs) | every curve kind on edge inputs | no (reference-only) |
+| `brain_binary` | 5 | binary brain bytes and brain hash | no (reference-only) |
+
+Each kind's section under [Vector format](#vector-format) says exactly what it checks.
 
 Through the C ABI, `ekt_think` takes exactly `batch_rows` rows of input
 (`EKT_STATUS_SHAPE_MISMATCH`, status 3, otherwise). The second call of
@@ -58,8 +60,8 @@ conformance/
 `manifest.json` lists the vectors in order with their `kind`, `file` and
 `covers` (the brain keywords and behaviours each one exercises), and the
 versions the suite was generated for: `decision_math_version` (3),
-`brain_format_version` (15), `brain_max_min_format` (15),
-`replay_format_version` (7), `aihash_version` (1), `c_abi_version` (1).
+`brain_format_version` (19), `brain_max_min_format` (18),
+`replay_format_version` (13), `aihash_version` (1), `c_abi_version` (1).
 
 ## Vector format
 
@@ -79,6 +81,12 @@ Every vector is a JSON object with `suite`, `suite_version`, `id`, `kind`,
 * `adapter`, when present, is the adapter's text.
 
 ### `think`
+
+What it checks: the decisions, reports, traces and (brains with modes)
+each row's mode of `ekt_thinker_think_cpu`; with the 1.0 options
+(candidates, outcomes, fixed-point rows), of `ekt_think` and its candidate
+indices.
+
 
 ```json
 {
@@ -143,6 +151,11 @@ hold afterwards.
 
 ### `life`
 
+What it checks: `ekt_thinker_think_life` sequences, events, the resident
+table after each call (`ekt_life_info`) and its EKIT-AIHASH
+(`ekt_life_hash`).
+
+
 As `think`, plus `max_residents` and a list of `steps` run against one
 resident table (`ekt_life_create(max_residents)`), in order:
 
@@ -160,12 +173,24 @@ resident table (`ekt_life_create(max_residents)`), in order:
 
 ### `brain_reject`, `adapter_reject`
 
+What they check: text, composed and binary brains, and adapters, that MUST
+be refused.
+
+
 Loading the brain (or, for `adapter_reject`, the adapter against the brain,
 which loads) MUST fail with `expect.status` (2). `reference.line` and
 `reference.message` are the reference engine's error; an implementation
 SHOULD report the same line.
 
 ### `replay`
+
+What it checks, through `ekt_replay_check_file`: replay files of formats 1
+to 7 (plain, mode and perception records, mismatches); format 12
+(`ekt_think` records with candidates, outcomes, fixed-point rows and
+chosen candidates; a tampered candidate and a wrong chosen index); format
+13 (compact frames: plain, modes, perception, think, key frames, a wrapped
+ring); and malformed files.
+
 
 `file` is a replay file beside the vector. `ekt_replay_check_file` MUST
 return `expect.status`, and for 0 the report `expect.report` (`records`,
@@ -179,10 +204,19 @@ that decode replays themselves.
 
 ### `hash`
 
+What it checks: `ekt_decisions_hash` (EKIT-AIHASH v1).
+
+
 `cases` is a list of `{"decisions": [...], "seed": "0x...", "expect":
 "0x..."}`: `ekt_decisions_hash(decisions, rows, seed)` MUST give `expect`.
 
 ### `perception`
+
+What it checks: the memory helpers `ekt_memory_create`, `_perceive`,
+`_view`, `_known_target`, `_stimulus`, `_write_features`,
+`_write_target_features`, `_mark_searched`, `_reset_row` and
+`_propose_search`.
+
 
 `config` is an `EktMemoryConfig` (every field: floats as bits, `max_age`),
 `rows` the table's rows. `ekt_memory_create(config, rows)` MUST return
@@ -213,6 +247,11 @@ A binding is `{"columns": [10 ids], "familiarity_slot": ...,
 
 ### `exp`, `curve`, `brain_binary`
 
+What they check: the engine's `exp`, bit for bit; every curve kind on edge
+inputs; a text brain's binary form (format 19, with its source map), byte
+for byte, and its brain hash (EKIT-BRAINHASH v1, `ekt_brain_hash`).
+
+
 * `exp`: `cases` is a list of `[x, exp(x)]` bit pairs.
 * `curve`: `cases` is a list of `{"curve": "<text after 'curve'>",
   "points": [[x, y], ...]}`.
@@ -228,7 +267,7 @@ points below, `certify` runs everything for you:
 ```sh
 cargo run --release -p ekit-ffi --example certify -- \
     --lib /path/to/libyourekt.so \
-    --implementation "Your Engine 2.2.0" \
+    --implementation "Your Engine 1.0.0" \
     --compiler "clang 18.1.8 -O2 -ffp-contract=off" \
     --out report.json
 ```
@@ -282,15 +321,15 @@ apply the rules of the section above. The reference harness is
   "platform": {"os": "linux", "arch": "x86_64", "family": "unix", "endian": "little"},
   "compiler": "...",
   "suite": "ekit-conformance",
-  "suite_version": "2.2.0",
+  "suite_version": "2.6.0",
   "suite_manifest_sha256": "...",
   "generated_unix": 1793000000,
-  "summary": {"vectors": 211, "passed": 204, "failed": 0, "skipped": 7,
+  "summary": {"vectors": 236, "passed": 229, "failed": 0, "skipped": 7,
               "desync_checks": 5, "desync_failed": 0},
   "verdict": "pass",
-  "results": [{"id": "think/targets", "kind": "think", "status": "pass"}, ...],
+  "results": [{"id": "think/sample-role-battle", "kind": "think", "status": "pass"}, ...],
   "desync": [{"check": "threads", "what": "...", "status": "pass",
-              "vectors": 54, "failures": []}, ...],
+              "vectors": 60, "failures": []}, ...],
   "sha256": "..."
 }
 ```
@@ -330,7 +369,7 @@ with a retired key stay valid for the suite version they name.
 "**Fatelock Verified**" may be used for an
 implementation, on a named platform, for a named suite version, when Fatelock
 has signed a report for it whose `verdict` is `pass`. The mark names what was
-verified: "Fatelock Verified: suite 2.2.0, linux/x86_64, clang 18". It is not
+verified: "Fatelock Verified: suite 2.6.0, linux/x86_64, clang 18". It is not
 transferable to other platforms, compilers or suite versions; a new suite
 version requires a new report. Fatelock maintains the specifications and the
 suite, and decides what the mark means; implementing the specifications needs
