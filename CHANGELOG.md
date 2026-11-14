@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Recordings no longer store measured CPU time** (game request 4):
+  every replay record writes the report's `measured_cpu_ns` as 0, so the
+  same calls give the same file bytes. The format is unchanged (still 13);
+  a replay never compared the field.
+
 ## 1.0.0-rc.1 (2026-11-13)
 
 The first release candidate of 1.0: the frozen C ABI 1 and the 1.0 core

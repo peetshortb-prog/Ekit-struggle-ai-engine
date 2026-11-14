@@ -83,7 +83,8 @@ Why it holds:
   not bit-identical. `ekt_brain_build_graph` (GPU) also ignores `consider`,
   per-verb switch, timing, target and `remember` lines.
 - **Measured times.** `measured_cpu_ns`, `spent_ns` and every other timing
-  field are measurements of this run on this machine.
+  field are measurements of this run on this machine. A replay recording
+  stores `measured_cpu_ns` as 0, so the same calls give the same file bytes.
 
 ## How it is tested
 

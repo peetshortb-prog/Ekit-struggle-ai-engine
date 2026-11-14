@@ -626,3 +626,68 @@ fn a_huge_count_in_a_small_file_is_refused_without_a_huge_allocation() {
         assert!(!ok && got < LIMIT, "cut at {cut}: {got} bytes");
     }
 }
+
+/// Game request 4 (`measured_cpu_ns` in recordings): the same calls give the
+/// same file bytes whatever CPU time each call measured. The report's
+/// `measured_cpu_ns` words are written as 0 (the format keeps them).
+#[test]
+fn same_calls_give_same_bytes_whatever_cpu_time_was_measured() {
+    let (brain, ad) = load();
+    let rows = 6;
+    let mut rng = Rng(0x5eed_0004);
+    let mut th = CpuThinker::new(&brain, rows as u32, 64).unwrap();
+    let mut live = vec![Decision::default(); rows];
+    let mut logs = [
+        ReplayLog::new(&brain, &ad, 1 << 20, rows as u32).unwrap(),
+        ReplayLog::new(&brain, &ad, 1 << 20, rows as u32).unwrap(),
+    ];
+    for t in 0..4u64 {
+        let k = tick(&mut rng, t, rows, &live);
+        let before = live.clone();
+        let mut chosen = vec![0u32; rows];
+        let args = ThinkArgs::new(&k.npcs, Inputs::F32(&k.raw))
+            .adapter(&ad, FIELDS)
+            .state_version(t)
+            .candidates(&k.runs, &k.list);
+        let rep = th
+            .think(
+                &brain,
+                args,
+                ThinkOut::new(&mut live).candidate(&mut chosen),
+            )
+            .unwrap();
+        for (n, log) in logs.iter_mut().enumerate() {
+            let rep = ThinkReport {
+                measured_cpu_ns: 1_000 + 7_777 * n as u64 + t,
+                ..rep
+            };
+            // A think record with options, and a plain record.
+            let call = ThinkCall::new(
+                t,
+                Inputs::F32(&k.raw),
+                FIELDS,
+                &k.npcs,
+                &before,
+                &live,
+                &rep,
+            )
+            .candidates(&k.runs, &k.list)
+            .out_candidate(&chosen);
+            log.record_think(&call).unwrap();
+            let plain = ThinkReport {
+                think_options: 0,
+                ..rep
+            };
+            log.record(t, &k.raw, FIELDS, &k.npcs, &before, &live, &plain)
+                .unwrap();
+        }
+    }
+    let a = logs[0].to_bytes();
+    assert!(
+        a == logs[1].to_bytes(),
+        "the measured time reached the file"
+    );
+    // Read back, the measured time is 0.
+    let file = ReplayFile::from_bytes(&ekit_core::expand_replay(&a).unwrap()).unwrap();
+    assert!(file.records.iter().all(|r| r.report.measured_cpu_ns == 0));
+}

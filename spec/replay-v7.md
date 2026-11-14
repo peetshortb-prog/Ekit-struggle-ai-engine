@@ -90,7 +90,9 @@ marker missing").
 A decision is 5 words: `verb_id`, `action_id`, `target_id`, `waypoint_id`,
 `score` (f32). The report is 10 words: `rows_processed`, `rows_failed`,
 `rows_no_legal`, `trace_count`, `used_gpu`, `reserved` (0),
-`measured_cpu_ns` (low, high), `state_version` (low, high). A decision
+`measured_cpu_ns` (low, high; written as 0 by engines after 1.0.0-rc.1, so the
+same calls give the same bytes; readers ignore it), `state_version` (low,
+high). A decision
 record is `6 + raw_len + rows * (CW + 10 + M) + 10` words, `M` = 4 for
 `RECM` and 0 for `RECD`. The engine writes `RECM` for calls recorded with
 `ekt_replay_record_modes` (a brain with modes) and `RECD` for calls recorded

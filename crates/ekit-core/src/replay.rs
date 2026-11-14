@@ -1208,7 +1208,7 @@ impl ReplayLog {
                 LifeAfter::Words(words) => w.put_all(words),
             }
         }
-        w.put_all(report_words(call.report));
+        w.put_all(&report_words(call.report));
         self.len += need;
         self.records += 1;
         self.thinks += 1;
@@ -1380,7 +1380,7 @@ impl ReplayLog {
                 LifeAfter::Words(words) => w.put_all(words),
             }
         }
-        w.put_all(report_words(report));
+        w.put_all(&report_words(report));
         self.len += need;
         self.records += 1;
         self.squad_records += u64::from(squad.is_some());
@@ -1847,10 +1847,18 @@ impl<'a> RingWriter<'a> {
     }
 }
 
-/// The report's first `REPORT_WORDS` words (the reserved tail is not stored).
-fn report_words(r: &ThinkReport) -> &[u32] {
-    &bytemuck::cast_slice(std::slice::from_ref(r))[..REPORT_WORDS]
+/// The report's first `REPORT_WORDS` words (the reserved tail is not stored),
+/// with `measured_cpu_ns` (words 6 and 7) written as 0: it is wall time, not
+/// part of the decision, and the same calls must give the same file bytes.
+/// The words stay in the format; a replay never compares them.
+fn report_words(r: &ThinkReport) -> [u32; REPORT_WORDS] {
+    let mut w = [0; REPORT_WORDS];
+    w.copy_from_slice(&bytemuck::cast_slice(std::slice::from_ref(r))[..REPORT_WORDS]);
+    w[6] = 0;
+    w[7] = 0;
+    w
 }
+const _: () = assert!(std::mem::offset_of!(ThinkReport, measured_cpu_ns) == 6 * 4);
 
 /// Candidates from one row of `n` words: `CAND_WORDS` (this format), or
 /// `CAND_WORDS_V2` / `CAND_WORDS_V3` for an older file, widened field by
