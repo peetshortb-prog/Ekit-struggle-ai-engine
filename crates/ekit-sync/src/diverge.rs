@@ -7,7 +7,10 @@ use alloc::vec::Vec;
 use core::fmt::Write as _;
 
 use crate::file::{Record, SyncFile, Tick};
-use crate::{element_size, format_element, kind_name, KIND_BYTES, KIND_DECISION, NO_ENTITY};
+use crate::{
+    element_size, format_element, kind_name, DECISION_FIELDS, KIND_AIHASH, KIND_BYTES,
+    KIND_DECISION, NO_ENTITY,
+};
 
 /// The verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +59,23 @@ impl What {
             Self::HashOnly => "hash (no records to compare)",
         }
     }
+}
+
+/// Where the first difference is, in plain terms: the verdict a report
+/// starts with. A channel's role is inferred from the records of both files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Culprit {
+    /// Nothing differs (or the files share no tick).
+    None,
+    /// A game state channel differs first (a channel with records, none of
+    /// them Ekit decision or AI-hash records): not the AI.
+    Host,
+    /// An AI channel differs first (it holds Ekit decision or AI-hash
+    /// records).
+    Ai,
+    /// The channel holds no records in either file (hash-only mode, or
+    /// they did not fit): its role cannot be told.
+    Unknown,
 }
 
 /// When one channel first diverged, across the whole session.
@@ -111,6 +131,12 @@ pub struct Divergence {
     /// That element's bits (u32/u64 elements, a decision's field, a byte),
     /// zero-extended, each side.
     pub bits: Option<(u64, u64)>,
+    /// Where the first difference is: game state, the AI, or unknown.
+    pub culprit: Culprit,
+    /// The differing element's field name: a decision row's field
+    /// (`action`), or the name a text import gave it
+    /// ([`SyncFile::field_names`]).
+    pub field: Option<String>,
     /// Every channel that differs in the divergent tick, by ascending id.
     pub channels_at_tick: Vec<u32>,
     /// Every channel that ever differs, by first divergent tick.
@@ -201,6 +227,8 @@ pub fn first_divergence(a: &SyncFile, b: &SyncFile) -> Divergence {
         element_index: None,
         values: None,
         bits: None,
+        culprit: Culprit::None,
+        field: None,
         channels_at_tick: Vec::new(),
         by_channel: Vec::new(),
         notes: Vec::new(),
@@ -291,6 +319,14 @@ pub fn first_divergence(a: &SyncFile, b: &SyncFile) -> Divergence {
     }
     let id = pick.map_or(d.channels_at_tick[0], |p| p.1);
     d.channel = id;
+    d.culprit = role_of(a, b, id);
+    if !records && d.channels_at_tick.len() > 1 {
+        d.notes.push(format!(
+            "the files hold no records, so which came first within tick {} is unknown: \
+             the lowest channel id is reported",
+            d.tick
+        ));
+    }
     let (sa, sb) = (ta.channel(id), tb.channel(id));
     d.count = (sa.map_or(0, |c| c.count), sb.map_or(0, |c| c.count));
     if sa.is_none() || sb.is_none() {
@@ -330,6 +366,17 @@ pub fn first_divergence(a: &SyncFile, b: &SyncFile) -> Divergence {
                 element_bits(x.kind, &x.data, off),
                 element_bits(y.kind, &y.data, off),
             ));
+            d.field = if x.kind == KIND_DECISION {
+                Some(String::from(DECISION_FIELDS[off % 20 / 4]))
+            } else {
+                let names = a.fields(id);
+                let names = if names.is_empty() {
+                    b.fields(id)
+                } else {
+                    names
+                };
+                names.get(e).cloned()
+            };
         }
     }
     if what == What::Entity {
@@ -348,6 +395,50 @@ pub fn first_divergence(a: &SyncFile, b: &SyncFile) -> Divergence {
     d
 }
 
+/// A channel's role in a comparison of `a` and `b`, inferred from the
+/// records of both: [`Culprit::Ai`] when either holds Ekit decision or
+/// AI-hash records on it, [`Culprit::Host`] for any other records, else
+/// [`Culprit::Unknown`].
+fn role_of(a: &SyncFile, b: &SyncFile, id: u32) -> Culprit {
+    let mut any = false;
+    for r in a.ticks.iter().chain(&b.ticks).flat_map(|t| &t.records) {
+        if r.channel == id {
+            if r.kind == KIND_DECISION || r.kind == KIND_AIHASH {
+                return Culprit::Ai;
+            }
+            any = true;
+        }
+    }
+    if any {
+        Culprit::Host
+    } else {
+        Culprit::Unknown
+    }
+}
+
+/// Whether `a` or `b` holds records on a game state channel other than
+/// `skip`.
+fn game_state_recorded(a: &SyncFile, b: &SyncFile, skip: u32) -> bool {
+    let mut ids: Vec<u32> = a
+        .ticks
+        .iter()
+        .chain(&b.ticks)
+        .flat_map(|t| t.records.iter().map(|r| r.channel))
+        .filter(|&id| id != skip)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.into_iter().any(|id| role_of(a, b, id) == Culprit::Host)
+}
+
+fn role_text(c: Culprit) -> &'static str {
+    match c {
+        Culprit::Host => "game state",
+        Culprit::Ai => "AI",
+        _ => "role unknown",
+    }
+}
+
 fn entity_text(e: Option<u64>) -> String {
     match e {
         None => String::from("(none)"),
@@ -357,11 +448,82 @@ fn entity_text(e: Option<u64>) -> String {
 }
 
 impl Divergence {
+    /// The verdict: one sentence, then a line saying why the channel was
+    /// taken for game state or the AI: `VERDICT: not the AI: game state
+    /// channel 'physics' differs first, field 'vy' (A 1.5 (0x3fc00000), B
+    /// 1.25 (0x3fa00000))`. An AI verdict claims everything recorded before
+    /// it agrees only when game state channels with records exist;
+    /// otherwise it says the cause may be upstream. Empty when the files
+    /// agree.
+    pub fn verdict(&self, a: &SyncFile, b: &SyncFile) -> String {
+        if self.found != Found::Diverged {
+            return String::new();
+        }
+        let name = match a
+            .channel_name(self.channel)
+            .or(b.channel_name(self.channel))
+        {
+            Some(n) => format!("'{n}'"),
+            None => format!("{}", self.channel),
+        };
+        let mut at = String::new();
+        if self.culprit == Culprit::Ai {
+            if let Some(e) = self.entity.0.filter(|_| self.entity.0 == self.entity.1) {
+                let _ = write!(at, ", entity {}", entity_text(Some(e)));
+            }
+        }
+        if let Some(f) = &self.field {
+            let _ = write!(at, ", field '{f}'");
+        }
+        if let Some((va, vb)) = &self.values {
+            let _ = write!(at, " (A {va}, B {vb})");
+        }
+        match self.culprit {
+            Culprit::Host => format!(
+                "VERDICT: not the AI: game state channel {name} differs first{at}\n  \
+                 (channel {name} holds no Ekit decision records, so it is taken for game state)"
+            ),
+            Culprit::Ai => {
+                let why = format!(
+                    "\n  (channel {name} holds Ekit decision or AI-hash records, so it is taken for the AI's)"
+                );
+                if !game_state_recorded(a, b, self.channel) {
+                    return format!(
+                        "VERDICT: the AI channel {name} differs first{at}, but no game state \
+                         channels were recorded, so the cause may be upstream (in what the AI \
+                         read); record the game state on its own channels{why}"
+                    );
+                }
+                let mut v = format!("VERDICT: the AI: decision channel {name} differs first{at}");
+                if self.record_index.is_some() {
+                    v.push_str(
+                        "\n  everything recorded before it agrees (game state): look at this \
+                         NPC's decision",
+                    );
+                }
+                v.push_str(&why);
+                v
+            }
+            _ => format!(
+                "VERDICT: unknown: channel {name} differs first, but neither file holds records \
+                 for it, so game state cannot be told from AI decisions (keep records: no \
+                 hash-only mode, or a larger log)"
+            ),
+        }
+    }
+
     /// A plain-text report, naming channels from file `a` (else `b`).
     pub fn to_text(&self, a: &SyncFile, b: &SyncFile, name_a: &str, name_b: &str) -> String {
         let label = |id: u32| match a.channel_name(id).or(b.channel_name(id)) {
             Some(n) => format!("'{n}' (channel {id})"),
             None => format!("channel {id}"),
+        };
+        let with_role = |id: u32| {
+            let r = role_text(role_of(a, b, id));
+            match a.channel_name(id).or(b.channel_name(id)) {
+                Some(n) => format!("'{n}' (channel {id}, {r})"),
+                None => format!("channel {id} ({r})"),
+            }
         };
         let mut s = String::new();
         let _ = writeln!(
@@ -397,6 +559,7 @@ impl Divergence {
             label(self.channel),
             self.what.name()
         );
+        let _ = writeln!(s, "{}", self.verdict(a, b));
         let _ = writeln!(s, "  {} common ticks agree before it", self.ticks_agreeing);
         let _ = writeln!(
             s,
@@ -428,6 +591,9 @@ impl Divergence {
             };
             let _ = writeln!(s, "  first differing {at}");
         }
+        if let Some(f) = &self.field {
+            let _ = writeln!(s, "  field '{f}'");
+        }
         if let Some((va, vb)) = &self.values {
             let _ = writeln!(s, "  A: {va}\n  B: {vb}");
         }
@@ -436,7 +602,7 @@ impl Divergence {
                 .channels_at_tick
                 .iter()
                 .filter(|&&c| c != self.channel)
-                .map(|&c| label(c))
+                .map(|&c| with_role(c))
                 .collect();
             let _ = writeln!(s, "  also differing this tick: {}", others.join(", "));
         }
@@ -449,7 +615,7 @@ impl Divergence {
                 s,
                 "  tick {:>8}  {}  ({} of {} common ticks differ)",
                 c.first_tick,
-                label(c.channel),
+                with_role(c.channel),
                 c.ticks_diverged,
                 self.common_ticks
             );

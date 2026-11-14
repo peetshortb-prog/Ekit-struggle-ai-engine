@@ -67,7 +67,17 @@
 //! records are hashed as given: a struct with padding hashes its padding,
 //! which is a classic false desync (or a real uninitialised value).
 //!
-//! The `.ekitsync` byte layout is in [`file`] and `docs/sync-tracer.md`.
+//! # The verdict
+//!
+//! The first-divergence report starts by saying plainly where the first
+//! difference is ([`Divergence::verdict`]): `not the AI: game state channel
+//! 'physics' differs first, field 'vy'`, or `the AI: decision channel 'ai'
+//! differs first, entity 7`. A channel's role is inferred from its records:
+//! one holding Ekit decision or AI-hash records is the AI's, any other
+//! channel with records is game state.
+//!
+//! The `.ekitsync` byte layout is in [`file`] and `docs/sync-tracer.md`; the
+//! `EKIT-SYNC-TEXT 1` interchange other tools export to is in [`text`].
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -78,10 +88,12 @@ extern crate alloc;
 mod diverge;
 pub mod file;
 mod log;
+pub mod text;
 
-pub use diverge::{first_divergence, ChannelDivergence, Divergence, Found, What};
+pub use diverge::{first_divergence, ChannelDivergence, Culprit, Divergence, Found, What};
 pub use file::{ChannelSum, FileError, Record, SyncFile, Tick};
 pub use log::{SyncLog, SyncOptions, SyncStats};
+pub use text::{channel_id_for, TextError};
 
 use alloc::string::String;
 use core::fmt;
@@ -136,6 +148,9 @@ pub const KIND_F64: u16 = 6;
 pub const KIND_DECISION: u16 = 7;
 /// Record kind: one EKIT-AIHASH v1 of a tick's decisions (u64 LE).
 pub const KIND_AIHASH: u16 = 8;
+
+/// The names of the five fields of a decision row, in order.
+pub const DECISION_FIELDS: [&str; 5] = ["verb", "action", "target", "waypoint", "score"];
 
 /// FNV-1a 64 offset basis.
 pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;

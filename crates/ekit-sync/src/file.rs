@@ -128,6 +128,12 @@ pub struct SyncFile {
     pub ticks_truncated: u64,
     /// Channel ids and names (empty when unnamed), by ascending id.
     pub channels: Vec<(u32, String)>,
+    /// The names of each channel's record elements, in order, by ascending
+    /// channel id: from an `EKIT-SYNC-TEXT` import only
+    /// ([`SyncFile::from_text`]); a `.ekitsync` file never stores them, so
+    /// [`SyncFile::parse`] leaves this empty and [`SyncFile::to_vec`] drops
+    /// it.
+    pub field_names: Vec<(u32, Vec<String>)>,
     /// Ticks, by ascending number.
     pub ticks: Vec<Tick>,
 }
@@ -308,8 +314,90 @@ impl SyncFile {
             ticks_dropped,
             ticks_truncated,
             channels,
+            field_names: Vec::new(),
             ticks,
         })
+    }
+
+    /// Bytes of the file [`SyncFile::to_vec`] writes.
+    fn encoded_len(&self) -> usize {
+        let mut n = FILE_HEADER + TRAILER;
+        for (_, name) in &self.channels {
+            n += 8 + name.len();
+        }
+        for t in &self.ticks {
+            n += TICK_HEADER + t.channels.len() * SUMMARY;
+            n += t
+                .records
+                .iter()
+                .map(|r| RECORD_HEADER + r.data.len())
+                .sum::<usize>();
+        }
+        n
+    }
+
+    /// The `.ekitsync` bytes of this file: what the log that wrote it wrote,
+    /// or a new file for an import ([`SyncFile::from_text`]). Always version
+    /// 1: [`SyncFile::field_names`] is not stored (compare the text files
+    /// themselves to keep field names in the report). Every channel a record
+    /// or summary uses must be in [`SyncFile::channels`], and the hashes must
+    /// be right (as [`SyncFile::parse`] checks them).
+    pub fn to_vec(&self) -> Vec<u8> {
+        let mut o: Vec<u8> = Vec::with_capacity(self.encoded_len());
+        o.extend_from_slice(&MAGIC);
+        for v in [
+            FORMAT_VERSION,
+            self.flags,
+            self.ring_ticks,
+            self.channels.len() as u32,
+            self.ticks.len() as u32,
+            0,
+        ] {
+            o.extend_from_slice(&v.to_le_bytes());
+        }
+        o.extend_from_slice(&self.ticks_dropped.to_le_bytes());
+        o.extend_from_slice(&self.ticks_truncated.to_le_bytes());
+        for (id, name) in &self.channels {
+            o.extend_from_slice(&id.to_le_bytes());
+            o.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            o.extend_from_slice(name.as_bytes());
+        }
+        for t in &self.ticks {
+            let records_bytes: usize = t.records.iter().map(|r| RECORD_HEADER + r.data.len()).sum();
+            o.extend_from_slice(&t.tick.to_le_bytes());
+            o.extend_from_slice(&t.hash.to_le_bytes());
+            for v in [
+                t.flags,
+                t.channels.len() as u32,
+                t.records.len() as u32,
+                records_bytes as u32,
+            ] {
+                o.extend_from_slice(&v.to_le_bytes());
+            }
+            for r in &t.records {
+                o.extend_from_slice(&r.channel.to_le_bytes());
+                o.extend_from_slice(&r.kind.to_le_bytes());
+                o.extend_from_slice(&0u16.to_le_bytes());
+                o.extend_from_slice(&r.entity.to_le_bytes());
+                o.extend_from_slice(&(r.data.len() as u32).to_le_bytes());
+                o.extend_from_slice(&r.data);
+            }
+            for c in &t.channels {
+                o.extend_from_slice(&c.channel.to_le_bytes());
+                o.extend_from_slice(&c.count.to_le_bytes());
+                o.extend_from_slice(&c.hash.to_le_bytes());
+            }
+        }
+        let sum = fnv1a(FNV_OFFSET, &o);
+        o.extend_from_slice(&sum.to_le_bytes());
+        o
+    }
+
+    /// The imported names of channel `id`'s elements (empty when none).
+    pub fn fields(&self, id: u32) -> &[String] {
+        self.field_names
+            .binary_search_by_key(&id, |c| c.0)
+            .map_or(&[], |i| self.field_names[i].1.as_slice())
     }
 
     /// Channel `id`'s name, if it was given one.

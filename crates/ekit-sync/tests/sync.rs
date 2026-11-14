@@ -358,7 +358,10 @@ fn first_divergence_names_tick_channel_entity_and_value() {
         text.contains("DESYNC at tick 12 on 'positions' (channel 1): value"),
         "{text}"
     );
-    assert!(text.contains("tick       13  'ai' (channel 2)"), "{text}");
+    assert!(
+        text.contains("tick       13  'ai' (channel 2, AI)"),
+        "{text}"
+    );
 
     // The AI channel's decision is decoded field by field.
     let only_ai = |bug: bool| {
