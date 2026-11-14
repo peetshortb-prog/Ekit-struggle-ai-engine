@@ -394,7 +394,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install wasmtime
         run: |
-          curl -sSfL https://wasmtime.dev/install.sh | bash
+          # A failed download must fail here, not as "command not found" in
+          # the next step: no pipe into bash, a few retries, then a check.
+          curl -sSfL --retry 4 --retry-delay 5 --max-time 120 -o "$RUNNER_TEMP/wasmtime-install.sh" https://wasmtime.dev/install.sh
+          bash "$RUNNER_TEMP/wasmtime-install.sh"
+          "$HOME/.wasmtime/bin/wasmtime" --version
           echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
       - name: Golden battles and CPU-only tests under wasmtime (wasm32-wasip1)
         run: |
