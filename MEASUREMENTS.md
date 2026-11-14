@@ -25,9 +25,8 @@ The published figures are for an otherwise idle machine, except where a
 section says the machine was busy: there is no number here yet for an idle
 x86_64 desktop, Windows or Linux, and section 1.3 is the only x86_64
 measurement, taken on a busy laptop. Expect a loaded or shared machine to
-be much slower: the round-3 runtime review, re-running section 1.5's
-per-slice measurement on a shared machine under load, saw the figures move
-by about 2.5 times. Budget
+be much slower: re-running section 1.5's per-slice measurement on a
+shared machine under load moved the figures by about 2.5 times. Budget
 a frame from your own measurements on the target machine, idle and loaded.
 
 ## 1. CPU thinker
@@ -54,9 +53,9 @@ Program: `measure`. A 2-core sandbox (CPU model not recorded), release
 build. Sample role, 8192 rows: 1.4 ms per call on 1 thread. 2 threads:
 1.7-1.9x on the 32x16 role at 8192 rows.
 
-### 1.3 Windows x86_64 laptop, 2026-11-11 (commit 6f7d53c): reviewer measurement
+### 1.3 Windows x86_64 laptop, 2026-11-11 (commit 6f7d53c): manual measurement
 
-Measured by the runtime reviewer of review round 1, not by CI. Program:
+Measured by hand, not by CI. Program:
 `think_bench`, unchanged, two runs, 1 thread. Windows 11, Intel Core
 i7-9750H (6 cores / 12 threads, 2.6 GHz, a 2019 laptop CPU), 32 GB, power
 plan "Balanced", rustc 1.99, release build. **The machine was not idle:**

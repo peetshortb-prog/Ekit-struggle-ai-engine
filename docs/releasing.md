@@ -5,8 +5,8 @@ release is cut, and what the release workflow needs.
 
 ## The short version: rc1, then 1.0
 
-The owner does the steps marked **owner**; a helper (any maintainer, or
-Claude) does the rest. Nothing is public until step 9 (rc1) or step 15
+The owner does the steps marked **owner**; a helper (any maintainer) does
+the rest. Nothing is public until step 9 (rc1) or step 15
 (1.0), and every step before it can be undone by closing a pull request or
 deleting a draft.
 
@@ -38,10 +38,10 @@ deleting a draft.
    archive's markdown and compiles and runs the quickstart and every
    shipped example against the archive only).
 8. **Owner**: read the draft's notes.
-9. **Owner**: press "Publish release" (it stays marked pre-release). Testers
-   and buyers get the link.
+9. **Owner**: press "Publish release" (it stays marked pre-release). Early users
+   get the link.
 
-**Release 1.0.0** (after testers have used rc1; a fix found in rc1 is a new
+**Release 1.0.0** (after early users have tried rc1; a fix found in rc1 is a new
 pull request and, if it is large, an `rc.2` by the same steps)
 
 10. Helper: a pull request "Release 1.0.0": version `1.0.0`, `cargo update
@@ -321,4 +321,4 @@ token is needed.
   form). Until then the version is in `BUILD-INFO.txt` and the archive's
   name, and `ekt_abi_version()` gives the C ABI.
 - PDB or symbol map, Control Flow Guard, CMake / pkg-config descriptors:
-  open (runtime engineer, review round 4, m9).
+  open.

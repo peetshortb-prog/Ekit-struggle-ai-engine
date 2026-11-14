@@ -32,18 +32,21 @@ Why it holds:
   register, a write only when the host's modes differ;
   `crates/ekit-core/tests/float_modes.rs` decides a battle built on a
   subnormal with the host modes on).
-- **A host that traps on float exceptions is safe.** The maths computes
-  through overflow and NaN on purpose (below), so a thread with the
-  invalid, divide-by-zero or overflow exception unmasked (`_controlfp_s`,
-  `feenableexcept`; some engines' debug builds) would otherwise take a
-  hardware trap inside the call. For the length of each call every float
-  exception is masked, and on return the host's control word and its
-  sticky exception flags are put back exactly: the host sees neither the
-  engine's modes nor the flags the engine's maths raised (x86_64 MXCSR;
-  32-bit x86 MXCSR and the x87 environment; AArch64 FPCR and FPSR; the
-  same test file runs an overflowing row with the exceptions unmasked).
-  Calls that are not decision calls (explain, perception, loading) mask
-  the exceptions too and leave the host's float modes as they are.
+- **A host that traps on float exceptions is safe.**
+  - The maths computes through overflow and NaN on purpose (below).
+  - Without protection, a thread with the invalid, divide-by-zero or
+    overflow exception unmasked (`_controlfp_s`, `feenableexcept`; some
+    engines' debug builds) would take a hardware trap inside the call.
+  - For the length of each call, every float exception is masked.
+  - On return, the host's control word and its sticky exception flags are
+    put back exactly. The host sees neither the engine's modes nor the
+    flags the engine's maths raised.
+  - Registers covered: x86_64 MXCSR; 32-bit x86 MXCSR and the x87
+    environment; AArch64 FPCR and FPSR.
+  - The same test file runs an overflowing row with the exceptions
+    unmasked.
+  - Calls that are not decision calls (explain, perception, loading) mask
+    the exceptions too and leave the host's float modes as they are.
 - **Threads never split a row.** `ekt_thinker_create(brain, max_batch,
   max_trace, threads, &thinker)` splits a batch over worker threads by whole
   rows, so each row is computed by the same code in the same order whatever

@@ -9,8 +9,8 @@ The first release candidate of 1.0: the frozen C ABI 1 and the 1.0 core
 release writes compact recordings; it reads formats 1 to 13). The libraries
 are not code-signed yet; check downloads against `SHA256SUMS`.
 
-- **Lint: a `min_format` below what the lines need is named** (review
-  round 4, tester finding 5, open since round 1). New lint code
+- **Lint: a `min_format` below what the lines need is named.**
+  New lint code
   `min-format`: "line L: declares min_format N but uses <construct>,
   which needs M: set min_format = K (the highest level a line needs)",
   one warning per construct, through `ekt_brain_lint` as every lint code
@@ -23,8 +23,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   pending genre brains: 16 -> 17 and 18), and one it cannot fix:
   `sniper.brain` inherits the sample brain's `min_format = 8` through
   `include` and cannot raise it after the included blocks.
-- **Replay format 13 files carry a checksum** (review round 4, tester
-  finding 4: about 7 % of 1- to 8-bit flips were accepted as valid with 0
+- **Replay format 13 files carry a checksum** (about 7 % of 1- to 8-bit
+  flips were accepted as valid with 0
   mismatches, because they fell in bytes nothing re-decides). Every file
   the writer writes (`ekt_replay_write`, `_write_last`, `_write_memory`,
   `to_bytes`, `upgrade_replay`, the trims) now ends with a 48-byte `RECK`
@@ -41,8 +41,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   vectors (`malformed-format13-checksum`, `-token-flood`), the generator's
   own decoder checks the frame; fuzz seeds re-copied, plus
   `compact13-battle-no-checksum` and `compact13-checksum-mismatch`.
-- **How big a replay ring is, written down** (review round 4, runtime
-  engineer m2). `ekt_replay_create`'s header comment and
+- **How big a replay ring is, written down.**
+  `ekt_replay_create`'s header comment and
   `docs/integration.md` ("How big is a recording") now say that the whole
   ring is committed at create (a 1 GiB ring: about 1 GiB and 0.2 s), give
   the bytes a recorded row takes per option (1,216 plain with 5 fields, 16
@@ -50,7 +50,7 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   `capacity_bytes` (`ticks * (rows * bytes_a_row + 64)`: 88 ticks of
   10,000 rows per GiB).
 - **Third-party licence texts in the archive; build-only crates scoped
-  out of the SBOM** (review round 4, runtime engineer m9, m10). The archive
+  out of the SBOM.** The archive
   now holds `THIRD-PARTY-LICENSES.txt` (the licence and notice files of
   every crate whose code is linked into the library, read from the
   crates' own sources in the cargo registry: `bytemuck` and `thiserror` for
@@ -63,8 +63,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   CycloneDX scope `excluded`, "build time only", and lists the Rust
   standard library as a required component. The Windows DLL still has no
   version resource: see `docs/releasing.md` ("Not in the archive yet").
-- **Writing a replay file never aborts** (review round 4, runtime engineer
-  m3). `ekt_replay_write` allocated its scratch (the previous record of
+- **Writing a replay file never aborts.**
+  `ekt_replay_write` allocated its scratch (the previous record of
   each kind, the coded frame, a write buffer) with the infallible
   allocation calls, so a game allocator with little room left made the
   process abort ("memory allocation of 66096 bytes failed") instead of
@@ -78,8 +78,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   both return the same status. The header comment says what it allocates:
   3.3 to 4.3 times the largest recorded call (40 to 52 MiB at 10,000
   rows), whatever the ring holds. Rust: `ReplayLog::try_to_bytes`.
-- **The release archive stands on its own** (review round 4: tester
-  finding 3, buyers finding 3, runtime engineer m8). It now ships the specs
+- **The release archive stands on its own.**
+  It now ships the specs
   (`spec/`), `MEASUREMENTS.md`, `CONTRIBUTING.md`, the CLAs, the gallery,
   the census examples and the golden battles (`golden/`); a relative link
   to a file that stays in the repository (conformance vectors, fuzz seeds,
@@ -97,9 +97,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   (`scripts/native-libs.sh`, shared with `build-release.sh`).
   `spec/README.md` names suite 2.6.0.
 - **`EktThinkReport.rows_nonfinite`: decided rows whose scores were not
-  finite are counted, and every way of overflowing gets the note**
-  (buyers round 4, finding 4; decision Q5 of the round-3 API review). The
-  note `EKT_ROW_STATUS_NONFINITE` looked at the probabilities only, so a
+  finite are counted, and every way of overflowing gets the note.**
+  The note `EKT_ROW_STATUS_NONFINITE` looked at the probabilities only, so a
   legal verb whose weighted sum overflowed to -inf (an input at -3e38)
   left a finite probability of 0 and no note, while +3e38 (a NaN row) had
   one; the note now covers a legal verb's logit too. The count of such rows
@@ -116,7 +115,7 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   (0 from a remote call). Rust: `ThinkReport` gained the field and its
   `reserved_tail2` is `reserved_tail3: [u32; 5]`.
 - **The format-13 reader no longer allocates for words a file cannot hold**
-  (review round 4, tester finding 1; `spec/replay-v13.md` section 3,
+  (`spec/replay-v13.md` section 3,
   "Bounds"). A hostile key frame whose section claimed `0xFFFFFFFF` words
   made of 2-byte zero-run tokens was decoded token by token and refused
   only when the payload ran out: 134 MB for a 1 MB file, 4.3 GB for
@@ -125,11 +124,11 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   decoded, a frame's first word against its marker, the record's length
   (from its head) against the frame's bytes, all frames against a 1 GiB
   cap (the largest ring, which `upgrade_replay` also keeps), and the
-  record count frame by frame. The tester's files are refused with no
+  record count frame by frame. Such files are refused with no
   allocation over 1 KB. `expand_replay` holds one copy of the records
   and reserves its output once. Files the writer wrote read as before.
-- **Replay format 13: compact recordings** (buyer 1's request, "under 100
-  bytes a row"; `spec/replay-v13.md`). A replay file stores each record as
+- **Replay format 13: compact recordings** (goal: under 100
+  bytes a row; `spec/replay-v13.md`). A replay file stores each record as
   a frame: XORed with the previous record of its kind and coded sparsely,
   a key frame every 32 calls. A synthetic 10,000-unit RTS battle takes
   about 24 bytes a row per tick instead of 1,216; the goldens 45 to 150;
@@ -147,8 +146,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   `replay_convert` example does both from a shell). Conformance suite
   2.6.0 (236 vectors, 14 new replay vectors); fuzz seeds under
   `fuzz/corpus/replay/compact13-*`.
-- **Row status bands, and `EKT_ROW_STATUS_NONFINITE` (8)** (decision Q5 of
-  the round-3 API review). The header used to say "read every code of 8
+- **Row status bands, and `EKT_ROW_STATUS_NONFINITE` (8).**
+  The header used to say "read every code of 8
   or more as a failed row", which left no room for a note on a decided
   row. Now: codes 8 to 15 are decided rows with a note, 16 and above
   failed rows. Code 8 marks a decided row whose logits or score were not
@@ -159,8 +158,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   Rust: `RowStatus::Nonfinite` (an exhaustive `match` on `RowStatus`
   needs the new arm). The quickstart now shows the "every row failed"
   test (`rows_failed == batch_rows`).
-- **An empty `ekt_think` or `ekt_think_range` succeeds** (decision Q4 of
-  the round-3 API review). `batch_rows == 0`, or `row_count == 0` with
+- **An empty `ekt_think` or `ekt_think_range` succeeds.**
+  `batch_rows == 0`, or `row_count == 0` with
   `first_row <= batch_rows`, returns `EKT_STATUS_OK` with the report
   zeroed and `state_version` echoed, writes nothing else, accepts NULL
   arrays, and is not a tick (no tick check, no life pulse);
@@ -363,7 +362,7 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   `--features gpu`, and `think_bench` is named as the CPU-only benchmark
   that needs no GPU build. `MEASUREMENTS.md` separates CPU numbers from
   GPU numbers, states the program, hardware and date of each, and adds
-  the first x86_64 figures: the round-1 reviewer's `think_bench` runs on a
+  the first x86_64 figures: `think_bench` runs on a
   busy Windows laptop, labelled as such.
 - **Docs: the quickstart and the README use the 1.0 call.** Both showed
   `ekt_thinker_think_cpu`, which the header marks deprecated, so the
@@ -452,7 +451,7 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   a replay file is refused ("resident state out of range"), and the
   replay log refuses to record them. A step inside 8 but past the
   resident's own plan (possible after a brain swap) is accepted and
-  decides normally. Found in review round 1; the crashing file is a test
+  decides normally. The crashing file is a test
   fixture and a `replay` fuzz seed.
 - **Replays record `ekt_think` with every option** (replay format 12):
   `ekt_replay_record_think(log, &args, before, modes_or_NULL,
@@ -700,8 +699,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   rival) against the engine's features, then per type what the game
   senses and sends, what it does with the decision, which brain lines to
   use and why, `.checks` rules that prove the behaviour (each linted
-  against a brain), and the file to start from. Features from open pull
-  requests are marked "coming in PR #N". Linked from the README and the
+  against a brain), and the file to start from. Features not merged yet
+  are marked "coming". Linked from the README and the
   quickstart. Docs only.
 - Census generator (`docs/census.md`): a `.census` spec (`population 500
   seed 42`, `param bravery normal mean 0.5 sd 0.15 clamp 0 1`, `uniform`,
@@ -763,9 +762,9 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   only from `MEASUREMENTS.md` and the tests. Starter brains and adapters in
   `examples/genres/`; `tests/genres.rs` loads and lints each one, decides a
   seeded run on one and two threads, fails on a verb that never wins, and
-  checks that every guide carries its brains verbatim. Brains that need an
-  open pull request (squad tokens #85, schedules and needs #86, the planner
-  #87) are in `examples/genres/pending/`, marked "coming in PR #N" in the
+  checks that every guide carries its brains verbatim. Brains that need
+  features not merged yet (squad tokens, schedules and needs, the planner)
+  are in `examples/genres/pending/`, marked "coming" in the
   guides and skipped by the test. `docs/when-not-to-use.md` now mentions
   the perception helpers and modes in its stealth paragraph.
 - Console hooks (docs/consoles.md). `ekt_set_allocator` routes every heap

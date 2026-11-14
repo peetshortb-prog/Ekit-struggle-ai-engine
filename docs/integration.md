@@ -8,6 +8,16 @@ determinism promise in [determinism.md](determinism.md).
 Everything here is the **stable CPU decision core** unless it sits under
 [Experimental](#experimental-gpu-and-helper-process).
 
+**If you read only one section.** A first integration needs these, in order:
+
+- [1. Build and link](#1-build-and-link): the archives, the header, what to link.
+- [2. Conventions of the C API](#2-conventions-of-the-c-api): status codes, errors, handles.
+- [3. The decision loop](#3-the-decision-loop): one `ekt_think` call per tick, with
+  [rows in](#rows-in-ektnpccandidates) and [decisions out](#decisions-out-ektdecision).
+- [4. Threading](#4-threading): which handles may be shared between threads.
+- [7. Replays and training logs](#7-replays-and-training-logs): record calls so a bug report replays on your PC.
+- [9. Stability: C ABI 1](#9-stability-c-abi-1): what will not change.
+
 ## 1. Build and link
 
 Each tagged release attaches prebuilt archives per platform (Windows, macOS,

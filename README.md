@@ -1,31 +1,119 @@
 # Fatelock
 
-**NPC decisions a designer can tune and a build can test.** Fatelock is a C
-library that decides what every NPC of a role does (verb, target, waypoint)
-from one readable text file per role, inside the frame budget you give it,
-and gives the same answer, bit for bit, on every machine.
+Fatelock is a C library that decides what every NPC of a role does (verb,
+target, waypoint) from one readable text file per role, inside the frame
+budget you give it, and gives the same answer, bit for bit, on every machine.
+
+It is for game and engine programmers who need NPC decisions that a
+designer can tune, a build can test, and every machine reproduces.
 
 Fatelock was called Ekit until 1.0.0-rc.1. The library, the tools and the
 file types keep the `ekt` / `ekit` names (`libekt`, `ekt_*`, `ekit-ffi`,
 `.ekreplay`).
 
-Think of it as **decision QA** for game AI:
+**New here? [The 10-minute quickstart](docs/quickstart.md)** builds the
+library, runs your first decision from C, and changes it by editing one
+weight.
 
-- **Same decisions everywhere.** The CPU decision path uses only exactly
-  specified math (its own `exp`); a battle recorded on Linux re-decides to
-  the same bits on macOS ARM, Windows, Linux ARM64 and WebAssembly in CI
-  (Android and iOS build in CI; see the
-  [platform tiers](docs/determinism.md#platform-tiers)).
-- **Replays.** The game records its calls into a `.ekreplay` file; any
+## Install and first call
+
+Use it from any language that can call C: `#include "ekt.h"` (or
+`ekt_core.h`, the frozen 1.0 core), link `libekt` (`ekt.dll`). Each tagged
+release attaches prebuilt libraries for Windows, macOS and Linux
+x86_64/ARM64 (full and CPU-only, with the header, the C examples and the
+sample brains), and CPU-only ones for Android, iOS and WebAssembly. From
+source (Rust 1.88 or later):
+
+```sh
+cargo build -p ekit-ffi --release                         # CPU-only libekt (default)
+cc -std=c99 -I crates/ekit-ffi/include game.c target/release/libekt.a \
+   -lpthread -ldl -lm                                     # Linux
+```
+
+```c
+#include <stdio.h>
+#include "ekt_core.h"
+
+/* Every call that can fail returns an EktStatus; EKT_STATUS_OK (0) is success. */
+#define CHECK(call)                                                    \
+    do {                                                               \
+        EktStatus s_ = (call);                                         \
+        if (s_ != EKT_STATUS_OK) {                                     \
+            char msg_[256];                                            \
+            ekt_last_error_message(msg_, sizeof msg_);                 \
+            fprintf(stderr, "%s: %s (%s)\n", #call,                    \
+                    ekt_status_str((int32_t)s_), msg_);                \
+            return 1;                                                  \
+        }                                                              \
+    } while (0)
+
+/* Once, at load time: */
+EktBrain *brain = NULL; EktAdapter *adapter = NULL; EktThinker *thinker = NULL;
+CHECK(ekt_brain_load_file("soldier.brain", &brain));
+CHECK(ekt_adapter_load_file("soldier.adapter", brain, &adapter));
+CHECK(ekt_thinker_create(brain, 512, 32, 1, &thinker));  /* 1 thread */
+
+/* Each tick: fill the rows (n NPCs, `fields` floats each) and npcs, then */
+EktThinkReport report;
+EktThinkArgs args = EKT_THINK_ARGS_INIT;          /* every option off */
+args.brain = brain;
+args.adapter = adapter;
+args.inputs.data = rows;
+args.inputs.len = (size_t)n * fields;
+args.row_stride = fields;
+args.batch_rows = n;
+args.npcs = npcs;                  /* sorted by npc_id */
+args.out_decisions = decisions;    /* in: last tick's, out: this tick's */
+args.out_report = &report;         /* counts: decided, failed, ... */
+args.state_version = tick;         /* must advance from call to call */
+CHECK(ekt_think(thinker, &args));
+/* OK means the call ran. A row can still fail alone (an infinite input)
+   and keep its last decision; per-row codes: args.out_row_status. */
+if (report.rows_failed + report.rows_nonfinite == args.batch_rows) {
+    fprintf(stderr, "no row decided normally\n");
+    return 1;
+}
+```
+
+`ekt_think` is the one think call of the 1.0 API (`ekt_core.h`,
+[docs/api-1.0.md](docs/api-1.0.md)); the older `ekt_thinker_think_*` calls
+are deprecated. Walk-throughs: `crates/ekit-ffi/examples/c/core_smoke.c`
+(the 1.0 core end to end) and `think_args.c` (every option of `ekt_think`).
+
+## Why use it
+
+Think of it as decision QA for game AI:
+
+- **Same bits everywhere.** The CPU decision path uses only exactly
+  specified math, including its own `exp`. Ids, scores and traces are the
+  same on Windows, macOS and Linux, x86_64 and ARM, at any thread count.
+- **Checked in CI.** A battle recorded on Linux re-decides to the same bits
+  on macOS ARM, Windows, Linux ARM64 and WebAssembly; Android and iOS build
+  in CI ([platform tiers](docs/determinism.md#platform-tiers)). The
+  contract, and what it does not cover:
+  [docs/determinism.md](docs/determinism.md).
+- **Replays.** The game records its calls into a `.ekreplay` file. Any
   machine re-decides it bit for bit (`ReplayFile::replay`, `ekt_replay_*`),
-  life (goals, plans, remembered events) included.
-  A player's bug report reproduces on the developer's PC, and lockstep games
-  can run the AI on every client, with a per-tick AI hash and a 4-peer
-  lockstep / rollback demo to prove it ([docs/lockstep.md](docs/lockstep.md)).
-- **Testable behaviour.** A recorded battle is a regression test: a changed
-  weight shows up as the first differing row. The separate, commercial Fatelock
-  Workbench builds on this: a decision viewer and designers' rules
-  (`.checks`) run as pass/fail decision tests in CI.
+  life (goals, plans, remembered events) included. A player's bug report
+  reproduces on the developer's PC.
+- **Lockstep.** Every client can run the AI. A per-tick AI hash and a
+  4-peer lockstep / rollback demo show it ([docs/lockstep.md](docs/lockstep.md)).
+- **Regression tests.** A recorded battle is a test: a changed weight shows
+  up as the first differing row.
+- **One text brain per role.** Utility scores with response curves, a
+  supervisor (legal verbs, safe and survive actions, interrupts),
+  playstyles, goals with fixed plans or short plans a bounded,
+  deterministic planner finds at runtime (`plan auto`), verb x target
+  scoring, vetoes, commitment timing, memory, composition (`include`,
+  `const`, `override`), and a lint.
+- **Frame-safe.** Budgeted crowds with priority and starvation protection,
+  budget shares between roles, squad followers that cost nothing, and
+  hot-swap that replays held-out rows before a new brain goes live. No heap
+  allocation per call.
+- **CPU first.** The CPU-only build has no GPU dependencies. An optional,
+  experimental GPU path and helper process exist for very large crowds; the
+  engine measures on the player's machine whether the GPU pays off
+  ([MEASUREMENTS.md](MEASUREMENTS.md)).
 
 ## A taste of a brain
 
@@ -73,67 +161,6 @@ measured personalities: [gallery/personalities](gallery/personalities/README.md)
 Two complete samples, a stealth guard and a companion, each in a small
 scripted level with a recorded replay and designer checks:
 [docs/samples.md](docs/samples.md).
-
-## What you get
-
-- **One text brain per role.** Utility scores with response curves, a
-  supervisor (legal verbs, safe and survive actions, interrupts), playstyles,
-  goals with fixed plans or short plans a bounded, deterministic planner
-  finds at runtime (`plan auto`), verb x target scoring, vetoes, commitment timing,
-  memory, composition (`include`, `const`, `override`), and a lint.
-- **Deterministic everywhere.** Same ids, scores and traces on Windows,
-  macOS and Linux, x86_64 and ARM, on any thread count. The contract, and
-  what it does not cover, is in [docs/determinism.md](docs/determinism.md).
-- **Frame-safe.** Budgeted crowds with priority and starvation protection,
-  budget shares between roles, squad followers that cost nothing, hot-swap
-  that replays held-out rows before a new brain goes live, no heap
-  allocation per call.
-- **CPU first.** The CPU-only build has no GPU dependencies. An optional,
-  experimental GPU path and helper process exist for very large crowds; the
-  engine measures on the player's machine whether the GPU pays off
-  ([MEASUREMENTS.md](MEASUREMENTS.md)).
-
-## Install and link
-
-Use it from any language that can call C: `#include "ekt.h"`, link `libekt`
-(`ekt.dll`). Each tagged release attaches prebuilt libraries for Windows,
-macOS and Linux x86_64/ARM64 (full and CPU-only, with the header, the C
-examples and the sample brains), and CPU-only ones for Android, iOS and
-WebAssembly. From source (Rust 1.88 or later):
-
-```sh
-cargo build -p ekit-ffi --release                         # CPU-only libekt (default)
-cc -std=c99 -I crates/ekit-ffi/include game.c target/release/libekt.a \
-   -lpthread -ldl -lm                                     # Linux
-```
-
-```c
-EktBrain *brain; EktAdapter *adapter; EktThinker *thinker;
-ekt_brain_load_file("soldier.brain", &brain);
-ekt_adapter_load_file("soldier.adapter", brain, &adapter);
-ekt_thinker_create(brain, 512, 32, 1, &thinker);  /* 1 thread */
-/* each tick: fill the rows (n NPCs, `fields` floats each) and npcs, then */
-EktThinkArgs args = EKT_THINK_ARGS_INIT;          /* every option off */
-args.brain = brain;
-args.adapter = adapter;
-args.inputs.data = rows;
-args.inputs.len = (size_t)n * fields;
-args.row_stride = fields;
-args.batch_rows = n;
-args.npcs = npcs;                  /* sorted by npc_id */
-args.out_decisions = decisions;    /* in: last tick's, out: this tick's */
-args.state_version = tick;         /* must advance from call to call */
-ekt_think(thinker, &args);
-```
-
-`ekt_think` is the one think call of the 1.0 API (`ekt_core.h`,
-[docs/api-1.0.md](docs/api-1.0.md)); the older `ekt_thinker_think_*` calls
-are deprecated. Walk-throughs: `crates/ekit-ffi/examples/c/core_smoke.c`
-(the 1.0 core end to end) and `think_args.c` (every option of `ekt_think`).
-
-**New here? [The 10-minute quickstart](docs/quickstart.md)** builds the
-library, runs your first decision from C, and changes it by editing one
-weight.
 
 ## Guides
 
@@ -251,6 +278,13 @@ cargo install cbindgen --version 0.29.4 --locked
 (cd crates/ekit-ffi && cbindgen --config cbindgen.toml --crate ekit-ffi --output include/ekt.h)
 ```
 
+## Workbench
+
+The Fatelock Workbench holds the designer tools, in the separate
+`ekit-workbench` repository (commercial, see Licence). It builds on the replay files: a
+decision viewer, and designers' rules (`.checks`) that run as pass/fail
+decision tests in CI.
+
 ## Licence
 
 Copyright (c) 2026 Suah Peters.
@@ -269,6 +303,5 @@ Apache-2.0 license, shall be dual licensed as above, without any additional
 terms or conditions. Contributors sign the [CLA](CLA.md) once (a bot asks on
 the first pull request; see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
-The Fatelock Workbench (the designer tools in the separate `ekit-workbench`
-repository) is a separate commercial product and is not covered by this
-licence.
+The Fatelock Workbench is a separate commercial product and is not
+covered by this licence.

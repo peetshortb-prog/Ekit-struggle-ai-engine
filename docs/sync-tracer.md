@@ -25,10 +25,8 @@ log, so AI and game state share one timeline.
 - In the Workbench: `ekit-check --first-divergence a.ekitsync b.ekitsync`
   prints the same report from the two files, and
   `ekit-view --sync a.ekitsync [b.ekitsync]` draws a lane per channel and
-  marks where two files part. They come with the Workbench's sync-tracer
-  pull request ("Find any desync, not just AI ones"), the build the
-  round-3 buyers used; a Workbench built from before it answers `bad
-  magic` to an `.ekitsync` file.
+  marks where two files part. A Workbench build from before its sync
+  tracer answers `bad magic` to an `.ekitsync` file.
 
 ## In a game loop
 
