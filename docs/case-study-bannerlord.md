@@ -1,7 +1,14 @@
-# Case study: Mount & Blade II: Bannerlord (in progress)
+# Mount & Blade II: Bannerlord: first measurements
 
-**Status: in progress.** The mod is still being tuned and the numbers below
-will move. They are not a benchmark of Fatelock; for those, see
+One battle in a Bannerlord mod, measured once (2026-11-02), with the engine
+off and on.
+
+- **Measured:** the engine's decision time per frame, and the game's frame
+  rate with the engine off and on.
+- **Not measured yet:** the CPU model, repeated runs, and the mod after
+  tuning. The mod was still being tuned, so later runs may differ.
+
+These are not a benchmark of Fatelock; for those, see
 [MEASUREMENTS.md](../MEASUREMENTS.md).
 
 ## Method

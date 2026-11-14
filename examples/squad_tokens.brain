@@ -1,4 +1,4 @@
-# Ekit Brain - a squad of six where at most two attack the player at once.
+# Fatelock brain - a squad of six where at most two attack the player at once.
 #
 # Squad lines (brain format 16) coordinate the NPCs of one batch. They take
 # effect in ekt_thinker_think_squad (Rust: CpuThinker::think_squad), which

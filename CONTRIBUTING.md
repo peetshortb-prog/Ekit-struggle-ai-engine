@@ -87,8 +87,8 @@ core), GPU warmup and measured CPU/GPU cutoff, with the adapter named (it
 drives the GPU engine, so it needs the `gpu` feature); CI posts that report
 from its Linux (lavapipe) and macOS (Apple GPU) runners as a notice
 annotation on every run. Recorded numbers, each with its machine and date:
-[MEASUREMENTS.md](MEASUREMENTS.md). Measurements beside
-a real game, still in progress:
+[MEASUREMENTS.md](MEASUREMENTS.md). First measurements
+in a real game:
 [docs/case-study-bannerlord.md](docs/case-study-bannerlord.md).
 
 **C header.** `include/ekt.h` is generated; regenerate it after changing the

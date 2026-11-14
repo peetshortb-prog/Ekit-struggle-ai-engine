@@ -24,10 +24,11 @@ deleting a draft.
    --twice` makes the same kind of archive locally and checks it (see "One
    command" below).
 4. **Release manager**: merge the pull request once every job is green.
-5. **Release manager**: tag the merge commit and push the tag (two commands, from
-   an up-to-date clone of `main`):
-   `git tag -a v1.0.0-rc.1 -m "Ekit 1.0.0-rc.1"` and
-   `git push origin v1.0.0-rc.1`.
+5. **Release manager**: tag the merge commit and push the tag, from an
+   up-to-date clone of `main`. For a further candidate:
+   `git tag -a v1.0.0-rc.2 -m "Fatelock 1.0.0-rc.2"` and
+   `git push origin v1.0.0-rc.2`. (rc.1 was tagged before the rename, with
+   the message "Ekit 1.0.0-rc.1".)
 6. Automatic: the Release workflow builds every platform, writes
    `SHA256SUMS`, the SBOM and each archive's `BUILD-INFO.txt`, and creates
    a **draft pre-release**. Without certificates it says "signing

@@ -18,7 +18,7 @@ the programs on your own.
 `gpu` feature (without it cargo answers `target 'measure' in package
 'ekit-core' requires the features: 'gpu'`). CI posts both reports from its
 Linux (lavapipe, software GPU) and macOS (Apple GPU) runners on every run.
-Measurements beside a real game are in
+First measurements in a real game are in
 [docs/case-study-bannerlord.md](docs/case-study-bannerlord.md).
 
 The published figures are for an otherwise idle machine, except where a

@@ -48,7 +48,7 @@ leader's decision.
 `examples/genres/open-world-crowds.adapter`):
 
 ```text
-# Ekit Brain - starter ambient townsperson for an open world
+# Fatelock brain - starter ambient townsperson for an open world
 # (docs/genres/open-world-crowds.md).
 #
 # Thousands of these share one budgeted crowd: the near ones decide often,

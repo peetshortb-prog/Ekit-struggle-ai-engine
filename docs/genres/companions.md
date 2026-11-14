@@ -55,7 +55,7 @@ interrupt when the companion must react now.
 `examples/genres/companions.adapter`):
 
 ```text
-# Ekit Brain - starter companion (docs/genres/companions.md).
+# Fatelock brain - starter companion (docs/genres/companions.md).
 #
 # The companion follows, helps in a fight without
 # stealing the player's kills, heals, and steps back when the game says
@@ -192,7 +192,7 @@ plans `open_door -> fetch_medkit -> regroup -> heal_player`; with the door
 open, `fetch_medkit -> regroup -> heal_player`.
 
 ```text
-# Ekit Brain - a companion that works out short errands itself (brain
+# Fatelock brain - a companion that works out short errands itself (brain
 # format 18).
 #
 # The game reports four facts per companion each pulse, one 64-bit word

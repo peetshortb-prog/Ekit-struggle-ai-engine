@@ -47,7 +47,7 @@ alongside it; it holds the full rules and the 4-peer demo.
 `examples/genres/rts-lockstep.adapter`):
 
 ```text
-# Ekit Brain - starter unit for a lockstep RTS (docs/genres/rts-lockstep.md).
+# Fatelock brain - starter unit for a lockstep RTS (docs/genres/rts-lockstep.md).
 #
 # One file for every combat unit of a type. The player's commands do not go
 # through the brain's scores: the game turns them into the legal list

@@ -151,7 +151,7 @@ guard and a companion in scripted levels with replays and checks: [docs/samples.
 Words such as pulse, brain, adapter and thinker are defined in the
 [glossary](docs/glossary.md).
 
-Also: [MEASUREMENTS.md](MEASUREMENTS.md) (and, in progress, [beside a real game](docs/case-study-bannerlord.md)), [CHANGELOG.md](CHANGELOG.md),
+Also: [MEASUREMENTS.md](MEASUREMENTS.md) (and [first measurements in a real game](docs/case-study-bannerlord.md)), [CHANGELOG.md](CHANGELOG.md),
 [CONTRIBUTING.md](CONTRIBUTING.md) (building, testing, releasing, the
 repository layout), [SECURITY.md](SECURITY.md).
 

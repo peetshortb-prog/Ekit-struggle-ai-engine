@@ -54,7 +54,7 @@ of a reported match, and `.checks` on the opponent's habits.
 `examples/genres/fighting-rollback.adapter`):
 
 ```text
-# Ekit Brain - starter CPU opponent for a rollback fighting game
+# Fatelock brain - starter CPU opponent for a rollback fighting game
 # (docs/genres/fighting-rollback.md).
 #
 # One decision per AI fighter per decision pulse (every frame, or every N

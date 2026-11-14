@@ -43,7 +43,7 @@ owns *how* a verb is performed ([when-not-to-use.md](../when-not-to-use.md)).
 `examples/genres/stealth.brain` (adapter `examples/genres/stealth.adapter`):
 
 ```text
-# Ekit Brain - starter guard for a stealth game (docs/genres/stealth.md).
+# Fatelock brain - starter guard for a stealth game (docs/genres/stealth.md).
 #
 # Alert levels are modes; the senses come from the engine's perception and
 # memory helpers (docs/perception.md), so the game never computes suspicion

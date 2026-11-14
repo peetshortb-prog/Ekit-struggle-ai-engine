@@ -52,7 +52,7 @@ attack.
 `examples/genres/squad-shooter.adapter`):
 
 ```text
-# Ekit Brain - starter squad member for a cover shooter
+# Fatelock brain - starter squad member for a cover shooter
 # (docs/genres/squad-shooter.md).
 #
 # Here attack tokens are the game's: it keeps a pool per
@@ -160,7 +160,7 @@ only lint note is `squad-only`: the squad lines are read by
 `ekt_thinker_think_squad` alone).
 
 ```text
-# Ekit Brain - the squad member of examples/genres/squad-shooter.brain with
+# Fatelock brain - the squad member of examples/genres/squad-shooter.brain with
 # squad coordination in the brain (brain format 16).
 #
 # Decided with ekt_thinker_think_squad (one EktSquadRow per soldier, kept

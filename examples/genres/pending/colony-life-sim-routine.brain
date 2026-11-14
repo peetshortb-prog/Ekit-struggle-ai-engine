@@ -1,4 +1,4 @@
-# Ekit Brain - the colonist of examples/genres/colony-life-sim.brain with
+# Fatelock brain - the colonist of examples/genres/colony-life-sim.brain with
 # needs and a schedule in the brain (brain format 17).
 #
 # Needs live in the game's EktRoutineRow (needs[0..8], 0 = satisfied,

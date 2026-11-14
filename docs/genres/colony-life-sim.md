@@ -45,7 +45,7 @@ life calls (goals, plans, memory) can be recorded for replays.
 `examples/genres/colony-life-sim.adapter`):
 
 ```text
-# Ekit Brain - starter colonist for a colony or life sim
+# Fatelock brain - starter colonist for a colony or life sim
 # (docs/genres/colony-life-sim.md).
 #
 # The game keeps each colonist's needs and sends them
@@ -183,7 +183,7 @@ goal stay_safe
 so this version trades goals and `remember` for needs and the schedule.
 
 ```text
-# Ekit Brain - the colonist of examples/genres/colony-life-sim.brain with
+# Fatelock brain - the colonist of examples/genres/colony-life-sim.brain with
 # needs and a schedule in the brain (brain format 17).
 #
 # Needs live in the game's EktRoutineRow (needs[0..8], 0 = satisfied,
