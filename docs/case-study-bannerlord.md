@@ -39,5 +39,3 @@ not explain the fps gap. The rest was game-side work in the mod: gathering
 agent positions (about 3 ms per frame) and soldiers on scripted movement.
 Earlier builds ran at 11-19 fps until the mod capped how many movement
 orders it issues.
-
-Next: record the CPU model and re-run as the mod is tuned.

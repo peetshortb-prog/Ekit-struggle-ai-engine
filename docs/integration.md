@@ -113,10 +113,23 @@ These hold for every function and are repeated at the top of `ekt.h`:
 ## 3. The decision loop
 
 ```c
+/* Every call that can fail returns an EktStatus; stop at the first error. */
+#define CHECK(expr)                                                     \
+    do {                                                                \
+        EktStatus s_ = (expr);                                          \
+        if (s_ != EKT_STATUS_OK) {                                      \
+            char msg_[256];                                             \
+            ekt_last_error_message(msg_, sizeof msg_);                  \
+            fprintf(stderr, "%s failed: %s (%s)\n", #expr,              \
+                    ekt_status_str((int32_t)s_), msg_);                 \
+            return 1;                                                   \
+        }                                                               \
+    } while (0)
+
 EktBrain *brain; EktAdapter *adapter; EktThinker *thinker;
-ekt_brain_load_file("soldier.brain", &brain);
-ekt_adapter_load_file("soldier.adapter", brain, &adapter);
-ekt_thinker_create(brain, 512, 32, 1, &thinker);  /* max_batch, max_trace, 1 thread */
+CHECK(ekt_brain_load_file("soldier.brain", &brain));
+CHECK(ekt_adapter_load_file("soldier.adapter", brain, &adapter));
+CHECK(ekt_thinker_create(brain, 512, 32, 1, &thinker));  /* max_batch, max_trace, 1 thread */
 /* each frame: fill rows and candidates, then */
 EktThinkArgs a;
 memset(&a, 0, sizeof a);              /* every option off */
@@ -132,8 +145,10 @@ a.out_traces = traces;
 a.max_traces_out = 32;
 a.out_report = &report;
 a.state_version = state_version;
-ekt_think(thinker, &a);
-ekt_decisions_apply(&report, state_version, fresh, live, n);
+CHECK(ekt_think(thinker, &a));
+/* OK means the call ran; a row can still fail alone and keep its last decision. */
+if (report.rows_failed + report.rows_nonfinite == a.batch_rows) return 1;  /* none decided */
+CHECK(ekt_decisions_apply(&report, state_version, fresh, live, n));
 ```
 
 Here `rows` is an `EktTensorView` over `n * fields` raw game floats (or

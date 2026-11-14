@@ -14,7 +14,9 @@ tested targets are under [Platform tiers](#platform-tiers).
 
 "The CPU decision path" means every CPU think call:
 
-- `ekt_thinker_think_cpu`, `ekt_thinker_think_compact`,
+- `ekt_think`, the 1.0 call, with or without a life table and with any
+  of its options;
+- the deprecated `ekt_thinker_think_cpu`, `ekt_thinker_think_compact`,
   `ekt_thinker_think_life`, and `ekt_thinker_think_budget` in fixed-rows
   mode;
 - the same calls through the helper process (`ekt_remote_think_cpu`,

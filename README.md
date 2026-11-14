@@ -186,8 +186,10 @@ covered by this licence.
 
 ## Specifications and conformance
 
-Everything that fixes a decision is specified in [`spec/`](spec/README.md);
-this engine is the reference implementation. The
+The brain language, the decision math and the file formats are specified
+in [`spec/`](spec/README.md); this engine is the reference implementation.
+What squad, routine and planner lines do to a decision is not yet
+specified; for those the reference engine's behaviour is normative. The
 [conformance suite](conformance/README.md) (236 vectors, suite 2.6.0) and
 the `certify` tool test an implementation's C library and write a report
 ready to be signed for the "Fatelock Verified" mark.

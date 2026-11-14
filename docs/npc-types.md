@@ -19,7 +19,7 @@ means and the [integration guide](integration.md) for the calls.
 
 ✓ = use it for this type, *opt* = useful in some games, — = not needed.
 
-| NPC type | curves | `consider` | commitment | styles | per-NPC params | `variety` | life | considerations scoring | modes | perception | squad (#85) | schedules, needs, orders (#86) | planner (#87) | census (#91) | budgets, followers |
+| NPC type | curves | `consider` | commitment | styles | per-NPC params | `variety` | life | considerations scoring | modes | perception | squad | schedules, needs, orders | planner | census | budgets, followers |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | [Guard (stealth)](#guard-stealth) | ✓ | ✓ | ✓ | opt | opt | opt | opt | opt | ✓ | ✓ | opt | opt | opt | opt | opt |
 | [Soldier (squad shooter)](#soldier-squad-shooter) | ✓ | ✓ | ✓ | ✓ | opt | ✓ | opt | opt | opt | opt | ✓ | opt | — | opt | opt |
