@@ -23,12 +23,6 @@ every C example in `crates/ekit-ffi/examples/c` links. You get
 `target/release/libekt.a` (static) and `target/release/libekt.so`
 (`libekt.dylib` on macOS; Windows names are in the Windows section).
 
-Do not add `--no-default-features` here: besides the GPU-free build you
-already have, it drops the `alloc-hooks` feature, and `ekt_set_allocator`
-(which `console_smoke.c` uses) then answers "built without the alloc-hooks
-feature". A Rust program that links the `ekt` crate is the one case that
-wants it off (its own global allocator would collide).
-
 From a release archive instead of a clone: unpack it and run the commands
 below from its folder, with `include` for `crates/ekit-ffi/include` and
 `lib` for `target/release`. The program of step 2 is already there as
@@ -222,6 +216,15 @@ brain failed: brain line 76: unknown feature 'threat_lvl' (did you mean 'threat_
 
 Errors name the line, and a misspelt name gets the nearest declared one.
 
+## Troubleshooting
+
+- **"built without the alloc-hooks feature".** The library was built with
+  `--no-default-features`. Besides the GPU-free build you already have, that
+  drops the `alloc-hooks` feature, so `ekt_set_allocator` (which
+  `console_smoke.c` uses) answers with this error. Build as in step 1. A
+  Rust program that links the `ekt` crate is the one case that wants it off
+  (its own global allocator would collide).
+
 ## Where next
 
 - Not sure which features your NPC needs? [npc-types.md](npc-types.md)
@@ -240,7 +243,11 @@ Errors name the line, and a misspelt name gets the nearest declared one.
      -lpthread -ldl -lm -o target/ekt_core_smoke && ./target/ekt_core_smoke
   ```
 
-  It ends with a line starting `ok: `. `think_args.c` beside it shows every
+  It ends with a line starting `ok: `. On macOS leave out `-ldl`. With
+  MinGW-w64, link `target/release/ekt.dll.lib` in place of `libekt.a` and
+  the `-l` libraries, and copy `ekt.dll` beside the program; with MSVC,
+  build it as in the Windows section of step 2. From a release archive the
+  same command reads `-I include examples/c/core_smoke.c lib/libekt.a`. `think_args.c` beside it shows every
   option of `ekt_think` (fixed-point rows, candidates, outcomes, why
   snapshots, ranges); `think_cpu.c` walks the experimental calls (life,
   hot-swap, budgets, squads) through the older, deprecated think calls.
