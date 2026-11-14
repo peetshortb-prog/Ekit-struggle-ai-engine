@@ -1,7 +1,10 @@
 # Ekit replay file (format 7) and binary brain (format 15)
 
-Status: normative. Document revision 2 (revision history at the end; this
-document was `replay-v5.md` in revision 1). Reference: `ekit-core`
+Status: superseded by [replay-v11.md](replay-v11.md) (replay formats 1 to
+11, binary brain formats 9 to 18), which repeats everything here. Kept as
+the format-7 document: the suite manifest and the `brain_binary/*`
+vector descriptions name it. Document revision 2 (revision history at the
+end; this document was `replay-v5.md` in revision 1). Reference: `ekit-core`
 `replay.rs` (`ReplayLog`, `ReplayFile`), `brain.rs` (`Brain::to_bytes`,
 `Brain::from_bytes`), `curve.rs` (`encode`, `decode`), `perception.rs` (the
 words of a perception record). Conformance vectors: `replay/*`,
