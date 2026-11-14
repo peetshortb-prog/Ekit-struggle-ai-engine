@@ -153,7 +153,7 @@ done
 cp "$root"/examples/*.brain "$root"/examples/*.adapter "$d/examples/" 2>/dev/null || true
 
 {
-  echo "# Ekit $version"
+  echo "# Fatelock $version"
   echo
   echo "Release notes for this version. The full history is CHANGELOG.md in the"
   echo "source repository."
