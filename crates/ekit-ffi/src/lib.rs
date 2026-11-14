@@ -75,6 +75,8 @@ mod sync;
 pub use sync::*;
 mod census;
 pub use census::*;
+mod replay_reader;
+pub use replay_reader::*;
 
 /// Every heap allocation of the library goes through here: the game's
 /// allocator once `ekt_set_allocator` installed it, the system's otherwise

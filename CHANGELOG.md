@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Reading a recording back** (experimental, game request 2):
+  `ekt_replay_reader_open_file`, `ekt_replay_reader_open_memory`,
+  `ekt_replay_reader_next` and `ekt_replay_reader_destroy` hand back each
+  recorded call (inputs, NPC candidates, scored candidates, chosen indices,
+  decisions before and after, report) in an `EktReplayCall`, for every
+  replay format 1 to 13. `ekt_experimental.h` only; `ekt_core.h` and every
+  format are unchanged. `docs/integration.md`, "Reading a recording back".
+- **Recordings no longer store measured CPU time** (game request 4):
+  every replay record writes the report's `measured_cpu_ns` as 0, so the
+  same calls give the same file bytes. The format is unchanged (still 13);
+  a replay never compared the field.
+
 ## 1.0.0-rc.1 (2026-11-13)
 
 The first release candidate of 1.0: the frozen C ABI 1 and the 1.0 core
