@@ -555,3 +555,24 @@ struct EktMemoryStats size=72 align=8
   EktMemoryStats.custom_allocator @32
   EktMemoryStats.reserved @36
   EktMemoryStats.reserved_tail @40
+struct EktReplayCall size=192 align=8
+  EktReplayCall.struct_size @0
+  EktReplayCall.index @4
+  EktReplayCall.flags @8
+  EktReplayCall.left_out @12
+  EktReplayCall.rows @16
+  EktReplayCall.row_stride @20
+  EktReplayCall.input_len @24
+  EktReplayCall.input_format @28
+  EktReplayCall.candidate_count @32
+  EktReplayCall.reserved @36
+  EktReplayCall.state_version @40
+  EktReplayCall.inputs @48
+  EktReplayCall.npcs @56
+  EktReplayCall.candidate_runs @64
+  EktReplayCall.candidate_list @72
+  EktReplayCall.chosen @80
+  EktReplayCall.before @88
+  EktReplayCall.after @96
+  EktReplayCall.report @104
+  EktReplayCall.reserved_tail @176

@@ -1,0 +1,392 @@
+//! Game request 2 (`ekt_replay_reader_*`, experimental): a recording reads
+//! back through the C ABI call by call, with the inputs, NPC candidates,
+//! scored candidates, chosen indices, decisions and report the file holds;
+//! the conformance replays read back to the digest `ekt_replay_digest_file`
+//! gives; truncated and corrupt files are refused, never a panic.
+
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
+use std::ptr;
+
+use ekit_core::replay::ThinkCall;
+use ekit_core::{
+    Brain, Candidate, CandidateRun, CpuThinker, Decision, Inputs, NpcCandidates,
+    ObservationAdapter, ReplayFile, ReplayLog, ThinkArgs, ThinkOut, NO_ID,
+};
+use ekt::*;
+
+const BRAIN: &str = include_str!("../../../examples/sample_role.brain");
+const ADAPTER: &str = include_str!("../../../examples/sample_role.adapter");
+const FIELDS: usize = 5;
+const ROWS: usize = 12;
+
+/// A recording of `ticks` think calls: plain, Q16.16 and with candidates
+/// (and their chosen indices) in turn.
+fn recording(ticks: u64) -> Vec<u8> {
+    let brain = Brain::from_text(BRAIN).unwrap();
+    let ad = ObservationAdapter::from_text(ADAPTER, &brain).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 22, ROWS as u32).unwrap();
+    let mut th = CpuThinker::new(&brain, ROWS as u32, 64).unwrap();
+    let mut live = vec![Decision::default(); ROWS];
+    let mut s = 0x5eed_0002u64;
+    let mut f = |lo: f32, hi: f32| {
+        s = s
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        lo + (hi - lo) * ((s >> 33) % 10_000) as f32 / 10_000.0
+    };
+    for t in 0..ticks {
+        let raw: Vec<f32> = (0..ROWS * FIELDS).map(|_| f(0.0, 10.0)).collect();
+        let q16: Vec<i32> = raw.iter().map(|&x| (x * 65536.0) as i32).collect();
+        let mut npcs = Vec::new();
+        let mut runs = Vec::new();
+        let mut list = Vec::new();
+        for (r, prev) in live.iter().enumerate() {
+            let mut c = NpcCandidates {
+                npc_id: 100 + r as u32,
+                last_verb_id: prev.verb_id,
+                ..NpcCandidates::default()
+            };
+            c.legal_count = 4;
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+            npcs.push(c);
+            let first = list.len() as u32;
+            for k in 0..(r % 4) as u32 {
+                list.push(Candidate {
+                    id: 9_000 + t as u32 * 100 + first + k,
+                    action_id: NO_ID,
+                    score: f(-0.5, 0.5),
+                    features: [f(0.0, 2.0), f(0.0, 1.0), 0.0, 0.0],
+                    reserved: 0,
+                });
+            }
+            runs.push(CandidateRun {
+                first,
+                count: list.len() as u32 - first,
+            });
+        }
+        let inputs = if t % 3 == 1 {
+            Inputs::Q16_16(&q16)
+        } else {
+            Inputs::F32(&raw)
+        };
+        let scored = t % 3 == 2;
+        let before = live.clone();
+        let mut chosen = vec![0u32; ROWS];
+        let mut args = ThinkArgs::new(&npcs, inputs)
+            .adapter(&ad, FIELDS)
+            .state_version(500 + t);
+        if scored {
+            args = args.candidates(&runs, &list);
+        }
+        let rep = th
+            .think(
+                &brain,
+                args,
+                ThinkOut::new(&mut live).candidate(&mut chosen),
+            )
+            .unwrap();
+        let mut call = ThinkCall::new(500 + t, inputs, FIELDS, &npcs, &before, &live, &rep);
+        if scored {
+            call = call.candidates(&runs, &list).out_candidate(&chosen);
+        }
+        log.record_think(&call).unwrap();
+    }
+    log.to_bytes()
+}
+
+struct Reader(*mut EktReplayReader);
+impl Drop for Reader {
+    fn drop(&mut self) {
+        unsafe { ekt_replay_reader_destroy(self.0) };
+    }
+}
+
+fn open_memory(bytes: &[u8]) -> (EktStatus, Reader) {
+    let mut r = ptr::null_mut();
+    let st = unsafe { ekt_replay_reader_open_memory(bytes.as_ptr(), bytes.len(), &mut r) };
+    (st, Reader(r))
+}
+
+fn blank() -> EktReplayCall {
+    // SAFETY: integers, floats and pointers; all-zero bits are valid.
+    let mut c: EktReplayCall = unsafe { std::mem::zeroed() };
+    c.struct_size = std::mem::size_of::<EktReplayCall>() as u32;
+    c
+}
+
+fn next(r: &Reader) -> Option<EktReplayCall> {
+    let mut has = 7u32;
+    let mut c = blank();
+    assert_eq!(
+        unsafe { ekt_replay_reader_next(r.0, &mut has, &mut c) },
+        EktStatus::Ok
+    );
+    assert_eq!(c.struct_size as usize, std::mem::size_of::<EktReplayCall>());
+    (has == 1).then_some(c)
+}
+
+/// The array `p` of `n` elements (empty when `n` is 0, where `p` is NULL).
+fn view<'a, T>(p: *const T, n: u32) -> &'a [T] {
+    if n == 0 {
+        assert!(p.is_null());
+        return &[];
+    }
+    assert!(!p.is_null());
+    // SAFETY: the reader is alive and was not called since `next`.
+    unsafe { std::slice::from_raw_parts(p, n as usize) }
+}
+
+fn dec_bits(d: &[EktDecision]) -> Vec<[u32; 5]> {
+    d.iter()
+        .map(|d| {
+            [
+                d.verb_id,
+                d.action_id,
+                d.target_id,
+                d.waypoint_id,
+                d.score.to_bits(),
+            ]
+        })
+        .collect()
+}
+
+fn core_dec_bits(d: &[Decision]) -> Vec<[u32; 5]> {
+    d.iter()
+        .map(|d| {
+            [
+                d.verb_id,
+                d.action_id,
+                d.target_id,
+                d.waypoint_id,
+                d.score.to_bits(),
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn every_call_reads_back_as_the_file_holds_it() {
+    let bytes = recording(6);
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    let (st, r) = open_memory(&bytes);
+    assert_eq!(st, EktStatus::Ok);
+    let mut n = 0;
+    while let Some(c) = next(&r) {
+        let rec = &file.records[n];
+        assert_eq!(c.index as usize, n);
+        assert_eq!(c.rows as usize, ROWS);
+        assert_eq!(c.row_stride as usize, FIELDS);
+        assert_eq!(c.input_len as usize, ROWS * FIELDS);
+        assert_eq!(c.state_version, 500 + n as u64);
+        assert_eq!(c.report.rows_processed, rec.report.rows_processed);
+        assert_eq!(c.report.measured_cpu_ns, 0);
+        assert_eq!(c.left_out, 0);
+        assert_eq!((c.reserved, c.reserved_tail), (0, [0; 4]));
+        // A call without options is stored as a plain record.
+        assert_eq!(c.flags & EKT_REPLAY_RECORD_THINK != 0, n % 3 != 0);
+        let want_fmt = if n % 3 == 1 {
+            EKT_INPUT_Q16_16
+        } else {
+            EKT_INPUT_F32
+        };
+        assert_eq!(c.input_format, want_fmt);
+        let raw = view(c.inputs, c.input_len);
+        assert!(raw
+            .iter()
+            .zip(&rec.raw)
+            .all(|(a, b)| a.to_bits() == b.to_bits()));
+        let npcs = view(c.npcs, c.rows);
+        assert!(npcs
+            .iter()
+            .zip(&rec.candidates)
+            .all(|(a, b)| a.npc_id == b.npc_id && a.legal_count == b.legal_count));
+        let after = view(c.after, c.rows);
+        assert_eq!(dec_bits(view(c.before, c.rows)), core_dec_bits(&rec.before));
+        assert_eq!(dec_bits(after), core_dec_bits(&rec.after));
+        if n % 3 == 2 {
+            assert_ne!(c.flags & EKT_REPLAY_RECORD_CANDIDATES, 0);
+            assert_ne!(c.flags & EKT_REPLAY_RECORD_CHOSEN, 0);
+            let th = rec.think.as_ref().unwrap();
+            let runs = view(c.candidate_runs, c.rows);
+            let list = view(c.candidate_list, c.candidate_count);
+            let chosen = view(c.chosen, c.rows);
+            assert_eq!(list.len(), th.candidate_list.len());
+            assert!(list
+                .iter()
+                .zip(&th.candidate_list)
+                .all(|(a, b)| a.id == b.id && a.score.to_bits() == b.score.to_bits()));
+            assert_eq!(chosen, &th.out_candidate.as_ref().unwrap()[..]);
+            // The chosen candidate is the decision's target.
+            for row in 0..ROWS {
+                if chosen[row] != NO_ID {
+                    let cand = list[(runs[row].first + chosen[row]) as usize];
+                    assert_eq!(after[row].target_id, cand.id);
+                }
+            }
+        } else {
+            assert_eq!(c.flags & EKT_REPLAY_RECORD_CANDIDATES, 0);
+            assert!(c.candidate_runs.is_null() && c.candidate_list.is_null());
+            assert!(c.chosen.is_null());
+        }
+        n += 1;
+    }
+    assert_eq!(n, file.records.len());
+    assert_eq!(n, 6);
+    // After the end it stays at the end.
+    assert!(next(&r).is_none());
+}
+
+#[test]
+fn a_small_struct_size_and_null_arguments_are_refused() {
+    let bytes = recording(2);
+    let (st, r) = open_memory(&bytes);
+    assert_eq!(st, EktStatus::Ok);
+    let mut has = 5u32;
+    let mut c = blank();
+    c.struct_size = 8;
+    unsafe {
+        assert_eq!(
+            ekt_replay_reader_next(r.0, &mut has, &mut c),
+            EktStatus::InvalidArgument
+        );
+        assert_eq!((has, c.struct_size, c.rows), (0, 8, 0));
+        let mut c = blank();
+        assert_eq!(
+            ekt_replay_reader_next(ptr::null_mut(), &mut has, &mut c),
+            EktStatus::NullPointer
+        );
+        assert_eq!(
+            ekt_replay_reader_next(r.0, ptr::null_mut(), &mut c),
+            EktStatus::NullPointer
+        );
+        assert_eq!(
+            ekt_replay_reader_next(r.0, &mut has, ptr::null_mut()),
+            EktStatus::NullPointer
+        );
+        let mut out = ptr::null_mut();
+        assert_eq!(
+            ekt_replay_reader_open_memory(ptr::null(), 4, &mut out),
+            EktStatus::NullPointer
+        );
+        assert_eq!(
+            ekt_replay_reader_open_file(ptr::null(), &mut out),
+            EktStatus::NullPointer
+        );
+        assert!(out.is_null());
+        ekt_replay_reader_destroy(ptr::null_mut());
+    }
+    // A refused call moved nothing: the first call is still next.
+    assert_eq!(next(&r).unwrap().index, 0);
+}
+
+#[test]
+fn truncated_and_corrupt_recordings_are_refused_without_a_panic() {
+    let bytes = recording(4);
+    // Every cut: refused with a plain status and no handle.
+    for cut in 0..bytes.len() {
+        let (st, r) = open_memory(&bytes[..cut]);
+        assert_eq!(st, EktStatus::InvalidArgument, "cut at {cut}");
+        assert!(r.0.is_null());
+    }
+    // Flipped bits anywhere: refused, or read to the end; never a panic.
+    let mut refused = 0;
+    for at in (0..bytes.len()).step_by(7) {
+        let mut bad = bytes.clone();
+        bad[at] ^= 0x5a;
+        let (st, r) = open_memory(&bad);
+        match st {
+            EktStatus::Ok => while next(&r).is_some() {},
+            EktStatus::InvalidArgument => refused += 1,
+            other => panic!("byte {at}: {other:?}"),
+        }
+    }
+    assert!(refused > 0);
+    let (st, r) = open_memory(b"not a replay file at all, not at all");
+    assert_eq!(st, EktStatus::InvalidArgument);
+    assert!(r.0.is_null());
+    let missing = CString::new("no/such/file.ekreplay").unwrap();
+    let mut out = ptr::null_mut();
+    assert_eq!(
+        unsafe { ekt_replay_reader_open_file(missing.as_ptr(), &mut out) },
+        EktStatus::InvalidArgument
+    );
+}
+
+/// FNV-1a 64 over each decision, as `ekt_replay_digest_file` digests the
+/// decisions it re-decided.
+fn digest(h: &mut u64, d: &[EktDecision]) {
+    for d in d {
+        for w in [
+            d.verb_id,
+            d.action_id,
+            d.target_id,
+            d.waypoint_id,
+            d.score.to_bits(),
+        ] {
+            for b in w.to_le_bytes() {
+                *h ^= u64::from(b);
+                *h = h.wrapping_mul(0x100_0000_01b3);
+            }
+        }
+    }
+}
+
+fn replays(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            matches!(
+                p.extension().and_then(|x| x.to_str()),
+                Some("ekreplay" | "uaereplay")
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// The conformance replays (every format, 1 to 13) and the golden battles:
+/// each opens from its file exactly when the core decodes it, reads every
+/// call, and a file that re-decides bit for bit (no mismatch, no life
+/// state in its digest) reads back to `ekt_replay_digest_file`'s digest.
+#[test]
+fn the_conformance_replays_read_back_to_the_checked_digest() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = replays(&root.join("conformance/vectors/replay"));
+    files.extend(replays(&root.join("crates/ekit-core/tests/golden")));
+    let (mut opened, mut digested) = (0, 0);
+    for p in &files {
+        let c = CString::new(p.to_str().unwrap()).unwrap();
+        let core = ReplayFile::from_bytes(&std::fs::read(p).unwrap());
+        let mut r = ptr::null_mut();
+        let st = unsafe { ekt_replay_reader_open_file(c.as_ptr(), &mut r) };
+        let r = Reader(r);
+        let Ok(file) = core else {
+            assert_eq!(st, EktStatus::InvalidArgument, "{p:?}");
+            continue;
+        };
+        assert_eq!(st, EktStatus::Ok, "{p:?}");
+        opened += 1;
+        let (mut n, mut h, mut life) = (0, 0xcbf2_9ce4_8422_2325u64, false);
+        while let Some(call) = next(&r) {
+            let after = view(call.after, call.rows);
+            assert_eq!(dec_bits(after), core_dec_bits(&file.records[n].after));
+            digest(&mut h, after);
+            life |= call.flags & EKT_REPLAY_RECORD_LIFE != 0;
+            assert_eq!(call.left_out, call.flags & !(1 | 2 | 4 | 512), "{p:?}");
+            n += 1;
+        }
+        assert_eq!(n, file.records.len(), "{p:?}");
+        let mut rep = EktReplayReport::default();
+        let mut want = 0u64;
+        let st = unsafe { ekt_replay_digest_file(c.as_ptr(), &mut rep, &mut want) };
+        if st == EktStatus::Ok && rep.mismatched_records == 0 && !life {
+            assert_eq!(h, want, "{p:?}");
+            digested += 1;
+        }
+    }
+    assert!(opened >= 20, "{opened} of {} opened", files.len());
+    assert!(digested >= 15, "{digested} digests compared");
+}

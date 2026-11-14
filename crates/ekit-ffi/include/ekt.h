@@ -607,6 +607,47 @@
 // `ekt_census_name` kinds: archetypes (`0..archetype_count`; 0 is `base`).
 #define EKT_CENSUS_NAME_ARCHETYPE 2
 
+// `EktReplayCall::flags`: a call recorded with `ekt_replay_record_think`
+// with an option (candidates, outcomes, fixed-point rows, chosen indices;
+// replay format 12 and later). A call without one is stored as a plain
+// record and reads without this bit.
+#define EKT_REPLAY_RECORD_THINK 1
+
+// `EktReplayCall::flags`: the call scored candidates (`candidate_runs` and
+// `candidate_list` are set).
+#define EKT_REPLAY_RECORD_CANDIDATES 2
+
+// `EktReplayCall::flags`: each row's chosen candidate index was recorded
+// (`chosen` is set).
+#define EKT_REPLAY_RECORD_CHOSEN 4
+
+// `EktReplayCall::flags`: the call was given action outcomes (not handed
+// back in this version: also in `left_out`).
+#define EKT_REPLAY_RECORD_OUTCOMES 8
+
+// `EktReplayCall::flags`: each row's mode after the call was recorded (not
+// handed back in this version: also in `left_out`).
+#define EKT_REPLAY_RECORD_MODES 16
+
+// `EktReplayCall::flags`: a call on the life path, or life events before
+// it (not handed back in this version: also in `left_out`).
+#define EKT_REPLAY_RECORD_LIFE 32
+
+// `EktReplayCall::flags`: a squad call (not handed back in this version:
+// also in `left_out`).
+#define EKT_REPLAY_RECORD_SQUAD 64
+
+// `EktReplayCall::flags`: a routine call (not handed back in this version:
+// also in `left_out`).
+#define EKT_REPLAY_RECORD_ROUTINE 128
+
+// `EktReplayCall::flags`: perceive calls were recorded before this call
+// (not handed back in this version: also in `left_out`).
+#define EKT_REPLAY_RECORD_PERCEPTION 256
+
+// `EktReplayCall::flags`: the call ran with the determinism checks.
+#define EKT_REPLAY_RECORD_CHECKED 512
+
 #if !defined(EKT_CORE_H)
 // Result code of every C entry point.
 typedef enum EktStatus {
@@ -828,6 +869,10 @@ typedef struct EktRemoteSlots EktRemoteSlots;
 // brain + adapter pair.
 typedef struct EktReplay EktReplay;
 #endif
+
+// Opaque reader of one replay file: its calls, decoded, and the next one
+// `ekt_replay_reader_next` hands back.
+typedef struct EktReplayReader EktReplayReader;
 
 // Opaque share table: one tick budget split across brains by weight, the
 // split set as data at init.
@@ -2451,6 +2496,63 @@ typedef struct EktCensusInfo {
   // Reserved for fields added after the ABI freeze; written as 0.
   uint32_t reserved_tail[8];
 } EktCensusInfo;
+
+// One recorded call, as `ekt_replay_reader_next` hands it back. The caller
+// owns the struct and sets `struct_size` to `sizeof(EktReplayCall)`; the
+// arrays it points at are owned by the reader and valid until the next
+// call on that reader (`ekt_replay_reader_next` or `_destroy`). An array
+// of length 0 is NULL.
+typedef struct EktReplayCall {
+  // In: `sizeof(EktReplayCall)` as the caller was compiled. Out: the
+  // size the library wrote (a later version may write more, never less).
+  uint32_t struct_size;
+  // The call's place among the file's calls, oldest first, from 0.
+  uint32_t index;
+  // What the record holds: `EKT_REPLAY_RECORD_*` bits.
+  uint32_t flags;
+  // The bits of `flags` this version does not hand back (outcomes,
+  // modes, life, squad, routine, perception): 0 when nothing of the
+  // record was left out.
+  uint32_t left_out;
+  // Rows of the call: the length of `npcs`, `before`, `after`,
+  // `candidate_runs` and `chosen`.
+  uint32_t rows;
+  // Raw fields per row (the adapter's field count).
+  uint32_t row_stride;
+  // Length of `inputs`; usually `rows * row_stride`.
+  uint32_t input_len;
+  // How the call was given its rows: `EKT_INPUT_*`. `inputs` holds
+  // fixed-point rows as the engine converted them to `float`.
+  uint32_t input_format;
+  // Length of `candidate_list` (0 without `EKT_REPLAY_RECORD_CANDIDATES`).
+  uint32_t candidate_count;
+  // Written as 0.
+  uint32_t reserved;
+  // The call's `state_version`.
+  uint64_t state_version;
+  // The input values, row after row (`input_len`).
+  const float *inputs;
+  // One per row, as the call's `npcs`.
+  const struct EktNpcCandidates *npcs;
+  // Each row's run of `candidate_list`, or NULL when the call scored no
+  // candidates.
+  const struct EktCandidateRun *candidate_runs;
+  // The candidate list (`candidate_count`), or NULL.
+  const struct EktCandidate *candidate_list;
+  // Each row's chosen index in its run (`EKT_NO_ID`: none), or NULL when
+  // they were not recorded.
+  const uint32_t *chosen;
+  // The decisions the call started from, one per row.
+  const struct EktDecision *before;
+  // The decisions it produced, one per row.
+  const struct EktDecision *after;
+  // The call's report as recorded (`measured_cpu_ns` is 0 in recordings
+  // made after 1.0.0-rc.1; `used_threads`, `think_options` and
+  // `rows_nonfinite` are not recorded and read 0).
+  struct EktThinkReport report;
+  // Written as 0.
+  uint32_t reserved_tail[4];
+} EktReplayCall;
 
 #ifdef __cplusplus
 extern "C" {
@@ -5946,6 +6048,53 @@ enum EktStatus ekt_census_check(const char *spec,
                                 size_t *out_len,
                                 uint32_t *out_count);
 
+// Open the replay at `path` for reading (any format 1 to 13). Reads and
+// decodes the whole file here, as `ekt_replay_check_file` does: call it off
+// the pulse. It allocates the file's bytes and its decoded calls (about
+// the size of the file expanded to format 12). A file that cannot be read
+// or does not decode (truncated, corrupt, not a replay) returns
+// `EKT_STATUS_INVALID_ARGUMENT` with a plain message and `*out` NULL.
+//
+// # Safety
+// `path` a valid NUL-terminated string; `out` valid for a pointer write.
+enum EktStatus ekt_replay_reader_open_file(const char *path, struct EktReplayReader **out);
+
+// `ekt_replay_reader_open_file` on a replay image in memory (`len` bytes
+// at `bytes`, as `ekt_replay_write_memory` or `ekt_replay_write` made it).
+// The reader keeps no pointer to `bytes`.
+//
+// # Safety
+// `bytes` valid for `len` reads; `out` valid for a pointer write.
+enum EktStatus ekt_replay_reader_open_memory(const uint8_t *bytes,
+                                             size_t len,
+                                             struct EktReplayReader **out);
+
+// Destroy a reader (the arrays its calls pointed at go with it). NULL is a
+// no-op.
+//
+// # Safety
+// `reader` must be NULL or a live handle from `ekt_replay_reader_open_*`.
+void ekt_replay_reader_destroy(struct EktReplayReader *reader);
+
+// Hand back the next recorded call, oldest first: `*out_has_call` is 1
+// and `*out_call` describes it. After the last call `*out_has_call` is 0
+// and `*out_call` is all 0 and NULL (its `struct_size` set), and every
+// later `next` says the same. Perception records and life events between
+// calls are not calls: the call after them says they were there
+// (`EKT_REPLAY_RECORD_PERCEPTION`, `EKT_REPLAY_RECORD_LIFE`).
+//
+// `out_call->struct_size` must be at least `sizeof(EktReplayCall)` of this
+// header (`EKT_STATUS_INVALID_ARGUMENT` otherwise, nothing written); the
+// library writes `sizeof(EktReplayCall)` bytes of its own version and that
+// size to `struct_size`.
+//
+// # Safety
+// `reader` a live handle; `out_has_call` valid for a write; `out_call`
+// valid for `out_call->struct_size` bytes of reads and writes.
+enum EktStatus ekt_replay_reader_next(struct EktReplayReader *reader,
+                                      uint32_t *out_has_call,
+                                      struct EktReplayCall *out_call);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus
@@ -6643,6 +6792,29 @@ EKT_LAYOUT(offsetof(EktMemoryStats, frees) == 24);
 EKT_LAYOUT(offsetof(EktMemoryStats, custom_allocator) == 32);
 EKT_LAYOUT(offsetof(EktMemoryStats, reserved) == 36);
 EKT_LAYOUT(offsetof(EktMemoryStats, reserved_tail) == 40);
+
+EKT_LAYOUT64(sizeof(EktReplayCall) == 192);
+EKT_LAYOUT64(EKT_ALIGNOF(EktReplayCall) == 8);
+EKT_LAYOUT64(offsetof(EktReplayCall, struct_size) == 0);
+EKT_LAYOUT64(offsetof(EktReplayCall, index) == 4);
+EKT_LAYOUT64(offsetof(EktReplayCall, flags) == 8);
+EKT_LAYOUT64(offsetof(EktReplayCall, left_out) == 12);
+EKT_LAYOUT64(offsetof(EktReplayCall, rows) == 16);
+EKT_LAYOUT64(offsetof(EktReplayCall, row_stride) == 20);
+EKT_LAYOUT64(offsetof(EktReplayCall, input_len) == 24);
+EKT_LAYOUT64(offsetof(EktReplayCall, input_format) == 28);
+EKT_LAYOUT64(offsetof(EktReplayCall, candidate_count) == 32);
+EKT_LAYOUT64(offsetof(EktReplayCall, reserved) == 36);
+EKT_LAYOUT64(offsetof(EktReplayCall, state_version) == 40);
+EKT_LAYOUT64(offsetof(EktReplayCall, inputs) == 48);
+EKT_LAYOUT64(offsetof(EktReplayCall, npcs) == 56);
+EKT_LAYOUT64(offsetof(EktReplayCall, candidate_runs) == 64);
+EKT_LAYOUT64(offsetof(EktReplayCall, candidate_list) == 72);
+EKT_LAYOUT64(offsetof(EktReplayCall, chosen) == 80);
+EKT_LAYOUT64(offsetof(EktReplayCall, before) == 88);
+EKT_LAYOUT64(offsetof(EktReplayCall, after) == 96);
+EKT_LAYOUT64(offsetof(EktReplayCall, report) == 104);
+EKT_LAYOUT64(offsetof(EktReplayCall, reserved_tail) == 176);
 
 #undef EKT_LAYOUT32
 #undef EKT_LAYOUT64
