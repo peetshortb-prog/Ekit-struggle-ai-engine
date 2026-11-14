@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.0.0-rc.1 (2026-11-13)
+
+The first release candidate of 1.0: the frozen C ABI 1 and the 1.0 core
+(`ekt_core.h`). Decision math 3, brain format 19, replay format 13 (this
+release writes compact recordings; it reads formats 1 to 13). The libraries
+are not code-signed yet; check downloads against `SHA256SUMS`.
+
 - **Lint: a `min_format` below what the lines need is named** (review
   round 4, tester finding 5, open since round 1). New lint code
   `min-format`: "line L: declares min_format N but uses <construct>,
