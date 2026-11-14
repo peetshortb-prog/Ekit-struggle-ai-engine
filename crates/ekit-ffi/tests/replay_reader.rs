@@ -11,7 +11,7 @@ use std::ptr;
 use ekit_core::replay::ThinkCall;
 use ekit_core::{
     Brain, Candidate, CandidateRun, CpuThinker, Decision, Inputs, NpcCandidates,
-    ObservationAdapter, ReplayFile, ReplayLog, ThinkArgs, ThinkOut, NO_ID,
+    ObservationAdapter, ReplayFile, ReplayLog, ReplayRecord, ThinkArgs, ThinkOut, NO_ID,
 };
 use ekt::*;
 
@@ -165,6 +165,108 @@ fn core_dec_bits(d: &[Decision]) -> Vec<[u32; 5]> {
         .collect()
 }
 
+/// The bytes of `s` (plain `#[repr(C)]` rows of integers and floats).
+fn bytes<T>(s: &[T]) -> &[u8] {
+    // SAFETY: any initialised memory reads as bytes.
+    unsafe { std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s)) }
+}
+
+/// `c` is `rec` as the core decoded it: every array byte for byte, the
+/// report's recorded words, and each flag and `left_out` bit worked out
+/// from the core's record (not from `c.flags`).
+fn check_call(c: &EktReplayCall, rec: &ReplayRecord, at: &str) {
+    let t = rec.think.as_ref();
+    let fixed = t.is_some_and(|t| t.fixed.is_some());
+    let want_left_out = [
+        (
+            t.is_some_and(|t| t.outcomes.is_some()),
+            EKT_REPLAY_RECORD_OUTCOMES,
+        ),
+        (rec.modes.is_some(), EKT_REPLAY_RECORD_MODES),
+        (
+            rec.life.is_some() || !rec.life_ops.is_empty(),
+            EKT_REPLAY_RECORD_LIFE,
+        ),
+        (rec.squad.is_some(), EKT_REPLAY_RECORD_SQUAD),
+        (rec.routine.is_some(), EKT_REPLAY_RECORD_ROUTINE),
+        (!rec.perception.is_empty(), EKT_REPLAY_RECORD_PERCEPTION),
+        (fixed, EKT_REPLAY_RECORD_FIXED_POINT),
+    ]
+    .iter()
+    .filter(|(on, _)| *on)
+    .fold(0, |a, (_, b)| a | b);
+    assert_eq!(c.left_out, want_left_out, "{at}");
+    let runs = t.and_then(|t| t.candidate_runs.as_deref());
+    let chosen = t.and_then(|t| t.out_candidate.as_deref());
+    let want_flags = want_left_out
+        | [
+            (t.is_some(), EKT_REPLAY_RECORD_THINK),
+            (runs.is_some(), EKT_REPLAY_RECORD_CANDIDATES),
+            (chosen.is_some(), EKT_REPLAY_RECORD_CHOSEN),
+            (t.is_some_and(|t| t.checked), EKT_REPLAY_RECORD_CHECKED),
+        ]
+        .iter()
+        .filter(|(on, _)| *on)
+        .fold(0, |a, (_, b)| a | b);
+    assert_eq!(c.flags, want_flags, "{at}");
+    assert_eq!(c.input_format != EKT_INPUT_F32, fixed, "{at}");
+    assert_eq!(c.rows as usize, rec.candidates.len(), "{at}");
+    assert_eq!(c.row_stride as usize, rec.row_stride, "{at}");
+    assert_eq!(c.state_version, rec.state_version, "{at}");
+    assert_eq!(bytes(view(c.inputs, c.input_len)), bytes(&rec.raw), "{at}");
+    assert_eq!(bytes(view(c.npcs, c.rows)), bytes(&rec.candidates), "{at}");
+    assert_eq!(bytes(view(c.before, c.rows)), bytes(&rec.before), "{at}");
+    assert_eq!(bytes(view(c.after, c.rows)), bytes(&rec.after), "{at}");
+    match runs {
+        Some(runs) => {
+            let list = &t.unwrap().candidate_list;
+            assert_eq!(bytes(view(c.candidate_runs, c.rows)), bytes(runs), "{at}");
+            assert_eq!(
+                bytes(view(c.candidate_list, c.candidate_count)),
+                bytes(list),
+                "{at}"
+            );
+        }
+        None => {
+            assert!(
+                c.candidate_runs.is_null() && c.candidate_list.is_null(),
+                "{at}"
+            );
+            assert_eq!(c.candidate_count, 0, "{at}");
+        }
+    }
+    match chosen {
+        Some(ch) => assert_eq!(view(c.chosen, c.rows), ch, "{at}"),
+        None => assert!(c.chosen.is_null(), "{at}"),
+    }
+    let r = &rec.report;
+    assert_eq!(
+        [
+            c.report.rows_processed,
+            c.report.rows_failed,
+            c.report.rows_no_legal,
+            c.report.trace_count,
+            c.report.used_gpu,
+            c.report.reserved,
+        ],
+        [
+            r.rows_processed,
+            r.rows_failed,
+            r.rows_no_legal,
+            r.trace_count,
+            r.used_gpu,
+            r.reserved,
+        ],
+        "{at}"
+    );
+    assert_eq!(
+        (c.report.measured_cpu_ns, c.report.state_version),
+        (r.measured_cpu_ns, r.state_version),
+        "{at}"
+    );
+    assert_eq!((c.reserved, c.reserved_tail), (0, [0; 4]), "{at}");
+}
+
 #[test]
 fn every_call_reads_back_as_the_file_holds_it() {
     let bytes = recording(6);
@@ -181,7 +283,15 @@ fn every_call_reads_back_as_the_file_holds_it() {
         assert_eq!(c.state_version, 500 + n as u64);
         assert_eq!(c.report.rows_processed, rec.report.rows_processed);
         assert_eq!(c.report.measured_cpu_ns, 0);
-        assert_eq!(c.left_out, 0);
+        check_call(&c, rec, &format!("call {n}"));
+        assert_eq!(c.report.measured_cpu_ns, 0);
+        // Only the Q16.16 calls leave something out: their integers.
+        let fixed = if n % 3 == 1 {
+            EKT_REPLAY_RECORD_FIXED_POINT
+        } else {
+            0
+        };
+        assert_eq!(c.left_out, fixed);
         assert_eq!((c.reserved, c.reserved_tail), (0, [0; 4]));
         // A call without options is stored as a plain record.
         assert_eq!(c.flags & EKT_REPLAY_RECORD_THINK != 0, n % 3 != 0);
@@ -250,7 +360,8 @@ fn a_small_struct_size_and_null_arguments_are_refused() {
             ekt_replay_reader_next(r.0, &mut has, &mut c),
             EktStatus::InvalidArgument
         );
-        assert_eq!((has, c.struct_size, c.rows), (0, 8, 0));
+        // Nothing written, `has` included.
+        assert_eq!((has, c.struct_size, c.rows), (5, 8, 0));
         let mut c = blank();
         assert_eq!(
             ekt_replay_reader_next(ptr::null_mut(), &mut has, &mut c),
@@ -305,12 +416,17 @@ fn truncated_and_corrupt_recordings_are_refused_without_a_panic() {
     let (st, r) = open_memory(b"not a replay file at all, not at all");
     assert_eq!(st, EktStatus::InvalidArgument);
     assert!(r.0.is_null());
+    // A missing file: the status `ekt_replay_check_file` gives for it.
     let missing = CString::new("no/such/file.ekreplay").unwrap();
     let mut out = ptr::null_mut();
+    let mut rep = EktReplayReport::default();
+    let want = unsafe { ekt_replay_check_file(missing.as_ptr(), &mut rep) };
+    assert_ne!(want, EktStatus::Ok);
     assert_eq!(
         unsafe { ekt_replay_reader_open_file(missing.as_ptr(), &mut out) },
-        EktStatus::InvalidArgument
+        want
     );
+    assert!(out.is_null());
 }
 
 /// FNV-1a 64 over each decision, as `ekt_replay_digest_file` digests the
@@ -375,7 +491,7 @@ fn the_conformance_replays_read_back_to_the_checked_digest() {
             assert_eq!(dec_bits(after), core_dec_bits(&file.records[n].after));
             digest(&mut h, after);
             life |= call.flags & EKT_REPLAY_RECORD_LIFE != 0;
-            assert_eq!(call.left_out, call.flags & !(1 | 2 | 4 | 512), "{p:?}");
+            check_call(&call, &file.records[n], &format!("{p:?} call {n}"));
             n += 1;
         }
         assert_eq!(n, file.records.len(), "{p:?}");

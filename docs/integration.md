@@ -816,11 +816,13 @@ ekt_replay_reader_destroy(rd);
   pulse, like `ekt_replay_check_file`; they allocate the file and its
   decoded calls (about the size of the file expanded to format 12). A file
   that cannot be read, is truncated, corrupt or not a replay returns
-  `EKT_STATUS_INVALID_ARGUMENT` with a message and `rd` NULL; nothing
-  panics across the ABI.
+  `EKT_STATUS_INVALID_ARGUMENT` with a message and `rd` NULL, the status
+  `ekt_replay_check_file` returns for the same file; nothing panics across
+  the ABI.
 - **Step.** `ekt_replay_reader_next(rd, &has, &call)` fills a caller-owned
   `EktReplayCall` whose `struct_size` the caller set (a smaller size is
-  refused, nothing written; the library writes its own size back). `has` is
+  refused with nothing written, `has` included; the library writes its own
+  size back). `has` is
   1 for a call, oldest first, and 0 after the last (then `call` is all 0 and
   stays so). Perception records and life events between calls are not
   calls; the next call says they were there.
@@ -834,13 +836,23 @@ ekt_replay_reader_destroy(rd);
   `report` as recorded (`measured_cpu_ns` 0 in recordings after
   1.0.0-rc.1; `used_threads`, `think_options`, `rows_nonfinite` 0). The
   arrays belong to the reader and stay valid until the next call on it
-  (`next` or `destroy`); an empty array is NULL.
+  (`next` or `destroy`). That is the only promise: today they last until
+  `destroy`, but a later reader may stream the file, so copy what you keep.
+  An empty array is NULL. `EktReplayCall` has the platform's C layout; the
+  header checks it on 64-bit targets, and with 32-bit pointers (WebAssembly,
+  32-bit ARM) the pointer fields sit at other offsets, with no pads added.
+- **Threads and memory.** A reader is a handle like any other: use it from
+  one thread at a time (two readers may run on two threads). Its memory,
+  the file and its decoded calls, comes from the allocator given to
+  `ekt_set_allocator` when there is one.
 - **Flags and what is left out.** `flags` holds `EKT_REPLAY_RECORD_*`
   bits: `THINK` (recorded by `ekt_replay_record_think` with an option; a
   call without one is a plain record), `CANDIDATES`, `CHOSEN`, `CHECKED`,
   and the parts this first version does not hand back: `OUTCOMES`,
   `MODES`, `LIFE` (life call or life events), `SQUAD`, `ROUTINE`,
-  `PERCEPTION`. Those are also in `left_out`, so nothing is dropped
+  `PERCEPTION`, and `FIXED_POINT` (the call was given Q16.16 or Q48.16
+  rows: `inputs` holds them converted to `float`, the integers are not
+  handed back). Those are also in `left_out`, so nothing is dropped
   silently: a call with `left_out` 0 is handed back whole. Its rows and
   decisions are handed back either way.
 - **Tests.** `crates/ekit-ffi/tests/replay_reader.rs` reads every

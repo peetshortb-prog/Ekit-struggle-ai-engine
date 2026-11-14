@@ -49,6 +49,11 @@ pub const EKT_REPLAY_RECORD_ROUTINE: u32 = 128;
 pub const EKT_REPLAY_RECORD_PERCEPTION: u32 = 256;
 /// `EktReplayCall::flags`: the call ran with the determinism checks.
 pub const EKT_REPLAY_RECORD_CHECKED: u32 = 512;
+/// `EktReplayCall::flags`: the call was given fixed-point rows
+/// (`input_format` Q16.16 or Q48.16). `inputs` holds them as the engine
+/// converted them to `float`; the recorded integers are not handed back in
+/// this version: also in `left_out`.
+pub const EKT_REPLAY_RECORD_FIXED_POINT: u32 = 1024;
 
 /// The `EKT_REPLAY_RECORD_*` parts this version does not hand back.
 const LEFT_OUT: u32 = EKT_REPLAY_RECORD_OUTCOMES
@@ -56,7 +61,8 @@ const LEFT_OUT: u32 = EKT_REPLAY_RECORD_OUTCOMES
     | EKT_REPLAY_RECORD_LIFE
     | EKT_REPLAY_RECORD_SQUAD
     | EKT_REPLAY_RECORD_ROUTINE
-    | EKT_REPLAY_RECORD_PERCEPTION;
+    | EKT_REPLAY_RECORD_PERCEPTION
+    | EKT_REPLAY_RECORD_FIXED_POINT;
 
 /// Opaque reader of one replay file: its calls, decoded, and the next one
 /// `ekt_replay_reader_next` hands back.
@@ -69,8 +75,16 @@ pub struct EktReplayReader {
 /// One recorded call, as `ekt_replay_reader_next` hands it back. The caller
 /// owns the struct and sets `struct_size` to `sizeof(EktReplayCall)`; the
 /// arrays it points at are owned by the reader and valid until the next
-/// call on that reader (`ekt_replay_reader_next` or `_destroy`). An array
-/// of length 0 is NULL.
+/// call on that reader (`ekt_replay_reader_next` or `_destroy`): that is the
+/// only promise (today they last until `_destroy`; do not rely on it, a
+/// later reader may stream). An array of length 0 is NULL.
+///
+/// Layout: the platform's C layout, as for every struct of this header. On
+/// 64-bit targets the header checks every offset (`EKT_LAYOUT64`); with
+/// 32-bit pointers the fields from `inputs` on sit at other offsets (no pads
+/// are added, unlike `EktThinkArgs`) and the compiler and the library agree
+/// on them; do not copy the struct between programs of different pointer
+/// widths.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct EktReplayCall {
@@ -82,8 +96,8 @@ pub struct EktReplayCall {
     /// What the record holds: `EKT_REPLAY_RECORD_*` bits.
     pub flags: u32,
     /// The bits of `flags` this version does not hand back (outcomes,
-    /// modes, life, squad, routine, perception): 0 when nothing of the
-    /// record was left out.
+    /// modes, life, squad, routine, perception, fixed-point integers): 0
+    /// when nothing of the record was left out.
     pub left_out: u32,
     /// Rows of the call: the length of `npcs`, `before`, `after`,
     /// `candidate_runs` and `chosen`.
@@ -244,8 +258,6 @@ pub unsafe extern "C" fn ekt_replay_reader_next(
         if !out_has_call.is_aligned() || !out_call.is_aligned() {
             return Err(fail(EktStatus::InvalidArgument, "an output is misaligned"));
         }
-        // SAFETY: non-null, aligned and writable by contract.
-        unsafe { out_has_call.write(0) };
         // SAFETY: the first field is readable by contract (non-null, aligned).
         let size = unsafe { ptr::addr_of!((*out_call).struct_size).read() };
         if (size as usize) < std::mem::size_of::<EktReplayCall>() {
@@ -257,6 +269,8 @@ pub unsafe extern "C" fn ekt_replay_reader_next(
         // SAFETY: NULL rejected; liveness/exclusivity is caller contract.
         let r = unsafe { reader.as_mut() }
             .ok_or_else(|| fail(EktStatus::NullPointer, "reader is NULL"))?;
+        // SAFETY: non-null, aligned and writable by contract.
+        unsafe { out_has_call.write(0) };
         let call = match r.file.records.get(r.next) {
             Some(rec) => {
                 let c = call_of(r.next, rec);
@@ -336,7 +350,8 @@ fn call_of(index: usize, rec: &ReplayRecord) -> EktReplayCall {
         )
         | bit(rec.squad.is_some(), EKT_REPLAY_RECORD_SQUAD)
         | bit(rec.routine.is_some(), EKT_REPLAY_RECORD_ROUTINE)
-        | bit(!rec.perception.is_empty(), EKT_REPLAY_RECORD_PERCEPTION);
+        | bit(!rec.perception.is_empty(), EKT_REPLAY_RECORD_PERCEPTION)
+        | bit(input_format != EKT_INPUT_F32, EKT_REPLAY_RECORD_FIXED_POINT);
     // The file's counts are `u32`s, so every count fits. The Ekt* row types
     // share their `#[repr(C)]` layout with the core types.
     EktReplayCall {

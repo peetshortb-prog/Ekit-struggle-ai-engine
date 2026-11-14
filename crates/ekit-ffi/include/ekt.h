@@ -648,6 +648,12 @@
 // `EktReplayCall::flags`: the call ran with the determinism checks.
 #define EKT_REPLAY_RECORD_CHECKED 512
 
+// `EktReplayCall::flags`: the call was given fixed-point rows
+// (`input_format` Q16.16 or Q48.16). `inputs` holds them as the engine
+// converted them to `float`; the recorded integers are not handed back in
+// this version: also in `left_out`.
+#define EKT_REPLAY_RECORD_FIXED_POINT 1024
+
 #if !defined(EKT_CORE_H)
 // Result code of every C entry point.
 typedef enum EktStatus {
@@ -2500,8 +2506,16 @@ typedef struct EktCensusInfo {
 // One recorded call, as `ekt_replay_reader_next` hands it back. The caller
 // owns the struct and sets `struct_size` to `sizeof(EktReplayCall)`; the
 // arrays it points at are owned by the reader and valid until the next
-// call on that reader (`ekt_replay_reader_next` or `_destroy`). An array
-// of length 0 is NULL.
+// call on that reader (`ekt_replay_reader_next` or `_destroy`): that is the
+// only promise (today they last until `_destroy`; do not rely on it, a
+// later reader may stream). An array of length 0 is NULL.
+//
+// Layout: the platform's C layout, as for every struct of this header. On
+// 64-bit targets the header checks every offset (`EKT_LAYOUT64`); with
+// 32-bit pointers the fields from `inputs` on sit at other offsets (no pads
+// are added, unlike `EktThinkArgs`) and the compiler and the library agree
+// on them; do not copy the struct between programs of different pointer
+// widths.
 typedef struct EktReplayCall {
   // In: `sizeof(EktReplayCall)` as the caller was compiled. Out: the
   // size the library wrote (a later version may write more, never less).
@@ -2511,8 +2525,8 @@ typedef struct EktReplayCall {
   // What the record holds: `EKT_REPLAY_RECORD_*` bits.
   uint32_t flags;
   // The bits of `flags` this version does not hand back (outcomes,
-  // modes, life, squad, routine, perception): 0 when nothing of the
-  // record was left out.
+  // modes, life, squad, routine, perception, fixed-point integers): 0
+  // when nothing of the record was left out.
   uint32_t left_out;
   // Rows of the call: the length of `npcs`, `before`, `after`,
   // `candidate_runs` and `chosen`.
