@@ -6,6 +6,14 @@
  * snapshot of the same call), put the tick on a sync trace, then record the
  * call into a replay, write it and check it re-decides bit for bit. No GPU
  * is needed.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/core_smoke.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o core_smoke
+ *   ./core_smoke
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -39,7 +47,7 @@
 int main(int argc, char **argv) {
     const char *brain_path = argc > 1 ? argv[1] : "examples/sample_role.brain";
     const char *adapter_path = argc > 2 ? argv[2] : "examples/sample_role.adapter";
-    const char *replay_path = argc > 3 ? argv[3] : "target/ekt_core_smoke.ekreplay";
+    const char *replay_path = argc > 3 ? argv[3] : "ekt_core_smoke.ekreplay";
     EktBrain *brain = NULL;
     EktAdapter *adapter = NULL;
     EktThinker *thinker = NULL;

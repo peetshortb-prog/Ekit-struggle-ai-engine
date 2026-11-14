@@ -1,6 +1,6 @@
 # Ekit replay file, format 13: compact recordings
 
-Status: normative. Document revision 1 of this addendum. It extends the
+Status: normative. Document revision 3 of this addendum. It extends the
 replay file of formats 1 to 12 (`replay-v7.md`, `replay-v12.md`) with a
 compact body; every record keeps the layout format 12 gives it. Reference:
 `ekit-core` `replay.rs` (`ReplayLog`, `ReplayFile`, `upgrade_replay`,
@@ -9,8 +9,8 @@ compact body; every record keeps the layout format 12 gives it. Reference:
 
 As before, everything is little-endian, there is no padding unless stated,
 and a reader MUST refuse (an error, never a crash and never an allocation
-larger than the file justifies) a file that is truncated, has bytes after
-its end or breaks a rule below. Through the C ABI a refused file returns
+larger than the file justifies: section 3, "Bounds") a file that is
+truncated, has bytes after its end or breaks a rule below. Through the C ABI a refused file returns
 `EKT_STATUS_INVALID_ARGUMENT` (2).
 
 ## 0. Why, and the one-page check
@@ -134,7 +134,26 @@ The body is a sequence of frames, each a multiple of 4 bytes:
 
 A reader MUST refuse: a frame whose first word is not `RECZ`, an unknown
 `marker`, unknown flag bits, `n` past the end of the body, non-zero padding,
-and a body whose **first frame is not a key frame**. A frame holds exactly
+and a body whose **first frame is not a key frame**.
+
+**The checksum frame.** A file the reference writer writes ends with one
+more frame, which holds no record: `RECZ`, marker `0x5245434B` (`RECK`),
+flags 0, `n` = 32, and as its payload the SHA-256 (FIPS 180-4) of every
+byte of the file before this frame, with the header's `words` field (bytes
+32 to 35) read as four zero bytes (a streaming writer fills it in last; a
+wrong `words` is refused anyway, as the body's length). It is counted in
+`words` and not in `record_count`. A reader that finds a `RECK` frame MUST
+refuse the file unless that frame is the file's last 48 bytes, has flags
+0 and `n` = 32, and its payload is that hash ("checksum does not match").
+A file without a `RECK` frame (written before revision 3 of this
+document) is read as before. The checksum covers the header, the brain,
+the adapter and every frame, so a damaged byte that no record re-decides
+(an unused candidate slot, `dropped_before`, a report word) is refused
+too: of 2,000 files with 1 to 8 random bits flipped, 86 passed as valid
+before the checksum frame (4.3 %; the round-4 tester measured 7.4 % on
+other files), 0 after. It costs nothing at record time; writing a full
+1 GiB ring of 88 ticks of 10,000 rows (a 20 MB file) hashes it in about
+0.1 s (`to_bytes` 0.21 s before, 0.32 s after, same machine). A frame holds exactly
 one record: its payload decodes to words (section 3) whose first word MUST
 equal `marker`, and those words MUST parse as one record of format 12
 (replay-v12 and the documents it extends) and nothing more. `RECP` and
@@ -180,9 +199,45 @@ each word's bytes; a word is `base ^ x` where `x` is given by its class:
 A varint is LEB128 (7 bits a byte, low first) of at most 5 bytes and at
 most `u32::MAX`. The payload MUST end exactly at a section's end.
 
-A reader allocates for what it has decoded, never for a `len` it has not
-yet seen words for, so a frame of `n` payload bytes yields at most its
-base's words plus 64 words a byte.
+**Bounds (what a file justifies).** A mode-0 token is at least 2 bytes
+and yields, past the end of its base section, at most 64 zero words plus
+its `k` coded words, which take a tag byte a pair; a raw word takes 4
+bytes. So a section yields at most its base section's words plus **32
+words for each payload byte** that follows its `mode` byte, and a frame
+of `n` payload bytes whose class's bases hold `B` words yields at most
+`B + 32 n` words: 128 bytes of record a payload byte is the worst-case
+expansion past the bases (a key frame of zero words; the reference writer
+reaches it and never passes it, because its zero runs past the base are
+at most 64 words and every token it writes is at least 2 bytes). A frame
+that repeats its bases costs a few bytes a section, so a whole file's
+records have no fixed ratio to its size; they are capped instead: all
+frames of a file together decode to at most **2^28 words (1 GiB)**, the
+largest ring a log may have (`MAX_REPLAY_BYTES`). Every file written
+from a log holds at most what its ring held, and `upgrade_replay` refuses
+to write a file over the cap. A reader MUST refuse, **before decoding the
+words concerned**:
+
+* a section whose `len` is more than its base section's words plus 32
+  times the payload bytes left after its `mode` byte;
+* a frame whose first decoded word is not its `marker`;
+* once the record's head is decoded (its counts), a frame whose record,
+  as format 12 counts its words, is longer than `B + 32 n`, longer than
+  the words the file may still decode to, or shorter than a section that
+  is already open;
+* a section that would take the file past 2^28 decoded words;
+* a decision frame past the header's `record_count` (checked frame by
+  frame, not once every frame is decoded).
+
+A reader that keeps these rules allocates at most: one frame's words,
+reserved once their record's length is known (at most `B + 32 n` words);
+the bases (the previous frame of each class); and the decoded records (at
+most 1 GiB of words in all). The tester's hostile files of review round 4
+(one key frame of 1 to 32 MB, a section `len` of `0x0FFFFFFF` or
+`0xFFFFFFFF`, the token `z = 64, k = 0` repeated) asked the reference
+reader for 134 MB to 4.3 GB before this rule and are refused now with no
+allocation over 1 KB; the fuzz seeds `compact13-token-flood`,
+`-zero-flood-no-marker`, `-head-past-bytes` and `-delta-flood` keep the
+shapes.
 
 **What the reference writer chooses** (informative; any choice decodes):
 the sections follow the record's parts in format-12 order (`RECT`: header,
@@ -202,16 +257,18 @@ file always starts with a key.
 ## 4. Upgrade and expand
 
 * `upgrade_replay(bytes)`: any readable file (formats 1 to 13) to format
-  13. Records of formats 1 to 4 (8 targets, no reserved words) and life
-  records of formats 8 to 10 (34-word resident rows) are widened the way
-  the reader widens them; every other record is copied word for word. A
-  format-13 file comes back unchanged.
+  13, ending with the checksum frame. Records of formats 1 to 4 (8
+  targets, no reserved words) and life records of formats 8 to 10
+  (34-word resident rows) are widened the way the reader widens them;
+  every other record is copied word for word. A format-13 file comes back
+  unchanged (one written without a checksum frame stays without one).
 * `expand_replay(bytes)`: a format-13 file to the format the format-12
   writer would have written for the same records (12 with a think record,
   else 11 with life records or events, 10 with routine records, 9 with
   squad records, 7 with perception records, else 6), header, brain,
-  adapter, counts and record words identical. A file of formats 1 to 12
-  comes back unchanged. `expand(upgrade(f))` re-decides as `f` bit for bit;
+  adapter, counts and record words identical (the checksum frame is
+  dropped: older formats have none). A file of formats 1 to 12 comes back
+  unchanged. `expand(upgrade(f))` re-decides as `f` bit for bit;
   for a file the format-12 writer wrote it is `f` byte for byte.
 * `trim_replay` / `ekt_replay_trim_file` / `ekt_replay_write_last` on a
   format-13 file expand, trim and upgrade again (the trimmed file starts
@@ -237,7 +294,9 @@ C ABI's check calls decode it. What such a tool must still change:
 * Code that reads record words from the file bytes itself (offsets past
   the header, record markers, `record_len`-style walkers, tampering in
   tests) sees frames, not records: run `expand_replay` first and walk the
-  result, or decode with `ReplayFile`.
+  result, or decode with `ReplayFile`. A walker of frames stops at the
+  `RECK` checksum frame; a test that changes a byte of a written file on
+  purpose now gets "checksum does not match" unless it expands first.
 * Code that checks `format_version <= 12`, or maps a format number to
   features, must accept 13 (its records are format 12's).
 * Code that writes a replay file by concatenating raw records (the live
@@ -358,3 +417,5 @@ not meetable, for the worst case (1,210).
 | Revision | Suite | Changes |
 |---|---|---|
 | 1 | 2.6.0 | Replay format 13: compact frames, `upgrade_replay` and `expand_replay`. |
+| 3 | 2.6.0 | Section 2: the `RECK` checksum frame (SHA-256 of the file before it) that every written file ends with; a file without one still reads (review round 4, tester finding 4). |
+| 2 | 2.6.0 | Section 3 "Bounds": a section, a frame and a file are refused before they decode more words than their bytes, their record's head or the 1 GiB cap allow; the decision-frame count is checked frame by frame (review round 4, tester finding 1). No file the writer wrote changes. |

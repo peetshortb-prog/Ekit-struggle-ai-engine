@@ -72,8 +72,11 @@ unsafe fn input<'a>(bytes: *const u8, len: usize, what: &str) -> Result<&'a [u8]
 /// The image's size goes to `*out_len` (when non-NULL) whether or not it
 /// fits; when `buf_len` is too small nothing is written to `buf` and the call
 /// returns `EKT_STATUS_CAPACITY_EXCEEDED`, so `buf` NULL with `buf_len` 0
-/// asks for the size. Builds the image to answer (an allocation): call it
-/// off the pulse.
+/// asks for the size. Builds the image to answer: call it off the pulse. It
+/// allocates the image and `ekt_replay_write`'s scratch, from the
+/// allocator's answer: when the allocator refuses, it returns
+/// `EKT_STATUS_CAPACITY_EXCEEDED` ("not enough memory to write the replay
+/// file") and writes nothing; it never aborts.
 ///
 /// # Safety
 /// `replay` must be a live handle; `buf` NULL or valid for `buf_len` writes;
@@ -89,7 +92,7 @@ pub unsafe extern "C" fn ekt_replay_write_memory(
         // SAFETY: NULL rejected; liveness is caller contract.
         let r = unsafe { replay.as_ref() }
             .ok_or_else(|| fail(EktStatus::NullPointer, "replay is NULL"))?;
-        let image = r.inner.to_bytes();
+        let image = r.inner.try_to_bytes().map_err(map_err)?;
         // SAFETY: forwarded caller contract.
         unsafe { copy_out(&image, buf, buf_len, out_len) }
     })

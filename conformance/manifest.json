@@ -8,7 +8,7 @@
   "replay_format_version": 13,
   "aihash_version": 1,
   "c_abi_version": 1,
-  "vector_count": 234,
+  "vector_count": 236,
   "vectors": [
     {
       "id": "think/sample-role-battle",
@@ -1208,6 +1208,18 @@
       "id": "replay/malformed-format13-frame-section-mode",
       "kind": "replay",
       "file": "vectors/replay/malformed-format13-frame-section-mode.json",
+      "covers": ["replay error", "replay format 13"]
+    },
+    {
+      "id": "replay/malformed-format13-checksum",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-checksum.json",
+      "covers": ["replay error", "replay format 13"]
+    },
+    {
+      "id": "replay/malformed-format13-token-flood",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-token-flood.json",
       "covers": ["replay error", "replay format 13"]
     },
     {

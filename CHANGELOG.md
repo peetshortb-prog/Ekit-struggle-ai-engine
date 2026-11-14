@@ -9,6 +9,125 @@ The first release candidate of 1.0: the frozen C ABI 1 and the 1.0 core
 release writes compact recordings; it reads formats 1 to 13). The libraries
 are not code-signed yet; check downloads against `SHA256SUMS`.
 
+- **Lint: a `min_format` below what the lines need is named** (review
+  round 4, tester finding 5, open since round 1). New lint code
+  `min-format`: "line L: declares min_format N but uses <construct>,
+  which needs M: set min_format = K (the highest level a line needs)",
+  one warning per construct, through `ekt_brain_lint` as every lint code
+  (no new function, no header change). `ekit_core::lint::format_needs`
+  lists every construct a brain uses with the level it needs and its line
+  (spec/brain-v1.md section 14's levels, and 16 to 18 for squad, routine
+  and planner lines), for tools such as the Workbench. It found five
+  shipped brains that under-declared, now fixed (`roles/guard_params`,
+  `census/soldier`, `census/villager`: 8 -> 13 for `times`; the two
+  pending genre brains: 16 -> 17 and 18), and one it cannot fix:
+  `sniper.brain` inherits the sample brain's `min_format = 8` through
+  `include` and cannot raise it after the included blocks.
+- **Replay format 13 files carry a checksum** (review round 4, tester
+  finding 4: about 7 % of 1- to 8-bit flips were accepted as valid with 0
+  mismatches, because they fell in bytes nothing re-decides). Every file
+  the writer writes (`ekt_replay_write`, `_write_last`, `_write_memory`,
+  `to_bytes`, `upgrade_replay`, the trims) now ends with a 48-byte `RECK`
+  frame: the SHA-256 (the crate's own, no new dependency) of every byte
+  before it, the header's `words` read as 0 (`spec/replay-v13.md` section
+  2, revision 3). The reader refuses a file whose checksum does not match
+  ("checksum does not match: the file was changed or damaged after it was
+  written"); a format-13 file without the frame still reads, and
+  `expand_replay` gives older formats without it, as before. Bit flips
+  accepted: 86 of 2,000 before, 0 after (`bit_flips_in_a_written_file_are_
+  refused`). Recording costs the same; writing hashes the file (a full
+  1 GiB ring of 10,000 rows, a 20 MB file: about 0.1 s more). Conformance:
+  the format-13 vectors are re-recorded with the frame, two new malformed
+  vectors (`malformed-format13-checksum`, `-token-flood`), the generator's
+  own decoder checks the frame; fuzz seeds re-copied, plus
+  `compact13-battle-no-checksum` and `compact13-checksum-mismatch`.
+- **How big a replay ring is, written down** (review round 4, runtime
+  engineer m2). `ekt_replay_create`'s header comment and
+  `docs/integration.md` ("How big is a recording") now say that the whole
+  ring is committed at create (a 1 GiB ring: about 1 GiB and 0.2 s), give
+  the bytes a recorded row takes per option (1,216 plain with 5 fields, 16
+  more for modes, 364 for a life call, ...) and how to size
+  `capacity_bytes` (`ticks * (rows * bytes_a_row + 64)`: 88 ticks of
+  10,000 rows per GiB).
+- **Third-party licence texts in the archive; build-only crates scoped
+  out of the SBOM** (review round 4, runtime engineer m9, m10). The archive
+  now holds `THIRD-PARTY-LICENSES.txt` (the licence and notice files of
+  every crate whose code is linked into the library, read from the
+  crates' own sources in the cargo registry: `bytemuck` and `thiserror` for
+  the CPU-only build) and `THIRD-PARTY-LICENSES-rust-std.html` (the
+  toolchain's notices for the statically linked Rust standard library),
+  written by `scripts/third-party-licenses.py` from `cargo tree` and
+  `cargo metadata` (no new tool); `check-archive.sh` requires them. The
+  SBOM marks proc-macro crates and what only they use (`bytemuck_derive`,
+  `thiserror-impl`, `syn`, `quote`, `proc-macro2`, `unicode-ident`) as
+  CycloneDX scope `excluded`, "build time only", and lists the Rust
+  standard library as a required component. The Windows DLL still has no
+  version resource: see `docs/releasing.md` ("Not in the archive yet").
+- **Writing a replay file never aborts** (review round 4, runtime engineer
+  m3). `ekt_replay_write` allocated its scratch (the previous record of
+  each kind, the coded frame, a write buffer) with the infallible
+  allocation calls, so a game allocator with little room left made the
+  process abort ("memory allocation of 66096 bytes failed") instead of
+  returning a status. It now measures the scratch from the ring's records
+  and reserves all of it from the allocator's answer before it opens the
+  file: a refusal is `EKT_STATUS_CAPACITY_EXCEEDED` ("not enough memory to
+  write the replay file") with the file untouched, and coding the frames
+  then allocates nothing (a debug build checks it). `ekt_replay_write_last`
+  now streams its window from the ring the same way (same bytes as before,
+  no whole-file image) and `ekt_replay_write_memory` reserves as it goes;
+  both return the same status. The header comment says what it allocates:
+  3.3 to 4.3 times the largest recorded call (40 to 52 MiB at 10,000
+  rows), whatever the ring holds. Rust: `ReplayLog::try_to_bytes`.
+- **The release archive stands on its own** (review round 4: tester
+  finding 3, buyers finding 3, runtime engineer m8). It now ships the specs
+  (`spec/`), `MEASUREMENTS.md`, `CONTRIBUTING.md`, the CLAs, the gallery,
+  the census examples and the golden battles (`golden/`); a relative link
+  to a file that stays in the repository (conformance vectors, fuzz seeds,
+  Rust samples, the release process) is packed as text naming its
+  repository path (`scripts/package-links.py`): 0 dead links of 218, was
+  49 of 172. Every C and C++ example prints, in its first comment, the
+  lines that build and run it from the archive's top folder, and the five
+  that wrote to `target/` (`core_smoke`, `core_life`, `core_fixed_point`,
+  `core_modes`, `think_cpu`) write to the current folder; `desync_check`
+  finds `golden/` by itself; a CPU-only archive leaves out the four GPU or
+  `ekt-host` examples. `scripts/check-archive.sh` checks every link and
+  builds and runs every shipped example with its own lines (16 and the
+  quickstart program, was 3). The archive is 9.8 MB (was 9.1 MB).
+  `release.yml` now records the static link line in `BUILD-INFO.txt` too
+  (`scripts/native-libs.sh`, shared with `build-release.sh`).
+  `spec/README.md` names suite 2.6.0.
+- **`EktThinkReport.rows_nonfinite`: decided rows whose scores were not
+  finite are counted, and every way of overflowing gets the note**
+  (buyers round 4, finding 4; decision Q5 of the round-3 API review). The
+  note `EKT_ROW_STATUS_NONFINITE` looked at the probabilities only, so a
+  legal verb whose weighted sum overflowed to -inf (an input at -3e38)
+  left a finite probability of 0 and no note, while +3e38 (a NaN row) had
+  one; the note now covers a legal verb's logit too. The count of such rows
+  takes the first word of the report's reserved tail (`reserved_tail2[6]`
+  is now `rows_nonfinite` and `reserved_tail3[5]`; size, alignment and
+  every other offset unchanged; 0 from an older library). "Did this frame
+  blow up?" is `rows_failed + rows_nonfinite == batch_rows`
+  (`rows_failed == batch_rows` passed while every NPC stood in its safe
+  verb); the quickstart's check is now that test. No decision changes and
+  no golden changes; the work per row is one more `is_finite` in the loop
+  that already set the note. The hot-swap replay, which refuses a pair
+  whose scores are not finite, now also refuses one whose sums overflow to
+  -inf (its documented rule). Not carried by the `ekt-host` protocol yet
+  (0 from a remote call). Rust: `ThinkReport` gained the field and its
+  `reserved_tail2` is `reserved_tail3: [u32; 5]`.
+- **The format-13 reader no longer allocates for words a file cannot hold**
+  (review round 4, tester finding 1; `spec/replay-v13.md` section 3,
+  "Bounds"). A hostile key frame whose section claimed `0xFFFFFFFF` words
+  made of 2-byte zero-run tokens was decoded token by token and refused
+  only when the payload ran out: 134 MB for a 1 MB file, 4.3 GB for
+  32 MB. Each section's `len` is now checked against what the rest of the
+  payload can hold (its base plus 32 words a byte) before a word is
+  decoded, a frame's first word against its marker, the record's length
+  (from its head) against the frame's bytes, all frames against a 1 GiB
+  cap (the largest ring, which `upgrade_replay` also keeps), and the
+  record count frame by frame. The tester's files are refused with no
+  allocation over 1 KB. `expand_replay` holds one copy of the records
+  and reserves its output once. Files the writer wrote read as before.
 - **Replay format 13: compact recordings** (buyer 1's request, "under 100
   bytes a row"; `spec/replay-v13.md`). A replay file stores each record as
   a frame: XORed with the previous record of its kind and coded sparsely,
@@ -26,7 +145,7 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   gives a format-13 file back in the format the older writer chose and
   `upgrade_replay` turns any older file into format 13 (the
   `replay_convert` example does both from a shell). Conformance suite
-  2.6.0 (234 vectors, 12 new replay vectors); fuzz seeds under
+  2.6.0 (236 vectors, 14 new replay vectors); fuzz seeds under
   `fuzz/corpus/replay/compact13-*`.
 - **Row status bands, and `EKT_ROW_STATUS_NONFINITE` (8)** (decision Q5 of
   the round-3 API review). The header used to say "read every code of 8

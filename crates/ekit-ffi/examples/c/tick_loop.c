@@ -11,6 +11,16 @@
  * reference (to rounding: the capped matmul may be split along K), that no
  * GPU buffers are created (ekt_engine_warmup at load included), and prints one "ok:" line with the per-dispatch
  * times measured against the cap and the watchdog's overrun count.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/tick_loop.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o tick_loop
+ *   ./tick_loop
+ * Shipped in the full archives only: the CPU-only library has no GPU
+ * engine or ekt-host.
+ *
  * Build (Linux):
  *   cargo build -p ekit-ffi --features gpu
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \

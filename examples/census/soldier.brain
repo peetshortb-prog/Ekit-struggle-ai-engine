@@ -9,7 +9,7 @@
 
 brain_version = 1
 schema_version = 1
-min_format = 8
+min_format = 13
 confidence_threshold = 0.0
 safe_action = hold
 survive_action = retreat

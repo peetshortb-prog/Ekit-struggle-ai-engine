@@ -21,6 +21,14 @@
  *   3. each slice's rows get their status (out_row_status); a row decided
  *      this frame is the same bits a whole-batch call would have written.
  * No GPU is needed.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/frame_budget.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o frame_budget
+ *   ./frame_budget
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \

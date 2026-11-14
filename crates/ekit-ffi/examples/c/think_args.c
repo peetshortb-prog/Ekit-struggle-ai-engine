@@ -7,6 +7,14 @@
  *   4. the why snapshot: top verbs, their terms, vetoes;
  *   5. ekt_think_range: two "workers" split the batch and get the same bits.
  * Everything comes from ekt_core.h (the 1.0 core). No GPU is needed.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/think_args.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o think_args
+ *   ./think_args
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \

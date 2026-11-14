@@ -4,11 +4,16 @@
     python3 scripts/sbom.py --out FILE [--triple TRIPLE | --all-targets]
                             [--full | --all-features] [--version V]
 
-Lists every crate compiled into the library (normal and build dependencies,
+Lists every crate compiled for the library (normal and build dependencies,
 never dev-dependencies) as `cargo tree -p ekit-ffi` resolves them (and
 ekit-remote for --full), with the dependency edges: name, version, licence,
 source (purl), and the SHA-256 checksum Cargo.lock records for every
-crates.io crate. No tool to install (cargo-cyclonedx is not needed): it reads
+crates.io crate. A crate whose code ends up in the library has scope
+`required`; a crate that only runs while it is built (a proc-macro, what a
+proc-macro or a build script uses) has scope `excluded`, with a
+description saying so. The Rust standard library, which every Rust library
+links statically, is listed as one more `required` component (the
+toolchain's version). No tool to install (cargo-cyclonedx is not needed): it reads
 `cargo tree`, `cargo metadata` and Cargo.lock, standard library only (Python
 3.8+), so it runs the same on a developer's PC and in CI.
 
@@ -54,6 +59,54 @@ def lock_checksums():
     return sums
 
 
+def tree_args(triple=None, all_targets=False, full=False, all_features=False):
+    """The cargo tree target, feature and package arguments, and the roots."""
+    args = []
+    if all_targets:
+        args += ["--target", "all"]
+    else:
+        if not triple:
+            host = run(["rustc", "-vV"]).decode()
+            triple = re.search(r"^host: (\S+)", host, re.M).group(1)
+        args += ["--target", triple]
+    roots = ["ekit-ffi"]
+    if full:
+        args += ["--features", "ekit-ffi/gpu,ekit-ffi/remote"]
+        roots.append("ekit-remote")
+    elif all_features:
+        args.append("--all-features")
+        roots.append("ekit-remote")
+    for r in roots:
+        args += ["-p", r]
+    return args
+
+
+def linked(args):
+    """(name, version) of every crate whose code is in the library: reached
+    from the roots by normal edges without passing through a proc-macro
+    (build dependencies and what a proc-macro uses run only at build time)."""
+    out = set()
+    stack = []  # build-only flag by depth
+    line_re = re.compile(r"^(\d+)(\S+) v(\S+)(.*)$")
+    tree = ["cargo", "tree", "--locked", "-e", "normal", "--no-dedupe", "--prefix", "depth", "-f", "{p}"]
+    for line in run(tree + args).decode().splitlines():
+        m = line_re.match(line)
+        if not m:
+            continue
+        depth = int(m.group(1))
+        del stack[depth:]
+        build_only = (stack[-1] if stack else False) or "(proc-macro)" in m.group(4)
+        stack.append(build_only)
+        if not build_only:
+            out.add((m.group(2), m.group(3)))
+    return out
+
+
+def rustc_version():
+    v = run(["rustc", "-vV"]).decode()
+    return re.search(r"^release: (\S+)", v, re.M).group(1)
+
+
 def source_date():
     epoch = os.environ.get("SOURCE_DATE_EPOCH")
     if not epoch:
@@ -81,28 +134,22 @@ def main():
     # and ekit-remote always turns the GPU engine on).
     tree = ["cargo", "tree", "--locked", "-e", "normal,build", "--prefix", "depth", "-f", "{p}"]
     if a.all_targets:
-        tree += ["--target", "all"]
         scope = "all targets"
     else:
         triple = a.triple
         if not triple:
             host = run(["rustc", "-vV"]).decode()
             triple = re.search(r"^host: (\S+)", host, re.M).group(1)
-        tree += ["--target", triple]
         scope = triple
-    roots = ["ekit-ffi"]
     if a.full:
-        tree += ["--features", "ekit-ffi/gpu,ekit-ffi/remote"]
-        roots.append("ekit-remote")
         variant = "full (gpu, remote)"
     elif a.all_features:
-        tree.append("--all-features")
-        roots.append("ekit-remote")
         variant = "all features"
     else:
         variant = "CPU-only (default features)"
-    for r in roots:
-        tree += ["-p", r]
+    args = tree_args(None if a.all_targets else triple, a.all_targets, a.full, a.all_features)
+    tree += args
+    in_lib = linked(args)
 
     meta = json.loads(run(["cargo", "metadata", "--format-version", "1", "--locked"]))
     pkgs = {p["id"]: p for p in meta["packages"]}
@@ -147,7 +194,7 @@ def main():
             "bom-ref": ref(pid),
             "name": p["name"],
             "version": p["version"],
-            "scope": "required",
+            "scope": "required" if (p["name"], p["version"]) in in_lib else "excluded",
         }
         if p.get("license"):
             c["licenses"] = [{"expression": p["license"]}]
@@ -167,7 +214,26 @@ def main():
             c["description"] = "workspace crate (this repository)"
         else:
             c["description"] = "source: %s" % p["source"]
+        if c["scope"] == "excluded":
+            c["description"] = (
+                "build time only (a proc-macro, or used by one or by a build script): "
+                "not linked into the library"
+            )
         components.append(c)
+    # Every Rust library links the standard library statically.
+    rv = rustc_version()
+    components.append(
+        {
+            "type": "library",
+            "bom-ref": "pkg:generic/rust-std@%s" % rv,
+            "name": "Rust standard library (std, core, alloc and the crates they vendor)",
+            "version": rv,
+            "scope": "required",
+            "licenses": [{"expression": "MIT OR Apache-2.0"}],
+            "description": "linked statically from the toolchain (rustc %s); its notices are "
+            "THIRD-PARTY-LICENSES-rust-std.html in the archive" % rv,
+        }
+    )
 
     bom = {
         "bomFormat": "CycloneDX",

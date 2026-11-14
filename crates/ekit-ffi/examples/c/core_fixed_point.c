@@ -2,6 +2,14 @@
  * its numbers in Q16.16 hands them to ekt_think as they are, records the
  * call with ekt_replay_record_think, and the replay re-decides it bit for
  * bit from the same integers. The game makes no float. No GPU is needed.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/core_fixed_point.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o core_fixed_point
+ *   ./core_fixed_point
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -38,7 +46,7 @@
 int main(int argc, char **argv) {
     const char *brain_path = argc > 1 ? argv[1] : "examples/sample_role.brain";
     const char *adapter_path = argc > 2 ? argv[2] : "examples/sample_role.adapter";
-    const char *replay_path = argc > 3 ? argv[3] : "target/ekt_core_fixed_point.ekreplay";
+    const char *replay_path = argc > 3 ? argv[3] : "ekt_core_fixed_point.ekreplay";
     EktBrain *brain = NULL;
     EktAdapter *adapter = NULL;
     EktThinker *thinker = NULL;

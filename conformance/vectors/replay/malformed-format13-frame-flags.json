@@ -6,7 +6,7 @@
   "description": "A format-13 file with a frame flag bit no reader knows (2) is refused with a plain error, never a crash.",
   "covers": ["replay error", "replay format 13"],
   "file": "malformed-format13-frame-flags.uaereplay",
-  "bytes": 5198,
+  "bytes": 5246,
   "expect": {
     "status": 2
   },

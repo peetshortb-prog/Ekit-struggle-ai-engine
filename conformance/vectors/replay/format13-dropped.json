@@ -6,7 +6,7 @@
   "description": "The smallest ring that takes one call of 6 rows: it dropped whole key groups and holds the last call, starting with a key frame; the header counts the dropped calls.",
   "covers": ["replay format 13", "replay dropped"],
   "file": "format13-dropped.uaereplay",
-  "bytes": 3262,
+  "bytes": 3310,
   "expect": {
     "status": 0,
     "report": {

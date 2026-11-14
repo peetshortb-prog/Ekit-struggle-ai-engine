@@ -760,10 +760,11 @@ typedef enum EktRowStatus {
   // Valid, but no legal verb was left: it kept its last decision.
   EKT_ROW_STATUS_NO_LEGAL_VERB = 7,
   // Decided, with a note: a legal verb's logit or score was not finite
-  // (each feature finite, the weighted sum overflowing, as with inputs
-  // near +-3e38), so the row got the supervisor's fallback with score 0.
-  // Not a failure: it is not counted in `rows_failed` and
-  // `EKT_THINK_STRICT` does not refuse it.
+  // (each feature finite, the weighted sum overflowing to +inf or -inf,
+  // as with inputs near +-3e38), so the row got the supervisor's
+  // fallback with score 0, or the best verb that stayed finite. Not a
+  // failure: it is not counted in `rows_failed` (the report counts it in
+  // `rows_nonfinite`) and `EKT_THINK_STRICT` does not refuse it.
   EKT_ROW_STATUS_NONFINITE = 8,
   // Never written. It fixes the enum at 32 bits on every compiler (even
   // with `-fshort-enums`), so codes added after the freeze fit.
@@ -1273,8 +1274,16 @@ typedef struct EktThinkReport {
   // call with `ekt_replay_record_think`; the older record calls refuse a
   // report with any bit set (they have no room for the options).
   uint32_t think_options;
+  // Decided rows whose logits or score were not finite (row status
+  // `EKT_ROW_STATUS_NONFINITE`, or `EKT_ROW_STATUS_UNKNOWN_VERB` when that
+  // note came first): each got a decision, often the supervisor's
+  // fallback. Counted in `rows_processed`, never in `rows_failed`. To ask
+  // "did this frame blow up?", test
+  // `rows_failed + rows_nonfinite == batch_rows`: no row was decided
+  // normally. Was a reserved word: 0 from a library before it.
+  uint32_t rows_nonfinite;
   // Reserved for fields added after the ABI freeze; always written as 0.
-  uint32_t reserved_tail2[6];
+  uint32_t reserved_tail3[5];
 } EktThinkReport;
 #endif
 
@@ -4337,6 +4346,20 @@ enum EktStatus ekt_squads_apply(const struct EktSquads *squads,
 // `max_rows` rows. Recording copies plain data and allocates nothing; when
 // the ring is full the oldest records go, so the log holds the latest calls.
 // The file is compacted when it is written (replay format 13).
+//
+// The whole ring is allocated and zero-filled here, so its memory is
+// committed at create (a 1 GiB ring: about 1 GiB and 0.2 s), not as it
+// fills. It holds each call as plain rows: about 1,216 bytes a row with
+// 5 raw fields (1,196 bytes of candidates and decisions, 4 bytes a raw
+// field), plus 64 bytes a call (88 for a think record); a think record
+// adds 16 bytes a row for modes, 364 for a life call, 8 a row and 32 a
+// candidate for candidate lists, 4 each for outcomes and chosen
+// candidates, and 4 a field more for Q48.16 rows; a perception record 968
+// bytes an input. Size it as
+// `ticks * (rows * bytes_a_row + 64)`: a 1 GiB ring holds 88 ticks of
+// 10,000 rows (about 1.5 s at 60 Hz), 440 of 2,000. For a longer history
+// record fewer rows or fewer ticks, or write the ring out and start a new
+// one; `docs/integration.md` ("How big is a recording") has the table.
 // The log is bound to this pair: after a hot-swap, write it and create a
 // new one.
 //
@@ -4529,12 +4552,28 @@ enum EktStatus ekt_replay_state(const struct EktReplay *replay,
                                 uint64_t *out_dropped);
 
 // Write the log to `path` as one self-contained file: the brain, the
-// adapter and the recorded calls, oldest first. Call it off the pulse (it
-// allocates the file image). This file is the bug report: `ekt_replay_check_file`
-// re-decides it anywhere. It is replay format 13 (compact frames,
-// `spec/replay-v13.md`, coded from the ring's records as it is written,
-// frame by frame) when the log holds a call, and the empty format-6 file
-// when it holds none.
+// adapter and the recorded calls, oldest first. This file is the bug
+// report: `ekt_replay_check_file` re-decides it anywhere. It is replay
+// format 13 (compact frames, `spec/replay-v13.md`, coded from the ring's
+// records as it is written, frame by frame: the file never exists whole
+// in memory) when the log holds a call, and the empty format-6 file when
+// it holds none.
+//
+// Call it off the pulse: it codes the whole ring (about 0.3 s for a full
+// 1 GiB ring of realistic calls) and allocates, before it opens the file,
+// scratch that scales with the largest recorded call, not with the ring:
+// the previous record of each kind (about one record), room for one coded
+// frame of the largest record (2.25 times its size, the most a frame can
+// take), a copy of a record that wraps the ring's end (when one does) and
+// a 64 KiB write buffer: 3.3 to 4.3 times the largest record (a record is
+// about 1,216 bytes a row: 8 to 11 MiB at 2,000 rows, 40 to 52 MiB at
+// 10,000). Every allocation asks
+// the allocator (the game's, once `ekt_set_allocator` (experimental)
+// installed it) and takes
+// no for an answer: a refusal returns `EKT_STATUS_CAPACITY_EXCEEDED`
+// ("not enough memory to write the replay file") with the file untouched,
+// never an abort. A crash handler with no memory to spare writes the sync
+// log (`ekt_sync_write`) instead, which allocates nothing.
 //
 // # Safety
 // `replay` must be a live handle; `path` a valid NUL-terminated string.
@@ -4546,7 +4585,10 @@ enum EktStatus ekt_replay_write(const struct EktReplay *replay, const char *path
 // window, pass that). The calls left out count as dropped before the file
 // was written. Every record re-decides without the ones before it (a life
 // record carries its residents' state), so the window re-decides exactly
-// as the whole recording would. Off the pulse: it allocates the file image.
+// as the whole recording would. Off the pulse: it streams the window's
+// frames from the ring as `ekt_replay_write` does, with the same scratch
+// (sized by the window's largest call) and the same
+// `EKT_STATUS_CAPACITY_EXCEEDED` when the allocator refuses it.
 //
 // # Safety
 // `replay` must be a live handle; `path` a valid NUL-terminated string.
@@ -5102,8 +5144,11 @@ enum EktStatus ekt_lint_orders(const struct EktBrain *const *brains,
 // The image's size goes to `*out_len` (when non-NULL) whether or not it
 // fits; when `buf_len` is too small nothing is written to `buf` and the call
 // returns `EKT_STATUS_CAPACITY_EXCEEDED`, so `buf` NULL with `buf_len` 0
-// asks for the size. Builds the image to answer (an allocation): call it
-// off the pulse.
+// asks for the size. Builds the image to answer: call it off the pulse. It
+// allocates the image and `ekt_replay_write`'s scratch, from the
+// allocator's answer: when the allocator refuses, it returns
+// `EKT_STATUS_CAPACITY_EXCEEDED` ("not enough memory to write the replay
+// file") and writes nothing; it never aborts.
 //
 // # Safety
 // `replay` must be a live handle; `buf` NULL or valid for `buf_len` writes;
@@ -6201,7 +6246,8 @@ EKT_LAYOUT(offsetof(EktThinkReport, measured_cpu_ns) == 24);
 EKT_LAYOUT(offsetof(EktThinkReport, state_version) == 32);
 EKT_LAYOUT(offsetof(EktThinkReport, used_threads) == 40);
 EKT_LAYOUT(offsetof(EktThinkReport, think_options) == 44);
-EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail2) == 48);
+EKT_LAYOUT(offsetof(EktThinkReport, rows_nonfinite) == 48);
+EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail3) == 52);
 
 EKT_LAYOUT(sizeof(EktCandidate) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCandidate) == 4);

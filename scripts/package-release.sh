@@ -21,16 +21,31 @@
 # the archive holding:
 #   include/ekt.h, include/ekt_core.h, include/ekt_experimental.h
 #   lib/<the libraries>          bin/ekt-host (full builds)
-#   README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE, SECURITY.md
+#   README.md, LICENSE-MIT, LICENSE-APACHE, NOTICE, SECURITY.md,
+#   MEASUREMENTS.md, CONTRIBUTING.md, CLA.md, CLA-entity.md
 #   CHANGELOG.md                 the section for VERSION (else Unreleased)
+#   spec/*.md                    the file formats and the decision math
+#   gallery/, examples/census/   the brain gallery and the census examples
+#   THIRD-PARTY-LICENSES.txt     the licence texts of the crates linked into
+#                                the library, and
+#   THIRD-PARTY-LICENSES-rust-std.html  the Rust standard library's notices
+#                                (scripts/third-party-licenses.py)
+#   golden/                      the golden battles and digests.txt (what
+#                                examples/c/desync_check.c re-decides)
 #   BUILD-INFO.txt               provenance: version, commit and its date,
 #                                toolchain, target, features, build flags,
 #                                signing, ABI and format numbers, and the
 #                                SHA-256 of every library
 #   docs/, examples/c/*.c, examples/cpp/*.cpp, examples/*.brain and *.adapter
-#   (the examples run from the archive root with their default paths);
+#   (each example's first comment prints its build and run lines for the
+#   archive, run from its top folder; a CPU-only archive leaves out the
+#   four that need the GPU engine or ekt-host);
 #   examples/c/first_decision.c is the quickstart's program, taken from
 #   docs/quickstart.md
+# A relative link of a shipped markdown file whose target is not in the
+# archive (the conformance vectors, the fuzz seeds, the Rust samples, the
+# release process) is turned into text naming its repository path
+# (scripts/package-links.py), so no link in the archive is dead.
 # and prints the archive's path.
 #
 # The archive is reproducible: entries sorted, every time stamp the commit
@@ -106,16 +121,33 @@ if [ "$bindir" != "-" ]; then
   done
 fi
 
-for f in README.md LICENSE-MIT LICENSE-APACHE NOTICE SECURITY.md; do
+for f in README.md LICENSE-MIT LICENSE-APACHE NOTICE SECURITY.md MEASUREMENTS.md \
+         CONTRIBUTING.md CLA.md CLA-entity.md; do
   if [ -f "$root/$f" ]; then cp "$root/$f" "$d/"; fi
+done
+# Tracked files only (a stray local file never ships).
+git -C "$root" ls-files -- spec gallery examples/census | while read -r f; do
+  mkdir -p "$d/$(dirname "$f")"
+  cp "$root/$f" "$d/$f"
+done
+mkdir -p "$d/golden"
+git -C "$root" ls-files -- crates/ekit-core/tests/golden | while read -r f; do
+  cp "$root/$f" "$d/golden/"
 done
 if [ -d "$root/docs" ]; then
   # The release process is for maintainers, not for people linking the library.
   cp -r "$root/docs" "$d/docs"
   rm -f "$d/docs/releasing.md"
 fi
-cp "$root"/crates/ekit-ffi/examples/c/*.c "$d/examples/c/"
-cp "$root"/crates/ekit-ffi/examples/cpp/*.cpp "$d/examples/cpp/"
+for f in "$root"/crates/ekit-ffi/examples/c/*.c "$root"/crates/ekit-ffi/examples/cpp/*.cpp; do
+  case "$target" in
+    *-cpu) if grep -q 'Shipped in the full archives only' "$f"; then continue; fi ;;
+  esac
+  case "$f" in
+    *.c) cp "$f" "$d/examples/c/" ;;
+    *) cp "$f" "$d/examples/cpp/" ;;
+  esac
+done
 # The quickstart's program, exactly as docs/quickstart.md prints it.
 "$root/scripts/doc-block.sh" "$root/docs/quickstart.md" c 1 > "$d/examples/c/first_decision.c"
 cp "$root"/examples/*.brain "$root"/examples/*.adapter "$d/examples/" 2>/dev/null || true
@@ -130,6 +162,12 @@ cp "$root"/examples/*.brain "$root"/examples/*.adapter "$d/examples/" 2>/dev/nul
     || "$root/scripts/changelog-excerpt.sh" Unreleased 2>/dev/null \
     || echo "(no changelog section for $version)"
 } > "$d/CHANGELOG.md"
+py "$root/scripts/package-links.py" rewrite "$d" >&2
+# The licences of what is linked in: the archive's features and target.
+lic=(--out "$d")
+case "$target" in *-cpu) ;; *) lic+=(--full) ;; esac
+if [ -n "${EKT_TRIPLE:-}" ]; then lic+=(--triple "${EKT_TRIPLE%% *}"); fi
+py "$root/scripts/third-party-licenses.py" "${lic[@]}" >&2
 
 const() { sed -n "s/^pub const $2: u32 = \([0-9]*\);/\1/p" "$root/$1"; }
 # [profile.release] of Cargo.toml as key=value pairs.

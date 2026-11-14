@@ -6,7 +6,7 @@ from) and the exact outputs the reference engine produced (decision bits,
 report counts, traces, statuses). An implementation of Ekit, in any
 language, conforms to a suite version when it passes every vector of it.
 
-Suite 2.6.0: **234 vectors**, for brain feature level 18 (binary brain
+Suite 2.6.0: **236 vectors**, for brain feature level 18 (binary brain
 format 19), decision math 3, replay formats 1 to 7, 12 and 13, perception 1
 and AIHASH 1, as the reference engine writes them at brain format 19 / replay
 format 13. The [specifications](../spec/README.md) are at revision 2 and do
@@ -34,14 +34,16 @@ runner that calls `ekt_think` checks that this call is refused with status
 3 and skips its expected outputs (the reference runner does); a runner on
 the Rust API, or on another implementation, checks the outputs.
 
-2.6.0 added 12 `replay` vectors of replay format 13
+2.6.0 added 14 `replay` vectors of replay format 13
 ([replay-v13](../spec/replay-v13.md), compact recordings):
 `format13-battle`, `-key-frames`, `-modes`, `-perception`, `-think`
 (the format-12 think file upgraded) and `-dropped` (a ring that dropped
 whole key groups), and six malformed format-13 files (a frame without
 `RECZ`, an unknown frame flag, an unknown record marker in a frame, a
 frame cut short, a first frame that is not a key frame, an unknown
-section mode). The engine now writes format 13; the older vectors are
+section mode, a checksum frame that does not match, a section claiming
+more words than its bytes can hold); every written format-13 file ends
+with its `RECK` checksum frame. The engine now writes format 13; the older vectors are
 still exactly what it writes, expanded (`expand_replay`), and the
 generator checks the frames with its own decoder of the spec. No other
 expected value changed apart from `suite_version` and the manifest's
