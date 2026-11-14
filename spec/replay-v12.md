@@ -1,9 +1,8 @@
 # Fatelock replay file, format 12: think records
 
 Status: normative. Document revision 1 of this addendum. It extends the
-replay file of `replay-v11.md` (formats 1 to 11; on this branch's base the
-format-7 document is `replay-v7.md`, and `replay-v11.md` arrives with the
-spec PR for formats 8 to 11) by one record kind; every other part of the
+replay file of [replay-v11.md](replay-v11.md) (formats 1 to 11) by one
+record kind; every other part of the
 file is unchanged. Reference: `ekit-core` `replay.rs`
 (`ReplayLog::record_think`, `ThinkCall`, `ReplayFile`, `ThinkRecord`),
 `thinker/args.rs` (`CpuThinker::think`), `ekit-ffi`
