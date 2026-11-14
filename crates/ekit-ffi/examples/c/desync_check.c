@@ -341,9 +341,9 @@ int main(int argc, char **argv) {
     if (!dir || !*dir) {
         /* A release archive ships the golden battles in golden/; the
            repository keeps them with the tests. */
-        FILE *probe = fopen("golden/digests.txt", "rb");
-        dir = probe ? "golden" : "crates/ekit-core/tests/golden";
-        if (probe) fclose(probe);
+        FILE *shipped = fopen("golden/digests.txt", "rb");
+        dir = shipped ? "golden" : "crates/ekit-core/tests/golden";
+        if (shipped) fclose(shipped);
     }
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--golden") == 0 && i + 1 < argc) {
