@@ -208,7 +208,7 @@ the schedule.
 
 brain_version = 1
 schema_version = 1
-min_format = 16
+min_format = 17
 waypoint_slots = 4
 confidence_threshold = 0.0
 switch_cost = 0.3

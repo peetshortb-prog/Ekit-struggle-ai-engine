@@ -7,6 +7,14 @@
  *      state before it comes from ekt_life_save_rows;
  *   4. the replay is written and re-decided bit for bit, residents included.
  * No GPU is needed.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/core_life.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o core_life
+ *   ./core_life
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -66,7 +74,7 @@ static uint32_t event_id(const EktBrain *brain, const char *name) {
 int main(int argc, char **argv) {
     const char *brain_path = argc > 1 ? argv[1] : "examples/showcase_soldier.brain";
     const char *adapter_path = argc > 2 ? argv[2] : "examples/sample_role.adapter";
-    const char *replay_path = argc > 3 ? argv[3] : "target/ekt_core_life.ekreplay";
+    const char *replay_path = argc > 3 ? argv[3] : "ekt_core_life.ekreplay";
     EktBrain *brain = NULL;
     EktAdapter *adapter = NULL;
     EktThinker *thinker = NULL;

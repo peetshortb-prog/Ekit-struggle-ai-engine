@@ -5,6 +5,10 @@
 //! with the line it is about (`line 12: ...`, or `line 3 (base.brain line
 //! 12): ...` for an included file) when the brain was read from text.
 //!
+//! * `min-format`: the brain declares a `min_format` below the feature
+//!   level a construct it uses needs ([`format_needs`] lists each construct
+//!   and its level): an engine that only knows the declared level would
+//!   refuse the file, so the declaration promises something false.
 //! * `life-only`: `remember` lines and `goal` blocks are read only by a
 //!   think call that is given a life table (`ThinkArgs::life`, C
 //!   `ekt_think` with `life`).
@@ -116,6 +120,166 @@ pub struct Warning {
     pub code: &'static str,
     /// A plain sentence naming the line or name.
     pub message: String,
+}
+
+/// One construct a brain uses and the lowest `min_format` (brain feature
+/// level, `spec/brain-v1.md` section 14) an engine needs to read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatNeed {
+    /// The level it needs.
+    pub level: u32,
+    /// What it is, in the brain file's own words (`` `consider` lines ``).
+    pub what: &'static str,
+    /// Its first line in the text (0 when the brain was not read from
+    /// text, or the construct has no line of its own).
+    pub line: usize,
+}
+
+/// Every construct `brain` uses whose feature level is above 1, with the
+/// level it needs, lowest level first (one entry per construct: its first
+/// line). The highest `level` is the lowest `min_format` the brain can
+/// truthfully declare; [`lint`] warns (`min-format`) when it declares less.
+/// The levels are `spec/brain-v1.md` section 14's, and 16 to 18 for the
+/// squad, routine and planner sections that came after it.
+pub fn format_needs(brain: &Brain) -> Vec<FormatNeed> {
+    let lines = &brain.annotations().lines;
+    let first = |v: &[usize]| v.iter().copied().find(|&l| l > 0).unwrap_or(0);
+    let mut out = Vec::new();
+    let mut need = |level: u32, what: &'static str, used: bool, line: usize| {
+        if used {
+            out.push(FormatNeed { level, what, line });
+        }
+    };
+    let fc = brain.feature_count();
+    let cols = brain.feature_count()..brain.input_count();
+    let a = brain.action_count() as usize;
+    need(
+        3,
+        "`target_features` and action `target` lines",
+        !brain.target_feature_names().is_empty(),
+        lines.target_features,
+    );
+    need(
+        4,
+        "`goal` blocks",
+        !brain.goals().is_empty(),
+        first(&lines.goals),
+    );
+    need(
+        6,
+        "`plan_len`",
+        brain.plan_len() != crate::brain::DEFAULT_PLAN_LEN as u32,
+        0,
+    );
+    need(
+        7,
+        "goal `target` lines",
+        brain
+            .goals()
+            .iter()
+            .any(|g| g.target_weights.iter().any(|&w| w != 0.0)),
+        first(&lines.goals),
+    );
+    // The first line of a derived column that has a curve (or `times`).
+    let col_line = |times: bool| {
+        cols.clone()
+            .filter(|&c| {
+                if times {
+                    brain.input_times(c).is_some()
+                } else {
+                    brain.input_curve(c).is_some()
+                }
+            })
+            .filter_map(|c| lines.curves.get((c - fc) as usize).copied())
+            .find(|&l| l > 0)
+            .unwrap_or(0)
+    };
+    need(
+        8,
+        "response curves on `feature` lines",
+        cols.clone().any(|c| brain.input_curve(c).is_some()),
+        col_line(false),
+    );
+    // No line of its own is kept: the first such action's line.
+    let switching = (0..a)
+        .find(|&v| brain.verb_switch_cost_override(v).is_some() || brain.keep_bonus(v) != 0.0);
+    need(
+        9,
+        "per-action `switch_cost` or `keep_bonus`",
+        switching.is_some(),
+        switching
+            .and_then(|v| lines.actions.get(v).copied())
+            .unwrap_or(0),
+    );
+    need(
+        9,
+        "`consider` lines",
+        !brain.considers().is_empty(),
+        first(&lines.considers),
+    );
+    need(
+        10,
+        "`min_commit` or `cooldown`",
+        brain.has_verb_timing(),
+        lines
+            .min_commit
+            .iter()
+            .chain(&lines.cooldown)
+            .map(|&(_, l)| l)
+            .filter(|&l| l > 0)
+            .min()
+            .unwrap_or(0),
+    );
+    need(
+        10,
+        "curves on `target` lines",
+        !brain.target_curves().is_empty(),
+        first(&lines.target_curves),
+    );
+    need(
+        11,
+        "`events` and `remember` lines",
+        !brain.event_names().is_empty() || !brain.remembers().is_empty(),
+        first(&lines.remembers),
+    );
+    need(12, "`variety`", brain.variety() != 1, lines.variety);
+    need(
+        13,
+        "`times` on `feature` lines",
+        cols.clone().any(|c| brain.input_times(c).is_some()),
+        col_line(true),
+    );
+    need(
+        14,
+        "`scoring = considerations`",
+        brain.scoring() == crate::brain::Scoring::Considerations,
+        0,
+    );
+    need(15, "`modes`", brain.has_modes(), lines.modes);
+    let co = brain.coordination();
+    need(
+        16,
+        "squad lines (`token`, `role`, target hysteresis)",
+        !co.tokens.is_empty()
+            || !co.roles.is_empty()
+            || co.target_switch_cost != 0.0
+            || co.target_keep_bonus != 0.0,
+        0,
+    );
+    need(
+        17,
+        "routine lines (`schedule`, `need`, orders)",
+        !brain.routine().is_empty(),
+        0,
+    );
+    need(
+        18,
+        "the planner (`facts`, `pre`, `want`, `plan auto`)",
+        brain.has_planner(),
+        lines.facts,
+    );
+    out.sort_by_key(|n| n.level);
+    out
 }
 
 /// A logit's widest possible span before the softmax is all-or-nothing.
@@ -491,6 +655,26 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
         a: brain.action_count() as usize,
         tf: brain.target_feature_names().len().min(MAX_TARGET_FEATURES),
     };
+
+    // A declared min_format below what the lines need: an engine of that
+    // format refuses them (or, for the few without a binary trace, reads
+    // the brain as something it is not). One warning per construct.
+    let declared = brain.min_abi();
+    for n in format_needs(brain)
+        .into_iter()
+        .filter(|n| n.level > declared)
+    {
+        warn(
+            "min-format",
+            format!(
+                "{}declares min_format {declared} but uses {}, which needs {}: set min_format = {} (the highest level a line needs)",
+                cx.at(n.line),
+                n.what,
+                n.level,
+                format_needs(brain).last().map_or(n.level, |m| m.level)
+            ),
+        );
+    }
 
     if !brain.remembers().is_empty() {
         warn(
@@ -1582,12 +1766,17 @@ mod tests {
 
     #[test]
     fn times_and_consider_count_as_reads() {
-        let t = BASE.replace("  feature a 1.0\n", "  feature a 1.0 times b\n");
+        // `times` needs min_format 13 (else `min-format` says so).
+        let t = BASE
+            .replace("min_format = 8\n", "min_format = 13\n")
+            .replace("  feature a 1.0\n", "  feature a 1.0 times b\n");
         assert_eq!(codes(&t), vec![]);
-        let c = BASE.replace(
-            "  feature a 1.0\n",
-            "  feature a 1.0\n  consider b curve step at=0.5\n",
-        );
+        let c = BASE
+            .replace("min_format = 8\n", "min_format = 9\n")
+            .replace(
+                "  feature a 1.0\n",
+                "  feature a 1.0\n  consider b curve step at=0.5\n",
+            );
         assert_eq!(codes(&c), vec![]);
     }
 

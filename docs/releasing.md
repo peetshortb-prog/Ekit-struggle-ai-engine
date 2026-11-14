@@ -34,8 +34,9 @@ deleting a draft.
    skipped" and the files are unsigned (`BUILD-INFO.txt` says so).
 7. Helper: download the archive for one platform and `SHA256SUMS`, run
    `sha256sum -c SHA256SUMS --ignore-missing`, then
-   `scripts/check-archive.sh <archive>` (it compiles and runs the
-   quickstart and the C++ sample against the archive only).
+   `scripts/check-archive.sh <archive>` (it checks every link of the
+   archive's markdown and compiles and runs the quickstart and every
+   shipped example against the archive only).
 8. **Owner**: read the draft's notes.
 9. **Owner**: press "Publish release" (it stays marked pre-release). Testers
    and buyers get the link.
@@ -82,9 +83,17 @@ a CycloneDX 1.5 SBOM of exactly the crates in that library
 (`scripts/sbom.py`: name, version, licence, purl and the Cargo.lock
 checksum of each, from `cargo tree` and `cargo metadata`, no extra tool),
 and `SHA256SUMS`. Then `scripts/check-archive.sh` unpacks the archive into
-an empty folder and compiles and runs the quickstart program (its output
-must be the quickstart's), the core smoke test and the C++ lockstep sample
-against only what the archive holds. The Release dry run runs this script
+an empty folder, checks that every relative link of every markdown file in
+it resolves inside it (`scripts/package-links.py`; packing has turned the
+links to files that stay in the repository into repository paths), and
+compiles and runs the quickstart program (its output must be the
+quickstart's) and every other shipped example with the build and run
+lines its first comment prints for the archive
+(`scripts/archive-examples.py`), against only what the archive holds. The
+archive ships the specs, `MEASUREMENTS.md`, the gallery, the census
+examples and the golden battles (`golden/`, for `desync_check`) besides
+the docs and examples; a CPU-only archive leaves out the four examples
+that need the GPU engine or `ekt-host`. The Release dry run runs this script
 on Linux for every pull request that touches release files.
 
 The archive is the platform's: `linux-x86_64`, `linux-aarch64`,
@@ -228,8 +237,8 @@ on pull requests.
 6. **Check the draft**: download one archive for your platform, verify
    `sha256sum -c SHA256SUMS --ignore-missing`, run
    `scripts/check-archive.sh <archive>` from a checkout (it unpacks the
-   archive and compiles and runs the quickstart program and the C++
-   lockstep sample against it), read the notes.
+   archive, checks its links and compiles and runs the quickstart program
+   and every shipped example against it), read the notes.
 7. **Publish** the draft from the Releases page. Nothing is public before
    this.
 8. **Plugins**: the workbench's release builds its Unity, Unreal and Godot
@@ -297,3 +306,19 @@ file). It starts working, with no change, when the repository goes public.
 **Permissions.** The workflow uses only `GITHUB_TOKEN` (contents: write,
 id-token: write and attestations: write on the last job only). No personal
 token is needed.
+
+## Not in the archive yet
+
+- **A version resource in `ekt.dll`** (VERSIONINFO: the file and product
+  version Explorer, installers and WACK show). Not added: `link.exe` takes
+  a compiled `.res`, and making one needs either the Windows SDK's `rc.exe`
+  at build time (absent on the cross and MinGW builds and on a machine
+  with only the Build Tools' linker) or a hand-written `.res` encoder in a
+  build script. Either works without a new crate and can be reproducible
+  (a `.res` holds no time stamp), but neither has been built and checked
+  across the release matrix yet, and the version would then have to agree
+  with the archive's (a dev build's `0.1.0-dev.<commit>` has no numeric
+  form). Until then the version is in `BUILD-INFO.txt` and the archive's
+  name, and `ekt_abi_version()` gives the C ABI.
+- PDB or symbol map, Control Flow Guard, CMake / pkg-config descriptors:
+  open (runtime engineer, review round 4, m9).

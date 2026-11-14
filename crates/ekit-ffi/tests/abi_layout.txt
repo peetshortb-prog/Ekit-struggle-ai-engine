@@ -227,7 +227,8 @@ struct EktThinkReport size=72 align=8
   EktThinkReport.state_version @32
   EktThinkReport.used_threads @40
   EktThinkReport.think_options @44
-  EktThinkReport.reserved_tail2 @48
+  EktThinkReport.rows_nonfinite @48
+  EktThinkReport.reserved_tail3 @52
 struct EktCandidate size=32 align=4
   EktCandidate.id @0
   EktCandidate.action_id @4

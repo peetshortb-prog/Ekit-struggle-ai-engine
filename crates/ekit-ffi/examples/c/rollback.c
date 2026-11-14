@@ -8,6 +8,14 @@
  *      action line and its first term, from the why snapshot's rule ids.
  * ekt_snapshot and ekt_restore are in the 1.0 core; the brain hash and
  * rule spans are experimental (ekt_experimental.h). No GPU is needed.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/rollback.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o rollback
+ *   ./rollback
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -pedantic -I crates/ekit-ffi/include \

@@ -1602,9 +1602,10 @@ unsafe fn write_think_report(
         return;
     }
     let o = EktThinkReport {
-        reserved_tail2: Default::default(),
+        reserved_tail3: Default::default(),
         used_threads: rep.used_threads,
         think_options: rep.think_options,
+        rows_nonfinite: rep.rows_nonfinite,
         rows_processed: rep.rows_processed,
         rows_failed: rep.rows_failed,
         rows_no_legal: rep.rows_no_legal,

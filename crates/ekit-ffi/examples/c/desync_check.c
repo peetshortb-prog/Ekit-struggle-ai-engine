@@ -12,6 +12,14 @@
  * Needs only libekt and the C standard library. docs/desync-check.md says
  * how to build it for a target, what PASS means and how to send a report.
  *
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/desync_check.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o desync_check
+ *   ./desync_check
+ *
  * Build (Linux/macOS), from the repository root:
  *   cargo build -p ekit-ffi --release --no-default-features
  *   cc -std=c99 -O2 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -21,7 +29,9 @@
  *
  * Usage: desync_check [--golden DIR] [--replay FILE]... [--no-ftz] [--strict-ftz]
  *   --golden DIR   folder with digests.txt and the golden replays
- *                  (default: $EKT_GOLDEN_DIR, else crates/ekit-core/tests/golden)
+ *                  (default: $EKT_GOLDEN_DIR, else golden/ when it holds
+ *                  digests.txt (a release archive), else
+ *                  crates/ekit-core/tests/golden)
  *   --replay FILE  also self-check one of your own recorded replays
  *                  (.ekreplay): re-decided bits must equal the recording;
  *                  its digest is printed so two machines can compare it
@@ -237,7 +247,7 @@ static int dc_load_digests(const char *dir, dc_case *cases, int max) {
     snprintf(path, sizeof path, "%s/digests.txt", dir);
     f = fopen(path, "r");
     if (!f) {
-        printf("setup: cannot open %s (pass --golden DIR, or run from the repository root)\n",
+        printf("setup: cannot open %s (pass --golden DIR, or run from the repository root or a release archive's top folder)\n",
                path);
         return -1;
     }
@@ -328,7 +338,13 @@ int main(int argc, char **argv) {
     int n_own = 0, strict_ftz = 0;
     const char *probe = "skip";
 
-    if (!dir || !*dir) dir = "crates/ekit-core/tests/golden";
+    if (!dir || !*dir) {
+        /* A release archive ships the golden battles in golden/; the
+           repository keeps them with the tests. */
+        FILE *probe = fopen("golden/digests.txt", "rb");
+        dir = probe ? "golden" : "crates/ekit-core/tests/golden";
+        if (probe) fclose(probe);
+    }
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--golden") == 0 && i + 1 < argc) {
             dir = argv[++i];

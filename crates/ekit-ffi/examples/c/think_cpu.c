@@ -2,6 +2,14 @@
  * look verbs up by name, decide for three NPCs, read the trace, and apply
  * the result only while the game's state_version still matches.
  * No GPU is needed on this path.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/think_cpu.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o think_cpu
+ *   ./think_cpu
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -392,7 +400,7 @@ int main(int argc, char **argv) {
         EktDecision live[ROWS], fresh[ROWS];
         EktThinkReport rep;
         EktTensorView rv;
-        const char *path = "target/think_cpu.ekreplay";
+        const char *path = "ekt_think_cpu.ekreplay";
         float obs[ROWS * FIELDS];
         uint32_t call;
         uint64_t records = 0, dropped = 0;

@@ -1,6 +1,6 @@
 # Ekit brain language, version 1
 
-Status: normative. Document revision 3 (feature level `min_format` 15;
+Status: normative. Document revision 5 (feature level `min_format` 15;
 revision history at the end). Reference: `ekit-core` `brain.rs`
 (`Brain::from_text`), `compose.rs`, `curve.rs`, `modes.rs`, `thinker.rs`
 (`ObservationAdapter::from_text`). Conformance vectors: `think/*`, `life/*`,
@@ -612,8 +612,9 @@ conformance. Its codes, for reference: `life-only`, `unread-feature`,
 `unread-target-feature`, `unused-event`, `never-legal`, `never-wins`,
 `curve-range`, `idle-style`, `saturating-weights`, `twin-actions`,
 `idle-variety`, `unreachable-mode`, `mode-no-legal`, `mode-no-exit`,
-`min-stay-exit`, `mode-condition-range`, `idle-mode-bias`. The score and
-range checks read the declared ranges of section 11.
+`min-stay-exit`, `mode-condition-range`, `idle-mode-bias`, `min-format`
+(section 14). The score and range checks read the declared ranges of
+section 11.
 
 ## 14. Versioning and `min_format`
 
@@ -622,6 +623,11 @@ load the brain. An engine MUST refuse a brain whose `min_format` is above its
 own level (this engine: 15) and MUST accept every lower value. The level is a
 declaration only: an engine does not check that the file's lines fit it, so
 authors SHOULD set it to the level of the newest construct they use. The
+reference lint does check it: `min-format` names each construct whose
+level is above the declared one, its line and the level it needs, and
+`ekit_core::lint::format_needs` lists every construct a brain uses with
+its level (the table below, and 16 to 18 for the reference engine's squad,
+routine and planner sections, which are outside this document). The
 levels share their numbering with the binary brain format:
 
 | Level | Introduced |
@@ -805,3 +811,4 @@ weight, else the action's own `feature` line. `ekt_brain_rule_span` and
 | 2 | 2.0.0 | Feature level 15: `scoring = considerations`, `temperature`, `weight` (level 14); modes, transitions and mode blocks (level 15); declared ranges (`range`, `target_range`); the adapter's `perceive.` fields; the lint codes of the semantic lint. The pending-extensions appendix of the README is folded in. Section numbers changed (modes, perception fields and ranges are sections 9 to 11). |
 | 3 | 2.3.0 | Section 6.2: target lines also score `ekt_think` candidates. The language and feature level are unchanged. |
 | 4 | 2.4.0 | Section 18: the brain hash (EKIT-BRAINHASH v1, always over format-19 bytes) and the source map of binary brain format 19 (positional rule ids, valid with the brain hash; style-block lines). The language and feature level are unchanged. |
+| 5 | 2.6.0 | Section 14: the reference lint warns (`min-format`) when `min_format` is below the level a construct needs. The language and feature level are unchanged. |

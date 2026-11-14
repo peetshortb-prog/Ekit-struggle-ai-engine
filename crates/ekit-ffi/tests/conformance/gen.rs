@@ -4153,6 +4153,18 @@ fn spec_expand13(file: &[u8]) -> Vec<u8> {
     while at < file.len() {
         assert_eq!(u32_at(file, at), 0x5245_435a);
         let marker = u32_at(file, at + 4);
+        if marker == 0x5245_434b {
+            // RECK: the checksum frame, the file's last 48 bytes: SHA-256
+            // of every byte before it, the header's `words` read as 0.
+            assert_eq!(
+                (at + 48, u32_at(file, at + 8), u32_at(file, at + 12)),
+                (file.len(), 0, 32)
+            );
+            let mut before = file[..at].to_vec();
+            before[32..36].fill(0);
+            assert_eq!(ekit_core::sha256::sha256(&before), file[at + 16..]);
+            break;
+        }
         if u32_at(file, at + 8) & 1 != 0 {
             bases = Default::default();
         }
@@ -4558,6 +4570,25 @@ fn replay_vectors(out: &mut Out) {
     // The first section's mode byte: after its one-byte length.
     let mut mode = c13.clone();
     mode[fbody + 17] = 2;
+    // A byte nothing re-decides (the header's dropped count), changed: the
+    // checksum frame no longer matches.
+    let mut sum = c13.clone();
+    sum[28] ^= 1;
+    // One key frame whose section claims 0xFFFFFFFF words of the 2-byte
+    // token that expands furthest (review round 4, tester finding 1).
+    let mut flood = c13[..fbody].to_vec();
+    let mut payload = vec![0xff, 0xff, 0xff, 0xff, 0x0f, 0];
+    payload.extend([64u8, 0].repeat(400));
+    for w in [0x5245_435a, 0x5245_4344, 1, payload.len() as u32] {
+        flood.extend(u32::to_le_bytes(w));
+    }
+    flood.extend(&payload);
+    while !(flood.len() - fbody).is_multiple_of(4) {
+        flood.push(0);
+    }
+    let fw = ((flood.len() - fbody) / 4) as u32;
+    flood[24..28].copy_from_slice(&1u32.to_le_bytes());
+    flood[32..36].copy_from_slice(&fw.to_le_bytes());
     for (name, bytes, what) in [
         (
             "frame-marker",
@@ -4588,6 +4619,16 @@ fn replay_vectors(out: &mut Out) {
             "frame-section-mode",
             mode,
             "a section mode no reader knows (2)",
+        ),
+        (
+            "checksum",
+            sum,
+            "one bit of its header's dropped count flipped, so its checksum frame (RECK) no longer matches",
+        ),
+        (
+            "token-flood",
+            flood,
+            "a key frame whose one section claims 0xFFFFFFFF words of zero-run tokens (refused before it is decoded: more words than its bytes can hold)",
         ),
     ] {
         replay_vector(

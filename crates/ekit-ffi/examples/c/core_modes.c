@@ -7,6 +7,14 @@
  *   3. six guards hear a noise grow, see the intruder, then lose them;
  *      every call is recorded with its modes and re-decided bit for bit.
  * No GPU is needed.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/core_modes.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o core_modes
+ *   ./core_modes
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -67,7 +75,7 @@ static void world(uint64_t pulse, float *feat) {
 
 int main(int argc, char **argv) {
     const char *brain_path = argc > 1 ? argv[1] : "examples/stealth_guard_modes.brain";
-    const char *replay_path = argc > 2 ? argv[2] : "target/ekt_core_modes.ekreplay";
+    const char *replay_path = argc > 2 ? argv[2] : "ekt_core_modes.ekreplay";
     EktBrain *brain = NULL;
     EktAdapter *adapter = NULL;
     EktThinker *thinker = NULL;

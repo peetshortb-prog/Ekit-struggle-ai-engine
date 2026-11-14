@@ -190,8 +190,11 @@ jobs:
           EKT_SIGNING: ${{ runner.os == 'Windows' && env.SIGN_WINDOWS == 'true' && 'Authenticode (Azure Artifact Signing) on ekt.dll and ekt-host.exe; static libraries are not signed' || '' }}
         run: |
           r=target/${{ matrix.triple }}/release
-          scripts/package-release.sh "$VERSION" ${{ matrix.name }} "$r" "$r" dist
-          scripts/package-release.sh "$VERSION" ${{ matrix.name }}-cpu "target-cpu/${{ matrix.triple }}/release" dist
+          # BUILD-INFO.txt's "static link:" line, as scripts/build-release.sh records it.
+          EKT_NATIVE_LIBS=$(scripts/native-libs.sh full ${{ matrix.triple }} target-native-libs-full) \
+            scripts/package-release.sh "$VERSION" ${{ matrix.name }} "$r" "$r" dist
+          EKT_NATIVE_LIBS=$(scripts/native-libs.sh cpu ${{ matrix.triple }} target-native-libs-cpu) \
+            scripts/package-release.sh "$VERSION" ${{ matrix.name }}-cpu "target-cpu/${{ matrix.triple }}/release" dist
           ls -l dist
       - name: Install check of the CPU-only archive (quickstart, core smoke, C++ lockstep)
         if: runner.os == 'Linux'
@@ -289,8 +292,11 @@ jobs:
           EKT_TRIPLE: x86_64-apple-darwin + aarch64-apple-darwin (lipo)
           EKT_SIGNING: ${{ env.SIGN_MACOS == 'true' && (env.NOTARIZE == 'true' && 'codesign (Developer ID, hardened runtime) and notarized, on libekt.dylib and ekt-host; static libraries are not signed' || 'codesign (Developer ID, hardened runtime), not notarized, on libekt.dylib and ekt-host; static libraries are not signed') || '' }}
         run: |
-          scripts/package-release.sh "$VERSION" macos-universal universal-full universal-full dist
-          scripts/package-release.sh "$VERSION" macos-universal-cpu universal-cpu dist
+          # Both architectures link the same system libraries.
+          EKT_NATIVE_LIBS=$(scripts/native-libs.sh full aarch64-apple-darwin target-native-libs-full) \
+            scripts/package-release.sh "$VERSION" macos-universal universal-full universal-full dist
+          EKT_NATIVE_LIBS=$(scripts/native-libs.sh cpu aarch64-apple-darwin target-native-libs-cpu) \
+            scripts/package-release.sh "$VERSION" macos-universal-cpu universal-cpu dist
           ls -l dist
       - name: Remove the signing keychain
         if: always() && env.SIGN_MACOS == 'true'
@@ -341,7 +347,9 @@ jobs:
       - name: Package
         env:
           EKT_TRIPLE: ${{ matrix.triple }}
-        run: scripts/package-release.sh "$VERSION" ${{ matrix.name }}-cpu "target/${{ matrix.triple }}/release" dist
+        run: |
+          EKT_NATIVE_LIBS=$(scripts/native-libs.sh cpu ${{ matrix.triple }} target-native-libs-cpu) \
+            scripts/package-release.sh "$VERSION" ${{ matrix.name }}-cpu "target/${{ matrix.triple }}/release" dist
       - uses: actions/upload-artifact@v4
         with:
           name: dist-${{ matrix.name }}
@@ -377,7 +385,8 @@ jobs:
         run: |
           # iOS links the static library only; a dylib cannot ship in an app.
           mkdir -p ios-lib && cp target/aarch64-apple-ios/release/libekt.a ios-lib/
-          scripts/package-release.sh "$VERSION" ios-arm64-cpu ios-lib dist
+          EKT_NATIVE_LIBS=$(scripts/native-libs.sh cpu aarch64-apple-ios target-native-libs-cpu) \
+            scripts/package-release.sh "$VERSION" ios-arm64-cpu ios-lib dist
       - uses: actions/upload-artifact@v4
         with:
           name: dist-ios-arm64

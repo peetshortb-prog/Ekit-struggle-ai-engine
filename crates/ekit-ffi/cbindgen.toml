@@ -384,7 +384,8 @@ EKT_LAYOUT(offsetof(EktThinkReport, measured_cpu_ns) == 24);
 EKT_LAYOUT(offsetof(EktThinkReport, state_version) == 32);
 EKT_LAYOUT(offsetof(EktThinkReport, used_threads) == 40);
 EKT_LAYOUT(offsetof(EktThinkReport, think_options) == 44);
-EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail2) == 48);
+EKT_LAYOUT(offsetof(EktThinkReport, rows_nonfinite) == 48);
+EKT_LAYOUT(offsetof(EktThinkReport, reserved_tail3) == 52);
 
 EKT_LAYOUT(sizeof(EktCandidate) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktCandidate) == 4);

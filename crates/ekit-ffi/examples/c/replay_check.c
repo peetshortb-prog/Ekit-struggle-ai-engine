@@ -1,4 +1,11 @@
 /* Re-decide a recorded battle through the C ABI and compare bit for bit.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/replay_check.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o replay_check
+ *   ./replay_check golden/battle-modes.ekreplay
  *
  * The determinism promise from C: the golden battle in
  * crates/ekit-core/tests/golden/ was recorded once on Linux x86_64; this
@@ -7,6 +14,7 @@
  * builds it on every target it can (x86_64, ARM64, WebAssembly via
  * wasi-sdk, Android and iOS) and runs it wherever it can run it.
  *
+ * From the repository root:
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
  *      crates/ekit-ffi/examples/c/replay_check.c target/release/libekt.a \
  *      -lpthread -ldl -lm -o target/ekt_replay_check
