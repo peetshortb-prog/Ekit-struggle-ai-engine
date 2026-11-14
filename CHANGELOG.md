@@ -9,6 +9,17 @@ The first release candidate of 1.0: the frozen C ABI 1 and the 1.0 core
 release writes compact recordings; it reads formats 1 to 13). The libraries
 are not code-signed yet; check downloads against `SHA256SUMS`.
 
+What a user must know:
+
+- The C ABI is frozen at 1; `ekt_core.h` is the 1.0 core (39 functions).
+- Formats: brain 19, replay 13, decision math 3; replays of formats 1 to 13
+  and binary brains from format 9 still load.
+- Replays are compact: about 24 bytes a row per tick in a 10,000-unit battle.
+- Every written replay ends with a SHA-256 checksum; a damaged file is refused.
+- Lint names a `min_format` lower than the brain's lines need.
+
+All changes:
+
 - **Lint: a `min_format` below what the lines need is named.**
   - New lint code `min-format`: "line L: declares min_format N but uses
     <construct>, which needs M: set min_format = K (the highest level a line
@@ -20,11 +31,12 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
     the Workbench.
   - Five shipped brains now declare the level they need
     (`roles/guard_params`, `census/soldier`, `census/villager`: 8 -> 13 for
-    `times`; two genre brains: 16 -> 17 and 18). One cannot: `sniper.brain` inherits the sample brain's `min_format = 8`
+    `times`; two genre brains: 16 -> 17 and 18).
+  - `sniper.brain` cannot: it inherits the sample brain's `min_format = 8`
     through `include` and cannot raise it after the included blocks.
-- **Replay format 13 files carry a checksum** (about 7 % of 1- to 8-bit
-  flips were accepted as valid with 0 mismatches, because they fell in bytes
-  nothing re-decides).
+- **Replay format 13 files carry a checksum.**
+  - Without it, about 7 % of 1- to 8-bit flips fell in bytes nothing
+    re-decides and were accepted as valid.
   - Every file the writer writes (`ekt_replay_write`, `_write_last`,
     `_write_memory`, `to_bytes`, `upgrade_replay`, the trims) now ends with
     a 48-byte `RECK` frame: the SHA-256 (the crate's own, no new dependency)
@@ -34,7 +46,7 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
     not match: the file was changed or damaged after it was written"); a
     format-13 file without the frame still reads, and `expand_replay` gives
     older formats without it, as before.
-  - Bit flips accepted: 86 of 2,000 before, 0 after.
+  - Of 2,000 files with 1 to 8 flipped bits, none is accepted.
   - Recording costs the same; writing hashes the file (a full 1 GiB ring of
     10,000 rows, a 20 MB file: about 0.1 s more).
   - Conformance: the format-13 vectors are re-recorded with the frame, two
@@ -87,8 +99,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
     the CLAs, the gallery, the census examples and the golden battles
     (`golden/`); a relative link to a file that stays in the repository
     (conformance vectors, fuzz seeds, Rust samples, the release process) is
-    packed as text naming its repository path (`scripts/package-links.py`):
-    0 dead links of 218, was 49 of 172.
+    packed as text naming its repository path (`scripts/package-links.py`),
+    so the archive has no dead link.
   - Every C and C++ example prints, in its first comment, the lines that
     build and run it from the archive's top folder, and the five that wrote
     to `target/` (`core_smoke`, `core_life`, `core_fixed_point`,
@@ -96,9 +108,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
     finds `golden/` by itself; a CPU-only archive leaves out the four GPU or
     `ekt-host` examples.
   - `scripts/check-archive.sh` checks every link and builds and runs every
-    shipped example with its own lines (16 and the quickstart program, was
-    3).
-  - The archive is 9.8 MB (was 9.1 MB).
+    shipped example with its own lines (16 and the quickstart program).
+  - The archive is 9.8 MB.
   - `release.yml` now records the static link line in `BUILD-INFO.txt` too
     (`scripts/native-libs.sh`, shared with `build-release.sh`).
   - `spec/README.md` names suite 2.6.0.
@@ -144,11 +155,9 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   - A synthetic 10,000-unit RTS battle takes about 24 bytes a row per tick
     instead of 1,216; the goldens 45 to 150; the worst case (every slot new
     every tick) stays the format-12 size.
-  - The ring still holds plain records, so recording costs what it did
-    (decision `replay13-tie-break`: coding frames in the ring at record time
-    missed the per-tick budget, appendix A); the frames are coded when the
-    file is written, and `ekt_replay_write` streams them (88 ticks of 10,000
-    rows: about 0.33 s instead of 1.5 to 2 s).
+  - The ring still holds plain records, so recording costs what it did;
+    the frames are coded when the file is written, and `ekt_replay_write`
+    streams them (88 ticks of 10,000 rows: about 0.33 s instead of 1.5 to 2 s).
   - No function, signature or struct changed: `ekt_replay_write` simply
     writes format 13 for a log with a record (an empty log is still the
     format-6 file the live-attach hello carries).
@@ -196,10 +205,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
   - Rust: `ThinkArgs::strict(true)` and `CoreError::BadRow`.
   - Without the flag nothing changes.
 - **Recording a tick is about 25x faster.**
-  - Each record call pushed its words into the replay ring one at a time
-    with a `% capacity` per word, a hardware division, and that division was
-    most of the cost (a probe that only changes the division into a compare
-    drops a 3 M-word push from about 30 ms to 4 ms).
+  - Each record call pushed its words into the replay ring one at a time,
+    with a division per word.
   - Records are now copied in slices, wrapping at the end of the ring in at
     most two pieces.
   - The bytes are identical: the logs of the three record calls below,
@@ -880,7 +887,8 @@ are not code-signed yet; check downloads against `SHA256SUMS`.
     `console_smoke.c` (custom allocator, log sink, clock) runs in CI on
     Linux (also against the console library), macOS and Windows.
   - C ABI stays 1 (new functions and a new status code only).
-- Release packaging: `release.yml` drafts the release (the release manager publishes)
+- Release packaging: `release.yml` drafts the release (the release manager
+  publishes)
   with `ekit-<version>-<target>` archives for Linux x86_64/aarch64 (built on
   Ubuntu 22.04), Windows x86_64, macOS universal (x86_64 + arm64), Android,
   iOS and WebAssembly, `SHA256SUMS`, a CycloneDX SBOM, build-provenance
