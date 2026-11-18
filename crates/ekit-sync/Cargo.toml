@@ -19,3 +19,8 @@ harness = false
 # order: the tracer names the tick, channel and entity where they part ways.
 [[example]]
 name = "two_machines"
+
+# A GGRS rollback session (types mirrored, no dependency): confirmed frames
+# go to the tracer, and on DesyncDetected it names the frame GGRS missed.
+[[example]]
+name = "ggrs_adapter"
