@@ -14,11 +14,11 @@
 //!   to 64 boolean world facts, active goals, 8-step `plan auto` plans, and an
 //!   8-event memory ring per unit, resuming interrupted goals when hazards clear.
 //! * **Offline reward training & fail-closed hot-swap**: [`TrainLog`] +
-//!   [`train`](crate::train::train) fit readable utility weights offline, and
+//!   [`train`] fit readable utility weights offline, and
 //!   [`BrainSlots`] verifies held-out replay rows before flipping policies at a
 //!   pulse boundary.
 //! * **Deterministic rollback & lockstep hashing**: [`snapshot`](crate::snapshot)
-//!   and [`decisions_hash`](crate::statehash::decisions_hash) support exact
+//!   and [`decisions_hash`] support exact
 //!   state rewind and cross-machine verification.
 
 use crate::brain::{Brain, MAX_LEGAL_VERBS};
