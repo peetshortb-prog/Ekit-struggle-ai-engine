@@ -1,6 +1,6 @@
-# When not to use Ekit
+# When not to use Fatelock
 
-Ekit scores the next verb, target and waypoint for many NPCs of a role,
+Fatelock scores the next verb, target and waypoint for many NPCs of a role,
 every pulse, the same way on every machine, from a text file a designer can
 read and a build can test. It also ships perception helpers, modes (alert
 levels) and gallery brains for companions and bosses. It is not a complete
@@ -11,7 +11,7 @@ AI framework. This page says which parts of a character belong elsewhere.
 **Authored story behaviour.** A companion who banters, follows story beats
 and plays specific animations at specific moments is authored sequencing,
 not scoring. Use a behaviour tree, Unreal's StateTree or your scripting for
-that. Ekit's companion and boss brains (`gallery/companion`,
+that. Fatelock's companion and boss brains (`gallery/companion`,
 `gallery/boss`) cover the moment-to-moment choice (follow, assist, heal;
 slam, sweep, summon), and the tree owns the story and the cutscenes.
 
@@ -19,45 +19,45 @@ slam, sweep, summon), and the tree owns the story and the cutscenes.
 ([perception.md](perception.md)) turn the game's raycast results, noises
 and damage into suspicion, last-known position and searched-area features,
 the same on every machine. They do not cast rays, build paths or invent
-search spots: the game nominates up to 8 waypoints or search spots and Ekit
+search spots: the game nominates up to 8 waypoints or search spots and Fatelock
 picks among them. A scripted investigation sequence (walk to the noise,
 look left, look right, radio in) belongs in a tree.
 
 **Sub-pulse timing and animation.** Choreography (vault, land, turn, aim),
 synchronised takedowns, set pieces and anything driven by animation events
-want a state machine or a tree. Ekit decides on whole pulses: it has
+want a state machine or a tree. Fatelock decides on whole pulses: it has
 `min_commit`, `cooldown` and modes with `min_stay`, but no waiting on an
 animation and no parallel branches.
 
-**Long or open-ended planning.** Ekit's goals carry a fixed plan, or with
+**Long or open-ended planning.** Fatelock's goals carry a fixed plan, or with
 `plan auto` a plan its bounded planner finds over up to 64 boolean facts:
 at most 8 steps and a fixed node cap, so "open the door, fetch the medkit,
 come back, heal" works and stays bit-identical. It has no numeric state, no
 variables over objects ("any key that fits any door"), no hierarchy and no
 long horizons. If your NPCs plan dozens of steps, reason over many objects
 or need HTN-style methods, use a full GOAP or HTN planner in the game and
-feed its next step to Ekit as a legal verb or a feature.
+feed its next step to Fatelock as a legal verb or a feature.
 
 **Simulation state.** Needs, economies, relationships and world rules live
-in your simulation. Ekit reads them as features each pulse and keeps only a
+in your simulation. Fatelock reads them as features each pulse and keeps only a
 small per-NPC memory (recent events, goals, perception).
 
 **A handful of NPCs and no replays.** With five enemies and no lockstep,
 replay or regression-test needs, a small script per NPC is simpler, and on
-one core it is faster than Ekit's batch (`MEASUREMENTS.md` section 3).
+one core it is faster than Fatelock's batch (`MEASUREMENTS.md` section 3).
 
 ## Use it under them
 
 - **The tree owns the character**: which state it is in (combat, patrol,
   scripted scene), the sequencing inside an action, the animation.
-- **Ekit owns the choice** inside a state: in a "Combat" state, one task
-  asks Ekit for the next verb, target and waypoint, and the tree runs the
-  chosen verb as a subtree. The tree passes the legal verbs (Ekit never
+- **Fatelock owns the choice** inside a state: in a "Combat" state, one task
+  asks Fatelock for the next verb, target and waypoint, and the tree runs the
+  chosen verb as a subtree. The tree passes the legal verbs (Fatelock never
   picks one the game did not list) and raises the interrupt flag when the
   character must react now.
 
 A strategy game's daily pulse is the same idea at a different scale: the
-game lists the legal moves, Ekit scores them, the game performs the chosen
+game lists the legal moves, Fatelock scores them, the game performs the chosen
 one (`examples/diplomat.brain`).
 
 ## Use it when

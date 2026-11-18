@@ -1,49 +1,46 @@
 # The determinism contract
 
-Ekit's central promise: **the same inputs give the same decisions, bit for
+Fatelock's central promise: **the same inputs give the same decisions, bit for
 bit, on every machine.** This page says exactly what that covers, what it
 does not, how it is tested, and what the game (the host) must not do to
 keep it.
 
 ## What is bit-identical
 
-For the **CPU decision path**, the same inputs give the same verb, target and
-waypoint ids, the same scores and the same traces, bit for bit, on Windows,
-macOS and Linux, x86_64 and ARM, and on WebAssembly (the tested targets are
-under [Platform tiers](#platform-tiers)). "The CPU decision path" means every CPU
-think call: `ekt_thinker_think_cpu`, `ekt_thinker_think_compact`,
-`ekt_thinker_think_life`, `ekt_thinker_think_budget` in fixed-rows mode, the
-same calls through the helper process (`ekt_remote_think_cpu`,
-`ekt_remote_think_cpu_life`, `ekt_remote_think_budget` in fixed-rows mode),
-`ekt_explain_row`, and replay checks.
+On the CPU decision path, the same inputs give the same verb, target and
+waypoint ids, the same scores and the same traces, bit for bit. This holds
+on Windows, macOS and Linux, on x86_64 and ARM, and on WebAssembly. The
+tested targets are under [Platform tiers](#platform-tiers).
+
+"The CPU decision path" means every CPU think call:
+
+- `ekt_think`, the 1.0 call, with or without a life table and with any
+  of its options;
+- the deprecated `ekt_thinker_think_cpu`, `ekt_thinker_think_compact`,
+  `ekt_thinker_think_life`, and `ekt_thinker_think_budget` in fixed-rows
+  mode;
+- the same calls through the helper process (`ekt_remote_think_cpu`,
+  `ekt_remote_think_cpu_life`, `ekt_remote_think_budget` in fixed-rows
+  mode);
+- `ekt_explain_row`, and replay checks.
 
 Why it holds:
 
 - **Only exactly specified math.** IEEE 754 fixes `+ - * /`, `sqrt` and
-  conversions exactly but not `exp`, so the decision path never calls the
+  conversions exactly, but not `exp`. So the decision path never calls the
   platform's `exp`. Softmax and the logistic curve use the engine's own
   (`ekit_core::dmath::exp`, within 2 ulp, built from exact operations only).
 - **The host's CPU float modes don't change it.** Game engines often switch
   a thread to flush-to-zero / denormals-are-zero (x86 MXCSR FTZ/DAZ, Arm
-  FPCR FZ) or another rounding mode for speed, which changes results
-  wherever a value is subnormal, so every decision call (and every worker
-  thread) puts the IEEE defaults in place for the call and restores the
-  host's modes on return (`ekit_core::fpenv`; a few cycles to read the
-  register, a write only when the host's modes differ;
+  FPCR FZ) or another rounding mode for speed. That changes results wherever
+  a value is subnormal. So every decision call, and every worker thread,
+  puts the IEEE defaults in place for the call and restores the host's
+  modes on return (`ekit_core::fpenv`). Reading the register costs a few
+  cycles; it is written only when the host's modes differ.
   `crates/ekit-core/tests/float_modes.rs` decides a battle built on a
-  subnormal with the host modes on).
-- **A host that traps on float exceptions is safe.** The maths computes
-  through overflow and NaN on purpose (below), so a thread with the
-  invalid, divide-by-zero or overflow exception unmasked (`_controlfp_s`,
-  `feenableexcept`; some engines' debug builds) would otherwise take a
-  hardware trap inside the call. For the length of each call every float
-  exception is masked, and on return the host's control word and its
-  sticky exception flags are put back exactly: the host sees neither the
-  engine's modes nor the flags the engine's maths raised (x86_64 MXCSR;
-  32-bit x86 MXCSR and the x87 environment; AArch64 FPCR and FPSR; the
-  same test file runs an overflowing row with the exceptions unmasked).
-  Calls that are not decision calls (explain, perception, loading) mask
-  the exceptions too and leave the host's float modes as they are.
+  subnormal with the host modes on.
+- **A host that traps on float exceptions is safe.** See
+  [Float exceptions](#float-exceptions) below.
 - **Threads never split a row.** `ekt_thinker_create(brain, max_batch,
   max_trace, threads, &thinker)` splits a batch over worker threads by whole
   rows, so each row is computed by the same code in the same order whatever
@@ -62,6 +59,24 @@ Why it holds:
   priorities and ages pick the same rows (ties break by lower index).
 - **Training is deterministic.** The same training log and settings give the
   same brain file.
+
+### Float exceptions
+
+The maths computes through overflow and NaN on purpose. A thread with the
+invalid, divide-by-zero or overflow exception unmasked (`_controlfp_s`,
+`feenableexcept`; some engines' debug builds) would otherwise take a
+hardware trap inside the call.
+
+- For the length of each call, every float exception is masked.
+- On return, the host's control word and its sticky exception flags are
+  put back exactly. The host sees neither the engine's modes nor the flags
+  the engine's maths raised.
+- Registers covered: x86_64 MXCSR; 32-bit x86 MXCSR and the x87
+  environment; AArch64 FPCR and FPSR.
+- `crates/ekit-core/tests/float_modes.rs` runs an overflowing row with the
+  exceptions unmasked.
+- Calls that are not decision calls (explain, perception, loading) mask
+  the exceptions too and leave the host's float modes as they are.
 
 ## What is not
 
@@ -239,7 +254,7 @@ or how the host's process is set up.
   flags afterwards, so a host that sets FTZ/DAZ (x86 MXCSR) or FZ (Arm
   FPCR) for speed, or unmasks float exceptions to catch its own bugs, still
   gets the same decisions and no trap. On other architectures, leave the
-  defaults on the thread that calls Ekit.
+  defaults on the thread that calls Fatelock.
 
 ## What this buys a game
 

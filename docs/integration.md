@@ -1,12 +1,22 @@
 # Integration guide: the C API
 
-For the programmer who wires Ekit into a game or engine. If you have not run
+For the programmer who wires Fatelock into a game or engine. If you have not run
 a decision yet, do the [10-minute quickstart](quickstart.md) first. The brain
 language itself is in the [designer guide](designer-guide.md); the exact
 determinism promise in [determinism.md](determinism.md).
 
 Everything here is the **stable CPU decision core** unless it sits under
 [Experimental](#experimental-gpu-and-helper-process).
+
+**If you read only one section.** A first integration needs these, in order:
+
+- [1. Build and link](#1-build-and-link): the archives, the header, what to link.
+- [2. Conventions of the C API](#2-conventions-of-the-c-api): status codes, errors, handles.
+- [3. The decision loop](#3-the-decision-loop): one `ekt_think` call per tick, with
+  [rows in](#rows-in-ektnpccandidates) and [decisions out](#decisions-out-ektdecision).
+- [4. Threading](#4-threading): which handles may be shared between threads.
+- [7. Replays and training logs](#7-replays-and-training-logs): record calls so a bug report replays on your PC.
+- [9. Stability: C ABI 1](#9-stability-c-abi-1): what will not change.
 
 ## 1. Build and link
 
@@ -103,10 +113,23 @@ These hold for every function and are repeated at the top of `ekt.h`:
 ## 3. The decision loop
 
 ```c
+/* Every call that can fail returns an EktStatus; stop at the first error. */
+#define CHECK(expr)                                                     \
+    do {                                                                \
+        EktStatus s_ = (expr);                                          \
+        if (s_ != EKT_STATUS_OK) {                                      \
+            char msg_[256];                                             \
+            ekt_last_error_message(msg_, sizeof msg_);                  \
+            fprintf(stderr, "%s failed: %s (%s)\n", #expr,              \
+                    ekt_status_str((int32_t)s_), msg_);                 \
+            return 1;                                                   \
+        }                                                               \
+    } while (0)
+
 EktBrain *brain; EktAdapter *adapter; EktThinker *thinker;
-ekt_brain_load_file("soldier.brain", &brain);
-ekt_adapter_load_file("soldier.adapter", brain, &adapter);
-ekt_thinker_create(brain, 512, 32, 1, &thinker);  /* max_batch, max_trace, 1 thread */
+CHECK(ekt_brain_load_file("soldier.brain", &brain));
+CHECK(ekt_adapter_load_file("soldier.adapter", brain, &adapter));
+CHECK(ekt_thinker_create(brain, 512, 32, 1, &thinker));  /* max_batch, max_trace, 1 thread */
 /* each frame: fill rows and candidates, then */
 EktThinkArgs a;
 memset(&a, 0, sizeof a);              /* every option off */
@@ -122,8 +145,10 @@ a.out_traces = traces;
 a.max_traces_out = 32;
 a.out_report = &report;
 a.state_version = state_version;
-ekt_think(thinker, &a);
-ekt_decisions_apply(&report, state_version, fresh, live, n);
+CHECK(ekt_think(thinker, &a));
+/* OK means the call ran; a row can still fail alone and keep its last decision. */
+if (report.rows_failed + report.rows_nonfinite == a.batch_rows) return 1;  /* none decided */
+CHECK(ekt_decisions_apply(&report, state_version, fresh, live, n));
 ```
 
 Here `rows` is an `EktTensorView` over `n * fields` raw game floats (or
@@ -709,7 +734,7 @@ does not have to be made the first time:
   (decisions), `RECM` (decisions with modes) or `RECP` (perception) read as
   big-endian ASCII (`0x52454344`, `0x5245434d`, `0x52454350`); those are
   frozen too. The separate,
-  commercial Ekit Workbench builds on these files: a decision viewer and
+  commercial Fatelock Workbench builds on these files: a decision viewer and
   designers' rules (`.checks`) run as pass/fail decision tests in CI.
 - **Replays of life (format 8; 11 with the planner).** A call on the life path records too, so a
   companion, a schedule or a Nemesis-style NPC re-decides from a bug report
@@ -958,7 +983,7 @@ it at 1; only a breaking change would make it 2.
   look-alike value); `ekt_remote_slots_destroy` returns the host's unload
   error. Boolean outputs are `uint32_t`.
 
-Format versions in brief: brain format 18 (older binary brains still load),
+Format versions in brief: brain format 19 (older binary brains still load),
 replay format 13 (compact frames, written for every log that holds a
 record; an empty log is the format-6 file; `expand_replay` gives the
 format the older writer chose: 12 with `ekt_think` records with options,

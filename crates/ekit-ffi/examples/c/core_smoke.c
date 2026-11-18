@@ -1,24 +1,10 @@
-/* The 1.0 core from C: everything here comes from ekt_core.h alone (the
- * functions covered by the ABI freeze, docs/api-1.0.md), not the full ekt.h.
- * Load the sample brain and adapter, decide three NPCs (checking every
- * row's status: a call can succeed while a row fails), name the result,
- * hash the decisions, read why one row decided what it did (the why
- * snapshot of the same call), put the tick on a sync trace, then record the
- * call into a replay, write it and check it re-decides bit for bit. No GPU
- * is needed.
- * From the release archive, in its top folder (Linux; macOS: without
- * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
- * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
- * the program; MSVC: docs/quickstart.md):
+/* The 1.0 core end to end, from ekt_core.h alone: load, decide (checking every
+ * row's status), name, hash, read the why snapshot, sync-trace, record and
+ * replay. Other platforms and a build from the repository: docs/quickstart.md.
+ * From the release archive, in its top folder (Linux):
  *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/core_smoke.c \
  *      lib/libekt.a -lpthread -ldl -lm -o core_smoke
  *   ./core_smoke
- *
- * Build (Linux), from the repository root:
- *   cargo build -p ekit-ffi
- *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
- *      crates/ekit-ffi/examples/c/core_smoke.c target/debug/libekt.a \
- *      -lpthread -ldl -lm -o target/ekt_core_smoke && ./target/ekt_core_smoke
  * Optional arguments: <brain file> <adapter file> <replay file to write>.
  */
 #include <stdio.h>

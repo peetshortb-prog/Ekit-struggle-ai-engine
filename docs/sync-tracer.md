@@ -3,15 +3,15 @@
 Most lockstep desyncs come from the game's own simulation, not its AI: a
 hash map iterated in another order, an uninitialised field, a physics step
 that read positions already moved this tick, a float printed and re-parsed.
-Ekit's decision engine is bit-identical on every machine, but
+Fatelock's decision engine is bit-identical on every machine, but
 `ekit-check --first-divergence` on replay files only sees what passes
 through it. The sync tracer sees **any game state**: the game records what
 it wants checked (positions, RNG state, entity counts, health, physics
 contacts), once per tick, and two machines' logs are compared down to the
 tick, the channel, the entity and the byte.
 
-It does not need Ekit brains or thinkers. A studio can adopt it with its own
-AI; when it does use Ekit, the AI's decisions go on a channel of the same
+It does not need Fatelock brains or thinkers. A studio can adopt it with its own
+AI; when it does use Fatelock, the AI's decisions go on a channel of the same
 log, so AI and game state share one timeline.
 
 - Rust: the `ekit-sync` crate (`crates/ekit-sync`), `no_std` + `alloc`, no
@@ -25,10 +25,8 @@ log, so AI and game state share one timeline.
 - In the Workbench: `ekit-check --first-divergence a.ekitsync b.ekitsync`
   prints the same report from the two files, and
   `ekit-view --sync a.ekitsync [b.ekitsync]` draws a lane per channel and
-  marks where two files part. They come with the Workbench's sync-tracer
-  pull request ("Find any desync, not just AI ones"), the build the
-  round-3 buyers used; a Workbench built from before it answers `bad
-  magic` to an `.ekitsync` file.
+  marks where two files part. A Workbench build from before its sync
+  tracer answers `bad magic` to an `.ekitsync` file.
 
 ## In a game loop
 
@@ -44,7 +42,7 @@ ekt_sync_begin_tick(log, tick);
 for (i = 0; i < unit_count; ++i)                  /* in id order, never in hash-map order */
     ekt_sync_record_f32s(log, 1, units[i].id, units[i].pos, 3);
 ekt_sync_record_u64(log, 2, EKT_SYNC_NO_ENTITY, rng_state);
-ekt_sync_record_decisions(log, 3, decisions, rows, npc_ids, 0);  /* optional: Ekit's AI */
+ekt_sync_record_decisions(log, 3, decisions, rows, npc_ids, 0);  /* optional: Fatelock's AI */
 uint64_t h;
 ekt_sync_end_tick(log, &h);                       /* send h with the tick's inputs */
 
@@ -69,7 +67,7 @@ The demos do exactly this:
   got the contested gold), and that `positions` diverge one tick later.
 - `crates/ekit-ffi/examples/c/sync_two_machines.c` (C99, only `libekt`):
   sixteen soldiers push apart when they crowd; machine B applies the push
-  in its entity hash table's bucket order, and an Ekit CPU thinker decides
+  in its entity hash table's bucket order, and a Fatelock CPU thinker decides
   for every soldier from how crowded it is. The tick hashes first split at
   tick 33; the per-channel hashes say `positions` and `ai`; the file
   comparison names record 2 (entity 2), byte 0 (x): `A 3.26714993
@@ -111,7 +109,7 @@ hash, stats, and `ekt_sync_write` run in the memory allocated at open
 | `ekt_sync_record(log, channel, entity, bytes, len)` | raw bytes, hashed as given |
 | `ekt_sync_record_u32 / _u64 / _f32 / _f64(log, channel, entity, value)` | one typed value |
 | `ekt_sync_record_u32s / _u64s / _i32s / _i64s / _f32s / _f64s(log, channel, entity, values, count)` | an array as one record (a position, a state row) |
-| `ekt_sync_record_decisions(log, channel, decisions, rows, entity_ids, flags)` | Ekit decisions: one record per row, or with `EKT_SYNC_DECISIONS_AIHASH` one `ekt_decisions_hash` (seeded with the tick) |
+| `ekt_sync_record_decisions(log, channel, decisions, rows, entity_ids, flags)` | Fatelock decisions: one record per row, or with `EKT_SYNC_DECISIONS_AIHASH` one `ekt_decisions_hash` (seeded with the tick) |
 | `ekt_sync_end_tick(log, &hash)` | the tick hash, to exchange every tick |
 | `ekt_sync_channel_hash(log, channel, &hash, &count)` | a channel's hash in the last ended tick: narrow a mismatch without a file |
 | `ekt_sync_stats(log, &stats)` / `ekt_sync_clear(log)` | counters (`EktSyncStats`) / forget every tick |

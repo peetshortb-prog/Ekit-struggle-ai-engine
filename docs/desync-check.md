@@ -1,11 +1,11 @@
 # Desync check: prove the determinism promise on your hardware
 
-Ekit promises that the same inputs give the same decisions, bit for bit, on
+Fatelock promises that the same inputs give the same decisions, bit for bit, on
 every machine. CI checks this on Linux x86_64, Windows x86_64 and macOS ARM.
 Your game probably also ships on other hardware: a console, a phone, a
 different compiler, a thread your engine has set to flush-to-zero. The
 desync check is a small program you build and run **on that target**. It
-tells you, in one run, whether Ekit decides there exactly as it does
+tells you, in one run, whether Fatelock decides there exactly as it does
 everywhere else.
 
 It needs nothing but `libekt` and the C standard library. A Rust version
@@ -177,7 +177,7 @@ this one, and lockstep clients on this hardware will agree with the others.
 ### Flush-to-zero and the probe
 
 The flush modes belong to the thread. If your engine sets FTZ/DAZ on the
-thread that calls Ekit, any value that passes through the subnormal range
+thread that calls Fatelock, any value that passes through the subnormal range
 is flushed. The golden battles do not pass through it, so section [2]
 passing tells you the hardware is fine with the modes on. The probe tells
 you about the engine build:
@@ -187,7 +187,7 @@ you about the engine build:
   a decision.
 - `probe=sensitive`: this build follows the thread's modes. If machines in
   one match run with different modes, a decision that touches a subnormal
-  can desync. Call Ekit from a thread with the default float modes, or make
+  can desync. Call Fatelock from a thread with the default float modes, or make
   sure every client sets the same modes. Builds that include the float-mode
   guard (x86_64 and AArch64, since the float-mode guard landed) report
   `guarded`; run with `--strict-ftz` to keep it that way.
@@ -201,7 +201,7 @@ the list of verified platforms grows. Open an issue titled
 1. the **whole output** of the run (not only the summary line),
 2. the target: device or console model, OS version, CPU, compiler and its
    flags, the Rust target triple used for `libekt`,
-3. the Ekit version or commit you built,
+3. the Fatelock version or commit you built,
 4. for a `FAIL`: whether a `--no-ftz` run passes, and, if you can attach
    them, the replay files you checked with `--replay`.
 

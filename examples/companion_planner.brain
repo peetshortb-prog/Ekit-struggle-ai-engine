@@ -1,4 +1,4 @@
-# Ekit Brain - a companion that plans short errands at runtime.
+# Fatelock brain - a companion that plans short errands at runtime.
 #
 # Four world facts, reported by the game each pulse as one 64-bit word per
 # companion (ekt_life_set_facts; bit 0 = door_open, bit 1 = has_medkit,

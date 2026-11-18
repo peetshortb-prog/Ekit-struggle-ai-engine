@@ -1,6 +1,6 @@
 # Consoles: PlayStation, Xbox, Switch
 
-What a console title needs from middleware, and how Ekit provides it:
+What a console title needs from middleware, and how Fatelock provides it:
 allocate only through the title's allocator, print nothing, start no thread
 the title did not ask for, touch no file system and no OS clock on the
 decision path, never unwind a panic into C, and build as a static library
@@ -177,7 +177,7 @@ uses `std::time::Instant`, and the console build has none: those values read
 
 Every C entry point catches Rust panics (`catch_unwind`) and returns
 `EKT_STATUS_PANIC`; `tests/console.rs` scans the sources and fails if a new
-entry point does not. A panic is a bug in Ekit (bad input is an error
+entry point does not. A panic is a bug in Fatelock (bad input is an error
 status, not a panic); the handle involved should be destroyed.
 
 Two ways to ship:
@@ -228,12 +228,12 @@ The usual routes, in order of preference:
 
    Rust's `std` needs an operating-system layer for the target. If the SDK
    gives you a libc-like API, a `std` port can map to it; if `std` falls
-   back to its "unsupported" layer, Ekit still works with the hooks on this
+   back to its "unsupported" layer, Fatelock still works with the hooks on this
    page: no thread is needed (`threads = 1`; a larger value fails cleanly
    with `EKT_STATUS_CAPACITY_EXCEEDED`), no file system (buffer twins), no
    clock (`console` feature), and the allocator is the game's.
 
-Ekit needs `std`: a `no_std` target on its own (`aarch64-unknown-none`, or
+Fatelock needs `std`: a `no_std` target on its own (`aarch64-unknown-none`, or
 the tier-3 `aarch64-nintendo-switch-freestanding`) is not enough.
 
 Link the static library like any C library, plus what `std` needs on that

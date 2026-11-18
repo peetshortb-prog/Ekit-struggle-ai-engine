@@ -2,9 +2,9 @@
 
 For a real-time strategy game (or any game with many units) whose
 multiplayer is lockstep: peers exchange only player commands and every peer
-simulates the whole world, AI included. Everything here is on `main`.
+simulates the whole world, AI included.
 
-The deal: Ekit gives the same decision bits for the same rows on every
+The deal: Fatelock gives the same decision bits for the same rows on every
 peer, on any thread count. The game must give it the same rows. Most of
 this guide is about the second half. Read [lockstep.md](../lockstep.md)
 alongside it; it holds the full rules and the 4-peer demo.
@@ -47,7 +47,7 @@ alongside it; it holds the full rules and the 4-peer demo.
 `examples/genres/rts-lockstep.adapter`):
 
 ```text
-# Ekit Brain - starter unit for a lockstep RTS (docs/genres/rts-lockstep.md).
+# Fatelock brain - starter unit for a lockstep RTS (docs/genres/rts-lockstep.md).
 #
 # One file for every combat unit of a type. The player's commands do not go
 # through the brain's scores: the game turns them into the legal list
@@ -174,7 +174,7 @@ position if you roll back and restore it with `ekt_crowd_seek`.
 ## What the game must keep deterministic itself
 
 From [lockstep.md](../lockstep.md); these are where lockstep games desync,
-and none of them is inside Ekit:
+and none of them is inside Fatelock:
 
 - **Inputs from simulated state only.** Rows and candidates are built from
   the simulation and confirmed commands, never from render state, the

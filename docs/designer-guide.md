@@ -6,7 +6,7 @@ is aimed at and the **waypoint** it moves to. You change a number, save, and
 the decision changes. No code, no shader, no rebuild of the game.
 
 This page is for the person who writes those files. The programmer who wires
-Ekit into the game reads [integration.md](integration.md); the exact
+Fatelock into the game reads [integration.md](integration.md); the exact
 promise about "same decision on every machine" is in
 [determinism.md](determinism.md).
 
@@ -1124,7 +1124,7 @@ the supervisor's reason.
 **Replays.** A recorded session (`.ekreplay`) re-decides bit for bit on any
 machine, so "the soldier ran away for no reason" from a player's PC is a
 file you can open and step through. A changed weight shows up as the first
-differing row. The separate, commercial Ekit Workbench is a decision viewer
+differing row. The separate, commercial Fatelock Workbench is a decision viewer
 over these files, and runs designers' rules (`.checks`) as pass/fail tests
 in CI.
 

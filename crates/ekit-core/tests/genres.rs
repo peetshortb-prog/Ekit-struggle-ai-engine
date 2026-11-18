@@ -5,10 +5,10 @@
 //! game, without a failed row, with only legal verbs, the same on one and on
 //! several threads, and with every verb chosen at least once.
 //!
-//! `examples/genres/pending/` holds brains that need a feature from an open
-//! pull request (squad tokens #85, schedules and needs #86, the planner
-//! #87). They do not load on main yet, so only their presence in the guides
-//! is checked here; each one's header names its pull request.
+//! `examples/genres/pending/` holds brains for the squad, routine and life
+//! calls (squad tokens, schedules and needs, the planner). The plain run
+//! below does not read those lines, so they are loaded and linted only: the
+//! one note lint gives each names the call that reads them.
 
 use std::path::{Path, PathBuf};
 
@@ -243,6 +243,24 @@ fn every_genre_brain_loads_lints_clean_and_decides() {
             .map(|(v, _)| v.as_str())
             .collect();
         assert!(never.is_empty(), "{name}: verbs never chosen: {never:?}");
+    }
+}
+
+#[test]
+fn every_pending_brain_loads_and_lints_with_only_its_call_note() {
+    let brains = brains_in(&genres_dir().join("pending"));
+    assert!(brains.len() >= 3, "examples/genres/pending/");
+    for path in &brains {
+        let b = Brain::load_path(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for w in lint(&b) {
+            assert!(
+                ["squad-only", "routine-only", "life-only"].contains(&w.code),
+                "{}: lint {}: {}",
+                path.display(),
+                w.code,
+                w.message
+            );
+        }
     }
 }
 

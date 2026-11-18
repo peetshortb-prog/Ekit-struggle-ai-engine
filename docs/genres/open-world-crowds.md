@@ -3,9 +3,9 @@
 For a single-player open world full of ambient people: thousands of
 townsfolk who wander, run errands, chat, shelter from rain, stop to watch a
 fight and flee from danger, with the ones near the camera thinking often and
-the far ones rarely. Everything here is on `main`.
+the far ones rarely.
 
-Ekit decides; the game streams NPCs in and out, paths, animates and owns the
+Fatelock decides; the game streams NPCs in and out, paths, animates and owns the
 level of detail. A crowd of followers (a family, a tour group) costs one
 leader's decision.
 
@@ -32,7 +32,7 @@ leader's decision.
    curiosity`: the archetype table's `curiosity` (0..2) makes a gawker or a
    passer-by from one file. The director sets the style per district
    (`calm`, `tense`).
-5. **Director pacing is the game's.** Ekit has no director. Yours reads the
+5. **Director pacing is the game's.** Fatelock has no director. Yours reads the
    world (a fight nearby, a chase, a festival) and writes into the rows:
    the district's style, a `spectacle` or `danger` feature, a narrower legal
    list (no `chat` during a riot), or the interrupt flag for an NPC that
@@ -48,7 +48,7 @@ leader's decision.
 `examples/genres/open-world-crowds.adapter`):
 
 ```text
-# Ekit Brain - starter ambient townsperson for an open world
+# Fatelock brain - starter ambient townsperson for an open world
 # (docs/genres/open-world-crowds.md).
 #
 # Thousands of these share one budgeted crowd: the near ones decide often,

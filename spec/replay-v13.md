@@ -1,4 +1,4 @@
-# Ekit replay file, format 13: compact recordings
+# Fatelock replay file, format 13: compact recordings
 
 Status: normative. Document revision 3 of this addendum. It extends the
 replay file of formats 1 to 12 (`replay-v7.md`, `replay-v12.md`) with a
@@ -13,13 +13,13 @@ larger than the file justifies: section 3, "Bounds") a file that is
 truncated, has bytes after its end or breaks a rule below. Through the C ABI a refused file returns
 `EKT_STATUS_INVALID_ARGUMENT` (2).
 
-## 0. Why, and the one-page check
+## 0. Overview (informative)
 
-**The request** (buyer 1, a lockstep RTS network programmer, review round
-3): a recording costs 1,216 bytes per row per tick (1.07 GB for 88 ticks of
-10,000 units, which is exactly the 1 GiB ring cap); he asks for "under 100
-bytes a row". The runtime engineer measured 11.6 MB per tick at 10,000 rows
-and found the 1,156-byte `EktNpcCandidates` row is the volume.
+**The problem.** A format-12 recording costs 1,216 bytes per row per tick:
+1.07 GB for 88 ticks of 10,000 units, which is exactly the 1 GiB ring cap.
+At 10,000 rows that is 11.6 MB per tick, and the 1,156-byte
+`EktNpcCandidates` row is most of it. The target for lockstep games is
+under 100 bytes a row.
 
 **Where the bytes go today** (measured with
 `cargo run --release -p ekit-core --example replay_size -- groups|record`,
@@ -43,7 +43,7 @@ So 95 % of a plain row is the candidate block, three quarters of it is 0
 next about 1 % of it changes. The goldens are short test battles with
 random inputs, so their inputs and decisions change far more than a game's;
 the synthetic battle (60 % of squads idle, 25 % moving, 15 % fighting) is
-the realistic case. Measured after the build (appendix A): 23.1 bytes a
+the realistic case. Measured (appendix A): 23.1 bytes a
 row at 10,000 rows, 45 to 150 for the goldens.
 
 **What reaches the target:** store each record as the XOR of its words with
@@ -61,43 +61,27 @@ codes larger than its raw words is stored raw, so the worst case is the
 format-12 size plus 16 bytes a frame and 6 a section, **about 1,216 bytes a
 row** (1,210 measured, appendix A).
 
-**The gate (feature freeze).** No existing function's signature, struct or
-size changes, and no function is added to `ekt_core.h` or
-`ekt_experimental.h`. `ekt_replay_create` and the write path have no flag
-bit or reserved word to ask for a format, so **format 13 is simply what the
-writer produces** for any log that holds a record. This is acceptable
-because (a) the 1.0 API decision (api-1.0-round3 Q3) says the replay
-file's size and layout are not part of the ABI, only the format number and
-the reader; (b) every reader in this repository (`ReplayFile`,
-`ekt_replay_check_file`, `_digest_file`, `_check_memory`, `_trim_file`,
-the desync-check kit) goes through one decoder that reads formats 1 to 13;
-(c) old files stay readable forever and `expand_replay` turns a format-13
-file back into the exact format the old writer chose, for old tools; (d)
-the buyer gets the smaller files with no code change. Exceptions kept on
-purpose: a log with **no** records is still written as format 6 (the
-"empty replay file" the Workbench's live-attach hello carries, followed by
-plain records), and `expand_replay` / the `replay_convert` example give
-old tools a format-12 file.
+**API.** No function, struct or size changed. `ekt_replay_create` and
+the write path take no format argument, so format 13 is what the writer
+produces for any log that holds a record. The replay file's size and
+layout are not part of the ABI ([api-1.0.md](../docs/api-1.0.md)); the
+format number and the reader are. Every reader in the reference engine
+(`ReplayFile`, `ekt_replay_check_file`, `_digest_file`, `_check_memory`,
+`_trim_file`, the desync-check kit) reads formats 1 to 13 through one
+decoder. Old files stay readable, and `expand_replay` turns a format-13
+file back into the exact format the older writer chose. Two exceptions: a
+log with no records is still written as format 6 (the "empty replay
+file" the Workbench's live-attach hello carries, followed by plain
+records), and `expand_replay` / the `replay_convert` example give older
+tools a format-12 file.
 
-**Where the compression happens (decision `replay13-tie-break`).** The
-log's ring holds the plain format-12 records, exactly as before this
-format: recording a call costs what it cost (a copy), allocates nothing,
-and a 1 GiB ring holds 88 ticks of 10,000 units. The frames are coded
-when the file is written (`ekt_replay_write` streams them to disk one
-record at a time; `to_bytes`, `ekt_replay_write_memory` and the trims code
-the same frames in memory) and by `upgrade_replay`. Two builds that coded
-the frames into the ring at record time missed the cost budget below
-(appendix A) and were replaced. Nothing about `ekt_replay_create`,
-`capacity_bytes` or the record calls changed.
-
-**Cost budget** (the tie-break decision). At 10,000 rows, measured
-interleaved with the format-12 build: a realistic recorded tick's median at
-most 1.5 times format 12's, p99 and every tick at most 6 ms, the worst
-case's median at most 4 ms, and the realistic file under 100 bytes a row.
-Coding in the ring met the size and (with raw key frames and a hot-section
-early-out) the worst case, but not the realistic median (2.3 to 3.4 times)
-or the 6 ms ceiling (appendix A), so the ring stays plain and the coding
-moves to the write: recording now costs exactly what format 12 costs.
+**When frames are coded.** The log's ring holds plain format-12 records,
+so recording a call costs a copy, as in format 12, allocates nothing, and
+a 1 GiB ring holds 88 ticks of 10,000 units. Frames are coded when the
+file is written (`ekt_replay_write` streams them to disk one record at a
+time; `to_bytes`, `ekt_replay_write_memory` and the trims code the same
+frames in memory) and by `upgrade_replay`. Appendix A gives the
+measurements behind this choice.
 
 **Random access.** Every frame starts with its length and a key flag, so a
 viewer or bisect tool indexes a file by hopping frame headers (16 bytes
@@ -150,8 +134,8 @@ document) is read as before. The checksum covers the header, the brain,
 the adapter and every frame, so a damaged byte that no record re-decides
 (an unused candidate slot, `dropped_before`, a report word) is refused
 too: of 2,000 files with 1 to 8 random bits flipped, 86 passed as valid
-before the checksum frame (4.3 %; the round-4 tester measured 7.4 % on
-other files), 0 after. It costs nothing at record time; writing a full
+before the checksum frame (4.3 %; 7.4 % on
+another set of files), 0 after. It costs nothing at record time; writing a full
 1 GiB ring of 88 ticks of 10,000 rows (a 20 MB file) hashes it in about
 0.1 s (`to_bytes` 0.21 s before, 0.32 s after, same machine). A frame holds exactly
 one record: its payload decodes to words (section 3) whose first word MUST
@@ -231,7 +215,7 @@ words concerned**:
 A reader that keeps these rules allocates at most: one frame's words,
 reserved once their record's length is known (at most `B + 32 n` words);
 the bases (the previous frame of each class); and the decoded records (at
-most 1 GiB of words in all). The tester's hostile files of review round 4
+most 1 GiB of words in all). Hostile files
 (one key frame of 1 to 32 MB, a section `len` of `0x0FFFFFFF` or
 `0xFFFFFFFF`, the token `z = 64, k = 0` repeated) asked the reference
 reader for 134 MB to 4.3 GB before this rule and are refused now with no
@@ -309,13 +293,13 @@ C ABI's check calls decode it. What such a tool must still change:
   the three base classes, key frames, sections, tokens and word classes,
   and the refusals listed there.
 
-## Appendix A. Measurements
+## Appendix A. Measurements and rationale (informative)
 
-Machine: the owner's Windows 11 laptop, release build (Rust 1.100.0),
-13 November 2026, **under load** (the self-hosted CI runner and other
-sessions' builds ran at the same time), so absolute times are noisy; each
-format-13 build was run **interleaved** with the format-12 build (step-0
-commit `5131936`, the same `replay_size` program) in the same minutes.
+Machine: a Windows 11 laptop, release build (Rust 1.100.0),
+13 November 2026, **under load** (other builds ran at the same time), so
+absolute times are noisy; each format-13 build was run **interleaved**
+with the format-12 build (the same `replay_size` program) in the same
+minutes.
 Command: `EKT_TICKS=300 cargo run --release -p ekit-core --example
 replay_size -- record` (and `-- compare <files>` for the goldens). Bytes
 per row: the whole file (header, brain, adapter, records) divided by rows
@@ -323,15 +307,20 @@ held times ticks held. Times are per recorded tick; "key" is the median of
 every 32nd call (a key frame where the build codes in the ring); `to_bytes`
 is producing the whole file image from the ring.
 
-Four builds:
+Two ways to code frames were measured. Coding into the ring at record
+time would keep the file image ready; coding when the file is written keeps
+recording as cheap as format 12. The budget at 10,000 rows: a realistic
+tick's median at most 1.5 times format 12's, p99 and every tick at most
+6 ms, the worst case's median at most 4 ms, the realistic file under 100
+bytes a row. Four builds:
 
-* **F12**: format 12, the plain ring (before this format).
-* **F13-ring-1**: the first format-13 build, frames coded into the ring at
-  record time, key frames token-coded (commit `f8681a8`; 2 interleaved runs).
-* **F13-ring-2**: the tie-break's step 1, the bounded attempt in the ring:
-  key frames stored raw, a hot-section early-out, a 16-word chunked
-  compare (not committed; 3 interleaved runs).
-* **F13 (taken, step 2)**: the plain ring at record time (F12's code) and
+* **F12**: format 12, the plain ring.
+* **F13-ring-1**: frames coded into the ring at record time, key frames
+  token-coded (2 interleaved runs).
+* **F13-ring-2**: frames coded into the ring, with key frames stored raw,
+  a hot-section early-out and a 16-word chunked compare (3 interleaved
+  runs).
+* **F13** (this format): the plain ring at record time (F12's code) and
   the frames coded when the file is written (3 interleaved runs).
 
 ### A.1 10,000 rows (the budget)
@@ -351,13 +340,13 @@ Four builds:
 second attempt on.)
 
 **The budget against the builds.** F13-ring-1 met the size only.
-F13-ring-2 (step 1) met the size (59.4 bytes a row, key frames included)
+F13-ring-2 met the size (59.4 bytes a row, key frames included)
 and the worst case (median 2.8 to 3.3 ms), but not the realistic median
 (2.3 to 3.4 times F12; the budget is 1.5 times), nor p99 and max at most
 6 ms (one run had p99 14.5 and a 21.9 ms tick). The floor is the compare
 itself: a delta frame reads the new record and the previous one (24 MB at
 10,000 rows), about what F12's copy costs, and the per-change work comes
-on top. So **step 2 was taken**: F13 records exactly as F12 does (the
+on top. So this format codes at write time: F13 records exactly as F12 does (the
 same medians within noise, nothing allocated) and is 53 times smaller on
 the realistic battle (23.1 bytes a row); writing the file costs a third of a second instead of
 1.5 to 2 seconds, because there is 50 times less to write. The cost is
@@ -417,5 +406,7 @@ not meetable, for the worst case (1,210).
 | Revision | Suite | Changes |
 |---|---|---|
 | 1 | 2.6.0 | Replay format 13: compact frames, `upgrade_replay` and `expand_replay`. |
-| 3 | 2.6.0 | Section 2: the `RECK` checksum frame (SHA-256 of the file before it) that every written file ends with; a file without one still reads (review round 4, tester finding 4). |
-| 2 | 2.6.0 | Section 3 "Bounds": a section, a frame and a file are refused before they decode more words than their bytes, their record's head or the 1 GiB cap allow; the decision-frame count is checked frame by frame (review round 4, tester finding 1). No file the writer wrote changes. |
+| 3 | 2.6.0 | Section 2: the `RECK` checksum frame (SHA-256 of the file before it) that every written file ends with; a file without one still reads. |
+| 2 | 2.6.0 | Section 3 "Bounds": a section, a frame and a file are refused before they decode more words than their bytes, their record's head or the 1 GiB cap allow; the decision-frame count is checked frame by frame. No file the writer wrote changes. |
+| 4 | 2.6.0 | Editorial: section 0 states the motivation as measured sizes. No format, rule, vector or decision changed. |
+| 5 | 2.6.0 | Editorial: project history removed from section 0; appendix A marked informative and states the cost budget. No format, rule, vector or decision changed. |
