@@ -1,14 +1,14 @@
 # The 1.0 C API: a small frozen core, everything else experimental
 
-Ekit (product name Fatelock) promises that its C ABI does not break. That
+Fatelock promises that its C ABI does not break. That
 promise is only worth something if it covers a surface small enough to keep
-forever. `ekt.h` has 251 functions; nobody can promise all of them. So 1.0
+forever. `ekt.h` has 255 functions; nobody can promise all of them. So 1.0
 splits the API in two:
 
 | Header | What | Promise |
 |---|---|---|
 | `include/ekt_core.h` | **The 1.0 core**: 39 functions (cap: 40) | Covered by the ABI freeze. Signatures, struct layouts and behaviour stay while `EKT_ABI_VERSION` is 1. |
-| `include/ekt_experimental.h` | Everything else (212 functions) | **Not covered by the ABI freeze.** Works and is tested, but may change or be removed in a later release (always announced in `CHANGELOG.md`). |
+| `include/ekt_experimental.h` | Everything else (216 functions) | **Not covered by the ABI freeze.** Works and is tested, but may change or be removed in a later release (always announced in `CHANGELOG.md`). |
 | `include/ekt.h` | Both, in one self-contained file | Unchanged: existing code keeps compiling. |
 
 `ekt_core.h` plus `ekt_experimental.h` declare exactly what `ekt.h` declares,

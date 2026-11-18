@@ -1,7 +1,10 @@
-# Ekit replay file (format 7) and binary brain (format 15)
+# Fatelock replay file (format 7) and binary brain (format 15)
 
-Status: normative. Document revision 2 (revision history at the end; this
-document was `replay-v5.md` in revision 1). Reference: `ekit-core`
+Status: superseded by [replay-v11.md](replay-v11.md) (replay formats 1 to
+11, binary brain formats 9 to 18), which repeats everything here. Kept as
+the format-7 document: the suite manifest and the `brain_binary/*`
+vector descriptions name it. Document revision 2 (revision history at the
+end; this document was `replay-v5.md` in revision 1). Reference: `ekit-core`
 `replay.rs` (`ReplayLog`, `ReplayFile`), `brain.rs` (`Brain::to_bytes`,
 `Brain::from_bytes`), `curve.rs` (`encode`, `decode`), `perception.rs` (the
 words of a perception record). Conformance vectors: `replay/*`,
@@ -90,7 +93,9 @@ marker missing").
 A decision is 5 words: `verb_id`, `action_id`, `target_id`, `waypoint_id`,
 `score` (f32). The report is 10 words: `rows_processed`, `rows_failed`,
 `rows_no_legal`, `trace_count`, `used_gpu`, `reserved` (0),
-`measured_cpu_ns` (low, high), `state_version` (low, high). A decision
+`measured_cpu_ns` (low, high; written as 0 by engines after 1.0.0-rc.1, so the
+same calls give the same bytes; readers ignore it), `state_version` (low,
+high). A decision
 record is `6 + raw_len + rows * (CW + 10 + M) + 10` words, `M` = 4 for
 `RECM` and 0 for `RECD`. The engine writes `RECM` for calls recorded with
 `ekt_replay_record_modes` (a brain with modes) and `RECD` for calls recorded

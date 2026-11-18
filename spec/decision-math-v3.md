@@ -1,4 +1,4 @@
-# Ekit decision math, version 3
+# Fatelock decision math, version 3
 
 Status: normative. `DECISION_MATH_VERSION = 3`, document revision 3
 (revision history in section 16). Reference: `ekit-core` `thinker.rs`

@@ -9,7 +9,7 @@ sys_includes = ["stddef.h", "stdint.h"]
 no_includes = true
 after_includes = """
 
-// Ekit engine C ABI. Conventions that hold for every function:
+// Fatelock engine C ABI. Conventions that hold for every function:
 //
 // * Return value: every function that can fail returns a EktStatus;
 //   EKT_STATUS_OK (0) is success. Treat any code you do not know as an error.
@@ -781,6 +781,29 @@ EKT_LAYOUT(offsetof(EktMemoryStats, frees) == 24);
 EKT_LAYOUT(offsetof(EktMemoryStats, custom_allocator) == 32);
 EKT_LAYOUT(offsetof(EktMemoryStats, reserved) == 36);
 EKT_LAYOUT(offsetof(EktMemoryStats, reserved_tail) == 40);
+
+EKT_LAYOUT64(sizeof(EktReplayCall) == 192);
+EKT_LAYOUT64(EKT_ALIGNOF(EktReplayCall) == 8);
+EKT_LAYOUT64(offsetof(EktReplayCall, struct_size) == 0);
+EKT_LAYOUT64(offsetof(EktReplayCall, index) == 4);
+EKT_LAYOUT64(offsetof(EktReplayCall, flags) == 8);
+EKT_LAYOUT64(offsetof(EktReplayCall, left_out) == 12);
+EKT_LAYOUT64(offsetof(EktReplayCall, rows) == 16);
+EKT_LAYOUT64(offsetof(EktReplayCall, row_stride) == 20);
+EKT_LAYOUT64(offsetof(EktReplayCall, input_len) == 24);
+EKT_LAYOUT64(offsetof(EktReplayCall, input_format) == 28);
+EKT_LAYOUT64(offsetof(EktReplayCall, candidate_count) == 32);
+EKT_LAYOUT64(offsetof(EktReplayCall, reserved) == 36);
+EKT_LAYOUT64(offsetof(EktReplayCall, state_version) == 40);
+EKT_LAYOUT64(offsetof(EktReplayCall, inputs) == 48);
+EKT_LAYOUT64(offsetof(EktReplayCall, npcs) == 56);
+EKT_LAYOUT64(offsetof(EktReplayCall, candidate_runs) == 64);
+EKT_LAYOUT64(offsetof(EktReplayCall, candidate_list) == 72);
+EKT_LAYOUT64(offsetof(EktReplayCall, chosen) == 80);
+EKT_LAYOUT64(offsetof(EktReplayCall, before) == 88);
+EKT_LAYOUT64(offsetof(EktReplayCall, after) == 96);
+EKT_LAYOUT64(offsetof(EktReplayCall, report) == 104);
+EKT_LAYOUT64(offsetof(EktReplayCall, reserved_tail) == 176);
 
 #undef EKT_LAYOUT32
 #undef EKT_LAYOUT64

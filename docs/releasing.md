@@ -1,18 +1,18 @@
-# Releasing Ekit
+# Releasing Fatelock
 
 For maintainers. How versions are numbered, what bumps which number, how a
 release is cut, and what the release workflow needs.
 
 ## The short version: rc1, then 1.0
 
-The owner does the steps marked **owner**; a helper (any maintainer, or
-Claude) does the rest. Nothing is public until step 9 (rc1) or step 15
+The release manager does the steps marked **release manager**; any
+maintainer does the rest. Nothing is public until step 9 (rc1) or step 15
 (1.0), and every step before it can be undone by closing a pull request or
 deleting a draft.
 
 **Release candidate `1.0.0-rc.1`**
 
-1. Helper: a pull request "Release 1.0.0-rc.1": `Cargo.toml` version
+1. Maintainer: a pull request "Release 1.0.0-rc.1": `Cargo.toml` version
    `1.0.0-rc.1`, `cargo update -w`, and in `CHANGELOG.md` the
    `## Unreleased` heading renamed `## 1.0.0-rc.1 (YYYY-MM-DD)` with a new
    empty `## Unreleased` above it. `scripts/check-version.sh v1.0.0-rc.1`
@@ -20,46 +20,46 @@ deleting a draft.
 2. Automatic: CI, Release checks, the Release dry run (one Linux archive,
    built twice and compared, then unpacked and run) and the README path job
    (the quickstart from a fresh clone) run on that pull request.
-3. Helper, optional: on a Windows or Linux PC, `scripts/build-release.sh
+3. Maintainer, optional: on a Windows or Linux PC, `scripts/build-release.sh
    --twice` makes the same kind of archive locally and checks it (see "One
    command" below).
-4. **Owner**: write "merge #N" once every job is green.
-5. **Owner**: tag the merge commit and push the tag (two commands, from
-   an up-to-date clone of `main`):
-   `git tag -a v1.0.0-rc.1 -m "Ekit 1.0.0-rc.1"` and
-   `git push origin v1.0.0-rc.1`.
+4. **Release manager**: merge the pull request once every job is green.
+5. **Release manager**: tag the merge commit and push the tag, from an
+   up-to-date clone of `main`. For a further candidate:
+   `git tag -a v1.0.0-rc.2 -m "Fatelock 1.0.0-rc.2"` and
+   `git push origin v1.0.0-rc.2`. (rc.1 was tagged before the rename, with
+   the message "Ekit 1.0.0-rc.1".)
 6. Automatic: the Release workflow builds every platform, writes
    `SHA256SUMS`, the SBOM and each archive's `BUILD-INFO.txt`, and creates
    a **draft pre-release**. Without certificates it says "signing
    skipped" and the files are unsigned (`BUILD-INFO.txt` says so).
-7. Helper: download the archive for one platform and `SHA256SUMS`, run
+7. Maintainer: download the archive for one platform and `SHA256SUMS`, run
    `sha256sum -c SHA256SUMS --ignore-missing`, then
    `scripts/check-archive.sh <archive>` (it checks every link of the
    archive's markdown and compiles and runs the quickstart and every
    shipped example against the archive only).
-8. **Owner**: read the draft's notes.
-9. **Owner**: press "Publish release" (it stays marked pre-release). Testers
-   and buyers get the link.
+8. **Release manager**: read the draft's notes.
+9. **Release manager**: press "Publish release" (it stays marked pre-release).
 
-**Release 1.0.0** (after testers have used rc1; a fix found in rc1 is a new
+**Release 1.0.0** (after rc1 has been in use; a fix found in rc1 is a new
 pull request and, if it is large, an `rc.2` by the same steps)
 
-10. Helper: a pull request "Release 1.0.0": version `1.0.0`, `cargo update
+10. Maintainer: a pull request "Release 1.0.0": version `1.0.0`, `cargo update
     -w`, `## Unreleased` renamed `## 1.0.0 (YYYY-MM-DD)`; that section must
     not be empty (list what changed since rc.1, or "No change since
     1.0.0-rc.1").
-11. **Owner**: "merge #N" when green.
-12. **Owner**, if the certificates exist by then: add the signing secrets
+11. **Release manager**: merge it when every job is green.
+12. **Release manager**, if the certificates exist by then: add the signing secrets
     (table "Secrets" below). Without them 1.0 ships unsigned like rc1.
-13. **Owner**: `git tag -a v1.0.0 -m "Ekit 1.0.0"` and `git push origin
+13. **Release manager**: `git tag -a v1.0.0 -m "Fatelock 1.0.0"` and `git push origin
     v1.0.0`.
-14. Automatic and helper: as steps 6 and 7 (a normal draft, not a
+14. Automatic and maintainer: as steps 6 and 7 (a normal draft, not a
     pre-release).
-15. **Owner**: publish the draft; then any store upload (Unity Asset
+15. **Release manager**: publish the draft; then any store upload (Unity Asset
     Store, Fab, the plugin packages of the Workbench release) with the
-    owner's store accounts.
+    project's store accounts.
 
-Only the owner can: merge, push a tag, publish a release, buy a signing
+Only the release manager can: merge, push a tag, publish a release, buy a signing
 certificate and add its secrets, and upload to a store. Nothing in the
 scripts signs, tags, uploads or publishes.
 
@@ -222,12 +222,12 @@ on pull requests.
 4. **Merge it**, check that the C ABI jobs (`c-abi-release` on `main`) are
    green on the commit being tagged, then tag the merge commit and push the
    tag:
-   `git tag -a vX.Y.Z -m "Ekit X.Y.Z" && git push origin vX.Y.Z`.
+   `git tag -a vX.Y.Z -m "Fatelock X.Y.Z" && git push origin vX.Y.Z`.
    A pre-release is `vX.Y.Z-rc.1`: the crate version is `X.Y.Z-rc.1`
    (semver), and the release is drafted as a pre-release. A tag that does
    not match the crate version (for example `v1.0.0-rc.1` pushed while
    `Cargo.toml` still says `0.1.0`) stops the workflow at its first job:
-   nothing is built and no draft is made; the owner deletes the tag
+   nothing is built and no draft is made; the release manager deletes the tag
    (`git push origin :refs/tags/v1.0.0-rc.1`) and bumps first.
 5. **The Release workflow** builds every target, signs where the secrets are
    set, writes `SHA256SUMS`, the SBOM (`scripts/sbom.py`, every feature and
@@ -321,4 +321,4 @@ token is needed.
   form). Until then the version is in `BUILD-INFO.txt` and the archive's
   name, and `ekt_abi_version()` gives the C ABI.
 - PDB or symbol map, Control Flow Guard, CMake / pkg-config descriptors:
-  open (runtime engineer, review round 4, m9).
+  open.

@@ -1,6 +1,6 @@
 [package]
 name = "ekit-core"
-description = "Ekit core: the deterministic NPC decision engine (text brains, CPU thinker, crowds, life, perception, replay), with an optional wgpu profile."
+description = "Fatelock core: the deterministic NPC decision engine (text brains, CPU thinker, crowds, life, perception, replay), with an optional wgpu profile."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

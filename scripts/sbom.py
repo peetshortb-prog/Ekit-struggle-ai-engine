@@ -251,7 +251,7 @@ def main():
                 "bom-ref": "pkg:cargo/ekit-ffi@%s" % ffi["version"],
                 "name": "ekt",
                 "version": version,
-                "description": "Ekit C library (ekit-ffi); %s; %s" % (variant, scope),
+                "description": "Fatelock C library (ekit-ffi); %s; %s" % (variant, scope),
                 "licenses": [{"expression": ffi.get("license") or "MIT OR Apache-2.0"}],
             },
         },

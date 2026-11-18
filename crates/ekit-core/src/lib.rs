@@ -103,6 +103,7 @@ pub mod squad;
 pub mod statehash;
 mod suggest;
 pub mod swap;
+pub mod system1;
 pub mod tensor;
 pub mod thinker;
 pub mod train;
@@ -149,6 +150,10 @@ pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};
 pub use statehash::decisions_hash;
 pub use swap::{BrainSlots, StageReport};
+pub use system1::{
+    unit_with_legal_ops, System1Config, System1Decision, System1Engine, System1Report, System1Unit,
+    System1Why,
+};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
     apply_decisions, legal_slot, q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun,

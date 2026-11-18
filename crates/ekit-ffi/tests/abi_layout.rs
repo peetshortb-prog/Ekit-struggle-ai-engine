@@ -123,6 +123,7 @@ fn items() -> Vec<Item> {
         struct EktCensusInfo { population, param_count, style_count, archetype_count, seed, digest, names_bytes, unfilled_rules, unfilled_npcs, reserved_tail }
         struct EktAllocator { malloc_fn, realloc_fn, free_fn, user, reserved_tail }
         struct EktMemoryStats { bytes_live, bytes_peak, allocations, frees, custom_allocator, reserved, reserved_tail }
+        struct EktReplayCall { struct_size, index, flags, left_out, rows, row_stride, input_len, input_format, candidate_count, reserved, state_version, inputs, npcs, candidate_runs, candidate_list, chosen, before, after, report, reserved_tail }
     }
 }
 
@@ -145,12 +146,13 @@ const THINK_ARGS_32: &[(&str, usize)] = &[
 ];
 
 /// The files of `src/` that declare `#[repr(C)]` types, in table order.
-const SOURCES: [&str; 5] = [
+const SOURCES: [&str; 6] = [
     include_str!("../src/lib.rs"),
     include_str!("../src/remote.rs"),
     include_str!("../src/sync.rs"),
     include_str!("../src/census.rs"),
     include_str!("../src/console.rs"),
+    include_str!("../src/replay_reader.rs"),
 ];
 
 /// The `#[repr(C)]` types and their `pub` fields as `src/` declares them,
@@ -229,6 +231,7 @@ const POINTER_SIZED: &[&str] = &[
     "EktRemoteOptions",
     "EktCensusBuffers",
     "EktAllocator",
+    "EktReplayCall",
 ];
 
 /// The layout checks for the end of `ekt.h`: size and every field offset of

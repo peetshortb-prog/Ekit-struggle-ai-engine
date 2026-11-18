@@ -2,11 +2,11 @@
 
 For a shooter whose enemies fight in squads: they take cover, suppress,
 flank, reload behind something solid, and do not all rush the player at
-once. The starter brain and the token pattern below work on `main`; squad
-tokens, roles and target hysteresis inside the brain are **coming in PR
-#85** (`squad-coordination`).
+once. The starter brain keeps tokens and target hysteresis in the game; a
+second brain moves squad tokens, roles and target hysteresis into the
+brain.
 
-Ekit picks the verb, the target and the waypoint for every soldier in one
+Fatelock picks the verb, the target and the waypoint for every soldier in one
 batch call. The game nominates cover spots and flank routes (as waypoints
 with costs), runs the animation and the shooting, and decides who may
 attack.
@@ -28,17 +28,17 @@ attack.
    it: a flank is carried through and not restarted at once. `min_commit 2`
    on `attack` and `reload`: a burst or a reload is not cut short. These
    read the verb clock the game sends (`verb_age_pulses`, `prev_verb_id`).
-4. **Attack tokens: only N attack at once.** On `main` the game owns the
-   pool: it lists `attack` as legal only for soldiers holding a token, so
-   no score can get round it. **Coming in PR #85**: `token attack_player
+4. **Attack tokens: only N attack at once.** In the starter brain the game
+   owns the pool: it lists `attack` as legal only for soldiers holding a token, so
+   no score can get round it. In the brain instead: `token attack_player
    max 2`, `needs_token attack_player` and `token_priority` in the brain,
    decided inside one `ekt_thinker_think_squad` batch: holders keep their
    token while they still want it, the rest go by score, and a soldier
    denied a token re-picks its next-best verb in the same call.
-5. **Roles and target hysteresis.** On `main`: a role is a style (`styles =
+5. **Roles and target hysteresis.** In the starter brain a role is a style (`styles =
    disciplined, reckless`) or a narrower legal list, and target hysteresis
    is a small bonus the game adds to the `target_scores` entry of last
-   pulse's target. **Coming in PR #85**: `role leader max 1 prefer
+   pulse's target. In the brain instead: `role leader max 1 prefer
    leadership`, `only_role`, `role_bias`, `role_switch_cost`, and
    `target_switch_cost` / `target_keep_bonus` / `target_min_commit` so a
    soldier stops ping-ponging between two equally good enemies.
@@ -52,15 +52,15 @@ attack.
 `examples/genres/squad-shooter.adapter`):
 
 ```text
-# Ekit Brain - starter squad member for a cover shooter
+# Fatelock brain - starter squad member for a cover shooter
 # (docs/genres/squad-shooter.md).
 #
-# Works on main today. Attack tokens are the game's: it keeps a pool per
+# Here attack tokens are the game's: it keeps a pool per
 # player (say 2) and lists 'attack' as legal only for the soldiers holding
 # one, so at most two soldiers ever attack at once; the others suppress,
 # flank or hold cover. Target hysteresis is the game's too: it adds a small
 # bonus to the target_scores entry of the target a soldier aimed at last
-# pulse. (PR #85 moves both into the brain: see
+# pulse. (Both can live in the brain instead: see
 # examples/genres/pending/squad-shooter-tokens.brain.)
 #
 # Features (0..1 unless noted):
@@ -153,18 +153,15 @@ style reckless
 `gallery/squad_soldier/` is a second, tested soldier with `regroup`,
 `advance` and an objective feature.
 
-## With PR #85: tokens, roles and hysteresis in the brain
+## Tokens, roles and hysteresis in the brain
 
-**Coming in PR #85.** `examples/genres/pending/squad-shooter-tokens.brain`
-loads and lints on the `squad-coordination` branch (the only lint note is
-`squad-only`: the squad lines are read by `ekt_thinker_think_squad` alone).
-It does not load on `main`.
+`examples/genres/pending/squad-shooter-tokens.brain` loads and lints (the
+only lint note is `squad-only`: the squad lines are read by
+`ekt_thinker_think_squad` alone).
 
 ```text
-# Ekit Brain - the squad member of examples/genres/squad-shooter.brain with
-# squad coordination in the brain. NEEDS PR #85 (squad-coordination, brain
-# format 16); it does not load on main yet, so tests/genres.rs skips the
-# pending/ folder.
+# Fatelock brain - the squad member of examples/genres/squad-shooter.brain with
+# squad coordination in the brain (brain format 16).
 #
 # Decided with ekt_thinker_think_squad (one EktSquadRow per soldier, kept
 # by the game beside its decision). Every other think call ignores the
@@ -260,7 +257,7 @@ action retreat
 
 ## The loop, per pulse
 
-On `main`, with game-side tokens and hysteresis:
+With game-side tokens and hysteresis (the starter brain):
 
 ```c
 /* At load */
@@ -315,7 +312,7 @@ for (i = 0; i < n; i++) perform(&soldiers[i], &live[i]);
 The target bonus goes into `target_scores`, which adds to the score of
 every verb aimed at that target, so keep it small (here 0.3).
 
-**Coming in PR #85**: drop the token and hysteresis code. Keep one
+With the squad brain, drop the token and hysteresis code. Keep one
 `EktSquadRow` per soldier beside its decision (start it with
 `ekt_squad_row_default(squad_id, &row)`; a zeroed row is not the default),
 leave `attack` legal for everyone, and call
@@ -365,18 +362,19 @@ check every_soldier_gets_a_turn
 
 "Never more than two attackers at once" is a count across soldiers in one
 pulse, which a `.checks` rule does not express (a rule judges rows and each
-NPC's timeline). On `main` it holds by construction (the legal list); with
-PR #85 the squad test asserts it (`crates/ekit-core/tests/squad.rs` on that
-branch). The last rule is the fairness side. On `main`, where `attack` is
-legal only while a soldier holds a token, it checks that a token is used;
+NPC's timeline). With the starter brain it holds by construction (the
+legal list); with the squad brain the squad test asserts it
+(`crates/ekit-core/tests/squad.rs`). The last rule is the fairness side.
+With the starter brain, where `attack` is legal only while a soldier holds
+a token, it checks that a token is used;
 whether your grant rotates the tokens fairly is the grant's own test. With
-PR #85, `attack` is legal for every soldier, so the same rule checks that
+the squad brain, `attack` is legal for every soldier, so the same rule checks that
 nobody is starved of attack turns.
 
 ## Record and replay a bug
 
-- Record each think call with `ekt_replay_record` (with PR #85,
-  `ekt_replay_record_squad`, which also stores every squad row before and
+- Record each think call with `ekt_replay_record` (with the squad
+  brain, `ekt_replay_record_squad`, which also stores every squad row before and
   after, so tokens, roles and targets re-decide too).
 - Write the ring when a tester reports "they all charged at once" or "he
   reloaded in the open", and open it with `ekit-view`. The NPC timeline
@@ -391,9 +389,9 @@ nobody is starved of attack turns.
 
 - **Grant game-side tokens before the think call, from last pulse's
   decisions.** A soldier granted a token may still pick another verb that
-  pulse; release it next pulse. The token is then idle for one pulse; PR
-  #85 removes that gap by re-picking inside the batch.
-- **Order matters for your grant, not for Ekit.** Ekit decides each row
+  pulse; release it next pulse. The token is then idle for one pulse; the
+  squad brain removes that gap by re-picking inside the batch.
+- **Order matters for your grant, not for Fatelock.** Fatelock decides each row
   the same in any order, but a grant that walks a hash map does not.
   Grant in id order with an explicit tie-break.
 - **`consider` vetoes beat the supervisor.** A verb vetoed by a `consider`
@@ -408,7 +406,7 @@ nobody is starved of attack turns.
 
 ## Performance
 
-From [MEASUREMENTS.md](../../MEASUREMENTS.md): on the owner's Windows PC,
+From [MEASUREMENTS.md](../../MEASUREMENTS.md): on a Windows PC,
 the preliminary Bannerlord II mod (300-500 soldiers in 7-8 formations,
 128-512 decision rows per frame) spent 0.3-0.6 ms per frame in the engine;
 the frame-rate gap in that run came from the mod's own work (gathering

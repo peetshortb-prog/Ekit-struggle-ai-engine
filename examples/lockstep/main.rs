@@ -1,7 +1,7 @@
-//! Ekit lockstep demo: N peers, one deterministic battle, zero desyncs.
+//! Fatelock lockstep demo: N peers, one deterministic battle, zero desyncs.
 //!
 //! Every peer (a thread here, a machine in a game) runs the same toy battle:
-//! 200 units in two teams, integer physics, and Ekit deciding every unit
+//! 200 units in two teams, integer physics, and Fatelock deciding every unit
 //! every tick (`examples/sample_role.brain`: goals, plans, interrupts and
 //! styles, with a `LifeTable` per peer). Peers exchange **only player
 //! inputs** (a scripted command stream: rally point and stance per player),

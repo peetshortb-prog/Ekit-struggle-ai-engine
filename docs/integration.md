@@ -1,12 +1,22 @@
 # Integration guide: the C API
 
-For the programmer who wires Ekit into a game or engine. If you have not run
+For the programmer who wires Fatelock into a game or engine. If you have not run
 a decision yet, do the [10-minute quickstart](quickstart.md) first. The brain
 language itself is in the [designer guide](designer-guide.md); the exact
 determinism promise in [determinism.md](determinism.md).
 
 Everything here is the **stable CPU decision core** unless it sits under
 [Experimental](#experimental-gpu-and-helper-process).
+
+**If you read only one section.** A first integration needs these, in order:
+
+- [1. Build and link](#1-build-and-link): the archives, the header, what to link.
+- [2. Conventions of the C API](#2-conventions-of-the-c-api): status codes, errors, handles.
+- [3. The decision loop](#3-the-decision-loop): one `ekt_think` call per tick, with
+  [rows in](#rows-in-ektnpccandidates) and [decisions out](#decisions-out-ektdecision).
+- [4. Threading](#4-threading): which handles may be shared between threads.
+- [7. Replays and training logs](#7-replays-and-training-logs): record calls so a bug report replays on your PC.
+- [9. Stability: C ABI 1](#9-stability-c-abi-1): what will not change.
 
 ## 1. Build and link
 
@@ -103,10 +113,23 @@ These hold for every function and are repeated at the top of `ekt.h`:
 ## 3. The decision loop
 
 ```c
+/* Every call that can fail returns an EktStatus; stop at the first error. */
+#define CHECK(expr)                                                     \
+    do {                                                                \
+        EktStatus s_ = (expr);                                          \
+        if (s_ != EKT_STATUS_OK) {                                      \
+            char msg_[256];                                             \
+            ekt_last_error_message(msg_, sizeof msg_);                  \
+            fprintf(stderr, "%s failed: %s (%s)\n", #expr,              \
+                    ekt_status_str((int32_t)s_), msg_);                 \
+            return 1;                                                   \
+        }                                                               \
+    } while (0)
+
 EktBrain *brain; EktAdapter *adapter; EktThinker *thinker;
-ekt_brain_load_file("soldier.brain", &brain);
-ekt_adapter_load_file("soldier.adapter", brain, &adapter);
-ekt_thinker_create(brain, 512, 32, 1, &thinker);  /* max_batch, max_trace, 1 thread */
+CHECK(ekt_brain_load_file("soldier.brain", &brain));
+CHECK(ekt_adapter_load_file("soldier.adapter", brain, &adapter));
+CHECK(ekt_thinker_create(brain, 512, 32, 1, &thinker));  /* max_batch, max_trace, 1 thread */
 /* each frame: fill rows and candidates, then */
 EktThinkArgs a;
 memset(&a, 0, sizeof a);              /* every option off */
@@ -122,8 +145,10 @@ a.out_traces = traces;
 a.max_traces_out = 32;
 a.out_report = &report;
 a.state_version = state_version;
-ekt_think(thinker, &a);
-ekt_decisions_apply(&report, state_version, fresh, live, n);
+CHECK(ekt_think(thinker, &a));
+/* OK means the call ran; a row can still fail alone and keep its last decision. */
+if (report.rows_failed + report.rows_nonfinite == a.batch_rows) return 1;  /* none decided */
+CHECK(ekt_decisions_apply(&report, state_version, fresh, live, n));
 ```
 
 Here `rows` is an `EktTensorView` over `n * fields` raw game floats (or
@@ -709,7 +734,7 @@ does not have to be made the first time:
   (decisions), `RECM` (decisions with modes) or `RECP` (perception) read as
   big-endian ASCII (`0x52454344`, `0x5245434d`, `0x52454350`); those are
   frozen too. The separate,
-  commercial Ekit Workbench builds on these files: a decision viewer and
+  commercial Fatelock Workbench builds on these files: a decision viewer and
   designers' rules (`.checks`) run as pass/fail decision tests in CI.
 - **Replays of life (format 8; 11 with the planner).** A call on the life path records too, so a
   companion, a schedule or a Nemesis-style NPC re-decides from a bug report
@@ -783,6 +808,86 @@ does not have to be made the first time:
   (`charge = hp - threat`, `hide = threat - 0.5`) and earns more on held-out
   situations. This is how NPCs that play against each other can improve:
   log the fights, train offline, hot-swap the result.
+
+### Reading a recording back (experimental)
+
+This section is the specification of the `ekt_replay_reader_*` calls
+(`ekt_experimental.h`, not covered by the ABI freeze; requested by the
+`warband` game, which carried its own reader of the file bytes). They hand
+back the calls a recording holds, one at a time, so a game can play a fight
+again from its recording without parsing the format. No format changed: the
+reader reads every replay format the checker reads (1 to 13) and upgrades
+old files itself, as `ekt_replay_check_file` does.
+
+```c
+EktReplayReader *rd = NULL;
+if (ekt_replay_reader_open_file("fight.ekreplay", &rd) != EKT_STATUS_OK) { /* refused */ }
+for (;;) {
+    EktReplayCall call;
+    uint32_t has = 0;
+    memset(&call, 0, sizeof call);
+    call.struct_size = sizeof call;
+    if (ekt_replay_reader_next(rd, &has, &call) != EKT_STATUS_OK || !has) break;
+    /* call.rows rows: call.inputs (call.input_len floats), call.npcs,
+       call.before, call.after, call.candidate_runs / candidate_list /
+       chosen when the call scored candidates, call.report */
+}
+ekt_replay_reader_destroy(rd);
+```
+
+- **Open.** `ekt_replay_reader_open_file(path, &rd)` or
+  `ekt_replay_reader_open_memory(bytes, len, &rd)` (the reader keeps no
+  pointer to `bytes`). Both read and decode the whole file at once: off the
+  pulse, like `ekt_replay_check_file`; they allocate the file and its
+  decoded calls (about the size of the file expanded to format 12). A file
+  that cannot be read, is truncated, corrupt or not a replay returns
+  `EKT_STATUS_INVALID_ARGUMENT` with a message and `rd` NULL, the status
+  `ekt_replay_check_file` returns for the same file; nothing panics across
+  the ABI.
+- **Step.** `ekt_replay_reader_next(rd, &has, &call)` fills a caller-owned
+  `EktReplayCall` whose `struct_size` the caller set (a smaller size is
+  refused with nothing written, `has` included; the library writes its own
+  size back). `has` is
+  1 for a call, oldest first, and 0 after the last (then `call` is all 0 and
+  stays so). Perception records and life events between calls are not
+  calls; the next call says they were there.
+- **What a call holds.** `index`, `rows`, `row_stride`, `state_version`,
+  `input_format` (`EKT_INPUT_*`; fixed-point rows are handed back as the
+  engine converted them to `float`), `inputs` (`input_len` floats), `npcs`
+  (one `EktNpcCandidates` a row), `before` and `after` (one `EktDecision` a
+  row), `candidate_runs` (one a row) and `candidate_list`
+  (`candidate_count`) when the call scored candidates, `chosen` (each row's
+  index in its run, `EKT_NO_ID` for none) when it was recorded, and the
+  `report` as recorded (`measured_cpu_ns` 0 in recordings after
+  1.0.0-rc.1; `used_threads`, `think_options`, `rows_nonfinite` 0). The
+  arrays belong to the reader and stay valid until the next call on it
+  (`next` or `destroy`). That is the only promise: today they last until
+  `destroy`, but a later reader may stream the file, so copy what you keep.
+  An empty array is NULL. `EktReplayCall` has the platform's C layout; the
+  header checks it on 64-bit targets, and with 32-bit pointers (WebAssembly,
+  32-bit ARM) the pointer fields sit at other offsets, with no pads added.
+- **Threads and memory.** A reader is a handle like any other: use it from
+  one thread at a time (two readers may run on two threads). Its memory,
+  the file and its decoded calls, comes from the allocator given to
+  `ekt_set_allocator` when there is one.
+- **Flags and what is left out.** `flags` holds `EKT_REPLAY_RECORD_*`
+  bits: `THINK` (recorded by `ekt_replay_record_think` with an option; a
+  call without one is a plain record), `CANDIDATES`, `CHOSEN`, `CHECKED`,
+  and the parts this first version does not hand back: `OUTCOMES`,
+  `MODES`, `LIFE` (life call or life events), `SQUAD`, `ROUTINE`,
+  `PERCEPTION`, and `FIXED_POINT` (the call was given Q16.16 or Q48.16
+  rows: `inputs` holds them converted to `float`, the integers are not
+  handed back). Those are also in `left_out`, so nothing is dropped
+  silently: a call with `left_out` 0 is handed back whole. Its rows and
+  decisions are handed back either way.
+- **Tests.** `crates/ekit-ffi/tests/replay_reader.rs` reads every
+  conformance replay (`conformance/vectors/replay`, formats 1 to 13) and
+  golden battle back: each opens exactly when the core decodes it, and
+  each that re-decides bit for bit without life state reads back to the
+  digest `ekt_replay_digest_file` gives. It also cuts a recording at every
+  byte (each cut refused) and flips bytes through it (refused or read,
+  never a panic). `examples/c/replay_check.c` reads every file it checks
+  back through these calls.
 
 ## 8. Hot-swap
 
@@ -878,7 +983,7 @@ it at 1; only a breaking change would make it 2.
   look-alike value); `ekt_remote_slots_destroy` returns the host's unload
   error. Boolean outputs are `uint32_t`.
 
-Format versions in brief: brain format 18 (older binary brains still load),
+Format versions in brief: brain format 19 (older binary brains still load),
 replay format 13 (compact frames, written for every log that holds a
 record; an empty log is the format-6 file; `expand_replay` gives the
 format the older writer chose: 12 with `ekt_think` records with options,

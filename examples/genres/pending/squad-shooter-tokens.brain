@@ -1,7 +1,5 @@
-# Ekit Brain - the squad member of examples/genres/squad-shooter.brain with
-# squad coordination in the brain. NEEDS PR #85 (squad-coordination, brain
-# format 16); it does not load on main yet, so tests/genres.rs skips the
-# pending/ folder.
+# Fatelock brain - the squad member of examples/genres/squad-shooter.brain with
+# squad coordination in the brain (brain format 16).
 #
 # Decided with ekt_thinker_think_squad (one EktSquadRow per soldier, kept
 # by the game beside its decision). Every other think call ignores the

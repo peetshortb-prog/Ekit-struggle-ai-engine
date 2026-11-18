@@ -1,7 +1,5 @@
-# Ekit Brain - the colonist of examples/genres/colony-life-sim.brain with
-# needs and a schedule in the brain. NEEDS PR #86
-# (schedules-needs-hierarchy, brain format 16); it does not load on main
-# yet, so tests/genres.rs skips the pending/ folder.
+# Fatelock brain - the colonist of examples/genres/colony-life-sim.brain with
+# needs and a schedule in the brain (brain format 17).
 #
 # Needs live in the game's EktRoutineRow (needs[0..8], 0 = satisfied,
 # 1 = desperate); the engine steps them every decided pulse

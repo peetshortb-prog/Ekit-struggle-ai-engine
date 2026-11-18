@@ -535,7 +535,7 @@ pub unsafe extern "C" fn ekt_sync_record_f64s(
     })
 }
 
-/// Put this tick's Ekit decisions on channel `channel_id`, so the AI and
+/// Put this tick's Fatelock decisions on channel `channel_id`, so the AI and
 /// the game state share one timeline. `flags` 0: one record per row (kind
 /// decision: verb, action, target, waypoint, score), for `entity_ids[r]`,
 /// or row index `r` when `entity_ids` is NULL. `EKT_SYNC_DECISIONS_AIHASH`:
