@@ -73,7 +73,7 @@
 //! difference is ([`Divergence::verdict`]): `not the AI: game state channel
 //! 'physics' differs first, field 'vy'`, or `the AI: decision channel 'ai'
 //! differs first, entity 7`. A channel's role is inferred from its records:
-//! one holding Ekit decision or AI-hash records is the AI's, any other
+//! one holding Fatelock decision or AI-hash records is the AI's, any other
 //! channel with records is game state.
 //!
 //! The `.ekitsync` byte layout is in [`file`] and `docs/sync-tracer.md`; the
@@ -143,7 +143,7 @@ pub const KIND_I64: u16 = 4;
 pub const KIND_F32: u16 = 5;
 /// Record kind: `f64` elements by their bits, little-endian.
 pub const KIND_F64: u16 = 6;
-/// Record kind: one Ekit decision row, 20 bytes: `verb_id`, `action_id`,
+/// Record kind: one Fatelock decision row, 20 bytes: `verb_id`, `action_id`,
 /// `target_id`, `waypoint_id` (u32 LE each), `score` (f32 bits LE).
 pub const KIND_DECISION: u16 = 7;
 /// Record kind: one EKIT-AIHASH v1 of a tick's decisions (u64 LE).

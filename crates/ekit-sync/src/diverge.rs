@@ -68,9 +68,9 @@ pub enum Culprit {
     /// Nothing differs (or the files share no tick).
     None,
     /// A game state channel differs first (a channel with records, none of
-    /// them Ekit decision or AI-hash records): not the AI.
+    /// them Fatelock decision or AI-hash records): not the AI.
     Host,
-    /// An AI channel differs first (it holds Ekit decision or AI-hash
+    /// An AI channel differs first (it holds Fatelock decision or AI-hash
     /// records).
     Ai,
     /// The channel holds no records in either file (hash-only mode, or
@@ -396,7 +396,7 @@ pub fn first_divergence(a: &SyncFile, b: &SyncFile) -> Divergence {
 }
 
 /// A channel's role in a comparison of `a` and `b`, inferred from the
-/// records of both: [`Culprit::Ai`] when either holds Ekit decision or
+/// records of both: [`Culprit::Ai`] when either holds Fatelock decision or
 /// AI-hash records on it, [`Culprit::Host`] for any other records, else
 /// [`Culprit::Unknown`].
 fn role_of(a: &SyncFile, b: &SyncFile, id: u32) -> Culprit {
@@ -492,11 +492,11 @@ impl Divergence {
         match self.culprit {
             Culprit::Host => format!(
                 "VERDICT: not the AI: game state channel {name} differs first{at}\n  \
-                 (channel {name} holds no Ekit decision records, so it is taken for game state)"
+                 (channel {name} holds no Fatelock decision records, so it is taken for game state)"
             ),
             Culprit::Ai => {
                 let why = format!(
-                    "\n  (channel {name} holds Ekit decision or AI-hash records, so it is taken for the AI's)"
+                    "\n  (channel {name} holds Fatelock decision or AI-hash records, so it is taken for the AI's)"
                 );
                 if !game_state_agrees_before(a, b, self.channel, self.tick) {
                     return format!(
