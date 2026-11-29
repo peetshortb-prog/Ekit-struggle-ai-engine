@@ -6,7 +6,7 @@ use crate::clock::Instant;
 
 use crate::brain::{
     Brain, Scoring, MAX_LEGAL_VERBS, MAX_NAME_BYTES, MAX_STYLES, MAX_TARGETS, MAX_TARGET_FEATURES,
-    MAX_WAYPOINTS, NO_ID,
+    MAX_TOTAL_TARGET_FEATURES, MAX_WAYPOINTS, NO_ID,
 };
 use crate::curve::MAX_CURVES;
 
@@ -26,10 +26,10 @@ mod why;
 
 use args::Extras;
 pub use args::{
-    q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun, CandidateSet, Inputs, ThinkArgs,
-    ThinkOut, MAX_RUN_CANDIDATES, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
-    THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES, THINK_OPTION_ROUTINE,
-    THINK_OPTION_SQUAD,
+    q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun, CandidateSet, ExtraTargetFeatures,
+    Inputs, ThinkArgs, ThinkOut, MAX_RUN_CANDIDATES, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING,
+    OUTCOME_SUCCEEDED, THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES,
+    THINK_OPTION_ROUTINE, THINK_OPTION_SQUAD, THINK_OPTION_TARGET_SIDE,
 };
 pub use why::*;
 
@@ -625,7 +625,7 @@ pub struct CpuThinker {
     /// One fixed-point row converted to `f32` (`MAX_BRAIN_IO` wide at least).
     conv_row: Vec<f32>,
     /// Per verb, its non-zero target weights as `(feature k, weight)`, packed:
-    /// verb `v` owns `tw_pairs[v * MAX_TARGET_FEATURES..][..tw_len[v]]`.
+    /// verb `v` owns `tw_pairs[v * MAX_TOTAL_TARGET_FEATURES..][..tw_len[v]]`.
     /// Rebuilt at the start of every call (the brain may change between calls).
     tw_pairs: Vec<(u8, f32)>,
     /// Beside each `tw_pairs` entry: the index of its target-line curve in
@@ -903,10 +903,13 @@ impl CpuThinker {
                 0.0f32,
             )?,
             tw_pairs: try_filled(
-                mul(mul(MAX_STYLES, a)?, MAX_TARGET_FEATURES)?,
+                mul(mul(MAX_STYLES, a)?, MAX_TOTAL_TARGET_FEATURES)?,
                 (0u8, 0.0f32),
             )?,
-            tw_curve: try_filled(mul(mul(MAX_STYLES, a)?, MAX_TARGET_FEATURES)?, u16::MAX)?,
+            tw_curve: try_filled(
+                mul(mul(MAX_STYLES, a)?, MAX_TOTAL_TARGET_FEATURES)?,
+                u16::MAX,
+            )?,
             tw_len: try_filled(mul(MAX_STYLES, a)?, 0u8)?,
             row_style: try_filled(b, 0u8)?,
             scored_rows: 0,
@@ -1536,6 +1539,7 @@ impl CpuThinker {
         lo: usize,
         hi: usize,
         cset: Option<&args::CandidateSet<'_>>,
+        extra: Option<ExtraTargetFeatures<'_>>,
     ) {
         let a = brain.action_count() as usize;
         let f = brain.input_count() as usize;
@@ -1569,12 +1573,13 @@ impl CpuThinker {
             let weight = brain.layer_bias_styled(st, 0).unwrap_or(&[]);
             if let Some(cs) = cset {
                 // Candidate scoring: the row's run replaces its target slots.
+                let first = cs.runs[r].first as usize;
                 let list = cs.row(r);
                 #[allow(clippy::needless_range_loop)] // `v` also indexes the style's tables
                 for v in 0..a {
                     let n = self.tw_len[sbase + v] as usize;
-                    let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
-                    let pcurves = &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                    let pairs = &self.tw_pairs[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..n];
+                    let pcurves = &self.tw_curve[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..n];
                     let base = row[v];
                     let mut slot = u16::MAX;
                     let mut best = 0.0f32;
@@ -1592,7 +1597,12 @@ impl CpuThinker {
                         } else {
                             let mut p = base;
                             for (&(k, _), &ci) in pairs.iter().zip(pcurves) {
-                                let x = c.features[k as usize];
+                                let k = k as usize;
+                                let x = if k < MAX_TARGET_FEATURES {
+                                    c.features[k]
+                                } else {
+                                    extra.map_or(0.0, |ex| ex.cand_val(first + i, k))
+                                };
                                 let y = tcurves.get(ci as usize).map_or(x, |cv| cv.kind.apply(x));
                                 p *= crate::brain::consideration_factor(y, self.cons_mod[v]);
                             }
@@ -1640,8 +1650,8 @@ impl CpuThinker {
                 if n == 0 {
                     bt[v] = plain_slot;
                 } else {
-                    let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
-                    let pcurves = &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                    let pairs = &self.tw_pairs[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..n];
+                    let pcurves = &self.tw_curve[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..n];
                     let base = row[v];
                     let mut slot = u8::MAX;
                     let mut best = 0.0f32;
@@ -1654,7 +1664,12 @@ impl CpuThinker {
                             &cand.target_features[t * MAX_TARGET_FEATURES..][..MAX_TARGET_FEATURES];
                         let mut p = base;
                         for (&(k, _), &ci) in pairs.iter().zip(pcurves) {
-                            let x = tfs[k as usize];
+                            let k = k as usize;
+                            let x = if k < MAX_TARGET_FEATURES {
+                                tfs[k]
+                            } else {
+                                extra.map_or(0.0, |ex| ex.row_val(r, t, k))
+                            };
                             let y = tcurves.get(ci as usize).map_or(x, |c| c.kind.apply(x));
                             p *= crate::brain::consideration_factor(y, self.cons_mod[v]);
                         }
@@ -1853,6 +1868,7 @@ impl CpuThinker {
             && batch_rows <= self.max_batch
             && brain.num_layers() == self.num_layers
             && shape_sig(brain) == self.layer_sig
+            && brain.target_feature_names().len() <= MAX_TARGET_FEATURES
             && candidates.len() == b
             && out_decisions.len() == b
             && adapter.is_none_or(|ad| {
@@ -2353,6 +2369,9 @@ impl CpuThinker {
             }
         }
         let row_w = if adapter.is_some() { row_stride } else { fc };
+        let extra = ext.target_features_extra;
+        ExtraTargetFeatures::validate(extra, brain, b, ext.candidates.as_ref())?;
+        let extra = extra.filter(|e| e.count > 0);
         let outcomes = ext.outcomes;
         let outcome = |r: usize| outcomes.map_or(OUTCOME_NONE, |o| o[r]);
         let cset = ext.candidates;
@@ -2362,7 +2381,10 @@ impl CpuThinker {
         let num_layers = brain.num_layers();
         let cons = brain.scoring() == Scoring::Considerations;
         // Each verb's non-zero target weights, per style, listed once per call.
-        let tf = brain.target_feature_names().len().min(MAX_TARGET_FEATURES);
+        let tf = brain
+            .target_feature_names()
+            .len()
+            .min(MAX_TOTAL_TARGET_FEATURES);
         for st in 0..style_count as usize {
             let all_tw = brain.target_weights_styled(st as u32).unwrap_or(&[]);
             for v in 0..a {
@@ -2375,7 +2397,7 @@ impl CpuThinker {
                     .enumerate()
                 {
                     if wk != 0.0 {
-                        let i = sv * MAX_TARGET_FEATURES + n as usize;
+                        let i = sv * MAX_TOTAL_TARGET_FEATURES + n as usize;
                         self.tw_pairs[i] = (k as u8, wk);
                         self.tw_curve[i] = brain
                             .target_curves()
@@ -2528,7 +2550,7 @@ impl CpuThinker {
                 // Bounded scoring: weight x product of considerations, targets
                 // included; no matrix multiply (a considerations brain has no
                 // feature weights), so logits computed elsewhere are not needed.
-                self.consideration_scores(brain, candidates, lo, hi, cset.as_ref());
+                self.consideration_scores(brain, candidates, lo, hi, cset.as_ref(), extra);
             } else if let Some(l) = given_logits {
                 // The MLP ran elsewhere (GPU profile): take its logits.
                 self.logits[lo * a..hi * a].copy_from_slice(&l[lo * a..hi * a]);
@@ -2537,7 +2559,7 @@ impl CpuThinker {
             }
             // Life clocks (step 3): due goal passes, then the goal term on every verb.
             if let Some(lf) = life.as_mut() {
-                self.life_terms(brain, candidates, lf, lo, hi, f, a)?;
+                self.life_terms(brain, candidates, lf, extra, lo, hi, f, a)?;
             }
             // The mode's `bias` lines.
             if has_modes {
@@ -2610,7 +2632,7 @@ impl CpuThinker {
             // * only the legal slots (set bits of `target_mask`) are visited.
             // Under considerations the targets were scored with the verbs.
             if let (false, Some(cs)) = (cons, cset.as_ref()) {
-                self.candidate_terms(brain, cs, lo, hi, a);
+                self.candidate_terms(brain, cs, extra, lo, hi, a);
             } else if !cons {
                 for r in lo..hi {
                     let cand = &candidates[r];
@@ -2650,8 +2672,9 @@ impl CpuThinker {
                             }
                             continue;
                         }
-                        let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
-                        let pcurves = &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..n];
+                        let pairs = &self.tw_pairs[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..n];
+                        let pcurves =
+                            &self.tw_curve[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..n];
                         let tcurves = brain.target_curves();
                         *slot = u8::MAX;
                         let mut best = f32::NEG_INFINITY;
@@ -2665,11 +2688,22 @@ impl CpuThinker {
                                 [..MAX_TARGET_FEATURES];
                             if tcurves.is_empty() {
                                 for &(k, wk) in pairs {
-                                    term += wk * tfs[k as usize];
+                                    let k = k as usize;
+                                    let x = if k < MAX_TARGET_FEATURES {
+                                        tfs[k]
+                                    } else {
+                                        extra.map_or(0.0, |ex| ex.row_val(r, t, k))
+                                    };
+                                    term += wk * x;
                                 }
                             } else {
                                 for (&(k, wk), &ci) in pairs.iter().zip(pcurves) {
-                                    let x = tfs[k as usize];
+                                    let k = k as usize;
+                                    let x = if k < MAX_TARGET_FEATURES {
+                                        tfs[k]
+                                    } else {
+                                        extra.map_or(0.0, |ex| ex.row_val(r, t, k))
+                                    };
                                     let x = match tcurves.get(ci as usize) {
                                         Some(c) => c.kind.apply(x),
                                         None => x,
@@ -2873,6 +2907,36 @@ impl CpuThinker {
                     continue;
                 }
                 self.pick_row(&sel, r, a, cand);
+                if let Some(ex) = extra {
+                    if tf > MAX_TARGET_FEATURES && self.pick_state[r] == 2 {
+                        let bad = match cset.as_ref() {
+                            Some(cs) => {
+                                let run = cs.runs[r];
+                                (0..run.count as usize).any(|i| {
+                                    let ci = run.first as usize + i;
+                                    (MAX_TARGET_FEATURES..tf)
+                                        .any(|k| !ex.cand_val(ci, k).is_finite())
+                                })
+                            }
+                            None => {
+                                let mut bits = cand.target_mask & (u32::MAX >> (32 - MAX_TARGETS));
+                                let mut nf = false;
+                                while bits != 0 {
+                                    let t = bits.trailing_zeros() as usize;
+                                    bits &= bits - 1;
+                                    if (MAX_TARGET_FEATURES..tf)
+                                        .any(|k| !ex.row_val(r, t, k).is_finite())
+                                    {
+                                        nf = true;
+                                        break;
+                                    }
+                                }
+                                nf
+                            }
+                        };
+                        self.pick_nf[r] |= bad;
+                    }
+                }
             }
             // 3b. Squad calls: token pools take verbs back from rows over `max`.
             if let Some(sq) = squad.as_deref() {
@@ -2883,6 +2947,7 @@ impl CpuThinker {
                         &sel,
                         candidates,
                         cset.as_ref(),
+                        extra,
                         sq,
                         out_decisions,
                         ext.shared_board.as_deref_mut(),
@@ -3041,6 +3106,7 @@ impl CpuThinker {
                 candidates,
                 out_decisions,
                 cset.as_ref(),
+                extra,
                 outcomes,
                 why,
             );
@@ -3080,6 +3146,7 @@ impl CpuThinker {
         brain: &Brain,
         candidates: &[NpcCandidates],
         life: &mut (&mut LifeTable, &[u32], u64),
+        extra: Option<ExtraTargetFeatures<'_>>,
         lo: usize,
         hi: usize,
         f: usize,
@@ -3114,6 +3181,7 @@ impl CpuThinker {
                         &self.feat_buf[r * f..(r + 1) * f],
                         cand.interrupt != 0,
                         cand,
+                        extra.map(|ex| (ex, r)),
                         *pulse,
                     );
                     if has_plan {
@@ -3401,18 +3469,20 @@ impl CpuThinker {
         &mut self,
         brain: &Brain,
         cs: &CandidateSet<'_>,
+        extra: Option<ExtraTargetFeatures<'_>>,
         lo: usize,
         hi: usize,
         a: usize,
     ) {
         for r in lo..hi {
             let sbase = self.row_style[r] as usize * a;
+            let first = cs.runs[r].first as usize;
             let list = cs.row(r);
             for v in 0..a {
                 let n = self.tw_len[sbase + v] as usize;
-                let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..n];
-                let pcurves = &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..n];
-                let (slot, best) = best_candidate(brain, list, v, pairs, pcurves);
+                let pairs = &self.tw_pairs[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..n];
+                let pcurves = &self.tw_curve[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..n];
+                let (slot, best) = best_candidate(brain, list, first, extra, v, pairs, pcurves);
                 self.best_c[r * a + v] = slot;
                 if best.is_finite() {
                     self.logits[r * a + v] += best;
@@ -3447,12 +3517,14 @@ impl CpuThinker {
     }
 
     /// The why snapshots, after every row is written.
+    #[allow(clippy::too_many_arguments)]
     fn fill_whys(
         &self,
         brain: &Brain,
         candidates: &[NpcCandidates],
         out_decisions: &[Decision],
         cset: Option<&CandidateSet<'_>>,
+        extra: Option<ExtraTargetFeatures<'_>>,
         outcomes: Option<&[u32]>,
         why: &mut [Why],
     ) {
@@ -3470,6 +3542,7 @@ impl CpuThinker {
                 cand,
                 outcome: outcome(r),
                 cset,
+                extra,
                 decided,
                 action_id: d.action_id,
                 target_id: d.target_id,
@@ -3515,11 +3588,23 @@ pub(crate) fn eff_clock(cand: &NpcCandidates, outcome: u32) -> (u32, u32, u32, u
 /// Candidate `c`'s utility term for a verb with target weights `pairs` (and
 /// their curves): game score, then each weight times its curved feature, in
 /// order, as [`best_candidate`] scores it; a non-finite term is `-inf`.
-fn candidate_term(brain: &Brain, c: &args::Candidate, pairs: &[(u8, f32)], pcurves: &[u16]) -> f32 {
+fn candidate_term(
+    brain: &Brain,
+    c: &args::Candidate,
+    cand_idx: usize,
+    extra: Option<ExtraTargetFeatures<'_>>,
+    pairs: &[(u8, f32)],
+    pcurves: &[u16],
+) -> f32 {
     let tcurves = brain.target_curves();
     let mut term = c.score;
     for (&(k, wk), &ci) in pairs.iter().zip(pcurves) {
-        let x = c.features[k as usize];
+        let k = k as usize;
+        let x = if k < MAX_TARGET_FEATURES {
+            c.features[k]
+        } else {
+            extra.map_or(0.0, |ex| ex.cand_val(cand_idx, k))
+        };
         let x = match tcurves.get(ci as usize) {
             Some(cv) => cv.kind.apply(x),
             None => x,
@@ -3554,6 +3639,8 @@ fn kept_claim(cset: Option<&args::CandidateSet<'_>>, r: usize, d: &Decision) -> 
 fn best_candidate(
     brain: &Brain,
     list: &[args::Candidate],
+    first: usize,
+    extra: Option<ExtraTargetFeatures<'_>>,
     v: usize,
     pairs: &[(u8, f32)],
     pcurves: &[u16],
@@ -3567,7 +3654,12 @@ fn best_candidate(
         }
         let mut term = c.score;
         for (&(k, wk), &ci) in pairs.iter().zip(pcurves) {
-            let x = c.features[k as usize];
+            let k = k as usize;
+            let x = if k < MAX_TARGET_FEATURES {
+                c.features[k]
+            } else {
+                extra.map_or(0.0, |ex| ex.cand_val(first + i, k))
+            };
             let x = match tcurves.get(ci as usize) {
                 Some(cv) => cv.kind.apply(x),
                 None => x,
@@ -3826,6 +3918,7 @@ impl CpuThinker {
         sel: &Select,
         candidates: &[NpcCandidates],
         cset: Option<&args::CandidateSet<'_>>,
+        extra: Option<ExtraTargetFeatures<'_>>,
         sq: &[SquadRow],
         kept: &[Decision],
         shared_board: Option<&mut crate::coord::SharedTokenBoard>,
@@ -3988,9 +4081,11 @@ impl CpuThinker {
                             let v = self.pick_verb[r] as usize;
                             let sbase = self.row_style[r] as usize * a;
                             let tw_n = self.tw_len[sbase + v] as usize;
-                            let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..tw_n];
+                            let pairs =
+                                &self.tw_pairs[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..tw_n];
                             let pcurves =
-                                &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..tw_n];
+                                &self.tw_curve[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..tw_n];
+                            let first = cs.runs[r].first as usize;
                             let mut alt = u16::MAX;
                             let mut alt_rank = f32::NEG_INFINITY;
                             for (ci, c) in cs.row(r).iter().enumerate() {
@@ -4010,7 +4105,8 @@ impl CpuThinker {
                                 if ext_cnt + local_cnt >= pool.max {
                                     continue;
                                 }
-                                let term = candidate_term(brain, c, pairs, pcurves);
+                                let term =
+                                    candidate_term(brain, c, first + ci, extra, pairs, pcurves);
                                 let rank = if c.id == sq[r].target_id {
                                     term + keep_t
                                 } else {
@@ -4035,9 +4131,10 @@ impl CpuThinker {
                             let cand = &candidates[r];
                             let sbase = self.row_style[r] as usize * a;
                             let tw_n = self.tw_len[sbase + v] as usize;
-                            let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..tw_n];
+                            let pairs =
+                                &self.tw_pairs[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..tw_n];
                             let pcurves =
-                                &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..tw_n];
+                                &self.tw_curve[(sbase + v) * MAX_TOTAL_TARGET_FEATURES..][..tw_n];
                             let (legal_slots, hs) = hyst_slots(cand, self.hyst[r]);
                             let mut alt_slot = u8::MAX;
                             let mut alt_rank = f32::NEG_INFINITY;
@@ -4064,11 +4161,22 @@ impl CpuThinker {
                                         [..MAX_TARGET_FEATURES];
                                     if tcurves.is_empty() {
                                         for &(k, wk) in pairs {
-                                            term += wk * tfs[k as usize];
+                                            let k = k as usize;
+                                            let x = if k < MAX_TARGET_FEATURES {
+                                                tfs[k]
+                                            } else {
+                                                extra.map_or(0.0, |ex| ex.row_val(r, t, k))
+                                            };
+                                            term += wk * x;
                                         }
                                     } else {
                                         for (&(k, wk), &ci) in pairs.iter().zip(pcurves) {
-                                            let x = tfs[k as usize];
+                                            let k = k as usize;
+                                            let x = if k < MAX_TARGET_FEATURES {
+                                                tfs[k]
+                                            } else {
+                                                extra.map_or(0.0, |ex| ex.row_val(r, t, k))
+                                            };
                                             let x = match tcurves.get(ci as usize) {
                                                 Some(c) => c.kind.apply(x),
                                                 None => x,

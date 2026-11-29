@@ -1,0 +1,31 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.8.0",
+  "id": "replay/format15-think-target-side",
+  "kind": "replay",
+  "description": "A format-15 replay holding RECT records with THINK_TARGET_SIDE (256), 18-word extended head, row_extra_features and cand_extra_features: re-decides 16-target-feature slot and candidate calls bit for bit.",
+  "covers": ["replay format 15", "replay think", "target_features"],
+  "file": "format15-think-target-side.uaereplay",
+  "bytes": 4016,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 2,
+      "rows": 4,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "first_mismatch_kind": 0,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 15,
+    "math_version": 3,
+    "records": 2,
+    "mode_records": 0,
+    "perception_records": 0,
+    "think_records": 2,
+    "after_digest_fnv1a64": "0x7bf01b70e10672fe"
+  }
+}

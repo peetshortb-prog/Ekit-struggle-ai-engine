@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "think/curved-role-battle",
   "kind": "think",
   "description": "The golden battle's brain (every curve kind, consider, per-verb switch_cost, keep_bonus, min_commit, cooldown, a target-line curve): a seeded 6-pulse battle of 24 NPCs carrying the game's verb clock.",

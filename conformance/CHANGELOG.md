@@ -3,6 +3,15 @@
 What each suite version changed. The current suite is described in
 [README.md](README.md).
 
+## 2.8.0
+
+2.8.0 adds 7 vectors and updates 1 binary-reject id for Brain format 20 (`4..16` target features via side arrays) and Replay format 15 ([replay-v15](../spec/replay-v15.md)):
+- `think/args-target-side-slots` and `think/args-target-side-candidates` exercising `EktTargetFeaturesExtra` (`row_features` and `cand_features`) across `16` target features and style overrides (`STYLE_SLOT_TARGET_EXT`);
+- `brain_binary/format-20-side-targets` pinning Format 20 binary layout and brain hash (`brain_binary/*` with `<= 4` target features stay Format 19);
+- `brain_reject/more-than-16-target-features`, `brain_reject/binary-format-19-over-4-targets`, and `brain_reject/binary-format-21` (replacing `binary-format-20`);
+- `replay/format15-think-target-side` and `replay/malformed-format14-think-target-side-flag` (`THINK_TARGET_SIDE` flag `256` rejected in format 14).
+Manifest `brain_format_version` is now `20`, `brain_max_min_format` `20`, and `replay_format_version` `15` (`specs` includes `spec/replay-v15.md`). Older vector expected values are unchanged.
+
 ## 2.7.0
 
 2.7.0 added 2 `replay` vectors for replay format 14

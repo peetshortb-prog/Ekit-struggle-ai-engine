@@ -110,8 +110,9 @@ pub mod train;
 
 pub use brain::{
     Brain, Consider, GoalDef, Remember, Scoring, TargetCurve, DEFAULT_PLAN_LEN, MAX_CONSIDERS,
-    MAX_EVENTS, MAX_LEGAL_VERBS, MAX_REMEMBERS, MAX_TARGETS, MAX_TARGET_FEATURES,
-    MAX_TIMING_PULSES, MAX_WAYPOINTS, NO_ID, PLAN_LEN,
+    MAX_EVENTS, MAX_LEGAL_VERBS, MAX_REMEMBERS, MAX_SIDE_TARGET_FEATURES, MAX_TARGETS,
+    MAX_TARGET_FEATURES, MAX_TIMING_PULSES, MAX_TOTAL_TARGET_FEATURES, MAX_WAYPOINTS, NO_ID,
+    PLAN_LEN, STYLE_SLOT_TARGET_EXT,
 };
 pub use coord::{
     Coordination, RoleBias, RoleDef, SharedTokenBoard, SquadRow, TokenPool, MAX_ROLES, MAX_SEATS,
@@ -123,6 +124,9 @@ pub use crowd::{
 };
 pub use curve::{Curve, CurveKind, MAX_CURVES, MAX_CURVE_POINTS};
 pub use error::{CoreError, Result};
+pub use explain::{
+    explain_row_with_extra, explain_target, TargetExplanation, TargetFeatureExplanation,
+};
 pub use graph::{Graph, Op, ValueId};
 pub use life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS, LIFE_ROW_WORDS_V8, MEMORY_LEN};
 pub use modes::{
@@ -158,11 +162,12 @@ pub use system1::{
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
     apply_decisions, legal_slot, q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun,
-    CandidateSet, CpuThinker, Decision, FieldMapping, Inputs, NpcCandidates, ObservationAdapter,
-    RowStatus, SourceSpan, ThinkArgs, ThinkOut, ThinkReport, TraceEntry, TraceReason, Why, WhyTerm,
-    WhyVerb, WhyVeto, MAX_POPULATION, MAX_RUN_CANDIDATES, MAX_THINKER_BATCH, MAX_THINKER_THREADS,
-    MIN_ROWS_PER_THREAD, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
-    TARGET_FEATURE_SLOTS, THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES,
-    THINK_OPTION_ROUTINE, THINK_OPTION_SQUAD, WHY_VERSION,
+    CandidateSet, CpuThinker, Decision, ExtraTargetFeatures, FieldMapping, Inputs, NpcCandidates,
+    ObservationAdapter, RowStatus, SourceSpan, ThinkArgs, ThinkOut, ThinkReport, TraceEntry,
+    TraceReason, Why, WhyTerm, WhyVerb, WhyVeto, MAX_POPULATION, MAX_RUN_CANDIDATES,
+    MAX_THINKER_BATCH, MAX_THINKER_THREADS, MIN_ROWS_PER_THREAD, OUTCOME_FAILED, OUTCOME_NONE,
+    OUTCOME_RUNNING, OUTCOME_SUCCEEDED, TARGET_FEATURE_SLOTS, THINK_OPTION_CANDIDATES,
+    THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES, THINK_OPTION_ROUTINE, THINK_OPTION_SQUAD,
+    THINK_OPTION_TARGET_SIDE, WHY_VERSION,
 };
 pub use train::{train, train_file, TrainFile, TrainLog, TrainOptions, TrainReport, TrainRow};

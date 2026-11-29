@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "think/min-commit-and-cooldown",
   "kind": "think",
   "description": "min_commit N holds the current verb (every other verb illegal) while verb_age_pulses < N and it is legal; cooldown N keeps the previous verb out while verb_age_pulses < N unless it is the only legal verb; neither applies under interrupt.",

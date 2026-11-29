@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "replay/format6-modes",
   "kind": "replay",
   "description": "A brain with modes recorded with ekt_replay_record_modes: RECM records store each row's mode after the call (mode, age, the mode before, the transition), and the check re-decides them bit for bit.",

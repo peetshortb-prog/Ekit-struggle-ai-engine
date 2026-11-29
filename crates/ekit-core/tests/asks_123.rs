@@ -535,3 +535,399 @@ fn ask3_record_think_with_squad_and_token_slot_id_round_trips_via_replay() {
     assert_eq!(replay_rep.records, 1);
     assert_eq!(replay_rep.mismatched_records, 0, "{replay_rep:?}");
 }
+
+// ================================================================ F-3 tests
+
+fn brain_with_16_targets() -> String {
+    let mut s = String::from(
+        "brain_version = 1\n\
+         schema_version = 1\n\
+         min_format = 20\n\
+         confidence_threshold = 0.0\n\
+         safe_action = hold\n\
+         survive_action = hold\n\
+         features = dist\n\
+         styles = calm, fierce\n\
+         target_features = tf0, tf1, tf2, tf3, tf4, tf5, tf6, tf7, tf8, tf9, tf10, tf11, tf12, tf13, tf14, tf15\n\
+         action hold\n\
+           bias 0.0\n\
+         action strike\n\
+           bias 0.25\n\
+           feature dist -0.1\n",
+    );
+    for k in 0..16 {
+        s.push_str(&format!("  target tf{k} {}\n", 0.1 * (k + 1) as f32));
+    }
+    s.push_str(
+        "style fierce\n\
+         strike bias 0.5\n\
+         strike target tf15 1.5\n\
+         strike target tf4 -0.5\n",
+    );
+    s
+}
+
+#[test]
+fn f3_format20_preserve_19_and_style_slot_bias_collision_fix() {
+    // <= 4 target features still emits Format 19.
+    let small = Brain::from_text(FULL_BRAIN).unwrap();
+    assert_eq!(small.target_feature_names().len(), 1);
+    let small_bytes = small.to_bytes();
+    assert_eq!(
+        u32::from_le_bytes(small_bytes[8..12].try_into().unwrap()),
+        19
+    );
+
+    // Format 19 binary rejecting > 4 target features.
+    let big_text = brain_with_16_targets();
+    let big = Brain::from_text(&big_text).unwrap();
+    assert_eq!(big.target_feature_names().len(), 16);
+    assert!(ekit_core::lint::format_needs(&big)
+        .iter()
+        .any(|n| n.level == 20));
+    let mut bytes = big.to_bytes();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 20);
+    assert_eq!(Brain::from_bytes(&bytes).unwrap(), big);
+
+    // Downgrading version header to 19 must fail when n_target > 4.
+    bytes[8..12].copy_from_slice(&19u32.to_le_bytes());
+    assert!(Brain::from_bytes(&bytes).is_err());
+
+    // STYLE_SLOT_TARGET_EXT prevents tf15 from colliding with STYLE_SLOT_BIAS (0x1fff).
+    let fierce = big.style_id("fierce").unwrap();
+    let strike = big.verb_id("strike").unwrap();
+    let why_check = {
+        let mut thinker = CpuThinker::new(&big, 2, 0).unwrap();
+        let mut npcs = NpcCandidates {
+            npc_id: 1,
+            style_id: fierce,
+            target_mask: 0b1,
+            legal_count: 2,
+            ..NpcCandidates::default()
+        };
+        npcs.legal_verbs[..2].copy_from_slice(&[0, 1]);
+        npcs.target_ids[0] = 77;
+        npcs.target_features[0] = 1.0;
+        let row_extra = vec![0.25f32; 32 * 12];
+        let extra = ekit_core::ExtraTargetFeatures {
+            count: 12,
+            row_features: &row_extra,
+            cand_features: &[],
+        };
+        let mut dec = [no_decision()];
+        let mut whys = [ekit_core::Why::default()];
+        let args = ThinkArgs::new(std::slice::from_ref(&npcs), &[1.0f32][..])
+            .with_extra_target_features(extra);
+        thinker
+            .think(&big, args, ThinkOut::new(&mut dec).why(&mut whys))
+            .unwrap();
+        let strike_why = whys[0].verbs[..whys[0].verb_count as usize]
+            .iter()
+            .find(|v| v.action_id == strike)
+            .unwrap();
+        assert_eq!(strike_why.target_id, 77);
+        (strike_why.target_term, strike_why.bias)
+    };
+    // fierce has strike bias 0.5 and strike target tf15 1.5; no collision.
+    assert_eq!(why_check.1, 0.5);
+    assert!(why_check.0 > 0.0);
+
+    // Format 19 text (>4 target features with min_format = 19) triggers lint warning.
+    let low_text = big_text.replacen("min_format = 20", "min_format = 19", 1);
+    let low_brain = Brain::from_text(&low_text).unwrap();
+    assert!(ekit_core::lint::lint(&low_brain)
+        .iter()
+        .any(|w| w.code == "min-format" && w.message.contains("set min_format = 20")));
+
+    // 17 target features must be rejected.
+    let too_many = big_text.replace("tf15\n", "tf15, tf16\n");
+    assert!(Brain::from_text(&too_many).is_err());
+}
+
+#[test]
+fn f3_side_array_validation_nonfinite_range_and_explain_target() {
+    let big = Brain::from_text(&brain_with_16_targets()).unwrap();
+    let hold = big.verb_id("hold").unwrap();
+    let strike = big.verb_id("strike").unwrap();
+
+    // Missing ExtraTargetFeatures when brain has >4 target features -> InvalidShape.
+    let mut thinker = CpuThinker::new(&big, 4, 0).unwrap();
+    let mut npcs = vec![NpcCandidates::default(); 2];
+    for (r, npc) in npcs.iter_mut().enumerate() {
+        npc.npc_id = (r + 1) as u32;
+        npc.legal_count = 2;
+        npc.legal_verbs[..2].copy_from_slice(&[hold, strike]);
+        npc.target_mask = 0b11;
+        npc.target_ids[0] = 100 + r as u32 * 10;
+        npc.target_ids[1] = 101 + r as u32 * 10;
+        npc.target_scores[0] = 0.0;
+        npc.target_scores[1] = 0.1;
+        for k in 0..4 {
+            npc.target_features[k] = 0.5;
+            npc.target_features[MAX_TARGET_FEATURES + k] = 0.5;
+        }
+    }
+    let raw = [1.0f32, 2.0];
+    let mut dec = [no_decision(); 2];
+    let err = thinker
+        .think(
+            &big,
+            ThinkArgs::new(&npcs, &raw[..]),
+            ThinkOut::new(&mut dec),
+        )
+        .unwrap_err();
+    assert!(matches!(err, CoreError::InvalidShape(_)));
+
+    // Too small count -> InvalidShape.
+    let too_small = vec![0.0f32; 2 * 32 * 11];
+    let err = thinker
+        .think(
+            &big,
+            ThinkArgs::new(&npcs, &raw[..])
+                .checked(false)
+                .with_extra_target_features(ekit_core::ExtraTargetFeatures {
+                    count: 11,
+                    row_features: &too_small,
+                    cand_features: &[],
+                }),
+            ThinkOut::new(&mut dec),
+        )
+        .unwrap_err();
+    assert!(matches!(err, CoreError::InvalidShape(_)));
+
+    // Full 16 target features via slots + range call slicing row_features while keeping cand_features.
+    let mut row_extra = vec![0.0f32; 2 * 32 * 12];
+    // Row 0 slot 1: strong tf15 = 10.0 beats slot 0.
+    row_extra[12 + 11] = 10.0;
+    // Row 1 slot 0: NaN on active tf15 -> target slot skipped -> RowStatus::Nonfinite (non-fatal).
+    // Row 1 unused slot 5: NaN on unused slot -> ignored (does not trigger Nonfinite).
+    row_extra[(32 * 12) + 11] = f32::NAN;
+    row_extra[(32 * 12) + (5 * 12)] = f32::NAN;
+    let extra = ekit_core::ExtraTargetFeatures {
+        count: 12,
+        row_features: &row_extra,
+        cand_features: &[],
+    };
+
+    let mut whys = [ekit_core::Why::default(); 2];
+    let rep = thinker
+        .think(
+            &big,
+            ThinkArgs::new(&npcs, &raw[..])
+                .checked(false)
+                .with_extra_target_features(extra),
+            ThinkOut::new(&mut dec).why(&mut whys),
+        )
+        .unwrap();
+    assert_eq!(
+        rep.think_options & ekit_core::THINK_OPTION_TARGET_SIDE,
+        ekit_core::THINK_OPTION_TARGET_SIDE
+    );
+    assert_eq!(dec[0].target_id, 101);
+    assert_eq!(rep.rows_nonfinite, 1);
+    assert_eq!(thinker.row_status()[0], ekit_core::RowStatus::Ok);
+    assert_eq!(thinker.row_status()[1], ekit_core::RowStatus::Nonfinite);
+
+    // Range split produces bit-identical results on row 0 and row 1.
+    let mut range_dec = [no_decision(); 2];
+    let mut range_th = CpuThinker::new(&big, 4, 0).unwrap();
+    for r in 0..2u32 {
+        range_th
+            .think_range(
+                &big,
+                ThinkArgs::new(&npcs, &raw[..])
+                    .checked(false)
+                    .with_extra_target_features(extra),
+                ThinkOut::new(&mut range_dec[r as usize..r as usize + 1]),
+                r,
+                1,
+            )
+            .unwrap();
+    }
+    assert_eq!(range_dec, dec);
+
+    // explain_target contributions sum exactly to WhyVerb.target_term and ExplainVerb.target_term.
+    let row0_slot1_feats: Vec<f32> = (0..16)
+        .map(|k| {
+            if k < 4 {
+                npcs[0].target_features[MAX_TARGET_FEATURES + k]
+            } else {
+                row_extra[12 + (k - 4)]
+            }
+        })
+        .collect();
+    let tex = ekit_core::explain_target(
+        &big,
+        0,
+        strike,
+        101,
+        npcs[0].target_scores[1],
+        &row0_slot1_feats,
+    )
+    .unwrap();
+    let sum_contrib: f32 = tex.features.iter().map(|f| f.contribution).sum();
+    assert!((tex.target_score + sum_contrib - tex.target_term).abs() < 1e-5);
+    let why_strike = whys[0].verbs[..whys[0].verb_count as usize]
+        .iter()
+        .find(|v| v.action_id == strike)
+        .unwrap();
+    assert_eq!(tex.target_term.to_bits(), why_strike.target_term.to_bits());
+
+    let row_ex = ekit_core::explain_row_with_extra(
+        &big,
+        None,
+        &raw[..1],
+        &npcs[0],
+        no_decision(),
+        None,
+        Some(ekit_core::ExtraTargetFeatures {
+            count: 12,
+            row_features: &row_extra[..32 * 12],
+            cand_features: &[],
+        }),
+    )
+    .unwrap();
+    assert_eq!(
+        row_ex.verbs[strike as usize].target_term.to_bits(),
+        tex.target_term.to_bits()
+    );
+}
+
+#[test]
+fn f3_replay_format15_and_candidates_considerations_roundtrip() {
+    // Candidate list + side arrays + format 15 replay roundtrip + trim + expand reject.
+    let big = Brain::from_text(&brain_with_16_targets()).unwrap();
+    let ad = ObservationAdapter::from_text("schema_version = 1\nmap dist -> dist\n", &big).unwrap();
+    let mut thinker = CpuThinker::new(&big, 4, 0).unwrap();
+    let npcs = vec![
+        NpcCandidates {
+            npc_id: 1,
+            legal_count: 2,
+            legal_verbs: {
+                let mut v = [0; 64];
+                v[0] = 0;
+                v[1] = 1;
+                v
+            },
+            ..NpcCandidates::default()
+        },
+        NpcCandidates {
+            npc_id: 2,
+            legal_count: 2,
+            legal_verbs: {
+                let mut v = [0; 64];
+                v[0] = 0;
+                v[1] = 1;
+                v
+            },
+            ..NpcCandidates::default()
+        },
+    ];
+    let runs = [
+        CandidateRun { first: 0, count: 2 },
+        CandidateRun { first: 2, count: 1 },
+    ];
+    let list = [
+        cand(10, NO_ID, 0.1, 1.0, 0),
+        cand(11, NO_ID, 0.1, 1.0, 0),
+        cand(20, NO_ID, 0.2, 0.5, 0),
+    ];
+    let mut cand_extra = vec![0.0f32; list.len() * 12];
+    cand_extra[12 + 11] = 8.0; // cand 11 wins row 0 via tf15
+    let extra = ekit_core::ExtraTargetFeatures {
+        count: 12,
+        row_features: &[],
+        cand_features: &cand_extra,
+    };
+    let inputs = [0.5f32, 1.0];
+    let before = [no_decision(); 2];
+    let mut after = before;
+    let mut chosen = [NO_ID; 2];
+    let rep = thinker
+        .think(
+            &big,
+            ThinkArgs::new(&npcs, &inputs[..])
+                .adapter(&ad, 1)
+                .state_version(1)
+                .candidates(&runs, &list)
+                .with_extra_target_features(extra),
+            ThinkOut::new(&mut after).candidate(&mut chosen),
+        )
+        .unwrap();
+    assert_eq!(chosen[0], 1);
+
+    // Record into replay -> Format 15.
+    let mut log = ReplayLog::new(&big, &ad, 1 << 20, 4).unwrap();
+    log.record_think(
+        &ThinkCall::new(1, &inputs[..], 1, &npcs, &before, &after, &rep)
+            .candidates(&runs, &list)
+            .out_candidate(&chosen)
+            .checked(true)
+            .extra_target_features(extra),
+    )
+    .unwrap();
+    let bytes = log.to_bytes();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 15);
+
+    // Format 14 refuses THINK_TARGET_SIDE (256), while Format 15 replays bit-identically.
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    let rrep = file.replay().unwrap();
+    assert_eq!(rrep.mismatched_records, 0, "{rrep:?}");
+    assert!(ekit_core::expand_replay(&bytes).is_err());
+    assert_eq!(ekit_core::upgrade_replay(&bytes).unwrap(), bytes);
+    assert_eq!(
+        ekit_core::trim_replay(&bytes, 1).unwrap().len(),
+        bytes.len()
+    );
+    let mut f14 = bytes.clone();
+    f14[8..12].copy_from_slice(&14u32.to_le_bytes());
+    assert!(ReplayFile::from_bytes(&f14).is_err());
+
+    // Considerations scoring with > 4 target features + life goal target with tf15.
+    let cons_text = "\
+brain_version = 1
+schema_version = 1
+min_format = 20
+confidence_threshold = 0.0
+scoring = considerations
+safe_action = hold
+survive_action = hold
+features = dist
+target_features = tf0, tf1, tf2, tf3, tf4, tf5
+action hold
+  weight 1.0
+  consider dist curve step at=0.0
+action attack
+  weight 2.0
+  target tf5 curve clamp lo=0 hi=1
+";
+    let cb = Brain::from_text(cons_text).unwrap();
+    let mut cth = CpuThinker::new(&cb, 2, 0).unwrap();
+    let mut npc_c = NpcCandidates {
+        npc_id: 1,
+        legal_count: 2,
+        target_mask: 0b11,
+        ..NpcCandidates::default()
+    };
+    npc_c.legal_verbs[..2].copy_from_slice(&[0, 1]);
+    npc_c.target_ids[0] = 50;
+    npc_c.target_ids[1] = 51;
+    let mut rex = vec![0.0f32; 32 * 2];
+    rex[1] = 0.1; // slot 0 tf5
+    rex[2 + 1] = 0.9; // slot 1 tf5
+    let mut cdec = [no_decision()];
+    cth.think(
+        &cb,
+        ThinkArgs::new(&[npc_c], &[1.0f32][..]).with_extra_target_features(
+            ekit_core::ExtraTargetFeatures {
+                count: 2,
+                row_features: &rex,
+                cand_features: &[],
+            },
+        ),
+        ThinkOut::new(&mut cdec),
+    )
+    .unwrap();
+    assert_eq!(cdec[0].action_id, 1);
+    assert_eq!(cdec[0].target_id, 51);
+}

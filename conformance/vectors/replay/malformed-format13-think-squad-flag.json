@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "replay/malformed-format13-think-squad-flag",
   "kind": "replay",
   "description": "A format-13 compact file whose RECT record sets format-14 flag bit 64 (THINK_SQUAD) is refused with unknown think record flags.",

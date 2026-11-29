@@ -1,14 +1,14 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
-  "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/replay-v12.md", "spec/replay-v13.md", "spec/replay-v14.md", "spec/perception-v1.md", "spec/aihash-v1.md"],
+  "suite_version": "2.8.0",
+  "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/replay-v12.md", "spec/replay-v13.md", "spec/replay-v14.md", "spec/replay-v15.md", "spec/perception-v1.md", "spec/aihash-v1.md"],
   "decision_math_version": 3,
-  "brain_format_version": 19,
-  "brain_max_min_format": 18,
-  "replay_format_version": 14,
+  "brain_format_version": 20,
+  "brain_max_min_format": 20,
+  "replay_format_version": 15,
   "aihash_version": 1,
   "c_abi_version": 1,
-  "vector_count": 238,
+  "vector_count": 245,
   "vectors": [
     {
       "id": "think/sample-role-battle",
@@ -369,6 +369,12 @@
       "kind": "brain_reject",
       "file": "vectors/brain_reject/min-format-too-new.json",
       "covers": ["min_format", "error"]
+    },
+    {
+      "id": "brain_reject/more-than-16-target-features",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/more-than-16-target-features.json",
+      "covers": ["target_features", "error"]
     },
     {
       "id": "brain_reject/min-format-zero",
@@ -959,9 +965,15 @@
       "covers": ["binary brain", "error"]
     },
     {
-      "id": "brain_reject/binary-format-20",
+      "id": "brain_reject/binary-format-21",
       "kind": "brain_reject",
-      "file": "vectors/brain_reject/binary-format-20.json",
+      "file": "vectors/brain_reject/binary-format-21.json",
+      "covers": ["binary brain", "error"]
+    },
+    {
+      "id": "brain_reject/binary-format-19-over-4-targets",
+      "kind": "brain_reject",
+      "file": "vectors/brain_reject/binary-format-19-over-4-targets.json",
       "covers": ["binary brain", "error"]
     },
     {
@@ -1187,6 +1199,18 @@
       "covers": ["replay error", "replay format 13"]
     },
     {
+      "id": "replay/format15-think-target-side",
+      "kind": "replay",
+      "file": "vectors/replay/format15-think-target-side.json",
+      "covers": ["replay format 15", "replay think", "target_features"]
+    },
+    {
+      "id": "replay/malformed-format14-think-target-side-flag",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format14-think-target-side-flag.json",
+      "covers": ["replay error", "replay format 14"]
+    },
+    {
       "id": "replay/malformed-format13-frame-marker",
       "kind": "replay",
       "file": "vectors/replay/malformed-format13-frame-marker.json",
@@ -1343,6 +1367,12 @@
       "covers": ["binary brain"]
     },
     {
+      "id": "brain_binary/format-20-side-targets",
+      "kind": "brain_binary",
+      "file": "vectors/brain_binary/format-20-side-targets.json",
+      "covers": ["binary brain"]
+    },
+    {
       "id": "hash/decisions",
       "kind": "hash",
       "file": "vectors/hash/decisions.json",
@@ -1437,6 +1467,18 @@
       "kind": "think",
       "file": "vectors/think/args-all.json",
       "covers": ["fixed-point rows", "candidates", "candidate index", "outcomes", "styles", "interrupt_style"]
+    },
+    {
+      "id": "think/args-target-side-slots",
+      "kind": "think",
+      "file": "vectors/think/args-target-side-slots.json",
+      "covers": ["target_features", "target", "target curve", "styles"]
+    },
+    {
+      "id": "think/args-target-side-candidates",
+      "kind": "think",
+      "file": "vectors/think/args-target-side-candidates.json",
+      "covers": ["target_features", "candidates", "candidate index"]
     }
   ]
 }

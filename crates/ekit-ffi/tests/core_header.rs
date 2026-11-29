@@ -115,6 +115,7 @@ const CORE_TYPES: &[&str] = &[
     "EktWhyTerm",
     "EktWhyVeto",
     "EktWhy",
+    "EktTargetFeaturesExtra",
     "EktThinkArgs",
 ];
 

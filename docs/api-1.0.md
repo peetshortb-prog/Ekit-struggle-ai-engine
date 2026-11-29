@@ -2,13 +2,13 @@
 
 Fatelock promises that its C ABI does not break. That
 promise is only worth something if it covers a surface small enough to keep
-forever. `ekt.h` has 255 functions; nobody can promise all of them. So 1.0
+forever. `ekt.h` has 256 functions; nobody can promise all of them. So 1.0
 splits the API in two:
 
 | Header | What | Promise |
 |---|---|---|
 | `include/ekt_core.h` | **The 1.0 core**: 39 functions (cap: 40) | Covered by the ABI freeze. Signatures, struct layouts and behaviour stay while `EKT_ABI_VERSION` is 1. |
-| `include/ekt_experimental.h` | Everything else (216 functions) | **Not covered by the ABI freeze.** Works and is tested, but may change or be removed in a later release (always announced in `CHANGELOG.md`). |
+| `include/ekt_experimental.h` | Everything else (217 functions) | **Not covered by the ABI freeze.** Works and is tested, but may change or be removed in a later release (always announced in `CHANGELOG.md`). |
 | `include/ekt.h` | Both, in one self-contained file | Unchanged: existing code keeps compiling. |
 
 `ekt_core.h` plus `ekt_experimental.h` declare exactly what `ekt.h` declares,
@@ -60,7 +60,7 @@ those): `EktStatus`, `EktTraceReason`, `EktRowStatus`, the handles
 `EktBrain`, `EktAdapter`, `EktThinker`, `EktLife`, `EktMemory`, `EktReplay`,
 `EktSyncLog`, the structs `EktTensorView`, `EktNpcCandidates`,
 `EktDecision`, `EktTraceEntry`, `EktThinkReport`, `EktModeState`,
-`EktReplayReport`, `EktThinkArgs`, `EktCandidate`, `EktCandidateRun`,
+`EktReplayReport`, `EktTargetFeaturesExtra`, `EktThinkArgs`, `EktCandidate`, `EktCandidateRun`,
 `EktWhy`, `EktWhyVerb`, `EktWhyTerm`, `EktWhyVeto`, `EktSourceSpan`, and
 the `EKT_MAX_*` constants, `EKT_NAME_FEATURE` to `EKT_NAME_MODE`,
 `EKT_LIFE_ROW_WORDS`, `EKT_THREADS_PER_CORE`, the `EKT_REPLAY_MISMATCH_*`,

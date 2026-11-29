@@ -216,7 +216,7 @@ fn every_option_records_writes_reads_and_re_decides_with_no_mismatch() {
     // expanded it is the format-12 file.
     let compact = log.to_bytes();
     assert_eq!(u32::from_le_bytes(compact[8..12].try_into().unwrap()), 13);
-    assert_eq!(REPLAY_FORMAT_VERSION, 14);
+    assert_eq!(REPLAY_FORMAT_VERSION, 15);
     let bytes = ekit_core::expand_replay(&compact).unwrap();
     assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 12);
     let file = ReplayFile::from_bytes(&bytes).unwrap();

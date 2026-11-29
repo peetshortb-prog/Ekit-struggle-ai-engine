@@ -26,7 +26,7 @@ use super::json::{f32_hex, hex_bytes, hex_f32, Json};
 /// Version of the suite (the vector format and the vector set). A vector
 /// that changes meaning bumps the minor version; a format change bumps the
 /// major version.
-pub const SUITE_VERSION: &str = "2.7.0";
+pub const SUITE_VERSION: &str = "2.8.0";
 /// Name written into every manifest and report.
 pub const SUITE_NAME: &str = "ekit-conformance";
 
@@ -83,6 +83,16 @@ type ThinkLife = unsafe extern "C" fn(
     usize,
     *mut ThinkReport,
 ) -> i32;
+/// `EktTargetFeaturesExtra`.
+#[repr(C)]
+struct TargetFeaturesExtraC {
+    struct_size: u32,
+    count: u32,
+    row_features: *const f32,
+    cand_features: *const f32,
+    reserved: [u64; 4],
+}
+
 /// `EktThinkArgs` (the 1.0 args struct of `ekt_think`).
 #[repr(C)]
 struct ArgsC {
@@ -111,7 +121,17 @@ struct ArgsC {
     out_candidate: *mut u32,
     outcomes: *const u32,
     out_why: *mut c_void,
-    reserved: [u64; 8],
+    flags: u64,
+    out_row_status: *mut u32,
+    #[cfg(target_pointer_width = "32")]
+    out_row_status_pad: u32,
+    out_modes: *mut c_void,
+    #[cfg(target_pointer_width = "32")]
+    out_modes_pad: u32,
+    target_features_extra: *const TargetFeaturesExtraC,
+    #[cfg(target_pointer_width = "32")]
+    target_features_extra_pad: u32,
+    reserved3: [u64; 4],
 }
 type Think = unsafe extern "C" fn(Handle, *const ArgsC) -> i32;
 type LifeCreate = unsafe extern "C" fn(u32, *mut Handle) -> i32;
@@ -1259,12 +1279,17 @@ struct ArgsExt {
     q48: Vec<i64>,
     runs: Option<(Vec<CandidateRun>, Vec<Candidate>)>,
     outcomes: Option<Vec<u32>>,
+    target_features_extra: Option<(usize, Vec<f32>, Vec<f32>)>,
 }
 
 /// A call's `ekt_think` options, or `None` for a call without any.
 fn json_args_ext(call: &Json) -> Result<Option<ArgsExt>, String> {
     let fmt = get_u32(call, "input_format", 0)?;
-    if fmt == 0 && call.get("candidate_runs").is_none() && call.get("outcomes").is_none() {
+    if fmt == 0
+        && call.get("candidate_runs").is_none()
+        && call.get("outcomes").is_none()
+        && call.get("target_features_extra").is_none()
+    {
         return Ok(None);
     }
     let u32s = |k: &str| -> Result<Vec<u32>, String> {
@@ -1334,12 +1359,28 @@ fn json_args_ext(call: &Json) -> Result<Option<ArgsExt>, String> {
         None => None,
         Some(_) => Some(u32s("outcomes")?),
     };
+    let target_features_extra = match call.get("target_features_extra") {
+        None => None,
+        Some(tx) => {
+            let count = get_u32(tx, "count", 0)? as usize;
+            let row_features = match tx.get("row_features") {
+                None => Vec::new(),
+                Some(v) => json_floats(Some(v))?,
+            };
+            let cand_features = match tx.get("cand_features") {
+                None => Vec::new(),
+                Some(v) => json_floats(Some(v))?,
+            };
+            Some((count, row_features, cand_features))
+        }
+    };
     Ok(Some(ArgsExt {
         input_format: fmt,
         q48: if fmt == 2 { fixed } else { Vec::new() },
         q16,
         runs,
         outcomes,
+        target_features_extra,
     }))
 }
 
@@ -1479,6 +1520,27 @@ fn run_call(
             a.out_candidate = cand_index.as_mut_ptr();
             if let Some(o) = &x.outcomes {
                 a.outcomes = o.as_ptr();
+            }
+            let _extra_keep: Option<TargetFeaturesExtraC> =
+                x.target_features_extra
+                    .as_ref()
+                    .map(|(count, rf, cf)| TargetFeaturesExtraC {
+                        struct_size: std::mem::size_of::<TargetFeaturesExtraC>() as u32,
+                        count: *count as u32,
+                        row_features: if rf.is_empty() {
+                            std::ptr::null()
+                        } else {
+                            rf.as_ptr()
+                        },
+                        cand_features: if cf.is_empty() {
+                            std::ptr::null()
+                        } else {
+                            cf.as_ptr()
+                        },
+                        reserved: [0; 4],
+                    });
+            if let Some(ex) = &_extra_keep {
+                a.target_features_extra = ex;
             }
             // SAFETY: live handles; every buffer is valid for its count.
             let st = unsafe { (own.abi.think)(own.thinker, &a) };
@@ -2019,8 +2081,17 @@ fn replay_round_trip_inner(abi: &Abi, v: &Json) -> Result<Outcome, String> {
         }
     }
     let log = Log(*abi, log);
+    let calls = v.get("calls").and_then(Json::as_arr).ok_or("no calls")?;
+    if calls
+        .iter()
+        .any(|c| c.get("target_features_extra").is_some())
+    {
+        return Ok(Outcome::Skip(
+            "uses target_features_extra (covered by format-15 replay vectors)".into(),
+        ));
+    }
     let mut recorded = 0;
-    for call in v.get("calls").and_then(Json::as_arr).ok_or("no calls")? {
+    for call in calls {
         let e = call.get("expect").ok_or("no expect")?;
         if get_u32(e, "status", 0)? != 0 {
             continue;

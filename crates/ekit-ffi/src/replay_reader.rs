@@ -54,6 +54,10 @@ pub const EKT_REPLAY_RECORD_CHECKED: u32 = 512;
 /// converted them to `float`; the recorded integers are not handed back in
 /// this version: also in `left_out`.
 pub const EKT_REPLAY_RECORD_FIXED_POINT: u32 = 1024;
+/// `EktReplayCall::flags`: the call carried extra side-array target features
+/// (`THINK_TARGET_SIDE`, format 15; not handed back in this version: also in
+/// `left_out`).
+pub const EKT_REPLAY_RECORD_TARGET_SIDE: u32 = 2048;
 
 /// The `EKT_REPLAY_RECORD_*` parts this version does not hand back.
 const LEFT_OUT: u32 = EKT_REPLAY_RECORD_OUTCOMES
@@ -62,7 +66,8 @@ const LEFT_OUT: u32 = EKT_REPLAY_RECORD_OUTCOMES
     | EKT_REPLAY_RECORD_SQUAD
     | EKT_REPLAY_RECORD_ROUTINE
     | EKT_REPLAY_RECORD_PERCEPTION
-    | EKT_REPLAY_RECORD_FIXED_POINT;
+    | EKT_REPLAY_RECORD_FIXED_POINT
+    | EKT_REPLAY_RECORD_TARGET_SIDE;
 
 /// Opaque reader of one replay file: its calls, decoded, and the next one
 /// `ekt_replay_reader_next` hands back.
@@ -351,7 +356,11 @@ fn call_of(index: usize, rec: &ReplayRecord) -> EktReplayCall {
         | bit(rec.squad.is_some(), EKT_REPLAY_RECORD_SQUAD)
         | bit(rec.routine.is_some(), EKT_REPLAY_RECORD_ROUTINE)
         | bit(!rec.perception.is_empty(), EKT_REPLAY_RECORD_PERCEPTION)
-        | bit(input_format != EKT_INPUT_F32, EKT_REPLAY_RECORD_FIXED_POINT);
+        | bit(input_format != EKT_INPUT_F32, EKT_REPLAY_RECORD_FIXED_POINT)
+        | bit(
+            t.is_some_and(|t| t.extra_target_count > 0),
+            EKT_REPLAY_RECORD_TARGET_SIDE,
+        );
     // The file's counts are `u32`s, so every count fits. The Ekt* row types
     // share their `#[repr(C)]` layout with the core types.
     EktReplayCall {

@@ -19,8 +19,7 @@ use std::path::Path;
 mod frames;
 use frames::{Bases, FrameReader, FrameWriter};
 
-use crate::brain::Brain;
-use crate::brain::NO_ID;
+use crate::brain::{Brain, MAX_SIDE_TARGET_FEATURES, MAX_TARGETS, NO_ID};
 use crate::coord::{SharedTokenBoard, SquadRow};
 use crate::error::{CoreError, Result};
 use crate::life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS, LIFE_ROW_WORDS_V8};
@@ -32,7 +31,8 @@ use crate::perception::{
 use crate::routine::{OrderBoard, OrderSlot, RoutineRow};
 use crate::thinker::{
     q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun, CandidateSet, CpuThinker, Decision,
-    Inputs, NpcCandidates, ObservationAdapter, ThinkArgs, ThinkOut, ThinkReport,
+    ExtraTargetFeatures, Inputs, NpcCandidates, ObservationAdapter, ThinkArgs, ThinkOut,
+    ThinkReport,
 };
 
 /// File magic: the eight bytes `UAEREPL1` (from the engine's first name,
@@ -91,8 +91,15 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// 16-word extended head; logs without squad/routine think records still
 /// write format 13 ([`expand_replay`] gives back the older format for
 /// formats <= 13, [`upgrade_replay`] turns an older file into format 13).
-pub const REPLAY_FORMAT_VERSION: u32 = 14;
-/// Format of a compact file (frames) without format-14 `RECT` extensions.
+/// Version 15 (`spec/replay-v15.md`) extends `RECT` with `THINK_TARGET_SIDE`
+/// (`ThinkCall::extra_target_features`) using an 18-word extended head and
+/// up to 18 frame sections; logs without `THINK_TARGET_SIDE` still write
+/// format 14 or 13.
+pub const REPLAY_FORMAT_VERSION: u32 = 15;
+/// Format of a compact file (frames) with format-14 `THINK_SQUAD` / `THINK_ROUTINE`
+/// extensions but without `THINK_TARGET_SIDE`.
+const SQUAD_ROUTINE_FORMAT: u32 = 14;
+/// Format of a compact file (frames) without format-14/15 `RECT` extensions.
 const COMPACT_FORMAT: u32 = 13;
 /// The writer starts a key frame after this many decision records.
 const KEY_EVERY: u32 = 32;
@@ -182,7 +189,14 @@ const THINK_FLAGS_V12: u32 = 63;
 const THINK_SQUAD: u32 = 64;
 /// Think record flag (format 14): routine rows, order board, and pulse follow.
 const THINK_ROUTINE: u32 = 128;
-const THINK_FLAGS: u32 = 255;
+/// Allowed `RECT` flags in format 14.
+const THINK_FLAGS_V14: u32 = 255;
+/// Think record flag (format 15): side-array extra target features (`4..16`).
+const THINK_TARGET_SIDE: u32 = 256;
+const THINK_FLAGS: u32 = 511;
+/// Side-array section presence mask in format-15 extended word `w[17]`.
+const SIDE_HAS_ROW: u32 = 1;
+const SIDE_HAS_CAND: u32 = 2;
 /// Think record input formats (as the C ABI's `EKT_INPUT_*`).
 const INPUT_F32: u32 = 0;
 const INPUT_Q16_16: u32 = 1;
@@ -194,8 +208,10 @@ const _: () = assert!(CANDIDATE_WORDS == 8 && RUN_WORDS == 2);
 
 /// Words of a think record: `rows` rows, `n_in` input values of
 /// `input_format`, `list` candidates, the parts `flags` names (plus format-14
-/// `THINK_SQUAD` `n_claims` shared board claims and `THINK_ROUTINE` `n_board`
-/// order board slots). `None` on overflow.
+/// `THINK_SQUAD` `n_claims` shared board claims, `THINK_ROUTINE` `n_board`
+/// order board slots, and format-15 `THINK_TARGET_SIDE` side target features).
+/// `None` on overflow.
+#[allow(clippy::too_many_arguments)]
 fn think_record_words_ex(
     rows: usize,
     n_in: usize,
@@ -204,6 +220,8 @@ fn think_record_words_ex(
     list: usize,
     n_claims: usize,
     n_board: usize,
+    extra_count: usize,
+    side_mask: u32,
 ) -> Option<usize> {
     let per_in = if input_format == INPUT_Q48_16 { 2 } else { 1 };
     let mut per_row = CAND_WORDS + 2 * DEC_WORDS;
@@ -229,7 +247,9 @@ fn think_record_words_ex(
     if has(THINK_ROUTINE) {
         per_row += 2 * RROW_WORDS;
     }
-    let ext_head = if has(THINK_SQUAD | THINK_ROUTINE) {
+    let ext_head = if has(THINK_TARGET_SIDE) {
+        6
+    } else if has(THINK_SQUAD | THINK_ROUTINE) {
         4
     } else {
         0
@@ -249,15 +269,27 @@ fn think_record_words_ex(
     } else {
         0
     };
+    let row_side_words = if has(THINK_TARGET_SIDE) && side_mask & SIDE_HAS_ROW != 0 {
+        rows.checked_mul(MAX_TARGETS)?.checked_mul(extra_count)?
+    } else {
+        0
+    };
+    let cand_side_words = if has(THINK_TARGET_SIDE) && side_mask & SIDE_HAS_CAND != 0 {
+        list.checked_mul(extra_count)?
+    } else {
+        0
+    };
     rows.checked_mul(per_row)?
         .checked_add(n_in.checked_mul(per_in)?)?
         .checked_add(list_words)?
         .checked_add(claim_words)?
         .checked_add(board_words)?
+        .checked_add(row_side_words)?
+        .checked_add(cand_side_words)?
         .checked_add(THINK_HEAD_WORDS + ext_head + REPORT_WORDS)
 }
 
-/// The words of the format-12/14 record that `w` starts, once `w` holds the
+/// The words of the format-12/14/15 record that `w` starts, once `w` holds the
 /// record's head (`None` before, and for a marker that is not a record's).
 /// For every record the parser accepts this is its exact length (the same
 /// sums), so a frame reader refuses a frame that would decode past it before
@@ -280,20 +312,26 @@ fn head_record_words(w: &[u32]) -> Option<u64> {
         }
         RECORD_MARKER_THINK => {
             let h = w.get(..THINK_HEAD_WORDS)?;
-            let (n_claims, n_board) = if h[6] & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+            let flags = h[6];
+            let (n_claims, n_board, extra_count, side_mask) = if flags & THINK_TARGET_SIDE != 0 {
+                let e = w.get(..THINK_HEAD_WORDS + 6)?;
+                (e[12] as usize, e[15] as usize, e[16] as usize, e[17])
+            } else if flags & (THINK_SQUAD | THINK_ROUTINE) != 0 {
                 let e = w.get(..THINK_HEAD_WORDS + 4)?;
-                (e[12] as usize, e[15] as usize)
+                (e[12] as usize, e[15] as usize, 0, 0)
             } else {
-                (0, 0)
+                (0, 0, 0, 0)
             };
             let n = think_record_words_ex(
                 h[1] as usize,
                 h[3] as usize,
-                h[6],
+                flags,
                 h[7],
                 h[8] as usize,
                 n_claims,
                 n_board,
+                extra_count,
+                side_mask,
             );
             Some(n.map_or(u64::MAX, |n| n as u64))
         }
@@ -509,6 +547,8 @@ pub struct ThinkCall<'a> {
     pub squad: Option<ThinkCallSquad<'a>>,
     /// The routine part, when it was a routine call.
     pub routine: Option<ThinkCallRoutine<'a>>,
+    /// Side-array extra target features (`4..16`), when the call passed them.
+    pub target_features_extra: Option<ExtraTargetFeatures<'a>>,
     /// The decisions the call started from.
     pub before: &'a [Decision],
     /// The decisions it produced.
@@ -612,6 +652,7 @@ impl<'a> ThinkCall<'a> {
             life: None,
             squad: None,
             routine: None,
+            target_features_extra: None,
             before,
             after,
             out_candidate: None,
@@ -669,6 +710,12 @@ impl<'a> ThinkCall<'a> {
         self
     }
 
+    /// Extra side-array target features (`4..16`) passed to the call.
+    pub fn extra_target_features(mut self, extra: ExtraTargetFeatures<'a>) -> Self {
+        self.target_features_extra = Some(extra);
+        self
+    }
+
     /// Whether it used an option only a think record can hold.
     fn has_options(&self) -> bool {
         self.candidates.is_some()
@@ -676,6 +723,7 @@ impl<'a> ThinkCall<'a> {
             || self.out_candidate.is_some()
             || self.squad.is_some()
             || self.routine.is_some()
+            || self.target_features_extra.is_some_and(|e| e.count > 0)
             || !matches!(self.inputs, Inputs::F32(_))
     }
 }
@@ -689,8 +737,8 @@ pub enum FixedRows {
     Q48_16(Vec<i64>),
 }
 
-/// The options of a recorded think call (format 12, or format 14 with
-/// `THINK_SQUAD` / `THINK_ROUTINE`).
+/// The options of a recorded think call (format 12, format 14 with
+/// `THINK_SQUAD` / `THINK_ROUTINE`, or format 15 with `THINK_TARGET_SIDE`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThinkRecord {
     /// The rows as their integers, for a fixed-point call (the record's
@@ -706,6 +754,12 @@ pub struct ThinkRecord {
     pub out_candidate: Option<Vec<u32>>,
     /// Shared token board claims before the call, when recorded (`THINK_SQUAD`).
     pub shared_claims: Option<Vec<(u64, u32, u32)>>,
+    /// Number of extra target features (`0..=12`) when `THINK_TARGET_SIDE` was recorded.
+    pub extra_target_count: usize,
+    /// Per-row, per-slot side target features (`rows * 4 * extra_target_count`).
+    pub row_extra_features: Option<Vec<f32>>,
+    /// Per-candidate side target features (`candidate_list.len() * extra_target_count`).
+    pub cand_extra_features: Option<Vec<f32>>,
     /// The call ran with the determinism checks.
     pub checked: bool,
 }
@@ -740,6 +794,8 @@ pub struct ReplayLog {
     thinks: u64,
     /// The adapter's raw fields per row: every recorded call's `row_stride`.
     fields: usize,
+    /// Number of target features declared by `brain`.
+    target_features: usize,
 }
 
 /// What [`replay_file`] found.
@@ -819,6 +875,7 @@ impl ReplayLog {
             life_ops: 0,
             thinks: 0,
             fields: adapter.num_fields() as usize,
+            target_features: brain.target_feature_names().len(),
         })
     }
 
@@ -1223,6 +1280,64 @@ impl ReplayLog {
                 return Err(CoreError::InvalidShape("order board too large to record"));
             }
         }
+        let need_extra = self
+            .target_features
+            .saturating_sub(crate::brain::MAX_TARGET_FEATURES);
+        if let Some(ex) = call.target_features_extra {
+            if ex.count > MAX_SIDE_TARGET_FEATURES {
+                return Err(CoreError::InvalidShape(
+                    "extra target_features count exceeds MAX_SIDE_TARGET_FEATURES (12)",
+                ));
+            }
+            if ex.count == 0 && (!ex.row_features.is_empty() || !ex.cand_features.is_empty()) {
+                return Err(CoreError::InvalidShape(
+                    "extra target_features count is 0 with non-empty feature slices",
+                ));
+            }
+            if ex.count < need_extra {
+                return Err(CoreError::InvalidShape(
+                    "extra target_features count is smaller than the brain needs",
+                ));
+            }
+            if !ex.row_features.is_empty() {
+                let expected = rows
+                    .checked_mul(MAX_TARGETS)
+                    .and_then(|n| n.checked_mul(ex.count))
+                    .ok_or(CoreError::CapacityExceeded(
+                        "extra row_features length overflow",
+                    ))?;
+                len_ok(ex.row_features.len(), expected)?;
+            } else if call.candidates.is_none() && need_extra > 0 && rows > 0 {
+                return Err(CoreError::InvalidShape(
+                    "extra row_features required when brain has > 4 target features without candidates",
+                ));
+            }
+            if !ex.cand_features.is_empty() {
+                let Some(c) = call.candidates else {
+                    return Err(CoreError::InvalidShape(
+                        "extra cand_features provided without CandidateSet",
+                    ));
+                };
+                let expected =
+                    c.list
+                        .len()
+                        .checked_mul(ex.count)
+                        .ok_or(CoreError::CapacityExceeded(
+                            "extra cand_features length overflow",
+                        ))?;
+                len_ok(ex.cand_features.len(), expected)?;
+            } else if let Some(c) = call.candidates {
+                if need_extra > 0 && !c.list.is_empty() {
+                    return Err(CoreError::InvalidShape(
+                        "extra cand_features required when brain has > 4 target features with candidate_list",
+                    ));
+                }
+            }
+        } else if need_extra > 0 {
+            return Err(CoreError::InvalidShape(
+                "brain declares more than 4 target features: pass ExtraTargetFeatures",
+            ));
+        }
         if !call.has_options() {
             let raw = match call.inputs {
                 Inputs::F32(x) => x,
@@ -1270,6 +1385,14 @@ impl ReplayLog {
             Inputs::Q48_16(_) => INPUT_Q48_16,
         };
         let flag = |on: bool, f: u32| if on { f } else { 0 };
+        let (extra_count, side_mask) = match call.target_features_extra {
+            Some(ex) if ex.count > 0 => (
+                ex.count,
+                flag(!ex.row_features.is_empty(), SIDE_HAS_ROW)
+                    | flag(!ex.cand_features.is_empty(), SIDE_HAS_CAND),
+            ),
+            _ => (0, 0),
+        };
         let flags = flag(call.modes.is_some(), THINK_MODES)
             | flag(call.life.is_some(), THINK_LIFE)
             | flag(call.candidates.is_some(), THINK_CANDIDATES)
@@ -1277,15 +1400,26 @@ impl ReplayLog {
             | flag(call.out_candidate.is_some(), THINK_OUT_CANDIDATE)
             | flag(call.checked, THINK_CHECKED)
             | flag(call.squad.is_some(), THINK_SQUAD)
-            | flag(call.routine.is_some(), THINK_ROUTINE);
+            | flag(call.routine.is_some(), THINK_ROUTINE)
+            | flag(extra_count > 0, THINK_TARGET_SIDE);
         let n_claims = call.squad.map_or(0, |sq| sq.shared_claims_before.len());
         let n_board = call.routine.map_or(0, |rt| rt.board.len());
         let cap = self.ring.len();
-        let need = think_record_words_ex(rows, n_in, flags, fmt, list, n_claims, n_board)
-            .filter(|&n| n <= cap)
-            .ok_or(CoreError::CapacityExceeded(
-                "one think call is larger than the replay ring",
-            ))?;
+        let need = think_record_words_ex(
+            rows,
+            n_in,
+            flags,
+            fmt,
+            list,
+            n_claims,
+            n_board,
+            extra_count,
+            side_mask,
+        )
+        .filter(|&n| n <= cap)
+        .ok_or(CoreError::CapacityExceeded(
+            "one think call is larger than the replay ring",
+        ))?;
         while cap - self.len < need {
             self.drop_oldest();
         }
@@ -1307,7 +1441,7 @@ impl ReplayLog {
             (pulse >> 32) as u32,
             budget,
         ]);
-        if flags & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+        if flags & (THINK_SQUAD | THINK_ROUTINE | THINK_TARGET_SIDE) != 0 {
             let rt_pulse = call.routine.map_or(0, |rt| rt.pulse);
             w.put_all(&[
                 n_claims as u32,
@@ -1315,6 +1449,9 @@ impl ReplayLog {
                 (rt_pulse >> 32) as u32,
                 n_board as u32,
             ]);
+            if flags & THINK_TARGET_SIDE != 0 {
+                w.put_all(&[extra_count as u32, side_mask]);
+            }
         }
         match call.inputs {
             Inputs::F32(x) => w.put_all(bytemuck::cast_slice(x)),
@@ -1371,6 +1508,10 @@ impl ReplayLog {
             for sl in rt.board {
                 w.put_all(&slot_words(sl));
             }
+        }
+        if let Some(ex) = call.target_features_extra.filter(|e| e.count > 0) {
+            w.put_all(bytemuck::cast_slice(ex.row_features));
+            w.put_all(bytemuck::cast_slice(ex.cand_features));
         }
         w.put_all(&report_words(call.report));
         self.len += need;
@@ -1628,13 +1769,22 @@ impl ReplayLog {
         if self.ring[self.head] == RECORD_MARKER_THINK {
             let at = |k: usize| self.ring[(self.head + k) % cap];
             let flags = at(HEAD_WORDS);
-            let (n_claims, n_board) = if flags & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+            let (n_claims, n_board, extra_count, side_mask) = if flags & THINK_TARGET_SIDE != 0 {
                 (
                     at(THINK_HEAD_WORDS) as usize,
                     at(THINK_HEAD_WORDS + 3) as usize,
+                    at(THINK_HEAD_WORDS + 4) as usize,
+                    at(THINK_HEAD_WORDS + 5),
+                )
+            } else if flags & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+                (
+                    at(THINK_HEAD_WORDS) as usize,
+                    at(THINK_HEAD_WORDS + 3) as usize,
+                    0,
+                    0,
                 )
             } else {
-                (0, 0)
+                (0, 0, 0, 0)
             };
             // The record was written with these counts: it fits the ring.
             let n = think_record_words_ex(
@@ -1645,6 +1795,8 @@ impl ReplayLog {
                 at(HEAD_WORDS + 2) as usize,
                 n_claims,
                 n_board,
+                extra_count,
+                side_mask,
             )
             .unwrap_or(self.len);
             self.head = (self.head + n) % cap;
@@ -1806,10 +1958,18 @@ impl ReplayLog {
             // The record was written with these counts: it fits the ring.
             RECORD_MARKER_THINK => {
                 let flags = w(HEAD_WORDS);
-                let (n_claims, n_board) = if flags & (THINK_SQUAD | THINK_ROUTINE) != 0 {
-                    (u(THINK_HEAD_WORDS), u(THINK_HEAD_WORDS + 3))
+                let (n_claims, n_board, extra_count, side_mask) = if flags & THINK_TARGET_SIDE != 0
+                {
+                    (
+                        u(THINK_HEAD_WORDS),
+                        u(THINK_HEAD_WORDS + 3),
+                        u(THINK_HEAD_WORDS + 4),
+                        w(THINK_HEAD_WORDS + 5),
+                    )
+                } else if flags & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+                    (u(THINK_HEAD_WORDS), u(THINK_HEAD_WORDS + 3), 0, 0)
                 } else {
-                    (0, 0)
+                    (0, 0, 0, 0)
                 };
                 think_record_words_ex(
                     u(1),
@@ -1819,6 +1979,8 @@ impl ReplayLog {
                     u(HEAD_WORDS + 2),
                     n_claims,
                     n_board,
+                    extra_count,
+                    side_mask,
                 )
                 .unwrap_or(self.len)
             }
@@ -1874,21 +2036,27 @@ impl ReplayLog {
         Ok(bytes)
     }
 
-    /// Format 14 when any record in `(at, left)` is a `RECT` with
-    /// `THINK_SQUAD` or `THINK_ROUTINE`, else format 13 (`COMPACT_FORMAT`).
+    /// Format 15 when any record in `(at, left)` is a `RECT` with
+    /// `THINK_TARGET_SIDE`, format 14 when any has `THINK_SQUAD` or
+    /// `THINK_ROUTINE`, else format 13 (`COMPACT_FORMAT`).
     fn window_format(&self, (mut at, mut left): (usize, usize)) -> u32 {
         let cap = self.ring.len();
+        let mut ver = COMPACT_FORMAT;
         while left > 0 {
             let n = self.words_at(at);
-            if self.ring[at] == RECORD_MARKER_THINK
-                && self.ring[(at + HEAD_WORDS) % cap] & (THINK_SQUAD | THINK_ROUTINE) != 0
-            {
-                return REPLAY_FORMAT_VERSION;
+            if self.ring[at] == RECORD_MARKER_THINK {
+                let fl = self.ring[(at + HEAD_WORDS) % cap];
+                if fl & THINK_TARGET_SIDE != 0 {
+                    return REPLAY_FORMAT_VERSION;
+                }
+                if fl & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+                    ver = ver.max(SQUAD_ROUTINE_FORMAT);
+                }
             }
             at = (at + n) % cap;
             left -= n;
         }
-        COMPACT_FORMAT
+        ver
     }
 
     /// The whole log as one file: brain bytes, adapter text, then the records
@@ -2305,6 +2473,16 @@ impl ReplayRecord {
             if let Some((rt_rows, rt_board, pulse)) = routine {
                 args = args.routine(rt_rows, rt_board, pulse);
             }
+            if t.extra_target_count > 0
+                || t.row_extra_features.is_some()
+                || t.cand_extra_features.is_some()
+            {
+                args = args.with_extra_target_features(ExtraTargetFeatures {
+                    count: t.extra_target_count,
+                    row_features: t.row_extra_features.as_deref().unwrap_or(&[]),
+                    cand_features: t.cand_extra_features.as_deref().unwrap_or(&[]),
+                });
+            }
             let mut out = ThinkOut::new(decisions);
             if let Some(c) = out_candidate {
                 out = out.candidate(c);
@@ -2630,6 +2808,8 @@ fn decode_think(
     }
     let allowed_flags = if version >= REPLAY_FORMAT_VERSION {
         THINK_FLAGS
+    } else if version >= SQUAD_ROUTINE_FORMAT {
+        THINK_FLAGS_V14
     } else {
         THINK_FLAGS_V12
     };
@@ -2643,7 +2823,21 @@ fn decode_think(
     if !has(THINK_CANDIDATES) && list != 0 {
         return Err("think record has a candidate list but no runs");
     }
-    let (n_claims, rt_pulse, n_board, mut q) = if has(THINK_SQUAD | THINK_ROUTINE) {
+    let (n_claims, rt_pulse, n_board, extra_count, side_mask, mut q) = if has(THINK_TARGET_SIDE) {
+        let eh = w.get(..THINK_HEAD_WORDS + 6).ok_or(SHORT)?;
+        (
+            if has(THINK_SQUAD) { eh[12] as usize } else { 0 },
+            u64::from(eh[13]) | (u64::from(eh[14]) << 32),
+            if has(THINK_ROUTINE) {
+                eh[15] as usize
+            } else {
+                0
+            },
+            eh[16] as usize,
+            eh[17],
+            THINK_HEAD_WORDS + 6,
+        )
+    } else if has(THINK_SQUAD | THINK_ROUTINE) {
         let eh = w.get(..THINK_HEAD_WORDS + 4).ok_or(SHORT)?;
         (
             if has(THINK_SQUAD) { eh[12] as usize } else { 0 },
@@ -2653,13 +2847,37 @@ fn decode_think(
             } else {
                 0
             },
+            0,
+            0,
             THINK_HEAD_WORDS + 4,
         )
     } else {
-        (0, 0, 0, THINK_HEAD_WORDS)
+        (0, 0, 0, 0, 0, THINK_HEAD_WORDS)
     };
-    let total =
-        think_record_words_ex(rows, n_in, flags, fmt, list, n_claims, n_board).ok_or(SHORT)?;
+    if extra_count > MAX_SIDE_TARGET_FEATURES {
+        return Err("think record extra target feature count out of range");
+    }
+    if side_mask & !(SIDE_HAS_ROW | SIDE_HAS_CAND) != 0 {
+        return Err("unknown think record side feature flags");
+    }
+    if extra_count == 0 && side_mask != 0 {
+        return Err("think record side feature flags set with zero count");
+    }
+    if side_mask & SIDE_HAS_CAND != 0 && !has(THINK_CANDIDATES) {
+        return Err("think record has cand_extra_features without candidate runs");
+    }
+    let total = think_record_words_ex(
+        rows,
+        n_in,
+        flags,
+        fmt,
+        list,
+        n_claims,
+        n_board,
+        extra_count,
+        side_mask,
+    )
+    .ok_or(SHORT)?;
     let rec = w.get(..total).ok_or(SHORT)?;
     let mut take = |n: usize| {
         let s = &rec[q..q + n];
@@ -2791,6 +3009,19 @@ fn decode_think(
     } else {
         None
     };
+    let row_extra_features = (has(THINK_TARGET_SIDE) && side_mask & SIDE_HAS_ROW != 0).then(|| {
+        take(rows * MAX_TARGETS * extra_count)
+            .iter()
+            .map(|&b| f32::from_bits(b))
+            .collect()
+    });
+    let cand_extra_features =
+        (has(THINK_TARGET_SIDE) && side_mask & SIDE_HAS_CAND != 0).then(|| {
+            take(list * extra_count)
+                .iter()
+                .map(|&b| f32::from_bits(b))
+                .collect()
+        });
     let report = report_from_words(take(REPORT_WORDS));
     let record = ReplayRecord {
         state_version,
@@ -2813,6 +3044,9 @@ fn decode_think(
             outcomes,
             out_candidate,
             shared_claims,
+            extra_target_count: extra_count,
+            row_extra_features,
+            cand_extra_features,
             checked: has(THINK_CHECKED),
         }),
     };
@@ -3134,41 +3368,46 @@ pub fn trim_replay(buf: &[u8], keep_calls: u64) -> Result<Vec<u8>> {
     if keep_calls >= n as u64 {
         return Ok(buf.to_vec());
     }
-    if lay.version == COMPACT_FORMAT || lay.version == REPLAY_FORMAT_VERSION {
+    if matches!(
+        lay.version,
+        COMPACT_FORMAT | SQUAD_ROUTINE_FORMAT | REPLAY_FORMAT_VERSION
+    ) {
         // A frame needs the frames before it since its key: decode frames
         // and re-encode only from the `drop`-th decision record onward.
         let math = file.math_version;
         let drop_n = n - keep_calls as usize;
         let dropped = u64::from(file.dropped_before) + drop_n as u64;
         drop(file);
-        let mut frames = FrameReader::new(head_record_words);
+        let max_sections = if lay.version <= SQUAD_ROUTINE_FORMAT {
+            frames::MAX_SECTIONS_V14
+        } else {
+            frames::MAX_SECTIONS
+        };
+        let mut frames = FrameReader::with_max_sections(head_record_words, max_sections);
         let mut enc = FrameEncoder::default();
         let mut body = Vec::new();
         let mut at = lay.body;
         let mut seen = 0usize;
-        let mut has_ext = false;
+        let mut ver = COMPACT_FORMAT;
         while at < buf.len() && !frames::is_check_frame(&buf[at..]) {
             let f = frames
                 .next(&buf[at..])
                 .map_err(|m| CoreError::Replay(format!("replay file: {m}")))?;
             if keep_calls > 0 && seen >= drop_n {
-                if f.marker == RECORD_MARKER_THINK
-                    && f.words
-                        .get(HEAD_WORDS)
-                        .is_some_and(|&fl| fl & (THINK_SQUAD | THINK_ROUTINE) != 0)
-                {
-                    has_ext = true;
+                if f.marker == RECORD_MARKER_THINK {
+                    if let Some(&fl) = f.words.get(HEAD_WORDS) {
+                        if fl & THINK_TARGET_SIDE != 0 {
+                            ver = REPLAY_FORMAT_VERSION;
+                        } else if fl & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+                            ver = ver.max(SQUAD_ROUTINE_FORMAT);
+                        }
+                    }
                 }
                 body.extend_from_slice(enc.frame(&f.words));
             }
             seen += usize::from(frames::is_decision(f.marker));
             at += f.size;
         }
-        let ver = if has_ext {
-            REPLAY_FORMAT_VERSION
-        } else {
-            COMPACT_FORMAT
-        };
         let mut out = file_head(buf, &lay, ver, math, 0)?;
         let put = |out: &mut Vec<u8>, at: usize, v: u32| {
             out[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -3218,7 +3457,7 @@ fn split_sections(w: &[u32]) -> ([usize; frames::MAX_SECTIONS], usize) {
 }
 
 /// Words of a record's head that [`split_sections_of`] reads (at most).
-const HEAD_SCAN: usize = 16;
+const HEAD_SCAN: usize = 18;
 
 /// [`split_sections`] of a record of `len` words whose first words are
 /// `head` (at least [`HEAD_SCAN`] of them, or all `len`).
@@ -3244,8 +3483,16 @@ fn split_sections_of(head: &[u32], len: usize) -> ([usize; frames::MAX_SECTIONS]
         RECORD_MARKER_THINK => {
             let (flags, fmt, list) = (at(6) as u32, at(7) as u32, at(8));
             let f = |b: u32| flags & b != 0;
-            let ext = f(THINK_SQUAD | THINK_ROUTINE);
-            put(c(THINK_HEAD_WORDS) + has(ext, c(4)));
+            let ext_v14 = f(THINK_SQUAD | THINK_ROUTINE);
+            let ext_v15 = f(THINK_TARGET_SIDE);
+            let ext_head = if ext_v15 {
+                6
+            } else if ext_v14 {
+                4
+            } else {
+                0
+            };
+            put(c(THINK_HEAD_WORDS) + c(ext_head));
             put(raw * if fmt == INPUT_Q48_16 { 2 } else { 1 });
             put(rows * c(CAND_WORDS));
             put(rows * c(DEC_WORDS));
@@ -3258,7 +3505,7 @@ fn split_sections_of(head: &[u32], len: usize) -> ([usize; frames::MAX_SECTIONS]
             put(has(f(THINK_LIFE), rows));
             put(has(f(THINK_LIFE), rows * c(LIFE_ROW_WORDS)));
             put(has(f(THINK_LIFE), rows * c(LIFE_ROW_WORDS)));
-            if ext {
+            if ext_v14 || ext_v15 {
                 put(has(
                     f(THINK_SQUAD),
                     rows * 2 * c(SQUAD_WORDS) + at(THINK_HEAD_WORDS) * 4,
@@ -3267,6 +3514,15 @@ fn split_sections_of(head: &[u32], len: usize) -> ([usize; frames::MAX_SECTIONS]
                     f(THINK_ROUTINE),
                     rows * 2 * c(RROW_WORDS) + at(THINK_HEAD_WORDS + 3) * c(SLOT_WORDS),
                 ));
+            }
+            if ext_v15 {
+                let extra_count = at(THINK_HEAD_WORDS + 4);
+                let side_mask = w.get(THINK_HEAD_WORDS + 5).copied().unwrap_or(0);
+                put(has(
+                    side_mask & SIDE_HAS_ROW != 0,
+                    rows * c(MAX_TARGETS) * extra_count,
+                ));
+                put(has(side_mask & SIDE_HAS_CAND != 0, list * extra_count));
             }
             put(c(REPORT_WORDS));
         }
@@ -3473,7 +3729,10 @@ fn file_head(
 /// refuses them.
 pub fn upgrade_replay(buf: &[u8]) -> Result<Vec<u8>> {
     let (file, lay) = ReplayFile::decode(buf)?;
-    if lay.version == COMPACT_FORMAT || lay.version == REPLAY_FORMAT_VERSION {
+    if matches!(
+        lay.version,
+        COMPACT_FORMAT | SQUAD_ROUTINE_FORMAT | REPLAY_FORMAT_VERSION
+    ) {
         return Ok(buf.to_vec());
     }
     let words: Vec<u32> = buf[lay.body..]
@@ -3518,7 +3777,10 @@ pub fn upgrade_replay(buf: &[u8]) -> Result<Vec<u8>> {
 /// Malformed files are refused as [`ReplayFile::from_bytes`] refuses them.
 pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
     let (file, lay) = ReplayFile::decode(buf)?;
-    if lay.version != COMPACT_FORMAT && lay.version != REPLAY_FORMAT_VERSION {
+    if !matches!(
+        lay.version,
+        COMPACT_FORMAT | SQUAD_ROUTINE_FORMAT | REPLAY_FORMAT_VERSION
+    ) {
         return Ok(buf.to_vec());
     }
     let math = file.math_version;
@@ -3528,7 +3790,12 @@ pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
     drop(file);
     let mut out = file_head(buf, &lay, 0, math, lay.decoded)?;
     out.reserve_exact(lay.decoded * 4);
-    let mut frames = FrameReader::new(head_record_words);
+    let max_sections = if lay.version <= SQUAD_ROUTINE_FORMAT {
+        frames::MAX_SECTIONS_V14
+    } else {
+        frames::MAX_SECTIONS
+    };
+    let mut frames = FrameReader::with_max_sections(head_record_words, max_sections);
     let mut seen = [false; 6];
     let mut at = lay.body;
     while at < buf.len() && !frames::is_check_frame(&buf[at..]) {
@@ -3536,14 +3803,19 @@ pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
         let f = frames
             .next(&buf[at..])
             .map_err(|m| CoreError::Replay(format!("replay file: {m}")))?;
-        if f.marker == RECORD_MARKER_THINK
-            && f.words
-                .get(HEAD_WORDS)
-                .is_some_and(|&fl| fl & (THINK_SQUAD | THINK_ROUTINE) != 0)
-        {
-            return Err(CoreError::Replay(
-                "replay file: squad/routine think records require format 14 and cannot expand to format 12".into(),
-            ));
+        if f.marker == RECORD_MARKER_THINK {
+            if let Some(&fl) = f.words.get(HEAD_WORDS) {
+                if fl & THINK_TARGET_SIDE != 0 {
+                    return Err(CoreError::Replay(
+                        "replay file: side-array think records require format 15 and cannot expand to format 12".into(),
+                    ));
+                }
+                if fl & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+                    return Err(CoreError::Replay(
+                        "replay file: squad/routine think records require format 14 and cannot expand to format 12".into(),
+                    ));
+                }
+            }
         }
         for (k, m) in [
             RECORD_MARKER_THINK,
@@ -3675,8 +3947,16 @@ impl ReplayFile {
         // file of small delta frames that repeat a large base must not be
         // decoded past its count.
         let count_bad = || bad("record count does not match the header");
-        if version == COMPACT_FORMAT || version == REPLAY_FORMAT_VERSION {
-            let mut frames = FrameReader::new(head_record_words);
+        if matches!(
+            version,
+            COMPACT_FORMAT | SQUAD_ROUTINE_FORMAT | REPLAY_FORMAT_VERSION
+        ) {
+            let max_sections = if version <= SQUAD_ROUTINE_FORMAT {
+                frames::MAX_SECTIONS_V14
+            } else {
+                frames::MAX_SECTIONS
+            };
+            let mut frames = FrameReader::with_max_sections(head_record_words, max_sections);
             let mut at = 0;
             decoded = 0;
             while at < body.len() {
@@ -4159,7 +4439,10 @@ mod tests {
             ];
             assert_eq!(
                 split_sections(&w),
-                ([w.len(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 1)
+                (
+                    [w.len(), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                    1
+                )
             );
         }
     }

@@ -184,5 +184,98 @@ fn main() {
         ekt_thinker_destroy(th);
         ekt_brain_destroy(br);
     }
-    println!("think_alloc: ekt_think, ekt_think_range (succeeding or failing) and ekt_replay_record_think with every option allocate nothing");
+    f3_side_target_features_allocate_nothing_c_abi();
+    println!("think_alloc: ekt_think, ekt_think_range (succeeding or failing) and ekt_replay_record_think with every option (and 16 target features via EktTargetFeaturesExtra) allocate nothing");
+}
+
+fn f3_side_target_features_allocate_nothing_c_abi() {
+    let mut btxt = String::from(
+        "brain_version = 1\nschema_version = 1\nmin_format = 20\nconfidence_threshold = 0.0\n\
+         safe_action = hold\nsurvive_action = hold\nfeatures = dist\n\
+         target_features = tf0, tf1, tf2, tf3, tf4, tf5, tf6, tf7, tf8, tf9, tf10, tf11, tf12, tf13, tf14, tf15\n\
+         action hold\n  bias 0.0\naction strike\n  bias 0.2\n  feature dist 0.1\n",
+    );
+    for k in 0..16 {
+        btxt.push_str(&format!("  target tf{k} 0.1\n"));
+    }
+    let adtxt = "schema_version = 1\nmap dist -> dist\n";
+    const N: usize = 64;
+    let raw = vec![1.0f32; N];
+    let npcs: Vec<ekit_core::NpcCandidates> = (0..N)
+        .map(|r| {
+            let mut c = ekit_core::NpcCandidates {
+                npc_id: r as u32,
+                legal_count: 2,
+                target_mask: 0b11,
+                ..Default::default()
+            };
+            c.legal_verbs[..2].copy_from_slice(&[0, 1]);
+            c.target_ids[0] = 1;
+            c.target_ids[1] = 2;
+            c
+        })
+        .collect();
+    let row_extra = vec![0.4f32; N * 32 * 12];
+    let extra = EktTargetFeaturesExtra {
+        struct_size: std::mem::size_of::<EktTargetFeaturesExtra>() as u32,
+        count: 12,
+        row_features: row_extra.as_ptr(),
+        cand_features: ptr::null(),
+        reserved: [0; 4],
+    };
+    let mut out = vec![EktDecision::default(); N];
+    let before_dec = out.clone();
+    let mut rep = EktThinkReport::default();
+    unsafe {
+        let mut br: *mut EktBrain = ptr::null_mut();
+        let mut ad: *mut EktAdapter = ptr::null_mut();
+        let mut th: *mut EktThinker = ptr::null_mut();
+        let mut log: *mut EktReplay = ptr::null_mut();
+        assert_eq!(
+            ekt_brain_load(btxt.as_ptr().cast(), btxt.len(), &mut br),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            ekt_adapter_load_text(adtxt.as_ptr().cast(), adtxt.len(), br, &mut ad),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            ekt_thinker_create(br, N as u32, 0, 1, &mut th),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            ekt_replay_create(br, ad, 1 << 20, N as u32, &mut log),
+            EktStatus::Ok
+        );
+        let mut a: EktThinkArgs = std::mem::zeroed();
+        a.struct_size = std::mem::size_of::<EktThinkArgs>() as u32;
+        a.batch_rows = N as u32;
+        a.brain = br;
+        a.adapter = ad;
+        a.inputs = EktTensorView {
+            data: raw.as_ptr(),
+            len: raw.len(),
+        };
+        a.row_stride = 1;
+        a.npcs = npcs.as_ptr().cast();
+        a.out_decisions = out.as_mut_ptr();
+        a.out_report = &mut rep;
+        a.target_features_extra = &extra;
+        let before = allocs();
+        for sv in 1..=5u64 {
+            a.state_version = sv;
+            assert_eq!(ekt_think(th, &a), EktStatus::Ok);
+            assert_eq!(ekt_think_range(th, &a, 0, N as u32 / 2), EktStatus::Ok);
+            assert_eq!(
+                ekt_replay_record_think(log, &a, before_dec.as_ptr(), ptr::null(), ptr::null()),
+                EktStatus::Ok
+            );
+        }
+        let n = allocs() - before;
+        assert_eq!(n, 0, "F-3 C ABI 16-TF path allocated {n} times");
+        ekt_replay_destroy(log);
+        ekt_thinker_destroy(th);
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(br);
+    }
 }

@@ -7,13 +7,14 @@ same decisions as this engine, bit for bit:
 
 | Document | What it fixes | Version of the thing | Revision |
 |---|---|---|---|
-| [brain-v1.md](brain-v1.md) | The text brain language: lexical rules, grammar (EBNF), every keyword, considerations scoring, modes and transitions, squad lines, routines (schedules, needs, orders), the planner lines, declared ranges, limits, errors, `min_format`, composition (`include`, `const`, `override action`), the observation adapter (with its `perceive.` fields) | Brain language 1, feature level (`min_format`) 18 | 6 |
-| [decision-math-v3.md](decision-math-v3.md) | How a decision is computed: the mode step, scores (utility logits and considerations), curves, the engine's `exp` (bit-exact), softmax, targets, waypoints, the supervisor, variety, ties, NaN (the canonical NaN) and infinity, the life path (goals, plans, memory), traces, float-mode requirements, the `ekt_think` options (fixed-point rows, candidates, outcomes) | Decision math 3 (`DECISION_MATH_VERSION`) | 3 |
+| [brain-v1.md](brain-v1.md) | The text brain language: lexical rules, grammar (EBNF), every keyword, considerations scoring, modes and transitions, squad lines, routines (schedules, needs, orders), the planner lines, declared ranges, limits, errors, `min_format`, composition (`include`, `const`, `override action`), the observation adapter (with its `perceive.` fields) | Brain language 1, feature level (`min_format`) 20 | 7 |
+| [decision-math-v3.md](decision-math-v3.md) | How a decision is computed: the mode step, scores (utility logits and considerations), curves, the engine's `exp` (bit-exact), softmax, targets, waypoints, the supervisor, variety, ties, NaN (the canonical NaN) and infinity, the life path (goals, plans, memory), traces, float-mode requirements, the `ekt_think` options (fixed-point rows, candidates, outcomes, extra target features) | Decision math 3 (`DECISION_MATH_VERSION`) | 4 |
 | [replay-v7.md](replay-v7.md) | Byte layouts: the replay file (`UAEREPL1`, formats 1 to 7: decision, mode and perception records) and its re-check, the binary brain (`UAEBRN01`, formats 9 to 15), compatibility rules | Replay format 7, binary brain format 15 | 2 (was `replay-v5.md`; repeated in replay-v11) |
 | [replay-v11.md](replay-v11.md) | Byte layouts: the replay file (`UAEREPL1`, formats 1 to 11: decision, mode, perception, life, squad and routine records, life events, the resident state words) and its re-check, the binary brain (`UAEBRN01`, formats 9 to 18, with the squad, routine and planner sections), compatibility rules | Replay format 11, binary brain format 18 | 3 (continues `replay-v7.md`) |
 | [replay-v12.md](replay-v12.md) | Replay format 12: the `RECT` think record (an `ekt_think` call with candidates, outcomes, fixed-point rows, chosen candidates, modes and life) and its re-check; an addendum to the replay document of formats 1 to 11 | Replay format 12 | 1 |
 | [replay-v13.md](replay-v13.md) | Replay format 13: compact frames (each record XORed with the previous one of its kind and coded sparsely), key frames, the upgrade and expand paths; an addendum that keeps every record of format 12 | Replay format 13 | 3 |
 | [replay-v14.md](replay-v14.md) | Replay format 14: `THINK_SQUAD` (64) and `THINK_ROUTINE` (128) in `RECT`, 16-word extended head, `SharedTokenBoard` claims, and `Candidate::token_slot_id` | Replay format 14 | 1 |
+| [replay-v15.md](replay-v15.md) | Replay format 15: `THINK_TARGET_SIDE` (256) in `RECT`, 18-word extended head, `row_extra_features` / `cand_extra_features` (`4..16` target features), 18-section frames | Replay format 15 | 1 |
 | [perception-v1.md](perception-v1.md) | The perception and memory helpers (`ekt_memory_*`): their structures word by word, vision, hearing, the suspicion meter, the rings, the outputs and how they are written into rows | Perception 1 | 1 |
 | [snapshot-v1.md](snapshot-v1.md) | The rollback snapshot of `ekt_snapshot` / `ekt_restore`: what it holds, its byte layout and checks | Snapshot 1 | 1 |
 | [sync-v1.md](sync-v1.md) | The sync trace file (`.ekitsync`, `EKITSYNC`) that `ekt_sync_write` produces, its record kinds, its checks, and EKIT-SYNCHASH v1 (the tick and channel hashes) | `.ekitsync` 1, SYNCHASH 1 | 1 |
@@ -22,7 +23,7 @@ same decisions as this engine, bit for bit:
 The [conformance suite](../conformance/README.md) turns these documents into
 test vectors: inputs and the reference engine's exact outputs. An
 implementation conforms when it passes every vector of the suite version it
-claims (`certify` runs them and writes a report). Suite **2.7.0** goes with
+claims (`certify` runs them and writes a report). Suite **2.8.0** goes with
 the revisions in the table above. [replay-v7.md](replay-v7.md) (revision 2,
 replay format 7, binary brain format 15) stays as the format-7 document,
 because the suite manifest and vector descriptions name it; every part of
@@ -87,14 +88,14 @@ Two numbers are kept apart:
 What each version means:
 
 * **Brain language** (`brain-v1`): a new keyword raises the feature level a
-  brain declares with `min_format` (now 18); the language version changes
+  brain declares with `min_format` (now 20); the language version changes
   only if existing text changes meaning (it has not).
 * **Decision math** (`decision-math-v3`): bumped whenever any change could
   alter a decision's bits for the same inputs. It is written into every
   replay file. Considerations scoring and modes did not bump it: a brain
   without them decides exactly as before.
-* **Replay format** (`replay-v11` to `replay-v14`) and **binary brain
-  format** (19, brain-v1 section 18): bumped
+* **Replay format** (`replay-v11` to `replay-v15`) and **binary brain
+  format** (20, brain-v1 section 18): bumped
   when bytes change. Readers keep reading the older formats listed.
 * **Perception** (`perception-v1`) and **AIHASH** (`aihash-v1`, frozen).
 * **Conformance suite** (`suite_version` in `conformance/manifest.json`):
@@ -121,4 +122,6 @@ What each version means:
 | 9 | 2.6.0 | The new replay-v13: replay format 13, compact recordings (the reference writer's format for every log with a record). |
 | 10 | 2.6.0 | Brain-v1 r6 (feature levels 16 to 18: squad lines, routines, the planner; sections 19 to 21) and the new replay-v11 (replay formats 8 to 11, binary brain formats 16 to 18); replay-v7 stays as the format-7 document. They describe what the engine already writes: no format, vector or decision changed. Decision math for the new lines is not yet specified. |
 | 11 | 2.6.0 | Editorial: rows 1 to 8 collapsed into one; the versioning notes name binary brain format 19 and replay-v11 to v13. No format, vector or decision changed. |
+| 12 | 2.7.0 | Replay-v14: replay format 14 (`THINK_SQUAD` and `THINK_ROUTINE` in `RECT`). |
+| 13 | 2.8.0 | Brain-v1 r7 (up to 16 `target_features`, binary brain format 20, `STYLE_SLOT_TARGET_EXT`), decision-math-v3 r4 (`4..15` target feature order), replay-v15 (replay format 15, `THINK_TARGET_SIDE`). |
 | 12 | 2.7.0 | The new replay-v14: replay format 14 (`THINK_SQUAD` / `THINK_ROUTINE` on `RECT`, `SharedTokenBoard` claims, `Candidate::token_slot_id`). |

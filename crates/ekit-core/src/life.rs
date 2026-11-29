@@ -35,21 +35,28 @@
 //! The plan's next step gets `plan_bonus` like a fixed plan's. The goal is
 //! complete when its wants hold.
 
-use crate::brain::{Brain, MAX_TARGETS, MAX_TARGET_FEATURES, NO_ID, PLAN_LEN};
+use crate::brain::{
+    Brain, MAX_TARGETS, MAX_TARGET_FEATURES, MAX_TOTAL_TARGET_FEATURES, NO_ID, PLAN_LEN,
+};
 use crate::plan::{PlanInfo, PlanReport, PlanStatus, PlanWhy, Planner};
-use crate::thinker::{NpcCandidates, MAX_POPULATION};
+use crate::thinker::{ExtraTargetFeatures, NpcCandidates, MAX_POPULATION};
 
 /// The target goal `g` is aimed at when it is picked: the nominated legal
 /// target with the highest finite `game score + sum(target feature *
 /// weight)` under the goal's target weights (ties to the lower slot), or
 /// [`NO_ID`]. A goal without target weights ranks by game score alone. Each
 /// verb still picks its own target when it acts.
-pub(crate) fn goal_target(brain: &Brain, g: u32, cand: &NpcCandidates) -> u32 {
+pub(crate) fn goal_target(
+    brain: &Brain,
+    g: u32,
+    cand: &NpcCandidates,
+    extra: Option<(ExtraTargetFeatures<'_>, usize)>,
+) -> u32 {
     let tw: &[f32] = brain
         .goals()
         .get(g as usize)
         .map_or(&[], |d| d.target_weights.as_slice());
-    let tf = tw.len().min(MAX_TARGET_FEATURES);
+    let tf = tw.len().min(MAX_TOTAL_TARGET_FEATURES);
     let mut best: Option<(usize, f32)> = None;
     for t in 0..MAX_TARGETS {
         if cand.target_mask & (1 << t) == 0 {
@@ -57,9 +64,14 @@ pub(crate) fn goal_target(brain: &Brain, g: u32, cand: &NpcCandidates) -> u32 {
         }
         let mut term = cand.target_scores[t];
         let feats = &cand.target_features[t * MAX_TARGET_FEATURES..][..MAX_TARGET_FEATURES];
-        for k in 0..tf {
-            if tw[k] != 0.0 {
-                term += tw[k] * feats[k];
+        for (k, &wk) in tw[..tf].iter().enumerate() {
+            if wk != 0.0 {
+                let x = if k < MAX_TARGET_FEATURES {
+                    feats[k]
+                } else {
+                    extra.map_or(0.0, |(ex, r)| ex.row_val(r, t, k))
+                };
+                term += wk * x;
             }
         }
         if !term.is_finite() {
@@ -667,6 +679,7 @@ impl LifeTable {
     /// is that resident's adapted feature row. Deterministic: the best goal
     /// by `bias + sum(feature * weight)`, ties to the lowest id, excluding
     /// `interrupt_goal` unless interrupted.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn goal_pass_one(
         &mut self,
         brain: &Brain,
@@ -674,6 +687,7 @@ impl LifeTable {
         features: &[f32],
         interrupt: bool,
         cand: &NpcCandidates,
+        extra: Option<(ExtraTargetFeatures<'_>, usize)>,
         pulse: u64,
     ) {
         self.change[i] = GoalChange::None;
@@ -707,7 +721,7 @@ impl LifeTable {
                 },
             };
             self.interrupted[i] = true;
-            let target = goal_target(brain, ig, cand);
+            let target = goal_target(brain, ig, cand, extra);
             self.set_goal(brain, i, ig, target, pulse);
             self.change[i] = GoalChange::Interrupted;
             return;
@@ -775,7 +789,7 @@ impl LifeTable {
         if best == NO_ID {
             return;
         }
-        let target = goal_target(brain, best, cand);
+        let target = goal_target(brain, best, cand, extra);
         self.set_goal(brain, i, best, target, pulse);
         self.change[i] = why;
     }

@@ -1,6 +1,6 @@
 //! `scoring = considerations`: bounded, multiplicative scoring.
 
-use ekit_core::brain::{consideration_factor, consideration_mod_factor, BRAIN_FORMAT_VERSION};
+use ekit_core::brain::{consideration_factor, consideration_mod_factor};
 use ekit_core::explain::explain_row;
 use ekit_core::{Brain, CoreError, CpuThinker, Decision, NpcCandidates, Scoring, NO_ID};
 
@@ -126,10 +126,7 @@ fn the_example_loads_and_round_trips_through_text_and_bytes() {
     let again = Brain::from_text(&text).unwrap();
     assert_eq!(again, b);
     let bytes = b.to_bytes();
-    assert_eq!(
-        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-        BRAIN_FORMAT_VERSION
-    );
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 19);
     assert_eq!(Brain::from_bytes(&bytes).unwrap(), b);
     // A utility brain still says nothing about scoring.
     let u = Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();

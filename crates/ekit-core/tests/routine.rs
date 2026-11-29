@@ -78,10 +78,7 @@ fn the_examples_parse_lint_clean_and_round_trip() {
         assert_eq!(again.to_text().unwrap(), t);
         let bytes = Brain::from_bytes(&b.to_bytes()).unwrap();
         assert_eq!(bytes, b, "{label}: binary round trip");
-        assert_eq!(
-            &b.to_bytes()[8..12],
-            &ekit_core::brain::BRAIN_FORMAT_VERSION.to_le_bytes()
-        );
+        assert_eq!(&b.to_bytes()[8..12], &19u32.to_le_bytes());
     }
     let v = villager();
     let r = v.routine();

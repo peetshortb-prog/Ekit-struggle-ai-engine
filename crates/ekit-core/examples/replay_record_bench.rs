@@ -195,6 +195,7 @@ fn main() {
                 modes: None,
                 squad: None,
                 routine: None,
+                target_features_extra: None,
                 report: &opts_rep,
             })
             .unwrap()

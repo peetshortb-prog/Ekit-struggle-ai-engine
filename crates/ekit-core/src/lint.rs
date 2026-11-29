@@ -109,6 +109,7 @@
 
 use crate::brain::{
     consideration_factor, consideration_mod_factor, Brain, Scoring, MAX_TARGET_FEATURES,
+    MAX_TOTAL_TARGET_FEATURES,
 };
 use crate::curve::CurveKind;
 use crate::modes::{CmpOp, Condition};
@@ -277,6 +278,12 @@ pub fn format_needs(brain: &Brain) -> Vec<FormatNeed> {
         "the planner (`facts`, `pre`, `want`, `plan auto`)",
         brain.has_planner(),
         lines.facts,
+    );
+    need(
+        20,
+        "more than 4 `target_features`",
+        brain.target_feature_names().len() > MAX_TARGET_FEATURES,
+        lines.target_features,
     );
     out.sort_by_key(|n| n.level);
     out
@@ -653,7 +660,10 @@ pub fn lint(brain: &Brain) -> Vec<Warning> {
     let cx = Ctx {
         brain,
         a: brain.action_count() as usize,
-        tf: brain.target_feature_names().len().min(MAX_TARGET_FEATURES),
+        tf: brain
+            .target_feature_names()
+            .len()
+            .min(MAX_TOTAL_TARGET_FEATURES),
     };
 
     // A declared min_format below what the lines need: an engine of that
