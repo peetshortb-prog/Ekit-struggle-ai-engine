@@ -301,7 +301,7 @@ fn battle(brain: &Brain, p: &Personality, threads: u32) -> Outcome {
             near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             for (t, &(d, k)) in near.iter().take(8).enumerate() {
                 c.target_ids[t] = 500 + k;
-                c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = (d / 50.0).min(1.0);
+                c.target_features[t * 4] = (d / 50.0).min(1.0);
             }
             let targets = near.len().min(8);
             c.target_mask = (1u32 << targets) - 1;
@@ -539,7 +539,11 @@ fn six_personalities_measure_as_documented() {
     digests.dedup();
     assert_eq!(digests.len(), PERSONALITIES.len());
 
-    let readme = std::fs::read_to_string(readme_path()).expect("gallery/personalities/README.md");
+    // A Windows checkout may hand the page back with CRLF line endings; the
+    // table is compared (and rewritten) as LF text.
+    let readme = std::fs::read_to_string(readme_path())
+        .expect("gallery/personalities/README.md")
+        .replace("\r\n", "\n");
     let (Some(a), Some(z)) = (readme.find(START), readme.find(END)) else {
         panic!("README.md has no measured-table markers");
     };

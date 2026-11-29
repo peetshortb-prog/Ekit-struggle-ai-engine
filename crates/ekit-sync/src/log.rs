@@ -8,7 +8,7 @@ use crate::file::{FILE_HEADER, RECORD_HEADER, SUMMARY, TICK_HEADER, TRAILER};
 use crate::{
     fnv1a, SyncError, FLAG_CANONICAL_NAN, FLAG_HASH_ONLY, FNV_OFFSET, FORMAT_VERSION, KIND_BYTES,
     KIND_DECISION, KIND_F32, KIND_F64, KIND_I32, KIND_I64, KIND_U32, KIND_U64, KNOWN_FLAGS, MAGIC,
-    MAX_CHANNELS, MAX_NAME_LEN, TICK_RECORDS_DROPPED,
+    MAX_CAPACITY_BYTES, MAX_CHANNELS, MAX_NAME_LEN, TICK_RECORDS_DROPPED,
 };
 
 /// How a [`SyncLog`] keeps what it records.
@@ -16,7 +16,8 @@ use crate::{
 pub struct SyncOptions {
     /// Bytes of tick storage, allocated once by [`SyncLog::new`]. A tick
     /// takes 32 bytes, 16 per channel it touched and, in full-bytes mode,
-    /// 20 per record plus the record's data. At least 256.
+    /// 20 per record plus the record's data. At least 256, at most
+    /// [`MAX_CAPACITY_BYTES`] (1 GiB).
     pub capacity_bytes: usize,
     /// 0: keep the first ticks until the storage is full, then keep hashing
     /// without storing (a bounded debugging session). N > 0: a ring of the
@@ -122,15 +123,25 @@ pub struct SyncLog {
 
 impl SyncLog {
     /// Open a log: every byte it will use is allocated here.
+    /// [`SyncError::TooLarge`] for a `capacity_bytes` over
+    /// [`MAX_CAPACITY_BYTES`] or one the allocator cannot give (never an
+    /// allocation-failure abort).
     pub fn new(opt: SyncOptions) -> Result<Self, SyncError> {
         if opt.capacity_bytes < 256 {
             return Err(SyncError::InvalidOptions(
                 "capacity_bytes must be at least 256",
             ));
         }
+        if opt.capacity_bytes > MAX_CAPACITY_BYTES {
+            return Err(SyncError::TooLarge("capacity_bytes is over 1 GiB"));
+        }
         if opt.flags & !KNOWN_FLAGS != 0 {
             return Err(SyncError::InvalidOptions("unknown flag bits"));
         }
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(opt.capacity_bytes)
+            .map_err(|_| SyncError::TooLarge("not enough memory for capacity_bytes"))?;
+        buf.resize(opt.capacity_bytes, 0u8);
         let empty = Channel {
             id: 0,
             name_len: 0,
@@ -145,7 +156,7 @@ impl SyncLog {
         Ok(Self {
             flags: opt.flags,
             ring_ticks: opt.ring_ticks,
-            buf: vec![0u8; opt.capacity_bytes].into_boxed_slice(),
+            buf: buf.into_boxed_slice(),
             tail: 0,
             used: 0,
             ticks: 0,
@@ -454,20 +465,18 @@ impl SyncLog {
         let canon = self.canon();
         match kind {
             KIND_F32 if canon => {
-                for e in bytes.chunks_exact(4) {
-                    let v = u32::from_le_bytes([e[0], e[1], e[2], e[3]]);
+                for e in bytes.as_chunks::<4>().0 {
+                    let v = u32::from_le_bytes(*e);
                     self.data(ci, store, &canon_f32(v).to_le_bytes());
                 }
             }
             KIND_F64 if canon => {
-                for e in bytes.chunks_exact(8) {
-                    let mut w = [0u8; 8];
-                    w.copy_from_slice(e);
-                    self.data(ci, store, &canon_f64(u64::from_le_bytes(w)).to_le_bytes());
+                for e in bytes.as_chunks::<8>().0 {
+                    self.data(ci, store, &canon_f64(u64::from_le_bytes(*e)).to_le_bytes());
                 }
             }
             KIND_DECISION if canon => {
-                for e in bytes.chunks_exact(20) {
+                for e in bytes.as_chunks::<20>().0 {
                     let s = u32::from_le_bytes([e[16], e[17], e[18], e[19]]);
                     self.data(ci, store, &e[..16]);
                     self.data(ci, store, &canon_f32(s).to_le_bytes());

@@ -70,8 +70,8 @@ fn batch(seed: u64, rows: usize, targets: usize) -> (Vec<f32>, Vec<NpcCandidates
         for t in 0..nt {
             c.target_ids[t] = 100 + (r * 40 + t) as u32;
             c.target_scores[t] = rng.f(-0.5, 0.5);
-            c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = rng.f(0.0, 2.0);
-            c.target_features[t * ekit_core::MAX_TARGET_FEATURES + 1] = rng.f(0.0, 1.0);
+            c.target_features[t * 4] = rng.f(0.0, 2.0);
+            c.target_features[t * 4 + 1] = rng.f(0.0, 1.0);
             c.target_mask |= 1 << t;
         }
         if r % 4 == 1 {
@@ -90,11 +90,8 @@ fn as_candidates(cands: &[NpcCandidates]) -> (Vec<CandidateRun>, Vec<Candidate>)
         let first = list.len() as u32;
         for t in 0..32 {
             if c.target_mask & (1 << t) != 0 {
-                let mut fs = [0.0; ekit_core::MAX_TARGET_FEATURES];
-                fs.copy_from_slice(
-                    &c.target_features
-                        [t * ekit_core::MAX_TARGET_FEATURES..(t + 1) * ekit_core::MAX_TARGET_FEATURES],
-                );
+                let mut fs = [0.0; 4];
+                fs.copy_from_slice(&c.target_features[t * 4..t * 4 + 4]);
                 list.push(Candidate {
                     id: c.target_ids[t],
                     action_id: NO_ID,
@@ -257,24 +254,7 @@ fn candidates_go_past_32_and_can_be_for_one_verb() {
             id: 1000 + i,
             action_id: NO_ID,
             score: 0.0,
-            features: [
-                5.0 + i as f32 * 0.01,
-                1.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-            ],
+            features: [5.0 + i as f32 * 0.01, 1.0, 0.0, 0.0],
             token_slot_id: 0,
         })
         .collect();
@@ -821,8 +801,8 @@ style angry
         for t in 0..nt {
             c.target_ids[t] = 50 + t as u32;
             c.target_scores[t] = rng.f(0.0, 1.0);
-            c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = rng.f(0.0, 12.0);
-            c.target_features[t * ekit_core::MAX_TARGET_FEATURES + 1] = rng.f(0.0, 1.25);
+            c.target_features[t * 4] = rng.f(0.0, 12.0);
+            c.target_features[t * 4 + 1] = rng.f(0.0, 1.25);
             c.target_mask |= 1 << t;
         }
         cands.push(c);
@@ -856,4 +836,50 @@ style angry
             .iter()
             .any(|v| v.action_id == idle && v.kind == ekit_core::thinker::WHY_VETO_CONSIDER));
     }
+}
+
+/// Finite inputs whose weighted sums overflow leave NaN in a row's logits,
+/// probabilities and terms. The hardware's NaN differs between platforms
+/// (x86 makes 0xffc00000, Arm 0x7fc00000); the snapshot must not.
+#[test]
+fn the_why_snapshot_of_an_overflowing_row_holds_only_the_canonical_nan() {
+    let brain = brain();
+    let mut c = NpcCandidates {
+        npc_id: 1,
+        ..NpcCandidates::default()
+    };
+    c.legal_count = brain.action_count();
+    for v in 0..c.legal_count {
+        c.legal_verbs[v as usize] = v;
+    }
+    let big = 3.0e38f32;
+    let (_, why, _) = decide_outcome_on(&brain, c, 0, [big, -big, big, -big, big]);
+    assert!(why.verb_count > 0);
+    let mut floats = Vec::new();
+    for v in &why.verbs {
+        floats.extend([
+            v.probability,
+            v.logit,
+            v.bias,
+            v.target_term,
+            v.switch_term,
+            v.mode_term,
+            v.other_term,
+            v.consider,
+        ]);
+    }
+    for t in &why.terms {
+        floats.extend([t.value, t.weight, t.contribution]);
+    }
+    let nans: Vec<u32> = floats
+        .iter()
+        .filter(|x| x.is_nan())
+        .map(|x| x.to_bits())
+        .collect();
+    assert!(nans.len() > 1, "the row did not overflow");
+    assert!(
+        nans.iter()
+            .all(|&b| b == ekit_core::dmath::CANONICAL_NAN_BITS),
+        "{nans:x?}"
+    );
 }

@@ -1,6 +1,6 @@
 [package]
 name = "ekit-sync"
-description = "Ekit sync tracer: per-tick, per-channel hashes of any game state and the first divergence between two machines. No dependency on brains or thinkers; no_std + alloc."
+description = "Fatelock sync tracer: per-tick, per-channel hashes of any game state and the first divergence between two machines. No dependency on brains or thinkers; no_std + alloc."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -19,3 +19,8 @@ harness = false
 # order: the tracer names the tick, channel and entity where they part ways.
 [[example]]
 name = "two_machines"
+
+# A GGRS rollback session (types mirrored, no dependency): confirmed frames
+# go to the tracer, and on DesyncDetected it names the frame GGRS missed.
+[[example]]
+name = "ggrs_adapter"

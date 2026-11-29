@@ -27,11 +27,11 @@ fn court(interrupt: bool, verbs: usize) -> NpcCandidates {
     // Court 501: distant and weaker; court 502: close and stronger.
     c.target_features[0] = 0.7;
     c.target_features[1] = 0.6;
-    c.target_features[ekit_core::MAX_TARGET_FEATURES] = 0.2;
-    c.target_features[ekit_core::MAX_TARGET_FEATURES + 1] = 1.4;
+    c.target_features[4] = 0.2;
+    c.target_features[5] = 1.4;
     c.legal_count = verbs as u32;
-    for v in 0..verbs {
-        c.legal_verbs[v] = v as u32;
+    for (v, slot) in c.legal_verbs[..verbs].iter_mut().enumerate() {
+        *slot = v as u32;
     }
     c
 }

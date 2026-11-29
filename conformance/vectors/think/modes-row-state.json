@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.7.0",
   "id": "think/modes-row-state",
   "kind": "think",
   "description": "A mode id the brain lacks fails the row (it keeps its decision and its mode state, no transition); the age saturates at 2^32-1; a fresh row sends mode 0, age 0.",

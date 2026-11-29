@@ -35,8 +35,8 @@ fn row(npc: u32, brain: &Brain, mode: ModeState) -> NpcCandidates {
     c.target_features[0] = 10.0;
     let a = brain.action_count() as usize;
     c.legal_count = a as u32;
-    for v in 0..a {
-        c.legal_verbs[v] = v as u32;
+    for (v, slot) in c.legal_verbs[..a].iter_mut().enumerate() {
+        *slot = v as u32;
     }
     c
 }
@@ -299,9 +299,7 @@ fn every_think_path_decides_the_same_modes() {
             .map(|_| CompactTarget {
                 id: 9,
                 score: 0.0,
-                features: [
-                    10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-                ],
+                features: [10.0, 0.0, 0.0, 0.0],
             })
             .collect();
         let legal: Vec<u32> = (0..b.action_count()).collect();
@@ -519,11 +517,9 @@ fn a_replay_records_and_re_decides_modes() {
         states.copy_from_slice(th.row_modes());
         live = fresh;
     }
-    let bytes = log.to_bytes();
-    assert_eq!(
-        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-        ekit_core::replay::REPLAY_FORMAT_VERSION
-    );
+    // The log writes format 13; expanded, it is the format 6 it always was.
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 6);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file.brain.has_modes());
     assert!(file.records.iter().all(|r| r.modes.is_some()));

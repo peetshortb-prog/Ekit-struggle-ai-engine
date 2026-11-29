@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.7.0",
   "id": "think/ties",
   "kind": "think",
   "description": "Equal scores: the lowest action id wins, among the legal verbs in brain order (not list order); equal targets and waypoints go to the lowest slot.",

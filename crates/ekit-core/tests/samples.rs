@@ -109,7 +109,11 @@ fn the_stealth_guards_keep_their_rules_and_their_bits() {
     assert!(s.shots > 0, "the alert guards fire at the intruder");
 
     if write_golden() {
-        std::fs::write(sample("stealth/stealth.ekreplay"), &s.replay).unwrap();
+        std::fs::write(
+            sample("stealth/stealth.ekreplay"),
+            ekit_core::expand_replay(&s.replay).unwrap(),
+        )
+        .unwrap();
         println!(
             "wrote stealth.ekreplay ({} bytes); set STEALTH_DIGEST = {:#018x}",
             s.replay.len(),
@@ -200,7 +204,11 @@ fn the_companion_keeps_its_rules_and_its_bits() {
     }
 
     if write_golden() {
-        std::fs::write(sample("companion/companion.ekreplay"), &s.replay).unwrap();
+        std::fs::write(
+            sample("companion/companion.ekreplay"),
+            ekit_core::expand_replay(&s.replay).unwrap(),
+        )
+        .unwrap();
         println!(
             "wrote companion.ekreplay ({} bytes); set COMPANION_DIGEST = {:#018x}",
             s.replay.len(),

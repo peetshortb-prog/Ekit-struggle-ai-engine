@@ -1,6 +1,5 @@
-# Ekit Brain - a companion that works out short errands itself. NEEDS
-# PR #87 (bounded-planner, brain format 16); it does not load on main yet,
-# so tests/genres.rs skips the pending/ folder.
+# Fatelock brain - a companion that works out short errands itself (brain
+# format 18).
 #
 # The game reports four facts per companion each pulse, one 64-bit word
 # set with ekt_life_set_facts before the life call (bit 0 door_open,
@@ -17,7 +16,7 @@
 
 brain_version = 1
 schema_version = 1
-min_format = 16
+min_format = 18
 confidence_threshold = 0.05
 safe_action = follow
 survive_action = retreat

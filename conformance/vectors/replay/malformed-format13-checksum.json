@@ -1,0 +1,16 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.7.0",
+  "id": "replay/malformed-format13-checksum",
+  "kind": "replay",
+  "description": "A format-13 file with one bit of its header's dropped count flipped, so its checksum frame (RECK) no longer matches is refused with a plain error, never a crash.",
+  "covers": ["replay error", "replay format 13"],
+  "file": "malformed-format13-checksum.uaereplay",
+  "bytes": 5246,
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "message": "replay: replay file: checksum does not match: the file was changed or damaged after it was written"
+  }
+}

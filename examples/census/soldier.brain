@@ -1,4 +1,4 @@
-# Ekit Brain v1 - one soldier brain for a census-generated army
+# Fatelock brain v1 - one soldier brain for a census-generated army
 # (examples/census/soldiers.census).
 #
 # 'bravery', 'caution', 'aggression' and 'loyalty' are per-NPC parameters:
@@ -9,7 +9,7 @@
 
 brain_version = 1
 schema_version = 1
-min_format = 8
+min_format = 13
 confidence_threshold = 0.0
 safe_action = hold
 survive_action = retreat

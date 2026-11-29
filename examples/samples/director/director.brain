@@ -1,4 +1,4 @@
-# Ekit Brain - an AI director (Left 4 Dead-style pacing).
+# Fatelock brain - an AI director (Left 4 Dead-style pacing).
 #
 # One row is the director, not an NPC: it is decided once per pulse
 # (2 pulses a second) over the level as a whole, and every feature is a

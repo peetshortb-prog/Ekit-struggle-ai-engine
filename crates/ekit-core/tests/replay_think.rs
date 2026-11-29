@@ -14,6 +14,45 @@ use ekit_core::{
     OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
 };
 
+/// Records the largest single allocation of each thread, so a test can
+/// check that a malformed file makes no huge one (CI's fuzz job runs with
+/// `-malloc_limit_mb=512`: one allocation past that is an out-of-memory).
+struct Largest;
+
+thread_local! {
+    static LARGEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn note_alloc(size: usize) {
+    let _ = LARGEST.try_with(|c| c.set(c.get().max(size)));
+}
+
+// SAFETY: forwards to `System`; only records sizes.
+unsafe impl std::alloc::GlobalAlloc for Largest {
+    unsafe fn alloc(&self, l: std::alloc::Layout) -> *mut u8 {
+        note_alloc(l.size());
+        // SAFETY: forwarded GlobalAlloc contract.
+        unsafe { std::alloc::System.alloc(l) }
+    }
+    unsafe fn alloc_zeroed(&self, l: std::alloc::Layout) -> *mut u8 {
+        note_alloc(l.size());
+        // SAFETY: forwarded GlobalAlloc contract.
+        unsafe { std::alloc::System.alloc_zeroed(l) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: std::alloc::Layout) {
+        // SAFETY: forwarded GlobalAlloc contract.
+        unsafe { std::alloc::System.dealloc(p, l) }
+    }
+    unsafe fn realloc(&self, p: *mut u8, l: std::alloc::Layout, n: usize) -> *mut u8 {
+        note_alloc(n);
+        // SAFETY: forwarded GlobalAlloc contract.
+        unsafe { std::alloc::System.realloc(p, l, n) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: Largest = Largest;
+
 const BRAIN: &str = include_str!("../../../examples/sample_role.brain");
 const ADAPTER: &str = include_str!("../../../examples/sample_role.adapter");
 const FIELDS: usize = 5;
@@ -86,24 +125,7 @@ fn tick(rng: &mut Rng, t: u64, rows: usize, last: &[Decision]) -> Tick {
                 id: 7_000_000 + t as u32 * 10_000 + first + k,
                 action_id: if k == 3 { 1 } else { NO_ID },
                 score: rng.f(-0.5, 0.5),
-                features: [
-                    rng.f(0.0, 2.0),
-                    rng.f(0.0, 1.0),
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ],
+                features: [rng.f(0.0, 2.0), rng.f(0.0, 1.0), 0.0, 0.0],
                 token_slot_id: 0,
             });
         }
@@ -190,12 +212,13 @@ fn every_option_records_writes_reads_and_re_decides_with_no_mismatch() {
     let mut log = ReplayLog::new(&brain, &ad, 1 << 22, 24).unwrap();
     record_battle(&mut log, &brain, &ad, 9);
     assert_eq!((log.records(), log.dropped()), (9, 0));
-    let bytes = log.to_bytes();
-    assert_eq!(
-        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-        ekit_core::replay::REPLAY_FORMAT_VERSION
-    );
-    assert_eq!(REPLAY_FORMAT_VERSION, 13);
+    // The log writes format 13 when no squad/routine think options are used;
+    // expanded it is the format-12 file.
+    let compact = log.to_bytes();
+    assert_eq!(u32::from_le_bytes(compact[8..12].try_into().unwrap()), 13);
+    assert_eq!(REPLAY_FORMAT_VERSION, 14);
+    let bytes = ekit_core::expand_replay(&compact).unwrap();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 12);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.records.len(), 9);
     for (t, r) in file.records.iter().enumerate() {
@@ -235,7 +258,7 @@ fn a_tampered_candidate_or_chosen_index_in_the_file_is_caught() {
     let (brain, ad) = load();
     let mut log = ReplayLog::new(&brain, &ad, 1 << 22, 24).unwrap();
     record_battle(&mut log, &brain, &ad, 6);
-    let bytes = log.to_bytes();
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     // Record 4's first row that chose a candidate: change that candidate's
     // id in the file.
@@ -403,13 +426,10 @@ fn calls_without_options_keep_the_older_records_and_formats() {
         .checked(true);
         log.record_think(&call).unwrap();
     }
-    let bytes = log.to_bytes();
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
     // A plain RECD record: the file stays format 6, readable by older
     // engines.
-    assert_eq!(
-        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-        ekit_core::replay::REPLAY_FORMAT_VERSION
-    );
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 6);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file.records.iter().all(|r| r.think.is_none()));
     assert_eq!(file.replay().unwrap().mismatched_records, 0);
@@ -433,7 +453,7 @@ fn a_think_record_in_an_older_format_or_with_unknown_flags_is_refused() {
     let (brain, ad) = load();
     let mut log = ReplayLog::new(&brain, &ad, 1 << 22, 24).unwrap();
     record_battle(&mut log, &brain, &ad, 2);
-    let bytes = log.to_bytes();
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
     let mut old = bytes.clone();
     old[8..12].copy_from_slice(&11u32.to_le_bytes());
     let err = ReplayFile::from_bytes(&old).unwrap_err();
@@ -458,7 +478,7 @@ fn a_think_record_whose_inputs_are_not_rows_times_row_stride_is_refused() {
     let (brain, ad) = load();
     let mut log = ReplayLog::new(&brain, &ad, 1 << 22, 24).unwrap();
     record_battle(&mut log, &brain, &ad, 2);
-    let bytes = log.to_bytes();
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
     // The first record's row_stride word (word 2): in_len no longer fits.
     let body = bytes.len() - u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize * 4;
     let mut bad = bytes.clone();
@@ -672,9 +692,221 @@ map leadership -> leadership scale=1.0 bias=0.0 default=0.0
     log.record_think(&call).unwrap();
 
     let bytes = log.to_bytes();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 14);
+    assert_eq!(ekit_core::upgrade_replay(&bytes).unwrap(), bytes);
+    assert!(ekit_core::expand_replay(&bytes).is_err());
+    let trimmed = trim_replay(&bytes, 1).unwrap();
+    assert_eq!(u32::from_le_bytes(trimmed[8..12].try_into().unwrap()), 14);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     let rrep = file.replay().unwrap();
     assert_eq!(rrep.records, 1);
     assert_eq!(rrep.mismatched_records, 0, "{rrep:?}");
     assert_eq!(rrep.first_mismatch_kind, mismatch::NONE);
+    // Format 13 must reject THINK_SQUAD/THINK_ROUTINE flags.
+    let mut as_v13 = bytes.clone();
+    as_v13[8..12].copy_from_slice(&13u32.to_le_bytes());
+    let reck_at = as_v13.len() - 48;
+    let mut pre = as_v13[..reck_at].to_vec();
+    pre[32..36].fill(0);
+    as_v13[reck_at + 16..].copy_from_slice(&ekit_core::sha256::sha256(&pre));
+    let err = ReplayFile::from_bytes(&as_v13).unwrap_err().to_string();
+    assert!(err.contains("unknown think record flags"), "{err}");
+}
+
+/// A small valid format-12 file: one think record with every part
+/// (Q48.16 rows, candidates, outcomes, chosen candidates, modes).
+fn tiny_think_file() -> Vec<u8> {
+    let brain = Brain::from_text(
+        "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\n\
+         safe_action = hold\nsurvive_action = hold\nfeatures = hp\n\n\
+         action hold\n  feature hp 1.0\n\naction go\n  feature hp -1.0\n",
+    )
+    .unwrap();
+    let ad = ObservationAdapter::from_text(
+        "schema_version = 1\nmap h -> hp scale=1.0 bias=0.0 default=0.0\n",
+        &brain,
+    )
+    .unwrap();
+    let mut npc = NpcCandidates {
+        npc_id: 1,
+        legal_count: 2,
+        ..NpcCandidates::default()
+    };
+    npc.legal_verbs[..2].copy_from_slice(&[0, 1]);
+    let npcs = [npc];
+    let runs = [CandidateRun { first: 0, count: 1 }];
+    let list = [Candidate {
+        id: 9,
+        action_id: NO_ID,
+        score: 0.25,
+        features: [0.5, 0.0, 0.0, 0.0],
+        token_slot_id: 0,
+    }];
+    let outcomes = [OUTCOME_RUNNING];
+    let ints = [3i64 << 16];
+    let before = [Decision::default()];
+    let mut live = before;
+    let mut chosen = [0u32];
+    let mut th = CpuThinker::new(&brain, 1, 0).unwrap();
+    let args = ThinkArgs::new(&npcs, Inputs::Q48_16(&ints))
+        .adapter(&ad, 1)
+        .state_version(5)
+        .candidates(&runs, &list)
+        .outcomes(&outcomes);
+    let rep = th
+        .think(
+            &brain,
+            args,
+            ThinkOut::new(&mut live).candidate(&mut chosen),
+        )
+        .unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 16, 1).unwrap();
+    let call = ThinkCall::new(5, Inputs::Q48_16(&ints), 1, &npcs, &before, &live, &rep)
+        .candidates(&runs, &list)
+        .outcomes(&outcomes)
+        .out_candidate(&chosen)
+        .modes(th.row_modes());
+    log.record_think(&call).unwrap();
+    ekit_core::expand_replay(&log.to_bytes()).unwrap()
+}
+
+/// Decode `bytes` (and replay it when it decodes) on this thread; the
+/// largest single allocation that made.
+fn largest_alloc_reading(bytes: &[u8]) -> (bool, usize) {
+    LARGEST.with(|c| c.set(0));
+    let ok = match ReplayFile::from_bytes(bytes) {
+        Ok(f) => {
+            let _ = f.replay();
+            true
+        }
+        Err(_) => false,
+    };
+    (ok, LARGEST.with(|c| c.get()))
+}
+
+#[test]
+fn a_huge_count_in_a_small_file_is_refused_without_a_huge_allocation() {
+    // Far below the fuzz job's 512 MiB, far above what the tiny file needs.
+    const LIMIT: usize = 16 << 20;
+    let bytes = tiny_think_file();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 12);
+    let (ok, base) = largest_alloc_reading(&bytes);
+    assert!(ok && base < LIMIT, "{base}");
+    let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let body = bytes.len() - word(&bytes, 32) as usize * 4;
+    let set = |at: usize, v: u32| {
+        let mut b = bytes.clone();
+        b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        b
+    };
+    const HUGE: [u32; 4] = [u32::MAX, 0x8000_0000, 0x0100_0000, 0x0010_0000];
+    // Header: record count, dropped, body words; then the think record's
+    // rows, row stride, in_len, flags, input format, candidate list length
+    // and node budget words.
+    let named = [
+        (24, "record count"),
+        (28, "dropped"),
+        (32, "body words"),
+        (body + 4, "rows"),
+        (body + 8, "row_stride"),
+        (body + 12, "in_len"),
+        (body + 24, "flags"),
+        (body + 28, "input format"),
+        (body + 32, "candidate list"),
+        (body + 44, "node budget"),
+    ];
+    for (at, what) in named {
+        for v in HUGE {
+            let (ok, got) = largest_alloc_reading(&set(at, v));
+            assert!(
+                got < LIMIT,
+                "{what} = {v:#x}: one allocation of {got} bytes"
+            );
+            if what != "dropped" && what != "node budget" {
+                assert!(!ok, "{what} = {v:#x} was accepted");
+            }
+        }
+    }
+    // Every other body word too (candidate runs, legal counts, ...): an
+    // error or a replay, never a huge allocation.
+    for at in (body..bytes.len()).step_by(4) {
+        for v in HUGE {
+            let (_, got) = largest_alloc_reading(&set(at, v));
+            assert!(
+                got < LIMIT,
+                "body word {} = {v:#x}: {got} bytes",
+                (at - body) / 4
+            );
+        }
+    }
+    // Cut short anywhere.
+    for cut in 0..bytes.len() {
+        let (ok, got) = largest_alloc_reading(&bytes[..cut]);
+        assert!(!ok && got < LIMIT, "cut at {cut}: {got} bytes");
+    }
+}
+
+/// Game request 4 (`measured_cpu_ns` in recordings): the same calls give the
+/// same file bytes whatever CPU time each call measured. The report's
+/// `measured_cpu_ns` words are written as 0 (the format keeps them).
+#[test]
+fn same_calls_give_same_bytes_whatever_cpu_time_was_measured() {
+    let (brain, ad) = load();
+    let rows = 6;
+    let mut rng = Rng(0x5eed_0004);
+    let mut th = CpuThinker::new(&brain, rows as u32, 64).unwrap();
+    let mut live = vec![Decision::default(); rows];
+    let mut logs = [
+        ReplayLog::new(&brain, &ad, 1 << 20, rows as u32).unwrap(),
+        ReplayLog::new(&brain, &ad, 1 << 20, rows as u32).unwrap(),
+    ];
+    for t in 0..4u64 {
+        let k = tick(&mut rng, t, rows, &live);
+        let before = live.clone();
+        let mut chosen = vec![0u32; rows];
+        let args = ThinkArgs::new(&k.npcs, Inputs::F32(&k.raw))
+            .adapter(&ad, FIELDS)
+            .state_version(t)
+            .candidates(&k.runs, &k.list);
+        let rep = th
+            .think(
+                &brain,
+                args,
+                ThinkOut::new(&mut live).candidate(&mut chosen),
+            )
+            .unwrap();
+        for (n, log) in logs.iter_mut().enumerate() {
+            let rep = ThinkReport {
+                measured_cpu_ns: 1_000 + 7_777 * n as u64 + t,
+                ..rep
+            };
+            // A think record with options, and a plain record.
+            let call = ThinkCall::new(
+                t,
+                Inputs::F32(&k.raw),
+                FIELDS,
+                &k.npcs,
+                &before,
+                &live,
+                &rep,
+            )
+            .candidates(&k.runs, &k.list)
+            .out_candidate(&chosen);
+            log.record_think(&call).unwrap();
+            let plain = ThinkReport {
+                think_options: 0,
+                ..rep
+            };
+            log.record(t, &k.raw, FIELDS, &k.npcs, &before, &live, &plain)
+                .unwrap();
+        }
+    }
+    let a = logs[0].to_bytes();
+    assert!(
+        a == logs[1].to_bytes(),
+        "the measured time reached the file"
+    );
+    // Read back, the measured time is 0.
+    let file = ReplayFile::from_bytes(&ekit_core::expand_replay(&a).unwrap()).unwrap();
+    assert!(file.records.iter().all(|r| r.report.measured_cpu_ns == 0));
 }

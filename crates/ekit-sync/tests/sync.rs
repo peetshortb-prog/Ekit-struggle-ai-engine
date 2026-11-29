@@ -257,6 +257,13 @@ fn errors_change_nothing() {
         SyncLog::new(opts(4096, 0, 8)),
         Err(SyncError::InvalidOptions(_))
     ));
+    // Too large: an error, never an allocation-failure abort.
+    for cap in [ekit_sync::MAX_CAPACITY_BYTES + 1, usize::MAX] {
+        assert!(matches!(
+            SyncLog::new(opts(cap, 0, 0)),
+            Err(SyncError::TooLarge(_))
+        ));
+    }
     let mut log = SyncLog::new(SyncOptions::default()).unwrap();
     assert_eq!(log.record_u32(1, 0, 0), Err(SyncError::NoTick));
     assert_eq!(log.end_tick(), Err(SyncError::NoTick));
@@ -351,7 +358,10 @@ fn first_divergence_names_tick_channel_entity_and_value() {
         text.contains("DESYNC at tick 12 on 'positions' (channel 1): value"),
         "{text}"
     );
-    assert!(text.contains("tick       13  'ai' (channel 2)"), "{text}");
+    assert!(
+        text.contains("tick       13  'ai' (channel 2, AI)"),
+        "{text}"
+    );
 
     // The AI channel's decision is decoded field by field.
     let only_ai = |bug: bool| {

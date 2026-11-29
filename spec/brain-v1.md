@@ -1,18 +1,22 @@
-# Ekit brain language, version 1
+# Fatelock brain language, version 1
 
-Status: normative. Document revision 3 (feature level `min_format` 15;
+Status: normative. Document revision 6 (feature level `min_format` 18;
 revision history at the end). Reference: `ekit-core` `brain.rs`
-(`Brain::from_text`), `compose.rs`, `curve.rs`, `modes.rs`, `thinker.rs`
+(`Brain::from_text`), `compose.rs`, `curve.rs`, `modes.rs`, `coord.rs`,
+`routine.rs` (`split_lines`, `parse`), `plan.rs`, `thinker.rs`
 (`ObservationAdapter::from_text`). Conformance vectors: `think/*`, `life/*`,
-`brain_reject/*`, `adapter_reject/*`.
+`brain_reject/*`, `adapter_reject/*` (suite 2.2.0 has no vector of the
+level 16 to 18 constructs of sections 18 to 20).
 
 A **brain** describes one role (a rifleman, a shopkeeper, a stealth guard):
 the features the game sends for each character, the verbs (actions) the
 character can take, how each verb is scored, the modes the character moves
 through, and the supervisor's settings. One brain decides every character of
 its role. This document fixes the text form; the binary form is in
-[replay-v7.md](replay-v7.md#2-binary-brain), the meaning of the numbers in
-[decision-math-v3.md](decision-math-v3.md).
+[replay-v11.md](replay-v11.md#2-binary-brain), the meaning of the numbers in
+[decision-math-v3.md](decision-math-v3.md). Decision math 3 does not yet
+describe what the squad, routine and planner lines (sections 18 to 20) do to
+a decision; until it does, the reference engine's behaviour is normative.
 
 ```text
 brain_version = 1
@@ -48,8 +52,11 @@ same result as doing them in this order:
 1. **Composition** (section 3): resolve `include` lines, then `const`
    definitions and `$NAME` uses, then `override action` blocks. The result
    is a list of lines, each remembering the file and line it came from.
-2. **Parsing** (sections 4 to 11): read the composed lines top to bottom into
-   a brain, then run the end-of-file checks (section 12).
+2. **Routine lines** (section 20.1): take the routine lines out of the
+   composed lines, leaving empty lines in their place.
+3. **Parsing** (sections 4 to 11, 18 and 20): read the remaining lines top
+   to bottom into a brain, then run the end-of-file checks (section 12).
+4. **Routines** (section 20): read the routine lines against that brain.
 
 The first error stops loading; nothing partial is kept (section 13).
 
@@ -75,9 +82,10 @@ so the shipped file is always the one a person can read.
   ignored. Indentation has no meaning to the parser (it matters to `override`,
   section 3.3). **Words** are the maximal runs of non-whitespace characters.
 * **Names** (`name` below) of actions, features, target features, styles,
-  goals, events and modes: 1 to 256 bytes of ASCII letters, digits, `_`, `-`
-  and `.`. Names are case-sensitive. Each kind has its own namespace, except
-  that a style line starts with an action name (section 7).
+  goals, events, modes, token pools, roles, needs, schedule blocks, orders
+  and facts: 1 to 256 bytes of ASCII letters, digits, `_`, `-` and `.`.
+  Names are case-sensitive. Each kind has its own namespace, except that a
+  style line starts with an action name (section 7).
 * **Numbers** (`number`): an `f32` written in decimal: an optional `+` or
   `-`, digits with an optional `.` and fraction (or a `.` and digits), and an
   optional exponent `e`/`E` with an optional sign. The value is the decimal
@@ -180,7 +188,9 @@ block, as the dispatch rules in section 4.1 say.
 ```ebnf
 line          = setting | range-line | transition-line
               | action-head | action-line | style-head | style-line
-              | goal-head | goal-line | mode-head | mode-line ;
+              | goal-head | goal-line | mode-head | mode-line
+              | squad-line | need-decl | schedule-line | block-line
+              | when-line | ignore-line ;
 
 setting       = key , "=" , value ;                (* split at the first "=" *)
 key           = ? text before the first "=", trimmed ? ;
@@ -191,7 +201,8 @@ range-line    = ( "range" | "target_range" ) , name , number , number ;
 action-head   = "action" , name ;
 action-line   = bias | weight | feature-line | target-line | consider-line
               | switch-line | keep-line | commit-line | cooldown-line
-              | remember-line ;
+              | remember-line | squad-action-line | routine-action-line
+              | plan-action-line ;
 bias          = "bias" , number ;                      (* utility scoring *)
 weight        = "weight" , number ;                    (* considerations scoring *)
 feature-line  = "feature" , name , number , [ curve ] , [ "times" , name ] ;
@@ -219,9 +230,10 @@ style-line    = name , ( "feature" , name , number , [ curve ] , [ "times" , nam
 
 goal-head     = "goal" , name ;
 goal-line     = bias | feature-line | advance-line | plan-line
-              | complete-line | deadline-line | goal-target ;
+              | complete-line | deadline-line | goal-target | want-line ;
 advance-line  = "advance" , name , number ;
-plan-line     = "plan" , name , { name } ;            (* 1 to 8 actions *)
+plan-line     = "plan" , name , { name }              (* 1 to 8 actions *)
+              | "plan" , "auto" ;                     (* level 18, section 21 *)
 complete-line = "complete_at" , number ;
 deadline-line = "deadline" , uint ;
 goal-target   = "target" , name , number ;
@@ -237,6 +249,36 @@ transition-line = "transition" , ( name | "*" ) , "->" , name ,
                   [ "after" , uint , ( "pulse" | "pulses" ) ] ;
 condition     = name , op , number | "interrupt" | "not" , "interrupt" ;
 op            = "<" | "<=" | ">" | ">=" ;
+
+(* Level 16, section 19 *)
+squad-line    = "token" , name , "max" , uint , [ "per_target" ]   (* any order after the name *)
+              | "role" , name , [ "max" , uint ] , [ "prefer" , name ] ;
+squad-action-line = "needs_token" , name | "token_priority" , name
+              | "role_bias" , name , number | "only_role" , name , { name } ;
+
+(* Level 17, section 20 *)
+need-decl     = "need" , name , "decay" , number ,
+                [ "satisfied_by" , name , number , { name , number } ] ;
+routine-action-line = "need" , name , number , [ curve ]
+              | "feature" , "need." name , number , [ curve ]  (* one word: need.<name> *)
+              | "issue" , name , { ( "priority" | "expires" ) , uint } ;
+schedule-line = "schedule" , name , { ( "period" , number | "offset" , name ) } ;
+block-line    = "block" , range , name , [ clauses ] ;
+range         = number , ".." , number ;                     (* one word: 6..9 *)
+clauses       = clause , { [ ";" ] , clause } ;
+clause        = "legal" , name , { [ "," ] , name }
+              | "bias" , name , number
+              | "for" , name , { [ "," ] , name } ;          (* block lines only *)
+when-line     = "when" , "order" , "=" , ( name | "none" ) , clauses ;
+ignore-line   = "ignore_orders" , "when" , condition , { "and" , condition } ,
+                "cost" , number ;
+
+(* Level 18, section 21 *)
+plan-action-line = "pre" , facts | "eff" , facts | "cost" , number
+              | "cost_feature" , name , number , [ curve ] , [ "times" , name ] ;
+want-line     = "want" , facts ;
+facts         = fact , { [ "," ] , fact } ;
+fact          = [ "!" ] , name ;                             (* one word: !door_open *)
 ```
 
 Keyword parameters (`lo=`, `hi=`, `at=`, `mid=`, `k=`) are single words
@@ -295,9 +337,22 @@ For each line, with `head` its first word, the first matching rule applies:
     bias, otherwise the last action's.
 18. Anything else is a setting and MUST contain `=`.
 
-The order of blocks is therefore: settings, declared ranges and
-transitions; actions; style blocks; goals; mode blocks (transition lines
-may also appear among the mode blocks).
+The routine lines (section 20) are not dispatched here: they were taken
+out before parsing. Rules for the other lines added at levels 16 and 18 sit
+between the rules above in this order: after rule 11, `want` (a goal line;
+an error outside a goal block) and then `pre`, `eff`, `cost`, `cost_feature`
+(lines of the last declared action; an error in a goal block or before any
+action); after the action lines of rule 17 and before its `bias`, `token`
+and `role` (squad header lines; an error after the first action or in a goal
+block) and then `needs_token`, `token_priority`, `role_bias`, `only_role`
+(lines of the last declared action; an error in a goal block or before any
+action). Inside a style block rule 1 still comes first, and inside a mode
+block rule 4.
+
+The order of blocks is therefore: settings, declared ranges, squad lines,
+need declarations and transitions; actions; style blocks; goals; mode
+blocks (transition lines may also appear among the mode blocks; schedule,
+block, order and `ignore_orders` lines may appear anywhere, section 20.1).
 
 ## 5. Settings
 
@@ -308,7 +363,7 @@ Values are trimmed. Unknown keys are errors.
 |---|---|---|---|
 | `brain_version` | uint >= 1 | required | The brain's own version, for the game's bookkeeping. |
 | `schema_version` | uint >= 1 | required | Version of the feature schema. An adapter MUST declare the same value. |
-| `min_format` | uint 1..=15 | 15 | The lowest brain feature level an engine must support (section 14). `min_abi` is the old name and is still read; if both are given the later line wins. |
+| `min_format` | uint 1..=18 | 18 | The lowest brain feature level an engine must support (section 14). `min_abi` is the old name and is still read; if both are given the later line wins. |
 | `confidence_threshold` | number 0..=1 | required | Below this confidence (or, under considerations, this score) the supervisor picks `safe_action` (decision-math 10). |
 | `switch_cost` | number 0..=1000000 | 0 | Subtracted from every verb except the character's current one. |
 | `variety` | uint 1..=8 | 1 | With a non-zero `variety_seed`, draw among the N most likely verbs. |
@@ -327,6 +382,12 @@ Values are trimmed. Unknown keys are errors.
 | `scoring` | `utility` or `considerations` | `utility` | How verbs are scored (section 6.3). |
 | `temperature` | number 0..=1000000 | 0 | Considerations only: 0 puts all probability on the best score; above 0 the probabilities are a softmax of `score / temperature`. An error under utility scoring (reported at its line, after the last line is read). |
 | `modes` | list of names, 1..=32 | none | The brain's modes (section 9); the first is the initial mode. Distinct. |
+| `role_switch_cost` | number 0..=1000000 | 0 | Squad (section 19): extra rank of last pulse's holder of a role. |
+| `target_switch_cost` | number 0..=1000000 | 0 | Squad: every target but last pulse's ranks this much lower. |
+| `target_keep_bonus` | number 0..=1000000 | 0 | Squad: last pulse's target ranks this much higher. |
+| `target_min_commit` | uint 0..=1000000 | 0 | Squad: pulses a character stays on its target while it is nominated and legal. |
+| `facts` | list of names, 1..=64 | none | The planner's world facts (section 21); fact `k` is bit `k` of a fact word. Distinct. |
+| `plan_nodes` | uint 1..=1024 | 256 | The planner's node cap per search. Requires `facts` (checked at the last line). |
 
 These keys are refused with a hint: `weights` and `hidden_dims` (an
 unlabeled weight matrix is not a text brain), `actions` (actions are
@@ -357,6 +418,9 @@ first `style`, `goal` and `mode` block. An action's lines:
 | `min_commit P` | once; P <= 1000000 | Once chosen, the verb holds for P pulses (decision-math 8). |
 | `cooldown P` | once; P <= 1000000 | After leaving the verb it stays out for P pulses. |
 | `remember E W [fade]` | E an event; abs(W) <= 1000000; once per (action, E); at most 256 in the brain | Life path: W is added while E is in the character's memory (scaled by recency with `fade`). |
+| `needs_token`, `token_priority`, `role_bias`, `only_role` | section 19 | Squad lines. |
+| `need`, `feature need.<name>`, `issue` | section 20 | Routine lines. |
+| `pre`, `eff`, `cost`, `cost_feature` | section 21 | Planner lines. |
 
 ### 6.1 Input columns and curves
 
@@ -471,9 +535,9 @@ goal take_hill
   deadline 30
 ```
 
-Goals are read only by the life path (C `ekt_thinker_think_life`), which
-keeps a goal per character in a resident table; a plain think call ignores
-them (lint `life-only`). At most 64 goals, distinct names, all after the
+Goals are read only by a think call that is given a life table (C
+`ekt_think` with `life`), which keeps a goal per character in a resident
+table; a call without one ignores them (lint `life-only`). At most 64 goals, distinct names, all after the
 actions. Lines:
 
 | Line | Rules | Meaning |
@@ -483,7 +547,9 @@ actions. Lines:
 | `advance A X` | A an action; abs(X) <= 1000000; once per action | While active, `goal_weight * X` is added to A; choosing A adds `max(X, 0)` to progress. |
 | `plan A1 ... An` | once; 1 to 8 actions, at most `plan_len` | The plan; its next step gets `plan_bonus`. |
 | `target T W` | T a target feature; once per T | Picks the target the goal is aimed at (decision-math 12). |
-| `complete_at P` | required; 0 < P <= 1000000 | Progress at which the goal is done and a new one is picked. |
+| `want F1, !F2 ...` | section 21 | Facts the goal wants; requires `plan auto`. |
+| `plan auto` | section 21; instead of a `plan` line | The planner fills the plan. |
+| `complete_at P` | required, except for a `plan auto` goal; 0 < P <= 1000000 | Progress at which the goal is done and a new one is picked. A `plan auto` goal without it reads 1000000 (it is done when its wants hold). |
 | `deadline D` | uint; 0 = none | Pulses after which an unfinished goal is dropped and re-picked. |
 
 ## 9. Modes
@@ -584,8 +650,11 @@ After the last line, in this order (errors are reported at the line given):
 2. At least one action; at most 4096 features and 4096 actions (last line).
 3. `safe_action` present (last line) and an action (its line);
    `survive_action`, if given, an action (its line).
-4. Each goal has `complete_at` and a plan of at most `plan_len` steps (the
-   goal's line).
+4. Each goal, in order: a `plan auto` goal has a `want` line (the goal's
+   line), a `want` line has `plan auto` (the `want` line), a `plan auto`
+   goal needs an action with an `eff` line (the goal's line); then the goal
+   has `complete_at` (unless it is `plan auto`) and a plan of at most
+   `plan_len` steps (the goal's line).
 5. `interrupt_goal`, if given, is a goal (its line).
 6. The per-action rules, timing, memory and `variety` pass their range
    checks (last line).
@@ -593,9 +662,18 @@ After the last line, in this order (errors are reported at the line given):
    (its line).
 8. `temperature` needs `scoring = considerations` (its line); the
    considerations rules of section 6.3 hold (last line).
-9. The modes pass their checks: names, a `legal` list that fits the brain
-   and names at least one verb, a `style` that exists, transitions that name
-   existing modes and features (last line).
+9. Squad: an action with `token_priority` has `needs_token` (last line); a
+   role's `prefer` names a feature (the role's line); the squad lines pass
+   their range checks (last line).
+10. The modes pass their checks: names, a `legal` list that fits the brain
+    and names at least one verb, a `style` that exists, transitions that
+    name existing modes and features (last line).
+11. Planner: `plan_nodes` needs `facts` (last line); at most 64 actions
+    with an `eff` line (last line); the planner lines pass their checks
+    (last line).
+12. Routines (section 20), after everything above: a routine line's errors
+    are reported only once the rest of the brain has loaded, at the routine
+    line's own line.
 
 ## 13. Errors
 
@@ -612,16 +690,27 @@ conformance. Its codes, for reference: `life-only`, `unread-feature`,
 `unread-target-feature`, `unused-event`, `never-legal`, `never-wins`,
 `curve-range`, `idle-style`, `saturating-weights`, `twin-actions`,
 `idle-variety`, `unreachable-mode`, `mode-no-legal`, `mode-no-exit`,
-`min-stay-exit`, `mode-condition-range`, `idle-mode-bias`. The score and
+`min-stay-exit`, `mode-condition-range`, `idle-mode-bias`, `min-format`
+(section 14); squad:
+`squad-only`, `unused-token`, `token-on-supervisor`, `unused-role`,
+`unreachable-role`, `no-default-role`, `role-limited-supervisor`; routines:
+`routine-only`, `schedule-gap`, `schedule-overlap`, `need-unread`,
+`need-unsatisfied`, `order-never-issued`, `order-unread`; planner:
+`fact-never-set`, `impossible-pre`, `unreachable-want`. The score and
 range checks read the declared ranges of section 11.
 
 ## 14. Versioning and `min_format`
 
 `min_format` declares the lowest **feature level** an engine must support to
 load the brain. An engine MUST refuse a brain whose `min_format` is above its
-own level (this engine: 15) and MUST accept every lower value. The level is a
+own level (this engine: 18) and MUST accept every lower value. The level is a
 declaration only: an engine does not check that the file's lines fit it, so
 authors SHOULD set it to the level of the newest construct they use. The
+reference lint does check it: `min-format` names each construct whose
+level is above the declared one, its line and the level it needs, and
+`ekit_core::lint::format_needs` lists every construct a brain uses with
+its level (the table below, and 16 to 18 for the reference engine's squad,
+routine and planner sections, which are outside this document). The
 levels share their numbering with the binary brain format:
 
 | Level | Introduced |
@@ -639,6 +728,9 @@ levels share their numbering with the binary brain format:
 | 13 | `times` on feature lines |
 | 14 | `scoring = considerations`, `temperature`, `weight` |
 | 15 | `modes`, `transition`, `mode` blocks (`legal`, `style`, `bias`, `min_stay`) |
+| 16 | Squad lines: `token`, `role`, `needs_token`, `token_priority`, `role_bias`, `only_role`, `role_switch_cost`, `target_switch_cost`, `target_keep_bonus`, `target_min_commit` |
+| 17 | Routines: `schedule`, `block`, `need` (declarations and terms, `feature need.<name>`), `issue`, `when order`, `ignore_orders` |
+| 18 | The planner: `facts`, `plan_nodes`, `pre`, `eff`, `cost`, `cost_feature`, `want`, `plan auto` |
 
 `range` and `target_range` lines and the adapter's `perceive.` fields have no
 level of their own (they change nothing a decision reads); they arrived with
@@ -647,8 +739,10 @@ level 15, so a brain that uses them SHOULD declare 15.
 A new keyword raises the level. The **language version** (1) changes only if
 text that loads today would change meaning; composition (`include`, `const`,
 `override`) is resolved before loading and has no level. No construct of
-levels 14 and 15 changed the meaning of an older text, so the language is
-still version 1.
+levels 14 to 18 changed the meaning of an older text, so the language is
+still version 1: the new keywords were errors before, an action named
+`block`, `need` (or any routine keyword) still starts a style line, and
+`plan auto` is a one-step plan when the brain has an action called `auto`.
 
 ## 15. Limits
 
@@ -673,6 +767,20 @@ still version 1.
 | `min_commit`, `cooldown`, `min_stay`, `after` | 1000000 pulses |
 | `include` depth | 8 |
 | `variety` | 1..=8 |
+| Token pools, roles | 16 each |
+| Token pool or role `max` | 1..=1000000 |
+| `target_min_commit` | 1000000 pulses |
+| Needs | 8 |
+| Need terms (`need` lines in actions) | 256 |
+| Schedule blocks | 32 |
+| `when order` lines | 64 |
+| `issue` lines | one per action |
+| `priority`, `expires` | 1000000, 1..=1000000 |
+| `period` | above 0, at most 1000000 |
+| Facts | 64 |
+| Actions with an `eff` line | 64 |
+| `cost_feature` lines | 256 |
+| `plan_nodes` | 1..=1024 (default 256) |
 | Per call (C ABI): targets / waypoints / legal verbs per row | 32 / 8 / 64 |
 
 ## 16. The observation adapter
@@ -708,10 +816,14 @@ A feature no field maps reads 0. Row adaptation is in decision-math 4.1.
 
 `Brain::to_text` writes a single-layer brain back as text: the header
 `# Ekit Brain v1 (utility)`, every setting with numbers in shortest
-round-trip form (`scoring`, `temperature` and `modes` when set), the declared
-ranges, then each action with non-zero lines only, the style blocks (only
-values that differ from the default), the goals, then the mode blocks and the
-transitions. Loading that text gives an equal brain. Multi-layer (trained)
+round-trip form (`scoring`, `temperature` and the squad settings when set),
+the declared ranges after the `features` and `target_features` lines, the
+`token` and `role` lines, `modes`, the need declarations, `facts` and a
+non-default `plan_nodes`, then each action with
+non-zero lines only (its squad, routine and planner lines included), the
+style blocks (only values that differ from the default), the goals (with
+`want` and `plan auto`), then the transitions, the mode blocks, and last the
+schedule and its blocks, the `when order` lines and `ignore_orders`. Loading that text gives an equal brain. Multi-layer (trained)
 brains have no text form.
 
 ## 18. Brain hash and source map (binary brain format 19)
@@ -797,6 +909,178 @@ is the row's style's `<action> feature` line when that style set the
 weight, else the action's own `feature` line. `ekt_brain_rule_span` and
 `ekt_brain_name` (`EKT_NAME_SOURCE_FILE`) resolve them.
 
+## 19. Squad lines (level 16)
+
+```text
+role_switch_cost = 0.3
+target_switch_cost = 0.2
+target_keep_bonus = 0.3
+target_min_commit = 2
+token attack_player max 2          # a pool of 2 tokens per batch
+role leader max 1 prefer leadership
+role support                       # no max: everyone left
+
+action attack
+  needs_token attack_player
+  token_priority aggression
+action command
+  only_role leader
+  role_bias leader 0.5
+```
+
+Squad lines decide something between the characters of one call. They take
+effect only in the squad call (C `ekt_thinker_think_squad`), which carries
+one `EktSquadRow` per character; every other think call ignores them. What
+they do is described in the reference engine (`coord.rs`): after every row
+has picked its verb, each pool hands out at most `max` tokens (per target
+with `per_target`) and a row without one takes its next-best legal verb;
+rows with the same `squad_id` share out the roles, role by role in
+declaration order; the target settings keep a character on last pulse's
+target.
+
+Header lines (before the first `action`, not in a goal block):
+
+| Line | Rules |
+|---|---|
+| `token NAME max N [per_target]` | `max` required, 1..=1000000; `max` and `per_target` each at most once, in either order; NAME distinct; at most 16 pools. Pool `i` is the `i`-th `token` line. |
+| `role NAME [max N] [prefer F]` | `max` 1..=1000000 (none: the role takes every member left when its turn comes); `prefer` a feature (ranks members, highest first; none: by `npc_id`); each at most once, in either order; NAME distinct; at most 16 roles. Role `i` is the `i`-th `role` line, and roles are filled in that order. |
+
+The four settings `role_switch_cost`, `target_switch_cost`,
+`target_keep_bonus` and `target_min_commit` are in section 5.
+
+Action lines (each at most once per action unless stated):
+
+| Line | Rules | Meaning |
+|---|---|---|
+| `needs_token P` | P a declared pool | The verb needs one of P's tokens. |
+| `token_priority F` | F a feature; the action has `needs_token` (end-of-file check) | Ranks rows for P's tokens after score. |
+| `role_bias R B` | R a declared role; abs(B) <= 1000000; once per (action, R); an error under `scoring = considerations` | Added to the verb's score for R's holders. |
+| `only_role R1 R2 ...` | declared roles, separated by spaces, at least one | The verb is legal only for holders of these roles. |
+
+## 20. Routines (level 17)
+
+```text
+need hunger decay 0.02 satisfied_by eat 0.25
+need energy decay 0.01 satisfied_by sleep 0.06 rest 0.02
+
+action eat
+  need hunger 5.0 curve logistic mid=0.4 k=10
+action sleep
+  feature need.energy 4.0
+action order_attack
+  issue attack_point priority 1 expires 6
+
+schedule day_hour period 24 offset schedule_offset
+block 22..6 night legal sleep, rest; bias sleep 1.0
+block 13..14 siesta legal rest; for night_owl
+when order = attack_point legal advance, fire; bias fire 0.5
+when order = none bias patrol 0.2
+ignore_orders when threat > 0.8 and not interrupt cost 2.5
+```
+
+Schedules, needs and orders. A schedule reads only features, so it applies
+on every think call. Needs and orders read and write the game's
+`EktRoutineRow` (needs, groups, the active order) and an order board; they
+take effect in the routine call (C `ekt_thinker_think_routine`). What they
+do is described in the reference engine (`routine.rs`): the schedule's time
+is `clock + offset` wrapped into `[0, period)`, the first block that holds
+it (half-open, `lo <= t < hi`, or across the wrap when `lo > hi`) and
+applies to the row's style narrows the legal verbs and adds its biases; a
+need rises by `decay` each decided pulse and falls by the chosen verb's
+`satisfied_by` amount, clamped to `[0, 1]`; a winning verb's `issue` line
+posts its order to the group the character leads, active from the next
+pulse for `expires` pulses; the group's members read it with `when order`
+lines.
+
+### 20.1 Taking the routine lines out
+
+Before parsing, every composed line whose code part has one of these first
+words is a **routine line**, unless the first word is the name of an
+action (declared anywhere in the text by an `action NAME` line, so a style
+line that starts with an action called `block` stays a style line):
+`schedule`, `block`, `when`, `ignore_orders`, `need`, `issue`, and
+`feature` when its second word starts with `need.` and is not a name listed
+in `features`. Routine lines are replaced by empty lines (line numbers do
+not change), so the parser of sections 4 to 11 never sees them.
+
+A routine line belongs to the action block it sits in: the block starts at
+an `action` line and ends at the next `style`, `goal`, `mode`,
+`transition` or `override` line, or at a `schedule`, `block`, `when` or
+`ignore_orders` line. Need declarations (`need NAME decay ...`) MUST come
+before the first `action` line; need terms and `issue` lines MUST be inside
+an action block; `schedule`, `block`, `when` and `ignore_orders` lines may
+appear anywhere (a `block` may come before its `schedule` line).
+
+The routine lines are read after the rest of the brain has loaded (so their
+errors come after every error of the rest), in three passes over them in
+file order: the need declarations; then need terms, `issue` and `schedule`
+lines; then `block`, `when` and `ignore_orders` lines. Then a schedule MUST
+have at least one block (the `schedule` line).
+
+### 20.2 Lines
+
+`clauses` are words separated by whitespace and commas, with `;` as an
+optional separator between clauses; a clause keyword (`legal`, `bias`,
+`for`) ends the list before it. In `when` and `ignore_orders` lines `=`,
+`<`, `<=`, `>` and `>=` need no spaces around them.
+
+| Line | Rules | Meaning |
+|---|---|---|
+| `need N decay D [satisfied_by A1 X1 A2 X2 ...]` | header; N not `none`, distinct, at most 8 needs; 0 <= D <= 1; each A an action, at most once, 0 < X <= 1 | Need `i` is the `i`-th declaration and `EktRoutineRow.needs[i]`. |
+| `need N W [curve ...]` (in an action) | N a declared need; abs(W) <= 1000000; once per (action, N); at most 256 in the brain | `W * curve(value)` (no curve: `W * value`) is added to the verb's score. |
+| `feature need.N W [curve ...]` (in an action) | the same line written as a feature line; no `times` | As above. |
+| `issue O [priority P] [expires E]` (in an action) | O a name other than `none`; P 0..=1000000 (default 0); E 1..=1000000 (default 1); one `issue` line per action | When the verb wins, order O is posted to the group the character leads. |
+| `schedule C [period P] [offset F]` | one per brain; C and F features (base features, not derived columns), F not C; 0 < P <= 1000000 (default 24) | The clock. |
+| `block LO..HI NAME [clauses]` | needs a schedule; LO and HI in `0..=P`, LO != HI (LO > HI wraps); NAME distinct; at most 32 blocks; clauses `legal`, `bias`, `for` | Block `i` is the `i`-th `block` line; the first that holds the time wins. |
+| `when order = O clauses` | O a name or `none` (no active order); one line per O; at most 64; clauses `legal` and `bias` only, at least one | What the active order does. |
+| `ignore_orders when C1 [and C2 ...] cost K` | one per brain; 1 to 8 conditions as in section 9.2 (`FEATURE OP NUMBER`, `interrupt`, `not interrupt`); 0 <= K <= 1000000 | While the conditions hold, the order's `legal` list does not bind; every verb it leaves out pays K. |
+
+Clauses: `legal A1, A2 ...` (actions, distinct, at least one; at most one
+`legal` clause per line), `bias A B` (abs(B) <= 1000000, once per action per
+line), `for S1, S2 ...` (listed styles, at least one; the block applies only
+to rows scored with them).
+
+An order name travels as its order code, FNV-1a 32 of its bytes
+([replay-v11 2.3](replay-v11.md#23-routine-section-format-17); C
+`ekt_order_code`), so brains of different roles agree on an order by name
+alone.
+
+## 21. The planner (level 18)
+
+```text
+facts = door_open, has_medkit, near_player, player_healed
+plan_nodes = 64
+
+action fetch_medkit
+  pre door_open, !has_medkit
+  eff has_medkit, !near_player
+  cost 2
+  cost_feature medkit_dist 0.1
+
+goal heal_up
+  want player_healed
+  plan auto
+```
+
+A bounded planner fills the plan of a `plan auto` goal on the life path.
+The game reports each resident's facts as one 64-bit word (bit `k` = fact
+`k`; C `ekt_life_set_facts`). The search, its bounds (`plan_len` steps,
+`plan_nodes` expansions per search, the thinker's node budget per call) and
+its tie order are described in the reference engine (`plan.rs`).
+
+`facts` and `plan_nodes` are settings (section 5). A `facts` list in a line
+below is fact names separated by commas or spaces, each optionally prefixed
+with `!` (the fact is false), each fact at most once per line, at least one.
+
+| Line | Rules | Meaning |
+|---|---|---|
+| `pre FACTS` (in an action) | needs `facts`; once per action | The action applies when these hold. |
+| `eff FACTS` (in an action) | needs `facts`; once per action; at most 64 actions with one | The facts the action sets (`!x` clears). An action with `eff` is a planner action. |
+| `cost N` (in an action) | needs `facts`; once per action; 0 <= N <= 1000000; default 1 | The action's base cost. |
+| `cost_feature F W [curve ...] [times P]` (in an action) | needs `facts`; F and P features; abs(W) <= 1000000; creates a derived column like a feature line (section 6.1); once per (action, column); at most 256 in the brain | `W * column` is added to the action's cost for the row. |
+| `want FACTS` (in a goal) | needs `facts`; once per goal; requires `plan auto` | The facts the goal wants. |
+| `plan auto` (in a goal) | needs `facts`, a `want` line and a planner action; counts as the goal's `plan` line | The planner fills the plan; `complete_at` is optional (section 8). |
+
 ## Revision history
 
 | Revision | Suite | Changes |
@@ -805,3 +1089,5 @@ weight, else the action's own `feature` line. `ekt_brain_rule_span` and
 | 2 | 2.0.0 | Feature level 15: `scoring = considerations`, `temperature`, `weight` (level 14); modes, transitions and mode blocks (level 15); declared ranges (`range`, `target_range`); the adapter's `perceive.` fields; the lint codes of the semantic lint. The pending-extensions appendix of the README is folded in. Section numbers changed (modes, perception fields and ranges are sections 9 to 11). |
 | 3 | 2.3.0 | Section 6.2: target lines also score `ekt_think` candidates. The language and feature level are unchanged. |
 | 4 | 2.4.0 | Section 18: the brain hash (EKIT-BRAINHASH v1, always over format-19 bytes) and the source map of binary brain format 19 (positional rule ids, valid with the brain hash; style-block lines). The language and feature level are unchanged. |
+| 5 | 2.6.0 | Section 14: the reference lint warns (`min-format`) when `min_format` is below the level a construct needs. The language and feature level are unchanged. |
+| 6 | 2.6.0 | Feature level 18: squad lines (level 16, section 19), routines (level 17, section 20: schedules, needs, orders, and how routine lines are taken out before parsing), the planner (level 18, section 21); their grammar, dispatch, settings, end-of-file checks, limits and lint codes. The binary form of formats 16 to 18 is in [replay-v11.md](replay-v11.md). No vector changed. |

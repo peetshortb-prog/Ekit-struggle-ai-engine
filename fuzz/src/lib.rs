@@ -122,11 +122,20 @@ pub fn adapter_text(data: &[u8]) {
     }
 }
 
-/// Replay file: `ReplayFile::from_bytes` (magic `UAEREPL1`), then re-decide.
+/// Replay file: `ReplayFile::from_bytes` (magic `UAEREPL1`), `upgrade_replay`
+/// and `expand_replay` (the same records both ways), then re-decide.
 pub fn replay(data: &[u8]) {
     let Ok(file) = ReplayFile::from_bytes(data) else {
         return;
     };
+    // Any file the reader accepts converts to format 13 and back to an
+    // older format, each holding the same records.
+    let up = ekit_core::upgrade_replay(data).expect("an accepted file upgrades");
+    let back = ekit_core::expand_replay(&up).expect("an upgraded file expands");
+    for b in [&up, &back] {
+        let f = ReplayFile::from_bytes(b).expect("a converted file reads");
+        assert_eq!(f.records.len(), file.records.len());
+    }
     let _ = file.replay();
 }
 

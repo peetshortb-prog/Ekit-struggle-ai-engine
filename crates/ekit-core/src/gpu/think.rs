@@ -139,7 +139,7 @@ impl GpuThinker {
         }
         if batch_rows > thinker.max_batch() {
             return Err(CoreError::CapacityExceeded(
-                "batch_rows exceeds CpuThinker::max_batch",
+                "batch_rows exceeds the thinker's max_batch",
             ));
         }
         if candidates.len() != b {

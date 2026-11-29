@@ -1,12 +1,22 @@
 # Integration guide: the C API
 
-For the programmer who wires Ekit into a game or engine. If you have not run
+For the programmer who wires Fatelock into a game or engine. If you have not run
 a decision yet, do the [10-minute quickstart](quickstart.md) first. The brain
 language itself is in the [designer guide](designer-guide.md); the exact
 determinism promise in [determinism.md](determinism.md).
 
 Everything here is the **stable CPU decision core** unless it sits under
 [Experimental](#experimental-gpu-and-helper-process).
+
+**If you read only one section.** A first integration needs these, in order:
+
+- [1. Build and link](#1-build-and-link): the archives, the header, what to link.
+- [2. Conventions of the C API](#2-conventions-of-the-c-api): status codes, errors, handles.
+- [3. The decision loop](#3-the-decision-loop): one `ekt_think` call per tick, with
+  [rows in](#rows-in-ektnpccandidates) and [decisions out](#decisions-out-ektdecision).
+- [4. Threading](#4-threading): which handles may be shared between threads.
+- [7. Replays and training logs](#7-replays-and-training-logs): record calls so a bug report replays on your PC.
+- [9. Stability: C ABI 1](#9-stability-c-abi-1): what will not change.
 
 ## 1. Build and link
 
@@ -103,10 +113,23 @@ These hold for every function and are repeated at the top of `ekt.h`:
 ## 3. The decision loop
 
 ```c
+/* Every call that can fail returns an EktStatus; stop at the first error. */
+#define CHECK(expr)                                                     \
+    do {                                                                \
+        EktStatus s_ = (expr);                                          \
+        if (s_ != EKT_STATUS_OK) {                                      \
+            char msg_[256];                                             \
+            ekt_last_error_message(msg_, sizeof msg_);                  \
+            fprintf(stderr, "%s failed: %s (%s)\n", #expr,              \
+                    ekt_status_str((int32_t)s_), msg_);                 \
+            return 1;                                                   \
+        }                                                               \
+    } while (0)
+
 EktBrain *brain; EktAdapter *adapter; EktThinker *thinker;
-ekt_brain_load_file("soldier.brain", &brain);
-ekt_adapter_load_file("soldier.adapter", brain, &adapter);
-ekt_thinker_create(brain, 512, 32, 1, &thinker);  /* max_batch, max_trace, 1 thread */
+CHECK(ekt_brain_load_file("soldier.brain", &brain));
+CHECK(ekt_adapter_load_file("soldier.adapter", brain, &adapter));
+CHECK(ekt_thinker_create(brain, 512, 32, 1, &thinker));  /* max_batch, max_trace, 1 thread */
 /* each frame: fill rows and candidates, then */
 EktThinkArgs a;
 memset(&a, 0, sizeof a);              /* every option off */
@@ -122,8 +145,10 @@ a.out_traces = traces;
 a.max_traces_out = 32;
 a.out_report = &report;
 a.state_version = state_version;
-ekt_think(thinker, &a);
-ekt_decisions_apply(&report, state_version, fresh, live, n);
+CHECK(ekt_think(thinker, &a));
+/* OK means the call ran; a row can still fail alone and keep its last decision. */
+if (report.rows_failed + report.rows_nonfinite == a.batch_rows) return 1;  /* none decided */
+CHECK(ekt_decisions_apply(&report, state_version, fresh, live, n));
 ```
 
 Here `rows` is an `EktTensorView` over `n * fields` raw game floats (or
@@ -231,6 +256,7 @@ long walk-through run in CI on all three platforms, still uses them.
       sum.rows_processed += parts[w].rows_processed;
       sum.rows_failed    += parts[w].rows_failed;
       sum.rows_no_legal  += parts[w].rows_no_legal;
+      sum.rows_nonfinite += parts[w].rows_nonfinite;
   }
   sum.state_version = parts[0].state_version;
   sum.think_options = parts[0].think_options;
@@ -267,8 +293,53 @@ waypoints (`waypoint_ids`, `waypoint_costs`, `waypoint_mask`);
 brains with `min_commit` / `cooldown`; `interrupt`; `style_id`;
 `variety_seed` (0 keeps the best verb); and `trace_sample`. Only the set
 bits of `target_mask` are visited, so a row with 3 targets costs what it
-did. The row struct is 1,140 bytes; for many NPCs with few targets, use
+did. The row struct is 1,156 bytes; for many NPCs with few targets, use
 compact rows (below).
+
+**What a call reads from a row.** For row `r`: its `row_stride` input
+values from `inputs` (the adapter turns its fields into the brain's
+features; without an adapter the row is the features); from its
+`EktNpcCandidates`, the target slots whose `target_mask` bit is set (id,
+score and features), the waypoint slots whose `waypoint_mask` bit is set,
+the first `legal_count` legal verbs, `last_verb_id`, `prev_verb_id`,
+`verb_age_pulses`, `interrupt`, `style_id`, `mode_id`, `mode_age_pulses`,
+`variety_seed`, `trace_sample`, `npc_id` (the checks, the variety draw,
+traces and why) and the reserved words (which must be 0). `goal_id`,
+`plan_step` and `goal_age_pulses` are only copied into the trace; on the
+life path the resident table holds the goal. Its `out_decisions[r]` is
+read only when the row keeps its last decision (a failed row, or no legal
+verb). The options' arrays are read at `r` too (`candidate_runs[r]` and its
+run, `outcomes[r]`, `residents[r]`). Nothing else: a row's decision does
+not depend on any other row, except through the life table (below).
+
+**The rows are yours.** Every array is caller-owned and read only during
+the call; the library keeps no pointer to it afterwards. Keep one row
+array per population and update the rows in place between calls: only the
+values matter, never the address or how the array was filled.
+
+**What `EKT_THINK_UNCHECKED` gives up.** The flag turns off the two checks
+of `ekt_think` (`npc_id` order, advancing tick); it changes no decision of
+a correct call and saves only the check itself. What goes unnoticed
+instead:
+- *A repeated or rewound tick.* A resent frame, or a loaded save on the
+  same thinker, decides without a refusal. On the life path the goal clock
+  and deadlines run on `pulse`, so a pulse that goes back or repeats
+  changes what the residents do next, and a replay of the match will not
+  match the run.
+- *Rows out of order or listed twice.* Without a life table each row is
+  decided from its own values only (the variety draw is seeded from
+  `variety_seed` and `npc_id`, not the row's position), so order changes
+  no row's decision; but two peers that fill rows in different orders hash
+  different decision arrays and report a desync that is only an ordering
+  bug, and an NPC listed twice gets two independent decisions. With a life
+  table the order is part of the result: a resident in two rows of one
+  call is decided twice, and its second row sees the goal pass of the
+  first (`CpuThinker::think_life` in `crates/ekit-core/src/thinker.rs`), so
+  which row comes first changes its goal, plan and decision.
+
+Keep the checks on unless a profile shows the check itself matters; go back
+in time on purpose with `EKT_THINK_RESET_TICK` or `ekt_restore` instead
+([api-1.0.md](api-1.0.md)).
 
 **Compact rows.** `EktNpcCandidates` is fixed-size (32 target slots with
 their features, 8 waypoints, 64 legal verbs: 1,156 bytes) so a game can fill
@@ -298,14 +369,18 @@ as it is.
   (`rows_no_legal`). A target or waypoint slot with nothing legal returns
   `EKT_NO_ID`. A failed row (wrong length, infinite value, unknown style,
   NaN parameter) keeps its last decision (`rows_failed`).
-- **Why a row failed.** `ekt_thinker_row_status` gives every row of the
-  last call an `EktRowStatus` code: bad observation, reserved word set,
+- **Why a row failed.** `EktThinkArgs::out_row_status` (one `uint32_t`
+  per row, NULL for off) receives, from the same call, every row's
+  `EktRowStatus` code (the experimental `ekt_thinker_row_status` reads the
+  same codes for the last call): bad observation, reserved word set,
   `legal_count` above 64, unknown mode or style (these fail the row), a
   legal verb id outside the brain (decided; the id is ignored) or no legal
   verb. `ekt_thinker_first_bad_row` names the first bad one. With
-  `ekt_thinker_set_strict(thinker, 1)` a batch with a bad row decides
-  nothing and returns `EKT_STATUS_INVALID_ARGUMENT` naming that row; use it
-  in development builds to catch mistakes early.
+  `EKT_THINK_STRICT` in `flags` a call with a bad row decides nothing and
+  returns `EKT_STATUS_BAD_ROW`, naming that row and its `npc_id`
+  (`ekt_thinker_set_strict(thinker, 1)`, experimental, does it for every
+  call with `EKT_STATUS_INVALID_ARGUMENT`); use it in development builds
+  to catch mistakes early.
 - **Stale results.** The call takes the game's `state_version` and echoes it
   in the report. `ekt_decisions_apply` copies the result into the live
   decisions only while the versions still match; otherwise it returns
@@ -336,14 +411,16 @@ as it is.
 ## 4. Threading
 
 `ekt_thinker_create(brain, max_batch, max_trace, threads, &thinker)` splits
-each `ekt_thinker_think_cpu` batch over `threads` threads (`0` = one per
-core, at most 64). The extra threads are started once, at create, and park
+each plain `ekt_think` batch over `threads` threads: `0` and `1` are the
+calling thread alone, `2` to `64` that many, `EKT_THREADS_PER_CORE` one per
+core (at most 64). The extra threads are started once, at create, and park
 between calls: a think call wakes them and waits for them, but never starts
 a thread and never allocates. Batches under 512 rows stay on the calling
 thread. Decisions, report and traces are bit for bit what one thread gives
 (`crates/ekit-core/tests/thinker_threads.rs`). `ekt_thinker_think_life`
 always runs on the calling thread. If the game forbids a library's own
-threads, pass `1`: no thread is started. `ekt_thinker_threads` says how many
+threads, pass `0` or `1`: no thread is started (before 1.0, `0` meant one
+per core: see the changelog). `ekt_thinker_threads` says how many
 a thinker has. On a 2-core test machine 2 threads cut ns/row by about
 40-45% at 8192 rows (`cargo run --release -p ekit-core --example
 think_bench`); `MEASUREMENTS.md` has 5-core numbers.
@@ -360,6 +437,55 @@ Every row decides independently, so the decisions are the same bits as one
 batch; only the reports are per chunk.
 
 ## 5. Budgets and crowds
+
+### Bounding a frame (1.0 core)
+
+`ekt_think` has no per-frame cap and reads no clock: a call costs what its
+rows cost. To bound a frame, decide fewer rows per frame. Keep the whole
+population in one set of args and a cursor of your own (the next row to
+decide; it is game state, so a rollback game saves it with the frame), and
+each frame call `ekt_think_range` for the next `rows_per_frame` rows from
+the cursor, in two calls when the slice wraps past the end:
+
+```c
+uint32_t left = rows_per_frame;
+while (left > 0) {
+    uint32_t first = cursor, count = min(n - first, left);
+    ekt_think_range(thinker, &a, first, count);  /* a: the whole batch */
+    left -= count;
+    cursor = (first + count) % n;
+}
+```
+
+- **The tick is the frame.** `state_version` advances every frame; the two
+  calls of a wrapping frame share it (a range call accepts the tick of the
+  last call, so one frame's ranges may share a thinker). The checks stay
+  on: each range checks its rows' `npc_id` order and the row before them.
+- **Same bits as a whole batch.** A row decided this frame gets the bits a
+  call over the whole batch would write this frame (decision, row status,
+  why snapshot); a row outside the slice keeps its decision. Tested across
+  25 frames with checks on, the cursor wrapping
+  (`crates/ekit-ffi/tests/think_args.rs`,
+  `cross_tick_range_slicing_decides_as_whole_batches`), and shown in C by
+  `examples/c/frame_budget.c` (`ekt_core.h` only).
+- **Sizing.** The thinker is created for the slice (`max_batch =
+  rows_per_frame`), not for the population. Pick `rows_per_frame =
+  budget_ns / worst_ns_per_row` with the worst cost of a row of your
+  brain's shape on your hardware: `cargo run --release -p ekit-core
+  --example frame_cost` prints the median and the slowest slice per shape
+  ([MEASUREMENTS.md](../MEASUREMENTS.md) section 1.5 has one machine's
+  numbers). Which NPC is decided on which frame depends only on the frame
+  number, so every lockstep peer slices the same way.
+- **A life batch is sliced as sub-batches.** `ekt_think_range` refuses a
+  life table (residents share one table). Slice a life batch by giving each
+  `ekt_think` call a sub-batch (its rows and their `residents`) with a
+  `pulse` that advances on every call, as the tick check requires: for
+  example one sub-batch per frame with `pulse` = the frame number. Goal
+  deadlines and the goal clock count those pulses.
+
+The rest of this section is experimental (`ekt_experimental.h`): a crowd
+cursor that the library keeps, a wall-clock budget, priorities, shares and
+squads.
 
 - **Frame budget.** `ekt_crowd_create(population, &crowd)` makes a
   round-robin cursor over a population of any size (no cap: the population
@@ -506,11 +632,83 @@ brains of one chain together.
 
 ## 7. Replays and training logs
 
+**How big is a recording.** The log's ring holds each call as plain
+rows, as it always did: recording copies the call (about 1.4 ms a tick at
+10,000 rows on a busy laptop, nothing allocated) and a 1 GiB ring holds 88
+ticks of 10,000 units. `ekt_replay_create` allocates and zero-fills the
+whole ring at once, so `capacity_bytes` is committed memory from the
+start (a 1 GiB ring: about 1 GiB and 0.2 s at create), whatever the ring
+holds yet. Bytes in the ring per row per recorded call:
+
+| Part of a recorded row | Bytes |
+|---|---:|
+| candidates and the decisions before and after (every record) | 1,196 |
+| raw inputs, F32 or Q16.16 | 4 a field (5 fields: 20) |
+| raw inputs, Q48.16 | 8 a field |
+| modes (`ekt_replay_record_modes`, or a think call with modes) | 16 |
+| squad state before and after | 48 |
+| routine rows before and after (and their modes) | 160 (+16) |
+| life call: resident and its state before and after | 364 |
+| candidate list (think call): a run, and each candidate | 8, and 32 each |
+| outcomes, chosen candidate (think call) | 4 each |
+| a perception record, per perceived input | 968 |
+
+plus 64 bytes a call (its header and report; 88 for a think record). So
+a plain 5-field row is 1,216 bytes and a life row with Q16.16 inputs about 1,580. Size the ring
+as `ticks * (rows * bytes_a_row + 64)`, rounded up: 10,000 plain rows are
+12.2 MB a tick (88 ticks per GiB, 1.5 s at 60 Hz), 2,000 rows 2.4 MB (440
+ticks). A longer history than that needs fewer rows (record the squads you
+are debugging), fewer ticks (record every Nth one; the file re-decides
+each recorded call on its own), or a ring written out and started again
+(`ekt_replay_write`, then a new log). When the file is written (`ekt_replay_write`,
+which streams it frame by frame), each call is stored as what changed
+since the previous one, with a key frame every 32 calls (replay format
+13, `spec/replay-v13.md`). Measured (`cargo run --release -p ekit-core
+--example replay_size -- record`, appendix A of the spec): a synthetic RTS
+battle of 10,000 units (60 % of squads idle, 25 % moving, 15 % fighting)
+is **about 24 bytes a row** per tick in the file (format 12: 1,216), and
+writing 88 such ticks takes about a third of a second instead of 1.5 to 2
+seconds; the golden test battles, whose inputs are random, take 45 to
+150. A row whose every slot changes every tick cannot shrink: the worst
+case stays the format-12 size, and takes as long to write. Old tools that
+read only formats 1 to 12 take `expand_replay` (or `cargo run -p ekit-core
+--example replay_convert -- expand IN OUT`).
+
+**When to record.** Recording copies every row of a call (1,156 bytes of
+candidates plus its inputs) into the log's ring; hashing reads the
+decisions only. Because the same inputs give the same bits, a recording
+does not have to be made the first time:
+
+- **Hash always, record on demand.** Every tick, hash the decisions and
+  the life table (`ekt_decisions_hash`, `ekt_life_hash`) and keep what the
+  game needs to re-run a stretch of the match (its saves and inputs, as
+  for a lockstep or replay system). After a mismatch, or with a bug
+  report, re-run that stretch with recording on: the re-run decides the
+  same bits, so its recording is the recording of the bug, and
+  `ekt_replay_check_file` re-decides it anywhere.
+- **Record the next N ticks.** Create the log once, off the tick. When
+  asked (a console command, a test), set a counter to N; while it is above
+  0, copy `out_decisions` before each `ekt_think`, call
+  `ekt_replay_record_think(log, &a, before, ...)` after it, and count down.
+  At 0, `ekt_replay_write` the log off the tick. The ring keeps the newest
+  calls if N outgrows it.
+- **Only these NPCs.** Leave the game's call unrecorded and, the same tick,
+  give the NPCs to watch to a spare thinker (created once, `max_batch` the
+  size of the subset): gather their rows, candidates and last decisions
+  into small arrays in `npc_id` order, call `ekt_think` on the spare
+  thinker with the same tick, and record that call. Rows are decided
+  independently, so the subset gets the bits the full batch gave them
+  (compare to be sure). Not with a life table: the spare call would run
+  the residents' goal clock a second time; record the whole life call
+  instead.
+
 - **Replay log: the bug-report path.** `ekt_replay_create(brain, adapter,
   capacity_bytes, max_rows, &log)` makes a fixed ring; after each
-  `ekt_thinker_think_cpu` call, `ekt_replay_record(log, state_version, raw,
-  stride, candidates, rows, before, after, &report)` copies the call's inputs
-  and outputs into it (no allocation; the oldest calls go when it is full;
+  `ekt_think` call, `ekt_replay_record_think(log, &args, before, modes,
+  life_before)` (section 3, "Replays") copies the call's inputs and outputs
+  into it (the experimental `ekt_replay_record(log, state_version, raw,
+  stride, candidates, rows, before, after, &report)` does the same for the
+  deprecated `ekt_thinker_think_cpu`; no allocation; the oldest calls go when it is full;
   `ekt_replay_state` reports records and drops). Off the pulse,
   `ekt_replay_write(log, path)` saves one self-contained `.ekreplay` file:
   the brain, the adapter and the calls. Files named `.uaereplay` (the
@@ -536,7 +734,7 @@ brains of one chain together.
   (decisions), `RECM` (decisions with modes) or `RECP` (perception) read as
   big-endian ASCII (`0x52454344`, `0x5245434d`, `0x52454350`); those are
   frozen too. The separate,
-  commercial Ekit Workbench builds on these files: a decision viewer and
+  commercial Fatelock Workbench builds on these files: a decision viewer and
   designers' rules (`.checks`) run as pass/fail decision tests in CI.
 - **Replays of life (format 8; 11 with the planner).** A call on the life path records too, so a
   companion, a schedule or a Nemesis-style NPC re-decides from a bug report
@@ -611,6 +809,86 @@ brains of one chain together.
   situations. This is how NPCs that play against each other can improve:
   log the fights, train offline, hot-swap the result.
 
+### Reading a recording back (experimental)
+
+This section is the specification of the `ekt_replay_reader_*` calls
+(`ekt_experimental.h`, not covered by the ABI freeze; requested by the
+`warband` game, which carried its own reader of the file bytes). They hand
+back the calls a recording holds, one at a time, so a game can play a fight
+again from its recording without parsing the format. No format changed: the
+reader reads every replay format the checker reads (1 to 14) and upgrades
+old files itself, as `ekt_replay_check_file` does.
+
+```c
+EktReplayReader *rd = NULL;
+if (ekt_replay_reader_open_file("fight.ekreplay", &rd) != EKT_STATUS_OK) { /* refused */ }
+for (;;) {
+    EktReplayCall call;
+    uint32_t has = 0;
+    memset(&call, 0, sizeof call);
+    call.struct_size = sizeof call;
+    if (ekt_replay_reader_next(rd, &has, &call) != EKT_STATUS_OK || !has) break;
+    /* call.rows rows: call.inputs (call.input_len floats), call.npcs,
+       call.before, call.after, call.candidate_runs / candidate_list /
+       chosen when the call scored candidates, call.report */
+}
+ekt_replay_reader_destroy(rd);
+```
+
+- **Open.** `ekt_replay_reader_open_file(path, &rd)` or
+  `ekt_replay_reader_open_memory(bytes, len, &rd)` (the reader keeps no
+  pointer to `bytes`). Both read and decode the whole file at once: off the
+  pulse, like `ekt_replay_check_file`; they allocate the file and its
+  decoded calls (about the size of the file expanded to format 12). A file
+  that cannot be read, is truncated, corrupt or not a replay returns
+  `EKT_STATUS_INVALID_ARGUMENT` with a message and `rd` NULL, the status
+  `ekt_replay_check_file` returns for the same file; nothing panics across
+  the ABI.
+- **Step.** `ekt_replay_reader_next(rd, &has, &call)` fills a caller-owned
+  `EktReplayCall` whose `struct_size` the caller set (a smaller size is
+  refused with nothing written, `has` included; the library writes its own
+  size back). `has` is
+  1 for a call, oldest first, and 0 after the last (then `call` is all 0 and
+  stays so). Perception records and life events between calls are not
+  calls; the next call says they were there.
+- **What a call holds.** `index`, `rows`, `row_stride`, `state_version`,
+  `input_format` (`EKT_INPUT_*`; fixed-point rows are handed back as the
+  engine converted them to `float`), `inputs` (`input_len` floats), `npcs`
+  (one `EktNpcCandidates` a row), `before` and `after` (one `EktDecision` a
+  row), `candidate_runs` (one a row) and `candidate_list`
+  (`candidate_count`) when the call scored candidates, `chosen` (each row's
+  index in its run, `EKT_NO_ID` for none) when it was recorded, and the
+  `report` as recorded (`measured_cpu_ns` 0 in recordings after
+  1.0.0-rc.1; `used_threads`, `think_options`, `rows_nonfinite` 0). The
+  arrays belong to the reader and stay valid until the next call on it
+  (`next` or `destroy`). That is the only promise: today they last until
+  `destroy`, but a later reader may stream the file, so copy what you keep.
+  An empty array is NULL. `EktReplayCall` has the platform's C layout; the
+  header checks it on 64-bit targets, and with 32-bit pointers (WebAssembly,
+  32-bit ARM) the pointer fields sit at other offsets, with no pads added.
+- **Threads and memory.** A reader is a handle like any other: use it from
+  one thread at a time (two readers may run on two threads). Its memory,
+  the file and its decoded calls, comes from the allocator given to
+  `ekt_set_allocator` when there is one.
+- **Flags and what is left out.** `flags` holds `EKT_REPLAY_RECORD_*`
+  bits: `THINK` (recorded by `ekt_replay_record_think` with an option; a
+  call without one is a plain record), `CANDIDATES`, `CHOSEN`, `CHECKED`,
+  and the parts this first version does not hand back: `OUTCOMES`,
+  `MODES`, `LIFE` (life call or life events), `SQUAD`, `ROUTINE`,
+  `PERCEPTION`, and `FIXED_POINT` (the call was given Q16.16 or Q48.16
+  rows: `inputs` holds them converted to `float`, the integers are not
+  handed back). Those are also in `left_out`, so nothing is dropped
+  silently: a call with `left_out` 0 is handed back whole. Its rows and
+  decisions are handed back either way.
+- **Tests.** `crates/ekit-ffi/tests/replay_reader.rs` reads every
+  conformance replay (`conformance/vectors/replay`, formats 1 to 14) and
+  golden battle back: each opens exactly when the core decodes it, and
+  each that re-decides bit for bit without life state reads back to the
+  digest `ekt_replay_digest_file` gives. It also cuts a recording at every
+  byte (each cut refused) and flips bytes through it (refused or read,
+  never a panic). `examples/c/replay_check.c` reads every file it checks
+  back through these calls.
+
 ## 8. Hot-swap
 
 `ekt_slots_create(brain, adapter, replay_raw, row_stride, replay,
@@ -624,8 +902,15 @@ anything else is refused with a plain error and the live pair stays.
 allocation); `ekt_slots_live` returns the handles to think with and the
 generation. Decisions, legal lists and `EktLife` goals, plans and memory
 survive a swap (`crates/ekit-core/tests/swap.rs`). A hot-swap keeps the
-style names, and may add or drop curves (the thinker's rows are sized for the
-maximum). CPU only; through the helper as `ekt_remote_slots_*`.
+style names, and may add or drop curves. A thinker's rows are as wide as
+the inputs of the brain it was created with (its features plus one column
+per curve), so the first think call with a swapped brain that has more
+curve columns grows the thinker's row buffers: one allocation per buffer,
+that call only (`EKT_STATUS_CAPACITY_EXCEEDED` if memory is short; nothing
+is decided). Every later call allocates nothing. To keep even that call
+off the tick, create the thinker with the widest brain it will be given,
+or create a new thinker after the swap. CPU only; through the helper as
+`ekt_remote_slots_*`.
 
 ## 9. Stability: C ABI 1
 
@@ -637,11 +922,13 @@ apart fail to compile. Structs with pointer or `size_t` fields
 are checked on 64-bit targets only; on 32-bit targets every other struct
 has the same size and offsets (i686 Linux aligns `uint64_t` to 4).
 
-**Start with the 1.0 core.** `include/ekt_core.h` declares the 37
-functions (and only the types they use) covered by the ABI freeze: load and
-check a brain and an adapter, decide a batch (with or without a life
-table), hash decisions, life and memory, explain a row, record, read and
-check a replay, record a sync trace. Most games never need more. The list,
+**Start with the 1.0 core.** `include/ekt_core.h` declares the 39
+functions (and only the types they use) covered by the ABI freeze, with
+one more slot reserved: load a brain and an adapter (from a file or from
+memory), decide a batch or a range of it (with or without a life table;
+why each row decided what it did comes back through `out_why`), tell
+residents about events, hash decisions and life, snapshot and restore,
+record, read and check a replay, record a sync trace. Most games never need more. The list,
 the reasons and what was left out are in [api-1.0.md](api-1.0.md); CI keeps
 `ekt_core.h` equal to `docs/api-1.0-core.txt` and at most 40 functions.
 
@@ -696,12 +983,15 @@ it at 1; only a breaking change would make it 2.
   look-alike value); `ekt_remote_slots_destroy` returns the host's unload
   error. Boolean outputs are `uint32_t`.
 
-Format versions in brief: brain format 18 (older binary brains still load),
-replay format 12 (written only when a log holds `ekt_think` records with
-options; 11 when it holds life records or events; 10
-with routine records, 9 with squad records, 7 with perception records,
-otherwise 6; older files, format 8 life records among them, are widened on
-read), training format 2,
+Format versions in brief: brain format 19 (older binary brains still load),
+replay format 13 (compact frames, written for every non-empty log without
+format-14 squad/routine `RECT` options) and 14 (`spec/replay-v14.md`, when a
+`RECT` record carries `THINK_SQUAD` or `THINK_ROUTINE`; an empty log is the
+format-6 file; `expand_replay` gives the format the older writer chose for
+formats <= 13: 12 with `ekt_think` records with options, 11 with life
+records or events, 10 with routine records, 9 with squad records, 7 with
+perception records, otherwise 6; older files, format 8 life records among
+them, are widened on read), training format 2,
 helper protocol 10, decision-math version 3.
 
 ## 10. C examples
@@ -712,6 +1002,8 @@ macOS (Clang) and Windows (MSVC `/W4 /WX`):
 | file | shows |
 |---|---|
 | `console_smoke.c` | the console hooks: the game's allocator, log sink and clock, files read by the game and handed over as buffers, zero allocations per frame after warm-up, a replay written and re-decided in memory |
+| `core_smoke.c`, `core_life.c`, `core_modes.c`, `core_fixed_point.c`, `core_memory_load.c`, `core_rollback.c` | the 1.0 core with `ekt_core.h` alone: one call with its why snapshot and replay; life events and a recorded life replay; modes carried by the game; fixed-point rows; brain and adapter from memory; rollback with the AI state in the game's frames |
+| `frame_budget.c` | bounding a frame with `ekt_core.h` alone: a cursor over `ekt_think_range`, 1,500 of 10,000 NPCs per frame, each slice the whole batch's bits |
 | `think_cpu.c` | text brain + adapter on the CPU thinker, no GPU: lint, names, traces, compact rows, explain, stale apply, life, hot-swap, replay, styles, threads, budgets, priority, shares, squads |
 | `smoke.c` | sync GPU engine, plus the row ops |
 | `async_smoke.c` | async GPU tickets |
@@ -840,7 +1132,8 @@ down. Rust: `ekit_remote::RemoteEngine`; C: `ekt_remote_*` (example
   a mod whose engine forbids libraries from spawning threads or doing heavy work in its tick can
   put the whole thing in the helper.
   - *Threads.* `RemoteBrainOptions::threads` / `threads` of `ekt_remote_brain_load_file` give the
-    host's thinker worker threads (`0` = one per core of the host machine); the game process
+    host's thinker worker threads (through C: `EKT_THREADS_PER_CORE` = one per core of the host
+    machine, `0` and `1` = none; in Rust `0` = one per core); the game process
     spawns none. Same ids, scores and traces as one thread. `brain_threads` /
     `ekt_remote_brain_threads` says how many the host got.
   - *Life.* `life_create` / `ekt_remote_life_create` makes a resident table in the host;

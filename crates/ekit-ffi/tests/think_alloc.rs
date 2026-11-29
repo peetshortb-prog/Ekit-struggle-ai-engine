@@ -1,6 +1,7 @@
 //! Heap allocations of `ekt_think` and `ekt_think_range` with every option
 //! on (life, candidate scoring, outcomes, fixed-point rows, why snapshots,
-//! candidate indices, traces, report), and of recording them with
+//! candidate indices, traces, report), of calls that fail (a game may send
+//! a bad batch every tick), and of recording calls with
 //! `ekt_replay_record_think`, counted by the library's allocator.
 //! Own binary without the test harness (its threads allocate).
 
@@ -66,6 +67,8 @@ fn main() {
         );
         let mut life: *mut EktLife = ptr::null_mut();
         assert_eq!(ekt_life_create(N as u32, &mut life), EktStatus::Ok);
+        let mut row_status = vec![0u32; N];
+        let mut modes = vec![EktModeState::default(); N];
         let mut a: EktThinkArgs = std::mem::zeroed();
         a.struct_size = std::mem::size_of::<EktThinkArgs>() as u32;
         a.batch_rows = N as u32;
@@ -85,6 +88,8 @@ fn main() {
         a.outcomes = outcomes.as_ptr();
         a.out_why = why.as_mut_ptr();
         a.why_size = std::mem::size_of::<EktWhy>() as u32;
+        a.out_row_status = row_status.as_mut_ptr();
+        a.out_modes = modes.as_mut_ptr();
         let before = allocs();
         for pulse in 0..20u64 {
             a.life = life;
@@ -101,6 +106,39 @@ fn main() {
         }
         let n = allocs() - before;
         assert_eq!(n, 0, "ekt_think with every option allocated {n} times");
+
+        // Calls that fail: each writes its message into the thread's fixed
+        // error buffer (no heap, the first time on a thread too).
+        let sorted = rows[1].npc_id;
+        let aligned = a.out_decisions;
+        let mut tick = 100u64;
+        let mut failing = |a: &mut EktThinkArgs, rows: &mut [ekit_core::NpcCandidates]| {
+            // Two rows with the same npc_id: `CoreError` formatted.
+            rows[1].npc_id = rows[0].npc_id;
+            tick += 1;
+            a.state_version = tick;
+            assert_eq!(ekt_think(th, a), EktStatus::NpcOrder);
+            rows[1].npc_id = sorted;
+            // A misaligned array: a formatted argument error.
+            a.out_decisions = aligned.cast::<u8>().add(1).cast();
+            assert_eq!(ekt_think(th, a), EktStatus::InvalidArgument);
+            a.out_decisions = aligned;
+            // A static message (an empty batch handing in inputs).
+            a.batch_rows = 0;
+            assert_eq!(ekt_think(th, a), EktStatus::ShapeMismatch);
+            a.batch_rows = N as u32;
+            // A range outside the batch.
+            assert_ne!(ekt_think_range(th, a, N as u32, 2), EktStatus::Ok);
+        };
+        failing(&mut a, &mut rows);
+        let before = allocs();
+        for _ in 0..200 {
+            failing(&mut a, &mut rows);
+        }
+        let n = allocs() - before;
+        assert_eq!(n, 0, "failing ekt_think calls allocated {n} times");
+        let mut msg = [0u8; 256];
+        assert!(ekt_last_error_message(msg.as_mut_ptr().cast(), msg.len()) > 0);
 
         // Recording those calls (replay format 12, the ring wrapping).
         let adapter_text = include_str!("../../../examples/sample_role.adapter");
@@ -146,5 +184,5 @@ fn main() {
         ekt_thinker_destroy(th);
         ekt_brain_destroy(br);
     }
-    println!("think_alloc: ekt_think, ekt_think_range and ekt_replay_record_think with every option allocate nothing");
+    println!("think_alloc: ekt_think, ekt_think_range (succeeding or failing) and ekt_replay_record_think with every option allocate nothing");
 }

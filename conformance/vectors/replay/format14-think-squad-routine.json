@@ -1,0 +1,31 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.7.0",
+  "id": "replay/format14-think-squad-routine",
+  "kind": "replay",
+  "description": "A format-14 replay holding a RECT record with THINK_SQUAD (64), THINK_ROUTINE (128), SharedTokenBoard claims, OrderBoard slots, and Candidate::token_slot_id: re-decides squad roles, per-target token claims, routine needs, and decisions bit for bit.",
+  "covers": ["replay format 14", "replay think", "squad", "routine"],
+  "file": "format14-think-squad-routine.uaereplay",
+  "bytes": 1291,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 1,
+      "rows": 2,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "first_mismatch_kind": 0,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 14,
+    "math_version": 3,
+    "records": 1,
+    "mode_records": 1,
+    "perception_records": 0,
+    "think_records": 1,
+    "after_digest_fnv1a64": "0x86f79e2b31d26595"
+  }
+}

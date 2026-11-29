@@ -8,6 +8,16 @@
  * EKT_STATUS_HOST_LOST, the game respawns the host (plans are re-created
  * automatically) and carries on. Results are checked against a CPU
  * reference; prints one "ok:" line.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/remote_loop.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o remote_loop
+ *   EKT_HOST_PATH=bin/ekt-host ./remote_loop
+ * Shipped in the full archives only: the CPU-only library has no GPU
+ * engine or ekt-host.
+ *
  * Build (Linux):
  *   cargo build -p ekit-ffi -p ekit-remote --features ekit-ffi/gpu,ekit-ffi/remote
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -272,7 +282,7 @@ static int pulse_same(EktRemote *r) {
     CHECK(ekt_adapter_load_file(ap, brain, &ad));
     CHECK(ekt_thinker_create(brain, PBATCH, PBATCH, 1, &th));
     CHECK(ekt_life_create(PPOP, &life));
-    CHECK(ekt_remote_brain_load_file(r, bp, ap, PBATCH, PBATCH, 0, 0, &rb));
+    CHECK(ekt_remote_brain_load_file(r, bp, ap, PBATCH, PBATCH, EKT_THREADS_PER_CORE, 0, &rb));
     CHECK(ekt_remote_brain_threads(r, rb, &threads));
     CHECK(ekt_remote_life_create(r, PPOP, &rlife));
     /* Life: four pulses in batches, an event on resident 3 between them. */

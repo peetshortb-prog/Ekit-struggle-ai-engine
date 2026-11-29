@@ -621,11 +621,8 @@ fn routine_replays_re_decide_bit_for_bit() {
         .unwrap();
         live = fresh;
     }
-    let bytes = log.to_bytes();
-    assert_eq!(
-        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-        ekit_core::replay::REPLAY_FORMAT_VERSION
-    );
+    let bytes = ekit_core::expand_replay(&log.to_bytes()).unwrap();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 10);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.records.len(), 12);
     assert!(file.records.iter().all(|r| r.routine.is_some()));

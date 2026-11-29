@@ -297,8 +297,13 @@ pub struct ThinkArgs<'a> {
     pub routine: Option<RoutineArgs<'a>>,
     /// The determinism checks ([`Self::checked`]); off unless set.
     pub checked: bool,
+    /// Accept this call's tick whatever the last one was
+    /// ([`Self::reset_tick`]); off unless set.
+    pub reset_tick: bool,
     /// Measure the call's time ([`Self::timed`]); off unless set.
     pub timed: bool,
+    /// Refuse the call on a bad row ([`Self::strict`]); off unless set.
+    pub strict: bool,
 }
 
 impl<'a> ThinkArgs<'a> {
@@ -317,7 +322,9 @@ impl<'a> ThinkArgs<'a> {
             squad: None,
             routine: None,
             checked: false,
+            reset_tick: false,
             timed: false,
+            strict: false,
         }
     }
 
@@ -346,9 +353,35 @@ impl<'a> ThinkArgs<'a> {
     ///   therefore not detected): [`CoreError::TickNotAdvancing`].
     ///
     /// The first checked call on a thinker (or after
-    /// [`CpuThinker::reset_tick`]) may have any tick.
+    /// [`CpuThinker::reset_tick`], or with [`Self::reset_tick`]) may have
+    /// any tick.
     pub fn checked(mut self, on: bool) -> Self {
         self.checked = on;
+        self
+    }
+
+    /// With [`Self::checked`]: accept this call's tick whatever the
+    /// thinker's last tick was, and make it the last tick (when the call
+    /// succeeds). For the first call after the game went back on purpose (a
+    /// loaded save, a new match), never for every call: that would turn the
+    /// tick check off. The `npc_id` order check still runs. Does nothing on
+    /// an unchecked call, and changes no decision.
+    pub fn reset_tick(mut self, on: bool) -> Self {
+        self.reset_tick = on;
+        self
+    }
+
+    /// Refuse the whole call (a range call: its range) before anything is
+    /// decided when a row would fail or names a legal verb outside the
+    /// brain ([`crate::thinker::RowStatus::is_bad`]: codes 1 to 6; a row with no legal verb
+    /// is not bad): [`CoreError::BadRow`] names the first such row and its
+    /// `npc_id`. Decisions, the life table and the thinker's last tick are
+    /// left as they were; [`CpuThinker::row_status`] holds every row's
+    /// status. Changes no decision of a call it lets through, and is not
+    /// recorded. [`CpuThinker::set_strict`] does the same for every call
+    /// of a thinker, with [`CoreError::InvalidRow`].
+    pub fn strict(mut self, on: bool) -> Self {
+        self.strict = on;
         self
     }
 
@@ -417,7 +450,11 @@ impl<'a> ThinkArgs<'a> {
     /// and picks again. A row keeping its last decision keeps its claim on
     /// that decision's `target_id`. Without candidates the pools claim per
     /// target slot, exactly as `think_squad`.
-    pub fn squad(mut self, rows: &'a mut [SquadRow], board: Option<&'a mut SharedTokenBoard>) -> Self {
+    pub fn squad(
+        mut self,
+        rows: &'a mut [SquadRow],
+        board: Option<&'a mut SharedTokenBoard>,
+    ) -> Self {
         self.squad = Some((rows, board));
         self
     }
@@ -427,7 +464,12 @@ impl<'a> ThinkArgs<'a> {
     /// other input: `rows` holds one [`RoutineRow`] per row (updated in
     /// place), `board` is the groups' order channel (`None`: no orders read
     /// or posted) and `pulse` the game's pulse (order expiry).
-    pub fn routine(mut self, rows: &'a mut [RoutineRow], board: Option<&'a mut OrderBoard>, pulse: u64) -> Self {
+    pub fn routine(
+        mut self,
+        rows: &'a mut [RoutineRow],
+        board: Option<&'a mut OrderBoard>,
+        pulse: u64,
+    ) -> Self {
         self.routine = Some((rows, board, pulse));
         self
     }
@@ -573,16 +615,28 @@ impl CpuThinker {
         args: ThinkArgs<'_>,
         out: ThinkOut<'_>,
     ) -> Result<ThinkReport> {
-        let checked = args.checked.then(|| args.tick());
-        if let Some(tick) = checked {
-            check_order(args.npcs, 0)?;
-            self.check_tick(tick, false)?;
-        }
+        let checked = self.check_call(&args)?;
+        self.call_first_row = 0;
         self.think_body(brain, args, out, checked)
     }
 
+    /// [`Self::think`]'s determinism checks: the checked call's tick, or
+    /// `None` for an unchecked call. Its own function so that its locals
+    /// are off the stack while the thinker decides.
+    fn check_call(&self, args: &ThinkArgs<'_>) -> Result<Option<u64>> {
+        let checked = args.checked.then(|| args.tick());
+        if let Some(tick) = checked {
+            check_order(args.npcs, 0)?;
+            if !args.reset_tick {
+                self.check_tick(tick, false)?;
+            }
+        }
+        Ok(checked)
+    }
+
     /// [`Self::think`] after its checks; `tick` is a checked call's, set
-    /// as the thinker's last tick when the call succeeds.
+    /// as the thinker's last tick when the call succeeds. The caller sets
+    /// `call_first_row` (a range call's first batch row, else 0).
     fn think_body(
         &mut self,
         brain: &Brain,
@@ -591,7 +645,15 @@ impl CpuThinker {
         tick: Option<u64>,
     ) -> Result<ThinkReport> {
         self.no_clock = !args.timed;
+        // A strict call turns the thinker's strict mode on for itself only.
+        // Kept in fields: in an unoptimised build a local of this function
+        // stays on the stack for the whole think call.
+        self.call_strict = args.strict;
+        self.thinker_strict = self.strict;
+        self.strict |= args.strict;
         let r = self.think_unclocked(brain, args, out);
+        self.strict = self.thinker_strict;
+        self.call_strict = false;
         self.no_clock = false;
         if let (Ok(_), Some(t)) = (&r, tick) {
             self.last_tick = Some(t);
@@ -607,8 +669,9 @@ impl CpuThinker {
     ) -> Result<ThinkReport> {
         // IEEE-default float modes for the whole call (see fpenv).
         let _fp = crate::fpenv::FpGuard::new();
-        let batch_rows = u32::try_from(args.npcs.len())
-            .map_err(|_| CoreError::CapacityExceeded("batch_rows exceeds CpuThinker::max_batch"))?;
+        let batch_rows = u32::try_from(args.npcs.len()).map_err(|_| {
+            CoreError::CapacityExceeded("batch_rows exceeds the thinker's max_batch")
+        })?;
         if args.plain() && out.candidate.is_none() && out.why.is_none() {
             let Inputs::F32(raw) = args.inputs else {
                 unreachable!("plain() checked the inputs are f32");
@@ -624,6 +687,20 @@ impl CpuThinker {
                 batch_rows,
             );
         }
+        self.think_options(brain, args, out, batch_rows)
+    }
+
+    /// [`Self::think_unclocked`] for a call with options (the caller holds
+    /// the float-mode guard). Its own function so that the plain path's
+    /// stack does not carry this one's locals (unoptimized builds give
+    /// every temporary its own slot).
+    fn think_options(
+        &mut self,
+        brain: &Brain,
+        args: ThinkArgs<'_>,
+        out: ThinkOut<'_>,
+        batch_rows: u32,
+    ) -> Result<ThinkReport> {
         let b = args.npcs.len();
         let lens = [
             out.candidate.as_ref().map(|x| x.len()),
@@ -738,7 +815,9 @@ impl CpuThinker {
             // over a split batch every adjacent pair is checked once.
             let from = lo.saturating_sub(1);
             check_order(&args.npcs[from..hi], from)?;
-            self.check_tick(tick, true)?;
+            if !args.reset_tick {
+                self.check_tick(tick, true)?;
+            }
         }
         let full = [
             args.outcomes.map(<[u32]>::len),
@@ -781,8 +860,11 @@ impl CpuThinker {
             squad: None,
             routine: None,
             checked: false,
+            reset_tick: false,
             timed: args.timed,
+            strict: args.strict,
         };
+        self.call_first_row = first_row;
         self.think_body(brain, sub, out, checked)
     }
 }

@@ -6,7 +6,7 @@ is aimed at and the **waypoint** it moves to. You change a number, save, and
 the decision changes. No code, no shader, no rebuild of the game.
 
 This page is for the person who writes those files. The programmer who wires
-Ekit into the game reads [integration.md](integration.md); the exact
+Fatelock into the game reads [integration.md](integration.md); the exact
 promise about "same decision on every machine" is in
 [determinism.md](determinism.md).
 
@@ -1061,11 +1061,12 @@ at load and logs what it says:
 
 | code | meaning |
 |---|---|
-| `life-only` | `remember` lines and `goal` blocks, which a plain decision call ignores; only the life call reads them |
+| `life-only` | a note, not a fault: the brain has `remember` lines or `goal` blocks, which only a think call given a life table reads (`ekt_think` with `life`); a call without one ignores them |
 | `unread-feature` | a feature is declared but no line weighs it |
 | `unread-target-feature` | the same for a target feature |
 | `unused-event` | an event no `remember` line uses |
-| `squad-only` | token, role and target hysteresis lines, which only the squad call reads |
+| `squad-only` | a note: token, role and target hysteresis lines, which only the squad call reads |
+| `routine-only` | a note: needs and orders, which only routine calls read; a plain call reads every need as 0 and no order |
 | `unused-token` / `unused-role` | a pool no `needs_token` names / a role no `role_bias` or `only_role` names |
 | `token-on-supervisor` / `role-limited-supervisor` | `safe_action` or `survive_action` needs a token or is limited to roles |
 | `no-default-role` / `unreachable-role` | every role has a `max` / a role after the catch-all role |
@@ -1123,7 +1124,7 @@ the supervisor's reason.
 **Replays.** A recorded session (`.ekreplay`) re-decides bit for bit on any
 machine, so "the soldier ran away for no reason" from a player's PC is a
 file you can open and step through. A changed weight shows up as the first
-differing row. The separate, commercial Ekit Workbench is a decision viewer
+differing row. The separate, commercial Fatelock Workbench is a decision viewer
 over these files, and runs designers' rules (`.checks`) as pass/fail tests
 in CI.
 

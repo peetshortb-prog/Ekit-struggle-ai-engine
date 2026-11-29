@@ -30,6 +30,14 @@ fn the_example_brains_are_clean_apart_from_life_lines() {
         "../../examples/companion_perception.brain",
     ] {
         for f in findings(p) {
+            // The sniper includes the sample brain, whose `min_format = 8`
+            // it cannot raise (a setting after the included blocks would be
+            // read as a style line), so it says 8 while its `keep_bonus`
+            // and `min_commit` need 9 and 10: a true finding.
+            if p.ends_with("sniper.brain") && f.starts_with("min-format: ") {
+                assert!(f.contains("set min_format = 10"), "{f}");
+                continue;
+            }
             assert!(f.starts_with("life-only: "), "{p}: {f}");
         }
     }
@@ -348,5 +356,43 @@ fn a_line_from_an_included_file_names_both_files() {
     assert!(
         w[0].starts_with("line 15 (base.brain line 1): action 'crawl'"),
         "{w:?}"
+    );
+}
+
+/// Review round 4 (tester, open since round 1): a `min_format` below what
+/// the lines need loaded silently. The lint names each construct, the
+/// level it needs and the line, and `format_needs` lists them for tools.
+#[test]
+fn a_min_format_below_what_the_lines_need_is_named() {
+    let text = std::fs::read_to_string(here("../../examples/showcase_soldier.brain")).unwrap();
+    let declared = text
+        .lines()
+        .find(|l| l.starts_with("min_format = "))
+        .unwrap();
+    let low = text.replacen(declared, "min_format = 3", 1);
+    let f = only(&low, "min-format");
+    assert!(!f.is_empty(), "no min-format warning");
+    for m in &f {
+        assert!(
+            m.starts_with("line ") && m.contains("declares min_format 3 but uses"),
+            "{m}"
+        );
+    }
+    let b = Brain::from_text(&low).unwrap();
+    let needs = ekit_core::lint::format_needs(&b);
+    let top = needs.iter().map(|n| n.level).max().unwrap();
+    assert!(
+        f.iter()
+            .all(|m| m.contains(&format!("set min_format = {top}"))),
+        "{f:?}"
+    );
+    // At the level the lines need, or the file's own: no warning.
+    assert_eq!(only(&text, "min-format"), Vec::<String>::new());
+    assert_eq!(
+        only(
+            &text.replacen(declared, &format!("min_format = {top}"), 1),
+            "min-format"
+        ),
+        Vec::<String>::new()
     );
 }

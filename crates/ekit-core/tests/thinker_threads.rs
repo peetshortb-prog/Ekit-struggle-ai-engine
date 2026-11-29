@@ -8,40 +8,9 @@ use ekit_core::{
     MIN_ROWS_PER_THREAD,
 };
 
-fn role(f: usize, a: usize) -> (String, String) {
-    let feats: Vec<String> = (0..f).map(|i| format!("f{i}")).collect();
-    let mut b = format!(
-        "brain_version = 1\nschema_version = 1\nconfidence_threshold = 0.2\nswitch_cost = 0.5\n\
-         safe_action = act0\nsurvive_action = act1\nfeatures = {}\ntarget_features = d0, d1, d2, d3\n\n",
-        feats.join(", ")
-    );
-    for o in 0..a {
-        b.push_str(&format!(
-            "action act{o}\n  bias {:.2}\n",
-            (o % 3) as f32 * 0.1
-        ));
-        for (i, name) in feats.iter().enumerate() {
-            if (i + o) % 3 != 0 {
-                b.push_str(&format!(
-                    "  feature {name} {:.2}\n",
-                    ((i * 7 + o * 3) % 11) as f32 / 5.0 - 1.0
-                ));
-            }
-        }
-        b.push_str(&format!(
-            "  target d{} {:.2}\n",
-            o % 4,
-            if o % 2 == 0 { -0.5 } else { 0.3 }
-        ));
-    }
-    let mut ad = String::from("schema_version = 1\n");
-    for name in &feats {
-        ad.push_str(&format!(
-            "map raw_{name} -> {name} scale=0.01 bias=0.0 default=0.5\n"
-        ));
-    }
-    (b, ad)
-}
+#[path = "common/generated_role.rs"]
+mod generated_role;
+use generated_role::role;
 
 /// Deterministic pseudo-random numbers (no extra dependency).
 struct Lcg(u64);
@@ -79,8 +48,8 @@ fn cands(rows: usize, a: usize, rng: &mut Lcg) -> Vec<NpcCandidates> {
             // Some rows have no legal verb at all.
             let lc = (rng.next() as usize % (a.min(16) + 1)).min(a);
             c.legal_count = lc as u32;
-            for v in 0..lc {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..lc].iter_mut().enumerate() {
+                *slot = v as u32;
             }
             c
         })

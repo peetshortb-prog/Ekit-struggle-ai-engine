@@ -67,7 +67,17 @@
 //! records are hashed as given: a struct with padding hashes its padding,
 //! which is a classic false desync (or a real uninitialised value).
 //!
-//! The `.ekitsync` byte layout is in [`file`] and `docs/sync-tracer.md`.
+//! # The verdict
+//!
+//! The first-divergence report starts by saying plainly where the first
+//! difference is ([`Divergence::verdict`]): `not the AI: game state channel
+//! 'physics' differs first, field 'vy'`, or `the AI: decision channel 'ai'
+//! differs first, entity 7`. A channel's role is inferred from its records:
+//! one holding Ekit decision or AI-hash records is the AI's, any other
+//! channel with records is game state.
+//!
+//! The `.ekitsync` byte layout is in [`file`] and `docs/sync-tracer.md`; the
+//! `EKIT-SYNC-TEXT 1` interchange other tools export to is in [`text`].
 
 #![no_std]
 #![deny(unsafe_code)]
@@ -78,10 +88,12 @@ extern crate alloc;
 mod diverge;
 pub mod file;
 mod log;
+pub mod text;
 
-pub use diverge::{first_divergence, ChannelDivergence, Divergence, Found, What};
+pub use diverge::{first_divergence, ChannelDivergence, Culprit, Divergence, Found, What};
 pub use file::{ChannelSum, FileError, Record, SyncFile, Tick};
 pub use log::{SyncLog, SyncOptions, SyncStats};
+pub use text::{channel_id_for, TextError};
 
 use alloc::string::String;
 use core::fmt;
@@ -112,6 +124,8 @@ pub const NO_ENTITY: u64 = u64::MAX;
 
 /// The most channels one log holds.
 pub const MAX_CHANNELS: usize = 256;
+/// The largest [`SyncOptions::capacity_bytes`]: 1 GiB.
+pub const MAX_CAPACITY_BYTES: usize = 1 << 30;
 /// The longest channel name, in UTF-8 bytes.
 pub const MAX_NAME_LEN: usize = 63;
 
@@ -134,6 +148,9 @@ pub const KIND_F64: u16 = 6;
 pub const KIND_DECISION: u16 = 7;
 /// Record kind: one EKIT-AIHASH v1 of a tick's decisions (u64 LE).
 pub const KIND_AIHASH: u16 = 8;
+
+/// The names of the five fields of a decision row, in order.
+pub const DECISION_FIELDS: [&str; 5] = ["verb", "action", "target", "waypoint", "score"];
 
 /// FNV-1a 64 offset basis.
 pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -250,6 +267,9 @@ pub enum SyncError {
     /// A record longer than `u32::MAX` bytes, or a typed record whose length
     /// is not a whole number of elements.
     BadLength,
+    /// [`SyncOptions::capacity_bytes`] over [`MAX_CAPACITY_BYTES`], or
+    /// more memory than the allocator can give (the message says which).
+    TooLarge(&'static str),
     /// `write` into a buffer smaller than [`SyncLog::encoded_len`].
     BufferTooSmall {
         /// The bytes the file needs.
@@ -271,8 +291,9 @@ impl fmt::Display for SyncError {
             Self::BadName => write!(f, "channel names are 1 to {MAX_NAME_LEN} UTF-8 bytes"),
             Self::BadLength => write!(
                 f,
-                "record length is over u32::MAX or not a whole number of elements"
+                "record length is over 4294967295 bytes or not a whole number of elements"
             ),
+            Self::TooLarge(m) => write!(f, "sync log storage too large: {m}"),
             Self::BufferTooSmall { needed } => write!(f, "the file needs {needed} bytes"),
         }
     }

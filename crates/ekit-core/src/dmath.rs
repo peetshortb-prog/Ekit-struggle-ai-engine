@@ -216,6 +216,10 @@ fn pow2_64(k: i32) -> f64 {
 mod tests {
     use super::*;
 
+    /// Miri interprets far slower than native code and never finished the
+    /// full sweeps in CI: under Miri each sweep takes every 256th point.
+    const SWEEP: u16 = if cfg!(miri) { 256 } else { 1 };
+
     #[test]
     fn close_to_the_true_exp() {
         // Sweep the whole useful range against f64's exp, rounded to f32.
@@ -227,7 +231,7 @@ mod tests {
             let ulp = f64::from(f32::EPSILON) * want;
             let err = (got - want).abs() / ulp;
             worst = worst.max(err);
-            x += 0.00731;
+            x += 0.00731 * f32::from(SWEEP);
         }
         assert!(worst <= 2.0, "worst error {worst} ulp");
         assert_eq!(exp(0.0), 1.0);
@@ -275,7 +279,7 @@ mod tests {
         let mut prev = exp(-20.0);
         let mut x = -20.0f32;
         while x < 20.0 {
-            x += 0.0001;
+            x += 0.0001 * f32::from(SWEEP);
             let e = exp(x);
             assert!(e >= prev, "exp not monotonic at {x}");
             prev = e;
@@ -309,7 +313,64 @@ mod tests {
         }
     }
 
+    /// True values computed offline (Python `decimal`, 60 digits, from
+    /// each argument's exact binary value, then rounded to the nearest
+    /// `f64`): `(x, ln x)` and `(x, exp x)`.
+    const TRUE_LN: [(f64, f64); 14] = [
+        (1e-300, -690.775_527_898_213_7),
+        (1e-10, -23.025_850_929_940_457),
+        (0.5, -std::f64::consts::LN_2),
+        (0.75, -0.287_682_072_451_780_9),
+        (0.982_560_000_000_000_2, -0.017_593_868_401_047_746),
+        (0.9999, -0.000_100_005_000_333_347_32),
+        (1.0001, 9.999_500_033_329_732e-5),
+        (1.25, 0.223_143_551_314_209_76),
+        (1.5, 0.405_465_108_108_164_4),
+        (1.9999, 0.693_097_179_309_903_7),
+        (3.0, 1.098_612_288_668_109_8),
+        (1e10, 23.025_850_929_940_457),
+        (1e300, 690.775_527_898_213_7),
+        (f64::MIN_POSITIVE / 8.0, -710.475_860_073_944),
+    ];
+    const TRUE_EXP: [(f64, f64); 10] = [
+        (-700.0, 9.859_676_543_759_77e-305),
+        (-10.0, 4.539_992_976_248_485_4e-5),
+        (-1.0, 0.367_879_441_171_442_33),
+        (-1e-5, 0.999_990_000_049_999_8),
+        (0.5, 1.648_721_270_700_128_2),
+        (1.0, std::f64::consts::E),
+        (2.5, 12.182_493_960_703_473),
+        (10.0, 22_026.465_794_806_718),
+        (100.0, 2.688_117_141_816_135_6e43),
+        (700.0, 1.014_232_054_735_004_5e304),
+    ];
+
+    /// The engine against the offline table, within 4 ulp of the true value
+    /// (the bound the sweep below uses).
     #[test]
+    fn exp64_and_ln64_are_close_to_tabled_true_values() {
+        for (x, want) in TRUE_LN {
+            let ulp = f64::EPSILON * want.abs();
+            assert!((ln64(x) - want).abs() <= 4.0 * ulp, "ln64({x})");
+        }
+        for (x, want) in TRUE_EXP {
+            assert!(
+                (exp64(x) - want).abs() <= 4.0 * f64::EPSILON * want,
+                "exp64({x})"
+            );
+        }
+    }
+
+    /// The engine against std's `exp` and `ln` over a sweep. Not under
+    /// Miri: Miri deliberately adds a small random error to the results of
+    /// the host's float functions (non-deterministic floats; off with
+    /// `-Zmiri-deterministic-floats`), so std's value is no reference there
+    /// (seeds 1, 2 and 5 moved it past the 4-ulp bound while the engine's
+    /// bits were the same). Under Miri the tabled test above checks
+    /// accuracy, and `exp64_and_ln64_give_the_same_bits_on_every_platform`
+    /// the bits.
+    #[test]
+    #[cfg_attr(miri, ignore = "std's float functions are inexact under Miri")]
     fn exp64_and_ln64_are_close_to_the_true_values() {
         let mut worst_e = 0.0f64;
         let mut worst_l = 0.0f64;
@@ -318,7 +379,7 @@ mod tests {
             let got = exp64(x);
             let want = x.exp();
             worst_e = worst_e.max((got - want).abs() / (f64::EPSILON * want));
-            x += 0.137_31;
+            x += 0.137_31 * f64::from(SWEEP);
         }
         let mut x = 1e-300f64;
         while x < 1e300 {
@@ -326,9 +387,9 @@ mod tests {
             let want = x.ln();
             let ulp = f64::EPSILON * want.abs().max(f64::MIN_POSITIVE);
             worst_l = worst_l.max((got - want).abs() / ulp);
-            x *= 1.000_731_3;
+            x *= 1.000_731_3f64.powi(i32::from(SWEEP));
             if x > 0.5 && x < 2.0 {
-                x *= 1.000_01;
+                x *= 1.000_01f64.powi(i32::from(SWEEP));
             }
         }
         // Near 1, where ln is small: absolute error.
@@ -338,7 +399,7 @@ mod tests {
                 (ln64(x) - x.ln()).abs() <= 4.0 * f64::EPSILON * x.ln().abs(),
                 "ln64({x})"
             );
-            x += 0.000_377;
+            x += 0.000_377 * f64::from(SWEEP);
         }
         assert!(worst_e <= 4.0, "exp64 worst {worst_e} ulp");
         assert!(worst_l <= 4.0, "ln64 worst {worst_l} ulp");

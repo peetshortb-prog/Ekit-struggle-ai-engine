@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.7.0",
   "id": "think/args-fixed-q16",
   "kind": "think",
   "description": "ekt_think with Q16.16 rows: each raw int32 is rounded to the nearest f32 (ties to even) and scaled by 2^-16; exact up to |256|, rounded above (health and rounds here reach past it); a short buffer fails the rows it misses",

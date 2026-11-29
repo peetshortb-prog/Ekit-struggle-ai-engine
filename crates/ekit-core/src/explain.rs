@@ -381,14 +381,50 @@ pub fn explain_row(
             probability: probs.get(v).copied().unwrap_or(0.0),
         });
     }
-    Ok(RowExplanation {
+    let mut out = RowExplanation {
         style,
         verbs,
         decision: d[0],
         reason,
         mode,
         transitions,
-    })
+    };
+    out.canonicalise_nans();
+    Ok(out)
+}
+
+impl RowExplanation {
+    /// Write the one canonical NaN wherever a float of the explanation is a
+    /// NaN (an overflowed row): the hardware's NaN bits differ between
+    /// platforms, and explanations are compared across machines.
+    fn canonicalise_nans(&mut self) {
+        let fix = |x: &mut f32| *x = crate::dmath::canonical_nan(*x);
+        for v in &mut self.verbs {
+            for x in [
+                &mut v.bias,
+                &mut v.target_term,
+                &mut v.goal_term,
+                &mut v.memory_term,
+                &mut v.switch_term,
+                &mut v.mode_term,
+                &mut v.consider,
+                &mut v.logit,
+                &mut v.probability,
+            ] {
+                fix(x);
+            }
+            for t in &mut v.terms {
+                for x in [&mut t.value, &mut t.weight, &mut t.contribution] {
+                    fix(x);
+                }
+            }
+            for f in &mut v.factors {
+                for x in [&mut f.value, &mut f.response, &mut f.factor] {
+                    fix(x);
+                }
+            }
+        }
+    }
 }
 
 /// Timing vetoes, as the thinker applies them (never under interrupt).
@@ -770,7 +806,9 @@ pub fn write_why_summary<W: core::fmt::Write>(
     let mut committed = false;
     if let Some(vb) = chosen_verb {
         let start = (vb.term_first as usize).min(why.terms.len());
-        let end = start.saturating_add(vb.term_count as usize).min(why.terms.len());
+        let end = start
+            .saturating_add(vb.term_count as usize)
+            .min(why.terms.len());
         for t in &why.terms[start..end] {
             if t.contribution.abs() < 0.05 {
                 continue;

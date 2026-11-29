@@ -2,9 +2,9 @@
 
 An AI director decides *pacing*, not what one NPC does: when to let the
 level fill, when to throw a horde at the players, when to back off and
-drop supplies. This sample builds one with an ordinary Ekit brain. Nothing
-in the engine is special-cased for it: it uses features and modes that
-are on main (brain format 15), and the usual replay format.
+drop supplies. This sample builds one with an ordinary Fatelock brain. Nothing
+in the engine is special-cased for it: it uses features and modes of
+feature level 15 (`min_format = 15`), and the usual replay format.
 
 Files:
 
@@ -25,7 +25,7 @@ ekit-check --checks examples/samples/director/director.checks director.ekreplay
 
 ## One row is the director
 
-A game sends Ekit one candidates row per NPC. Here there is one row, and it
+A game sends Fatelock one candidates row per NPC. Here there is one row, and it
 is the director. It is decided once per pulse (2 pulses a second) and its
 features are aggregates over the whole level, not one character's view:
 
@@ -209,16 +209,14 @@ and CI gets `ekit-check`:
 | `every_relax_relaxes` | `during since_peak > 0 and since_peak < 15 expect relax` |
 | `waves_are_committed` | `stays spawn_wave for at least 2 pulses once entered` |
 
-The rules name verbs and features, not modes: on workbench main a `where`
-does not take a mode name yet (workbench PR #35 adds that). The phase is
-read from the verbs (only the peak mode allows `peak`; relax allows only
-`relax`, `reward` and `hold`) and from `since_peak`, which the game resets
+The rules name verbs and features, not modes: a `where` does not take a
+mode name. The phase is read from the verbs (only the peak mode allows
+`peak`; relax allows only `relax`, `reward` and `hold`) and from `since_peak`, which the game resets
 on every peak pulse, so it reads under 15 s exactly while the peak runs and
 through relax's first 30 pulses. With mode conditions, the last three
 become `during mode = relax ...` one-liners.
 
-Run with `ekit-check` built from workbench main against this branch, all 8
-checks pass on the golden level and on seeds 1 to 3 together (4 levels,
+Run with `ekit-check`, all 8 checks pass on the golden level and on seeds 1 to 3 together (4 levels,
 4800 decisions). A deliberately broken brain (spawn_wave legal and biased
 in relax, peaks allowed 40 pulses), re-deciding the same recorded level
 with `--brain`, fails 5 of the 8.
@@ -252,11 +250,11 @@ map enemies_near       -> enemies_near  scale=0.025  bias=0 default=0
   (reset to 0 whenever the decision is `peak`), and send back the mode
   (`mode_id`, `mode_age_pulses`) and the verb clock (`last_verb_id`,
   `prev_verb_id`, `verb_age_pulses`) the last call returned, like any
-  Ekit row.
+  Fatelock row.
 - **Tune the rhythm in the modes, the flavour in the scores.** Peak length,
   breather length and the "too long without a peak" fallback are the
   `min_stay` and `after` numbers; what build-up throws at the players is
   the weights. Re-run the tests and the checks after either.
-- **Record it.** The director's replay is an ordinary Ekit replay (one row
+- **Record it.** The director's replay is an ordinary Fatelock replay (one row
   per record), so `ekit-view` shows every pacing decision with its reasons
   and `ekit-check` runs the rhythm rules over every recorded session.

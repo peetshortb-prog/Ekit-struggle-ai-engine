@@ -1,14 +1,14 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
-  "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/replay-v12.md", "spec/perception-v1.md", "spec/aihash-v1.md"],
+  "suite_version": "2.7.0",
+  "specs": ["spec/brain-v1.md", "spec/decision-math-v3.md", "spec/replay-v7.md", "spec/replay-v12.md", "spec/replay-v13.md", "spec/replay-v14.md", "spec/perception-v1.md", "spec/aihash-v1.md"],
   "decision_math_version": 3,
   "brain_format_version": 19,
   "brain_max_min_format": 18,
-  "replay_format_version": 12,
+  "replay_format_version": 14,
   "aihash_version": 1,
   "c_abi_version": 1,
-  "vector_count": 222,
+  "vector_count": 238,
   "vectors": [
     {
       "id": "think/sample-role-battle",
@@ -1137,6 +1137,102 @@
       "kind": "replay",
       "file": "vectors/replay/format12-think-candidate-mismatch.json",
       "covers": ["replay format 12", "replay think", "replay mismatch", "candidate index"]
+    },
+    {
+      "id": "replay/format13-battle",
+      "kind": "replay",
+      "file": "vectors/replay/format13-battle.json",
+      "covers": ["replay format 13", "replay frames"]
+    },
+    {
+      "id": "replay/format13-key-frames",
+      "kind": "replay",
+      "file": "vectors/replay/format13-key-frames.json",
+      "covers": ["replay format 13", "replay frames", "key frames"]
+    },
+    {
+      "id": "replay/format13-modes",
+      "kind": "replay",
+      "file": "vectors/replay/format13-modes.json",
+      "covers": ["replay format 13", "replay modes"]
+    },
+    {
+      "id": "replay/format13-perception",
+      "kind": "replay",
+      "file": "vectors/replay/format13-perception.json",
+      "covers": ["replay format 13", "replay perception"]
+    },
+    {
+      "id": "replay/format13-think",
+      "kind": "replay",
+      "file": "vectors/replay/format13-think.json",
+      "covers": ["replay format 13", "replay think", "replay upgrade"]
+    },
+    {
+      "id": "replay/format13-dropped",
+      "kind": "replay",
+      "file": "vectors/replay/format13-dropped.json",
+      "covers": ["replay format 13", "replay dropped"]
+    },
+    {
+      "id": "replay/format14-think-squad-routine",
+      "kind": "replay",
+      "file": "vectors/replay/format14-think-squad-routine.json",
+      "covers": ["replay format 14", "replay think", "squad", "routine"]
+    },
+    {
+      "id": "replay/malformed-format13-think-squad-flag",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-think-squad-flag.json",
+      "covers": ["replay error", "replay format 13"]
+    },
+    {
+      "id": "replay/malformed-format13-frame-marker",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-frame-marker.json",
+      "covers": ["replay error", "replay format 13"]
+    },
+    {
+      "id": "replay/malformed-format13-frame-flags",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-frame-flags.json",
+      "covers": ["replay error", "replay format 13"]
+    },
+    {
+      "id": "replay/malformed-format13-frame-record-marker",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-frame-record-marker.json",
+      "covers": ["replay error", "replay format 13"]
+    },
+    {
+      "id": "replay/malformed-format13-frame-cut-short",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-frame-cut-short.json",
+      "covers": ["replay error", "replay format 13"]
+    },
+    {
+      "id": "replay/malformed-format13-first-frame-not-key",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-first-frame-not-key.json",
+      "covers": ["replay error", "replay format 13"]
+    },
+    {
+      "id": "replay/malformed-format13-frame-section-mode",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-frame-section-mode.json",
+      "covers": ["replay error", "replay format 13"]
+    },
+    {
+      "id": "replay/malformed-format13-checksum",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-checksum.json",
+      "covers": ["replay error", "replay format 13"]
+    },
+    {
+      "id": "replay/malformed-format13-token-flood",
+      "kind": "replay",
+      "file": "vectors/replay/malformed-format13-token-flood.json",
+      "covers": ["replay error", "replay format 13"]
     },
     {
       "id": "replay/malformed-bad-magic",

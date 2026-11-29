@@ -709,13 +709,10 @@ map player -> player_dist scale=1.0 bias=0.0 default=0.0
             live = fresh;
         }
         assert!(deferred > 0, "the budget defers some rows");
-        log.to_bytes()
+        ekit_core::expand_replay(&log.to_bytes()).unwrap()
     };
     let bytes = record(64);
-    assert_eq!(
-        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-        ekit_core::replay::REPLAY_FORMAT_VERSION
-    );
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 11);
     let file = ekit_core::ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file
         .records
@@ -740,4 +737,126 @@ map player -> player_dist scale=1.0 bias=0.0 default=0.0
     // A log that does not know the budget re-decides some rows differently.
     let wrong = ekit_core::ReplayFile::from_bytes(&record(0)).unwrap();
     assert!(wrong.replay().unwrap().mismatched_records > 0);
+}
+
+/// The plan-step word of [`LifeTable::row_words`], and the step an interrupt saved.
+const STEP_WORD: usize = 2 + PLAN_LEN;
+const SAVED_STEP_WORD: usize = STEP_WORD + 8;
+
+/// A table whose resident 0 holds a ready plan (4 steps) at step 0.
+fn world_with_a_plan() -> World {
+    let mut w = World::new(1);
+    w.step(0, &[0], &[HURT]);
+    assert_eq!(
+        w.life.plan_info(0).unwrap().status,
+        PlanStatus::Ready as u32
+    );
+    assert_eq!(plan_of(&w.life, 0).len(), 4);
+    w
+}
+
+#[test]
+fn a_plan_step_past_plan_len_is_refused_and_one_past_the_plan_decides() {
+    let mut w = world_with_a_plan();
+    let honest = w.life.row_words(0).unwrap();
+    for word in [STEP_WORD, SAVED_STEP_WORD] {
+        for step in [PLAN_LEN as u32 + 1, 0xffff_fff0, u32::MAX] {
+            let mut bad = honest;
+            bad[word] = step;
+            assert!(
+                w.life.set_row_words(0, &bad).is_err(),
+                "word {word} = {step:#x} was accepted"
+            );
+            assert_eq!(
+                w.life.row_words(0).unwrap(),
+                honest,
+                "a refusal changed the row"
+            );
+        }
+    }
+    // Inside PLAN_LEN but past this plan's 4 steps: accepted (another brain's
+    // plan may be longer), and the plan clock must not slice with it.
+    for step in 5..=PLAN_LEN as u32 {
+        let mut odd = honest;
+        odd[STEP_WORD] = step;
+        w.life.set_row_words(0, &odd).unwrap();
+        w.step(u64::from(step), &[0], &[HURT]);
+    }
+}
+
+#[test]
+fn a_snapshot_with_a_plan_step_past_the_plan_is_refused_whole() {
+    use ekit_core::snapshot::{restore, snapshot, snapshot_size};
+    let mut w = world_with_a_plan();
+    let mut buf = vec![0u8; snapshot_size(None, Some(&w.life), None)];
+    let n = snapshot(None, Some(&w.life), None, &mut buf).unwrap();
+    // Header (24 bytes), the life part's two counts, then resident 0's words.
+    let at = 24 + 8 + STEP_WORD * 4;
+    let reseal = |buf: &mut [u8]| {
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &b in &buf[..n - 8] {
+            h = (h ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        buf[n - 8..n].copy_from_slice(&h.to_le_bytes());
+    };
+    let honest = w.life.row_words(0).unwrap();
+    buf[at..at + 4].copy_from_slice(&0xffff_fff0u32.to_le_bytes());
+    reseal(&mut buf);
+    assert!(restore(None, Some(&mut w.life), None, &buf[..n]).is_err());
+    assert_eq!(w.life.row_words(0).unwrap(), honest);
+    // The checksum-valid snapshot the reviewer's probe restored: step 7 of 4.
+    buf[at..at + 4].copy_from_slice(&7u32.to_le_bytes());
+    reseal(&mut buf);
+    restore(None, Some(&mut w.life), None, &buf[..n]).unwrap();
+    w.step(1, &[0], &[HURT]);
+    w.step(2, &[0], &[HURT]);
+}
+
+/// The replay file of review round 1 that made `ReplayFile::replay` panic
+/// (`ekt_replay_check_file` answered `EKT_STATUS_PANIC`): one planner life
+/// record whose resident starts at plan step `0xfffffff0`.
+const PLANSTEP_REPLAY: &[u8] = include_bytes!("fixtures/planstep-past-plan.ekreplay");
+
+#[test]
+fn the_replay_with_a_plan_step_past_the_plan_is_refused_at_load() {
+    let err = ekit_core::ReplayFile::from_bytes(PLANSTEP_REPLAY).unwrap_err();
+    assert!(
+        err.to_string().contains("resident state out of range"),
+        "{err}"
+    );
+    // The same file with step 7 of a 4-step plan loads; re-deciding it
+    // reports the record instead of panicking.
+    let mut odd = PLANSTEP_REPLAY.to_vec();
+    let at = odd
+        .windows(4)
+        .position(|w| w == 0xffff_fff0u32.to_le_bytes())
+        .unwrap();
+    odd[at..at + 4].copy_from_slice(&7u32.to_le_bytes());
+    let file = ekit_core::ReplayFile::from_bytes(&odd).unwrap();
+    assert_eq!(file.replay().unwrap().records, 1);
+    // The log does not write what the reader refuses.
+    let r = &file.records[0];
+    let l = r.life.as_ref().unwrap();
+    let mut log = ekit_core::ReplayLog::new(&file.brain, &file.adapter, 1 << 20, 4).unwrap();
+    let mut record = |life_before: &[u32]| {
+        log.record_life_words(
+            r.state_version,
+            &r.raw,
+            r.row_stride,
+            &r.candidates,
+            &r.before,
+            &r.after,
+            &r.report,
+            None,
+            l.pulse,
+            &l.residents,
+            life_before,
+            &l.after,
+        )
+    };
+    let mut bad = l.before.clone();
+    bad[STEP_WORD] = 0xffff_fff0;
+    assert!(record(&bad).is_err());
+    record(&l.before).unwrap();
+    assert_eq!(log.records(), 1);
 }

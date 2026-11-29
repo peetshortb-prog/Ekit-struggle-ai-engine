@@ -7,7 +7,12 @@
  *   4  ekt_core.h, ekt_experimental.h
  *   5  ekt_experimental.h, ekt_core.h
  *   6  ekt_experimental.h alone (it brings in ekt_core.h)
- * -DEKT_FULL_FIRST is the old spelling of order 1. */
+ * -DEKT_FULL_FIRST is the old spelling of order 1.
+ *
+ * From the release archive, in its top folder (compile only):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include -c examples/c/mixed_headers.c \
+ *      -o mixed_headers.o
+ */
 #if defined(EKT_FULL_FIRST) && !defined(EKT_ORDER)
 #define EKT_ORDER 1
 #endif

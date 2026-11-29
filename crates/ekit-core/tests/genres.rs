@@ -5,10 +5,10 @@
 //! game, without a failed row, with only legal verbs, the same on one and on
 //! several threads, and with every verb chosen at least once.
 //!
-//! `examples/genres/pending/` holds brains that need a feature from an open
-//! pull request (squad tokens #85, schedules and needs #86, the planner
-//! #87). They do not load on main yet, so only their presence in the guides
-//! is checked here; each one's header names its pull request.
+//! `examples/genres/pending/` holds brains for the squad, routine and life
+//! calls (squad tokens, schedules and needs, the planner). The plain run
+//! below does not read those lines, so they are loaded and linted only: the
+//! one note lint gives each names the call that reads them.
 
 use std::path::{Path, PathBuf};
 
@@ -99,7 +99,7 @@ fn pulse_rows(
             c.target_ids[t] = 50 + t as u32;
             c.target_scores[t] = rng.unit() * 0.2;
             for k in 0..b.target_feature_names().len() {
-                c.target_features[t * ekit_core::MAX_TARGET_FEATURES + k] = rng.unit();
+                c.target_features[t * 4 + k] = rng.unit();
             }
         }
         c.target_mask = (1u32 << targets) - 1;
@@ -246,6 +246,24 @@ fn every_genre_brain_loads_lints_clean_and_decides() {
     }
 }
 
+#[test]
+fn every_pending_brain_loads_and_lints_with_only_its_call_note() {
+    let brains = brains_in(&genres_dir().join("pending"));
+    assert!(brains.len() >= 3, "examples/genres/pending/");
+    for path in &brains {
+        let b = Brain::load_path(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for w in lint(&b) {
+            assert!(
+                ["squad-only", "routine-only", "life-only"].contains(&w.code),
+                "{}: lint {}: {}",
+                path.display(),
+                w.code,
+                w.message
+            );
+        }
+    }
+}
+
 /// Each guide carries its starter brains verbatim, so the text a reader
 /// copies is the file this test loads.
 #[test]
@@ -266,8 +284,11 @@ fn every_genre_brain_is_in_its_guide() {
             .find(|g| stem.starts_with(g) && stem != *g)
             .unwrap_or(stem);
         let doc = std::fs::read_to_string(docs_dir().join(format!("{guide}.md")))
-            .unwrap_or_else(|e| panic!("docs/genres/{guide}.md: {e}"));
-        let text = std::fs::read_to_string(path).unwrap();
+            .unwrap_or_else(|e| panic!("docs/genres/{guide}.md: {e}"))
+            .replace("\r\n", "\n");
+        // A Windows checkout may hand back CRLF for one file and LF for the
+        // other; "verbatim" means the same lines, not the same line endings.
+        let text = std::fs::read_to_string(path).unwrap().replace("\r\n", "\n");
         assert!(
             doc.contains(text.trim_end()),
             "docs/genres/{guide}.md does not carry {} verbatim",

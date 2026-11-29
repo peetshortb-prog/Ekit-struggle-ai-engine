@@ -585,9 +585,9 @@ fn read_text(path: *const c_char, what: &str) -> Result<String, EktStatus> {
 /// do not fit `data_bytes`. Init-time call. `*out_brain` stays valid across
 /// `ekt_remote_respawn`.
 ///
-/// `threads` sizes the host thinker's worker threads: 1 = single-threaded, 0
-/// = one per core of the host machine, n = n (capped like
-/// `ekt_thinker_create`). The threads live in the helper process, so a game
+/// `threads` sizes the host thinker's threads as `ekt_thinker_create` does:
+/// 0 and 1 = single-threaded, `EKT_THREADS_PER_CORE` = one per core of the
+/// host machine, n = n (at most 64). The threads live in the helper process, so a game
 /// whose engine forbids libraries from spawning threads in the tick still
 /// gets a multi-core thinker; same ids, scores and traces as one thread.
 ///
@@ -651,7 +651,7 @@ pub unsafe extern "C" fn ekt_remote_brain_load_file(
                 &RemoteBrainOptions {
                     max_batch,
                     max_trace,
-                    threads,
+                    threads: super::core_threads(threads),
                     gpu_rows,
                 },
             )
@@ -1283,7 +1283,7 @@ pub unsafe extern "C" fn ekt_remote_slots_create(
             &RemoteBrainOptions {
                 max_batch,
                 max_trace,
-                threads,
+                threads: super::core_threads(threads),
                 gpu_rows: 0,
             },
         )
@@ -1602,9 +1602,10 @@ unsafe fn write_think_report(
         return;
     }
     let o = EktThinkReport {
-        reserved_tail2: Default::default(),
+        reserved_tail3: Default::default(),
         used_threads: rep.used_threads,
         think_options: rep.think_options,
+        rows_nonfinite: rep.rows_nonfinite,
         rows_processed: rep.rows_processed,
         rows_failed: rep.rows_failed,
         rows_no_legal: rep.rows_no_legal,

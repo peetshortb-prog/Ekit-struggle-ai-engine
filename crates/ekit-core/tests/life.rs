@@ -445,7 +445,7 @@ fn a_goal_aims_at_the_target_its_weights_prefer() {
     let mut c = cand(false);
     c.target_scores[..2].copy_from_slice(&[0.9, 0.1]);
     c.target_features[0] = 5.0; // slot 0 distance
-    c.target_features[ekit_core::MAX_TARGET_FEATURES] = 0.5; // slot 1 distance
+    c.target_features[4] = 0.5; // slot 1 distance
     let mut d = [Decision::default()];
     for (world, want) in [(&mut World::new(BRAIN), 70u32), (&mut w, 80u32)] {
         world

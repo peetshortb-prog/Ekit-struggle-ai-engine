@@ -1,0 +1,16 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.7.0",
+  "id": "replay/malformed-format13-frame-section-mode",
+  "kind": "replay",
+  "description": "A format-13 file with a section mode no reader knows (2) is refused with a plain error, never a crash.",
+  "covers": ["replay error", "replay format 13"],
+  "file": "malformed-format13-frame-section-mode.uaereplay",
+  "bytes": 5246,
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "message": "replay: replay file: unknown frame section mode"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.7.0",
+  "id": "replay/format13-battle",
+  "kind": "replay",
+  "description": "The format6-battle calls as the engine writes them today (format 13): each record in a frame, the first a key frame, the others XORed with the record before and coded sparsely; the check expands them to the format-12 records and re-decides them bit for bit.",
+  "covers": ["replay format 13", "replay frames"],
+  "file": "format13-battle.uaereplay",
+  "bytes": 5246,
+  "expect": {
+    "status": 0,
+    "report": {
+      "records": 4,
+      "rows": 24,
+      "mismatched_records": 0,
+      "first_mismatch_record": 4294967295,
+      "first_mismatch_row": 4294967295,
+      "first_mismatch_kind": 0,
+      "dropped_before": 0
+    }
+  },
+  "reference": {
+    "format_version": 13,
+    "math_version": 3,
+    "records": 4,
+    "mode_records": 0,
+    "perception_records": 0,
+    "think_records": 0,
+    "after_digest_fnv1a64": "0x5dac9b36f48e56e2"
+  }
+}

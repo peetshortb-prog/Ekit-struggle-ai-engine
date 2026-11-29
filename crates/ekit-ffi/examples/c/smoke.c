@@ -1,6 +1,16 @@
 /* Minimal C consumer of ekt.h: y = (a @ b) + c, run 100 times, then the
  * row ops (relu, softmax, sum/max along the last axis and over all
  * elements) on an unsliced and a finely sliced plan.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/smoke.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o smoke
+ *   ./smoke
+ * Shipped in the full archives only: the CPU-only library has no GPU
+ * engine or ekt-host.
+ *
  * Build (Linux):
  *   cargo build -p ekit-ffi --features gpu
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \

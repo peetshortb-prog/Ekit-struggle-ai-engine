@@ -41,7 +41,8 @@ static A: Counting = Counting;
 fn main() {
     think_batch_allocates_nothing();
     perception_allocates_nothing();
-    println!("thinker_alloc: think_batch, think (every option) and think_range, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record (life and think records too), training record and the perception helpers allocate nothing");
+    first_call_on_a_fresh_thread_allocates_nothing();
+    println!("thinker_alloc: think_batch, think (every option) and think_range, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record (life and think records too), training record and the perception helpers allocate nothing, from the first call on a fresh thread on");
 }
 
 /// Perceive (plain and recorded, rings wrapping), writing features and
@@ -180,7 +181,7 @@ fn think_batch_allocates_nothing() {
             c.legal_count = legal.len() as u32;
             c.legal_verbs[..legal.len()].copy_from_slice(legal);
             c.target_features[0] = (r % 5) as f32;
-            c.target_features[ekit_core::MAX_TARGET_FEATURES + 1] = 1.0;
+            c.target_features[5] = 1.0;
             c
         })
         .collect();
@@ -213,6 +214,55 @@ fn think_batch_allocates_nothing() {
         after - before
     );
 
+    // A hot-swapped brain with more response curves has wider rows than
+    // the workspace was created for: its first call grows the row buffers,
+    // once, and every call after that allocates nothing.
+    {
+        let curved = Brain::from_text(
+            &include_str!("../../../examples/sample_role.brain").replacen(
+                "  feature threat_level 1.5",
+                "  feature threat_level 1.5 curve logistic mid=0.7 k=8",
+                1,
+            ),
+        )
+        .unwrap();
+        assert!(curved.input_count() > brain.input_count());
+        let curved_ad = ObservationAdapter::from_text(
+            include_str!("../../../examples/sample_role.adapter"),
+            &curved,
+        )
+        .unwrap();
+        let mut th = CpuThinker::new(&brain, ROWS as u32, ROWS as u32).unwrap();
+        let mut d = vec![Decision::default(); ROWS];
+        let mut call = |pulse: u64| {
+            th.think_batch(
+                &curved,
+                pulse,
+                Some(&curved_ad),
+                &raw,
+                fields,
+                &cands,
+                &mut d,
+                ROWS as u32,
+            )
+            .unwrap();
+        };
+        let before = ALLOCS.load(Ordering::Relaxed);
+        call(0);
+        let grew = ALLOCS.load(Ordering::Relaxed) - before;
+        // The five row buffers, at most.
+        assert!(
+            (1..=5).contains(&grew),
+            "the first call with a wider brain allocated {grew} times"
+        );
+        let before = ALLOCS.load(Ordering::Relaxed);
+        for pulse in 1..100 {
+            call(pulse);
+        }
+        let n = ALLOCS.load(Ordering::Relaxed) - before;
+        assert_eq!(n, 0, "calls after the workspace grew allocated {n} times");
+    }
+
     // The args call with every option on (fixed-point rows, candidate
     // scoring, outcomes, why snapshots, candidate indices, life) and its
     // range form allocate nothing either.
@@ -227,24 +277,7 @@ fn think_batch_allocates_nothing() {
                 id: i as u32,
                 action_id: if i % 5 == 0 { 1 } else { ekit_core::NO_ID },
                 score: (i % 13) as f32 * 0.1,
-                features: [
-                    (i % 7) as f32,
-                    (i % 3) as f32,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                ],
+                features: [(i % 7) as f32, (i % 3) as f32, 0.0, 0.0],
                 token_slot_id: 0,
             })
             .collect();
@@ -371,7 +404,7 @@ fn think_batch_allocates_nothing() {
 
     // Recording life (format 8): the residents' state before the call, the
     // recorded events and the life record, wrapping the ring, allocate nothing.
-    let mut llog = ekit_core::ReplayLog::new(&brain, &adapter, 512 << 10, ROWS as u32).unwrap();
+    let mut llog = ekit_core::ReplayLog::new(&brain, &adapter, 160 << 10, ROWS as u32).unwrap();
     let mut words = vec![0u32; ROWS * ekit_core::LIFE_ROW_WORDS];
     let prev = fresh.clone();
     let rep = ekit_core::ThinkReport::default();
@@ -647,7 +680,7 @@ fn think_batch_allocates_nothing() {
 
     // Replay log: recording a call into the ring (including wrapping and
     // dropping old records) allocates nothing.
-    let mut log = ekit_core::ReplayLog::new(&brain, &adapter, 8_000_000, BIG as u32).unwrap();
+    let mut log = ekit_core::ReplayLog::new(&brain, &adapter, 2_500_000, BIG as u32).unwrap();
     let rep = ekit_core::ThinkReport {
         rows_processed: BIG as u32,
         ..Default::default()
@@ -692,5 +725,72 @@ fn think_batch_allocates_nothing() {
         0,
         "training record allocated {} times",
         after - before
+    );
+}
+
+/// A job system hands the batch to a thread that never decided before:
+/// its first call (a success and a failure) allocates nothing either. The
+/// count starts inside the thread, after std's own thread start-up; the
+/// spawning thread waits in `join` meanwhile.
+fn first_call_on_a_fresh_thread_allocates_nothing() {
+    let brain = Brain::from_text(include_str!("../../../examples/sample_role.brain")).unwrap();
+    let adapter = ObservationAdapter::from_text(
+        include_str!("../../../examples/sample_role.adapter"),
+        &brain,
+    )
+    .unwrap();
+    const ROWS: usize = 64;
+    let fields = adapter.num_fields() as usize;
+    let mut thinker = CpuThinker::new(&brain, ROWS as u32, ROWS as u32).unwrap();
+    let raw: Vec<f32> = (0..ROWS * fields).map(|i| (i % 11) as f32).collect();
+    let cands: Vec<NpcCandidates> = (0..ROWS)
+        .map(|r| {
+            let mut c = NpcCandidates {
+                npc_id: r as u32,
+                trace_sample: 1,
+                legal_count: 4,
+                ..NpcCandidates::default()
+            };
+            c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
+            c
+        })
+        .collect();
+    let mut out = vec![Decision::default(); ROWS];
+    let n = std::thread::scope(|s| {
+        s.spawn(|| {
+            let before = ALLOCS.load(Ordering::Relaxed);
+            thinker
+                .think_batch(
+                    &brain,
+                    1,
+                    Some(&adapter),
+                    &raw,
+                    fields,
+                    &cands,
+                    &mut out,
+                    ROWS as u32,
+                )
+                .unwrap();
+            // Rows of the wrong length: refused.
+            assert!(thinker
+                .think_batch(
+                    &brain,
+                    2,
+                    Some(&adapter),
+                    &raw,
+                    fields + 1,
+                    &cands,
+                    &mut out,
+                    ROWS as u32
+                )
+                .is_err());
+            ALLOCS.load(Ordering::Relaxed) - before
+        })
+        .join()
+        .unwrap()
+    });
+    assert_eq!(
+        n, 0,
+        "the first think_batch calls on a fresh thread allocated {n} times"
     );
 }

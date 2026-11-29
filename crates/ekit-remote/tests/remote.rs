@@ -1120,8 +1120,8 @@ fn pulse_through_the_host_matches_in_process() {
                 c.waypoint_ids = [50, 51, 0, 0, 0, 0, 0, 0];
                 c.waypoint_costs = [(r % 2) as f32, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
                 c.legal_count = verbs as u32;
-                for v in 0..verbs {
-                    c.legal_verbs[v] = v as u32;
+                for (v, slot) in c.legal_verbs[..verbs].iter_mut().enumerate() {
+                    *slot = v as u32;
                 }
                 for (k, f) in c.target_features.iter_mut().enumerate() {
                     *f = ((r + k) % 7) as f32 * 0.5;
@@ -1490,9 +1490,10 @@ fn pulse_through_the_host_matches_in_process() {
         assert_eq!(fr_l, fr_r);
         same(&live_r, &live_l);
         let tr = ekit_core::ThinkReport {
-            reserved_tail2: Default::default(),
+            reserved_tail3: Default::default(),
             used_threads: 0,
             think_options: 0,
+            rows_nonfinite: 0,
             rows_processed: rep_l.rows_processed,
             rows_failed: rep_l.rows_failed,
             rows_no_legal: rep_l.rows_no_legal,

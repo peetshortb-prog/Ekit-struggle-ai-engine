@@ -1,4 +1,4 @@
-# Ekit perception and memory, version 1
+# Fatelock perception and memory, version 1
 
 Status: normative. Document revision 1 (new in suite 2.0.0). Reference:
 `ekit-core` `perception.rs` (`MemoryTable`), the `ekt_memory_*` and
@@ -367,4 +367,4 @@ that `inputs[0]` feeds (section 1.4 of [replay-v7](replay-v7.md)).
 
 | Revision | Suite | Changes |
 |---|---|---|
-| 1 | 2.0.0 | First version (engine PR #80). |
+| 1 | 2.0.0 | First version. |

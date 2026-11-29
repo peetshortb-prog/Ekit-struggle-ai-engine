@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.7.0",
   "id": "think/mlp-binary",
   "kind": "think",
   "description": "A two-hidden-layer brain (a trained brain has no text form): matmul + bias + ReLU per hidden layer, matmul + bias, softmax; top_feature_id from the input gradient along the active ReLU path.",

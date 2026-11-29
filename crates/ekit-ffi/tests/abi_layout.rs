@@ -91,7 +91,7 @@ fn items() -> Vec<Item> {
         struct EktCompactRow { npc_id, interrupt, trace_sample, goal_id, plan_step, goal_age_pulses, style_id, last_verb_id, verb_age_pulses, prev_verb_id, variety_seed, first_target, target_count, first_waypoint, waypoint_count, first_legal, legal_count, mode_id, mode_age_pulses, reserved }
         struct EktCompactTarget { id, score, features }
         struct EktCompactWaypoint { id, cost }
-        struct EktThinkReport { rows_processed, rows_failed, rows_no_legal, trace_count, used_gpu, reserved, measured_cpu_ns, state_version, used_threads, think_options, reserved_tail2 }
+        struct EktThinkReport { rows_processed, rows_failed, rows_no_legal, trace_count, used_gpu, reserved, measured_cpu_ns, state_version, used_threads, think_options, rows_nonfinite, reserved_tail3 }
         struct EktCandidate { id, action_id, score, features, reserved }
         struct EktCandidateRun { first, count }
         struct EktSourceSpan { line, column }
@@ -99,7 +99,7 @@ fn items() -> Vec<Item> {
         struct EktWhyTerm { action_id, kind, input, feature, value, weight, contribution, span, rule_id }
         struct EktWhyVeto { action_id, kind, source, span, rule_id, reserved2 }
         struct EktWhy { struct_size, version, npc_id, status, reason, mode_id, style_id, outcome, action_id, target_id, candidate_index, verb_count, term_count, veto_count, vetoes_total, reserved0, verbs, terms, vetoes, reserved_tail }
-        struct EktThinkArgs { struct_size, batch_rows, brain, adapter, inputs, row_stride, npcs, out_decisions, out_traces, max_traces_out, out_report, state_version, life, residents, pulse, input_format, why_size, fixed_inputs, fixed_input_len, candidate_runs, candidate_list, candidate_count, out_candidate, outcomes, out_why, flags, reserved2 }
+        struct EktThinkArgs { struct_size, batch_rows, brain, adapter, inputs, row_stride, npcs, out_decisions, out_traces, max_traces_out, out_report, state_version, life, residents, pulse, input_format, why_size, fixed_inputs, fixed_input_len, candidate_runs, candidate_list, candidate_count, out_candidate, outcomes, out_why, flags, out_row_status, out_modes, reserved2 }
         struct EktExplainTerm { input, feature, value, weight, contribution, reserved }
         struct EktExplainVerb { action_id, legal, target_id, timing_veto, bias, target_term, goal_term, memory_term, switch_term, consider, logit, probability, first_term, term_count, mode_term, reserved_tail }
         struct EktExplainReport { decision, reason, style_id, verb_count, term_count, mode_id, mode_from_id, mode_transition, mode_age_pulses, reserved_tail }
@@ -123,20 +123,43 @@ fn items() -> Vec<Item> {
         struct EktCensusInfo { population, param_count, style_count, archetype_count, seed, digest, names_bytes, unfilled_rules, unfilled_npcs, reserved_tail }
         struct EktAllocator { malloc_fn, realloc_fn, free_fn, user, reserved_tail }
         struct EktMemoryStats { bytes_live, bytes_peak, allocations, frees, custom_allocator, reserved, reserved_tail }
+        struct EktReplayCall { struct_size, index, flags, left_out, rows, row_stride, input_len, input_format, candidate_count, reserved, state_version, inputs, npcs, candidate_runs, candidate_list, chosen, before, after, report, reserved_tail }
     }
 }
+
+/// The `cfg` of the definition for 32-bit pointers of a type with one
+/// definition per pointer width.
+const NARROW_CFG: &str = ", target_pointer_width = \"32\"))]";
+
+/// `EktThinkArgs` where pointers are 32 bits: its size, and the offsets
+/// from `flags` on (the fields made from reserved words, and their pads).
+/// The header checks them under `EKT_LAYOUT32`; a 32-bit build of this
+/// test checks them against the compiled struct.
+const THINK_ARGS_32_SIZE: usize = 176;
+const THINK_ARGS_32: &[(&str, usize)] = &[
+    ("flags", 112),
+    ("out_row_status", 120),
+    ("out_row_status_pad", 124),
+    ("out_modes", 128),
+    ("out_modes_pad", 132),
+    ("reserved2", 136),
+];
+
+/// The files of `src/` that declare `#[repr(C)]` types, in table order.
+const SOURCES: [&str; 6] = [
+    include_str!("../src/lib.rs"),
+    include_str!("../src/remote.rs"),
+    include_str!("../src/sync.rs"),
+    include_str!("../src/census.rs"),
+    include_str!("../src/console.rs"),
+    include_str!("../src/replay_reader.rs"),
+];
 
 /// The `#[repr(C)]` types and their `pub` fields as `src/` declares them,
 /// read from the source text: `(name, None)` for an enum.
 fn declared() -> Vec<(String, Option<Vec<String>>)> {
     let mut out = Vec::new();
-    for src in [
-        include_str!("../src/lib.rs"),
-        include_str!("../src/remote.rs"),
-        include_str!("../src/sync.rs"),
-        include_str!("../src/census.rs"),
-        include_str!("../src/console.rs"),
-    ] {
+    for src in SOURCES {
         let lines: Vec<&str> = src.lines().collect();
         let mut i = 0;
         while i < lines.len() {
@@ -147,6 +170,13 @@ fn declared() -> Vec<(String, Option<Vec<String>>)> {
             let mut j = i + 1;
             while !(lines[j].starts_with("pub struct ") || lines[j].starts_with("pub enum ")) {
                 j += 1;
+            }
+            // The definition for 32-bit pointers of a type that has one per
+            // width: the table lists the type once, from the other one
+            // (`think_args_32_bit_definition_is_the_64_bit_one_plus_pads`).
+            if lines[i..j].iter().any(|l| l.contains(NARROW_CFG)) {
+                i = j;
+                continue;
             }
             let is_struct = lines[j].starts_with("pub struct ");
             let name = lines[j]
@@ -199,6 +229,9 @@ const POINTER_SIZED: &[&str] = &[
     "EktTensorViewMut",
     "EktThinkArgs",
     "EktRemoteOptions",
+    "EktCensusBuffers",
+    "EktAllocator",
+    "EktReplayCall",
 ];
 
 /// The layout checks for the end of `ekt.h`: size and every field offset of
@@ -210,6 +243,8 @@ fn header_checks(items: &[Item]) -> String {
         "// Layout checks (C11 or C++11 and later): each struct's size and field\n\
          // offsets, and on 64-bit targets its alignment, as the library was built.\n\
          // Generated by tests/abi_layout.rs from the table of tests/abi_layout.txt.\n\
+         // A check for another pointer width becomes one that always holds: an\n\
+         // empty macro would leave a stray ';' that strict C refuses.\n\
          #if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L) || defined(__cplusplus)\n\
          #ifdef __cplusplus\n\
          #define EKT_LAYOUT(c) static_assert(c, #c)\n\
@@ -221,7 +256,12 @@ fn header_checks(items: &[Item]) -> String {
          #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu\n\
          #define EKT_LAYOUT64(c) EKT_LAYOUT(c)\n\
          #else\n\
-         #define EKT_LAYOUT64(c)\n\
+         #define EKT_LAYOUT64(c) EKT_LAYOUT(1)\n\
+         #endif\n\
+         #if UINTPTR_MAX == 0xFFFFFFFFu\n\
+         #define EKT_LAYOUT32(c) EKT_LAYOUT(c)\n\
+         #else\n\
+         #define EKT_LAYOUT32(c) EKT_LAYOUT(1)\n\
          #endif\n",
     );
     for it in items {
@@ -239,9 +279,15 @@ fn header_checks(items: &[Item]) -> String {
         for (f, off) in fields {
             writeln!(s, "{m}(offsetof({n}, {f}) == {off});").unwrap();
         }
+        if n == "EktThinkArgs" {
+            writeln!(s, "EKT_LAYOUT32(sizeof({n}) == {THINK_ARGS_32_SIZE});").unwrap();
+            for (f, off) in THINK_ARGS_32 {
+                writeln!(s, "EKT_LAYOUT32(offsetof({n}, {f}) == {off});").unwrap();
+            }
+        }
     }
     s.push_str(
-        "\n#undef EKT_LAYOUT64\n#undef EKT_ALIGNOF\n#undef EKT_LAYOUT\n\
+        "\n#undef EKT_LAYOUT32\n#undef EKT_LAYOUT64\n#undef EKT_ALIGNOF\n#undef EKT_LAYOUT\n\
          #endif  // layout checks",
     );
     s
@@ -335,10 +381,7 @@ fn portable(layout: &str) -> String {
 #[test]
 fn pointer_sized_types_are_listed() {
     let mut found = Vec::new();
-    for src in [
-        include_str!("../src/lib.rs"),
-        include_str!("../src/remote.rs"),
-    ] {
+    for src in SOURCES {
         let mut current: Option<&str> = None;
         let mut after_repr = false;
         for line in src.lines() {
@@ -400,11 +443,8 @@ fn header_layout_checks_match_the_table() {
         std::fs::write(&toml_path, toml).unwrap();
         let h = match span(&h) {
             Some((a, b)) => format!("{}{checks}{}", &h[..a], &h[b..]),
-            None => {
-                let guard = "\n#endif  /* EKT_H */";
-                let at = h.rfind(guard).expect("include guard end");
-                format!("{}\n{checks}\n{}", &h[..at], &h[at..])
-            }
+            // Where cbindgen writes the trailer: after the include guard.
+            None => format!("{h}\n{checks}\n"),
         };
         std::fs::write(&h_path, h).unwrap();
         return;
@@ -420,4 +460,68 @@ fn header_layout_checks_match_the_table() {
         Some(checks.as_str()),
         "include/ekt.h layout checks out of date: regenerate with EKT_WRITE_ABI_LAYOUT=1"
     );
+}
+
+/// The `pub` fields of each `pub struct EktThinkArgs` in `src/lib.rs`:
+/// the definition for 64-bit pointers, then the one for 32-bit pointers.
+fn think_args_definitions() -> [Vec<String>; 2] {
+    let src = include_str!("../src/lib.rs");
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut in_struct = false;
+    for line in src.lines() {
+        if line.starts_with("pub struct EktThinkArgs {") {
+            in_struct = true;
+            out.push(Vec::new());
+        } else if line == "}" {
+            in_struct = false;
+        } else if let Some(rest) = line.strip_prefix("    pub ").filter(|_| in_struct) {
+            out.last_mut().unwrap().push(rest.to_string());
+        }
+    }
+    out.try_into()
+        .expect("two definitions of EktThinkArgs in src/lib.rs")
+}
+
+/// `EktThinkArgs` is written out twice (cbindgen cannot make one field
+/// conditional without leaving a stray `;` in the header). The two must
+/// not drift: the 32-bit definition is the 64-bit one, field for field and
+/// type for type, plus a `u32` pad after each pointer named in
+/// `THINK_ARGS_32`.
+#[test]
+fn think_args_32_bit_definition_is_the_64_bit_one_plus_pads() {
+    let [wide, narrow] = think_args_definitions();
+    let pads: Vec<String> = THINK_ARGS_32
+        .iter()
+        .filter(|(f, _)| f.ends_with("_pad"))
+        .map(|(f, _)| format!("{f}: u32,"))
+        .collect();
+    assert_eq!(pads.len(), 2);
+    let mut want = Vec::new();
+    for field in &wide {
+        want.push(field.clone());
+        let name = field.split(':').next().unwrap();
+        if let Some(pad) = pads.iter().find(|p| p.starts_with(&format!("{name}_pad:"))) {
+            want.push(pad.clone());
+        }
+    }
+    assert_eq!(narrow, want);
+}
+
+/// The 32-bit layout the header asserts is the compiled one.
+#[cfg(target_pointer_width = "32")]
+#[test]
+fn think_args_32_bit_layout_matches_the_header_checks() {
+    assert_eq!(size_of::<EktThinkArgs>(), THINK_ARGS_32_SIZE);
+    let got = [
+        ("flags", offset_of!(EktThinkArgs, flags)),
+        ("out_row_status", offset_of!(EktThinkArgs, out_row_status)),
+        (
+            "out_row_status_pad",
+            offset_of!(EktThinkArgs, out_row_status_pad),
+        ),
+        ("out_modes", offset_of!(EktThinkArgs, out_modes)),
+        ("out_modes_pad", offset_of!(EktThinkArgs, out_modes_pad)),
+        ("reserved2", offset_of!(EktThinkArgs, reserved2)),
+    ];
+    assert_eq!(got.as_slice(), THINK_ARGS_32);
 }

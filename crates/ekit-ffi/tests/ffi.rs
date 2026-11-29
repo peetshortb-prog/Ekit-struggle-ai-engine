@@ -2799,8 +2799,11 @@ fn replay_log_through_c_abi() {
         assert_eq!((rr.records, rr.rows, rr.mismatched_records), (6, 48, 0));
         assert_eq!(rr.first_mismatch_record, u32::MAX);
 
-        // Flip one recorded decision word in the file: the check names it.
-        let mut bytes = std::fs::read(&file).unwrap();
+        // Flip one recorded decision word in the file (expanded from the
+        // compact format 13 the log writes): the check names it.
+        let written = std::fs::read(&file).unwrap();
+        assert_eq!(u32::from_le_bytes(written[8..12].try_into().unwrap()), 13);
+        let mut bytes = ekit_core::expand_replay(&written).unwrap();
         let orig = ReplayProbe::find_after_decision(&bytes);
         bytes[orig] ^= 1;
         let bad = dir.join("bad.uaereplay");
@@ -3682,8 +3685,8 @@ map cover -> cover scale=1 bias=0 default=5\nmap alarm -> alarm scale=1 bias=0 d
             c.last_verb_id = EKT_NO_ID;
             c.prev_verb_id = EKT_NO_ID;
             c.legal_count = verbs;
-            for v in 0..verbs as usize {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..verbs as usize].iter_mut().enumerate() {
+                *slot = v as u32;
             }
         }
         let mut live = [EktDecision::default(); 2];
@@ -4038,8 +4041,8 @@ fn perception_and_memory_through_c_abi() {
                 c.target_ids[0] = 7;
                 c.target_mask = 1;
                 c.legal_count = verbs;
-                for v in 0..verbs as usize {
-                    c.legal_verbs[v] = v as u32;
+                for (v, slot) in c.legal_verbs[..verbs as usize].iter_mut().enumerate() {
+                    *slot = v as u32;
                 }
                 let mut n = 0u32;
                 assert_eq!(
@@ -4960,6 +4963,9 @@ fn life_replay_through_c_abi() {
         assert_eq!(held, 30);
         assert_eq!(ekt_replay_write(log, whole.as_ptr()), EktStatus::Ok);
         let bytes = std::fs::read(dir.join("life.ekreplay")).unwrap();
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 13);
+        // Expanded, the format the older writer chose.
+        let bytes = ekit_core::expand_replay(&bytes).unwrap();
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 11);
         let mut rr = EktReplayReport::default();
         assert_eq!(
@@ -5468,8 +5474,8 @@ fn planner_through_c_abi() {
             c.last_verb_id = EKT_NO_ID;
             c.prev_verb_id = EKT_NO_ID;
             c.legal_count = verbs;
-            for v in 0..verbs as usize {
-                c.legal_verbs[v] = v as u32;
+            for (v, slot) in c.legal_verbs[..verbs as usize].iter_mut().enumerate() {
+                *slot = v as u32;
             }
         }
         let raw = [1.0f32, 4.0, 10.0, 6.0, 1.0, 4.0, 10.0, 6.0];

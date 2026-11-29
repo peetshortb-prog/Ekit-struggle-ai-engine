@@ -2,6 +2,14 @@
  * look verbs up by name, decide for three NPCs, read the trace, and apply
  * the result only while the game's state_version still matches.
  * No GPU is needed on this path.
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/think_cpu.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o think_cpu
+ *   ./think_cpu
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \
@@ -33,6 +41,14 @@
 #define ROWS 3u
 #define FIELDS 5u /* health, rounds, cover_m, danger, objective */
 #define VERBS 4u
+
+/* A game clock for the budget section: every reading is `*user` ns after the
+ * one before, so the budgeted frames are the same on every machine. */
+static uint64_t g_clock_ns;
+static uint64_t game_clock(void *user) {
+    g_clock_ns += *(const uint64_t *)user;
+    return g_clock_ns;
+}
 
 int main(int argc, char **argv) {
     const char *brain_path = argc > 1 ? argv[1] : "examples/sample_role.brain";
@@ -384,7 +400,7 @@ int main(int argc, char **argv) {
         EktDecision live[ROWS], fresh[ROWS];
         EktThinkReport rep;
         EktTensorView rv;
-        const char *path = "target/think_cpu.ekreplay";
+        const char *path = "ekt_think_cpu.ekreplay";
         float obs[ROWS * FIELDS];
         uint32_t call;
         uint64_t records = 0, dropped = 0;
@@ -551,18 +567,20 @@ int main(int argc, char **argv) {
 
         /* Step 6: a frame budget over the same crowd. Each frame decides as
          * many NPCs as fit in the budget, round-robin, and the rest keep their
-         * last action. The row cap adapts from the measured time. */
+         * last action. The row cap adapts from the time measured on the
+         * game's clock (ekt_set_clock); here that clock is a counter, so the
+         * frames below are the same on every run. */
         {
             EktCrowd *crowd = NULL;
             EktBudgetReport br;
-            uint32_t frame, visited = 0, row_cap = 0;
-            uint64_t overruns = 0;
-            double ns_per_row = 0.0;
+            uint32_t frame, visited = 0, row_cap = 0, shrunk_cap = 0;
+            uint64_t overruns = 0, clock_step_ns = 1000u;
 
             CHECK(ekt_crowd_create(CROWD, &crowd));
             /* A new crowd decides a fixed 256 rows per frame; opt in to the
-             * wall-clock budget (not repeatable). */
+             * time budget (as repeatable as the clock it is measured on). */
             CHECK(ekt_crowd_set_fixed_rows(crowd, 0));
+            ekt_set_clock(game_clock, &clock_step_ns);
             memset(many, 0, sizeof many);
             for (frame = 0; frame < 64 && visited < CROWD; ++frame) {
                 /* 200 us of this frame for this role. */
@@ -581,10 +599,15 @@ int main(int argc, char **argv) {
                     return 1;
                 }
             }
-            CHECK(ekt_crowd_state(crowd, NULL, &row_cap, &ns_per_row, &overruns));
+            CHECK(ekt_crowd_state(crowd, NULL, &row_cap, NULL, &overruns));
             if (visited < CROWD) {
                 fprintf(stderr, "budget: only %u of %u NPCs visited in %u frames\n",
                         (unsigned)visited, (unsigned)CROWD, frame);
+                return 1;
+            }
+            if (overruns != 0) {
+                fprintf(stderr, "budget: %llu overruns on a clock that never ran late\n",
+                        (unsigned long long)overruns);
                 return 1;
             }
             /* The budgeted walk has now decided every NPC at least once with the
@@ -593,9 +616,28 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "budget: a budgeted walk decided differently\n");
                 return 1;
             }
-            printf("budget: %u NPCs visited in %u frames of 200 us; row cap now %u, "
-                   "%.0f ns/row, %llu overruns\n",
-                   (unsigned)visited, frame, (unsigned)row_cap, ns_per_row,
+            /* A frame whose clock runs late: one reading is already past the
+             * budget, so the frame stops after its first NPC and the cap
+             * shrinks to what that frame managed. */
+            clock_step_ns = 300000u;
+            CHECK(ekt_thinker_think_budget(single, brain, crowd, 200000u, 1, adapter, fv, FIELDS,
+                                           cand, many, NULL, 0, &br));
+            if (br.rows_decided < 1 || br.rows_decided >= row_cap) {
+                fprintf(stderr, "budget: a late frame decided %u rows under a cap of %u\n",
+                        (unsigned)br.rows_decided, (unsigned)row_cap);
+                return 1;
+            }
+            CHECK(ekt_crowd_state(crowd, NULL, &shrunk_cap, NULL, &overruns));
+            if (overruns != 1 || shrunk_cap > br.rows_decided) {
+                fprintf(stderr, "budget: after a late frame of %u rows, cap %u and %llu overruns\n",
+                        (unsigned)br.rows_decided, (unsigned)shrunk_cap,
+                        (unsigned long long)overruns);
+                return 1;
+            }
+            ekt_set_clock(NULL, NULL);
+            printf("budget: %u NPCs visited in %u frames of 200 us on the game's clock; "
+                   "row cap %u, then %u after %llu late frame\n",
+                   (unsigned)visited, frame, (unsigned)row_cap, (unsigned)shrunk_cap,
                    (unsigned long long)overruns);
             /* A strategy game's daily pulse: a fixed row count, no timing. */
             CHECK(ekt_crowd_set_fixed_rows(crowd, 500));

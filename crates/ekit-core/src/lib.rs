@@ -101,7 +101,9 @@ pub mod shares;
 pub mod snapshot;
 pub mod squad;
 pub mod statehash;
+mod suggest;
 pub mod swap;
+pub mod system1;
 pub mod tensor;
 pub mod thinker;
 pub mod train;
@@ -137,10 +139,10 @@ pub use plan::{
     SearchResult, DEFAULT_PLAN_NODES, MAX_FACTS, MAX_PLAN_NODES,
 };
 pub use replay::{
-    decisions_digest, replay_file, replay_file_with_digest, resident_info, trim_replay, FixedRows,
-    LifeAfter, LifeCall, LifeOp, LifeRun, PerceptionRecord, ReplayFile, ReplayLog, ReplayRecord,
-    ReplayReport, RoutineRecord, ThinkCall, ThinkCallLife, ThinkCallRoutine, ThinkCallSquad,
-    ThinkRecord,
+    decisions_digest, expand_replay, replay_file, replay_file_with_digest, resident_info,
+    trim_replay, upgrade_replay, FixedRows, LifeAfter, LifeCall, LifeOp, LifeRun, PerceptionRecord,
+    ReplayFile, ReplayLog, ReplayRecord, ReplayReport, RoutineRecord, ThinkCall, ThinkCallLife,
+    ThinkCallRoutine, ThinkCallSquad, ThinkRecord,
 };
 pub use routine::{
     order_code, OrderBoard, OrderSlot, Routine, RoutineRow, MAX_BLOCKS, MAX_NEEDS, NO_ORDER,
@@ -149,12 +151,16 @@ pub use shares::{BudgetShares, SharesReport, MAX_SHARE_BRAINS};
 pub use squad::{FollowReport, Squads};
 pub use statehash::decisions_hash;
 pub use swap::{BrainSlots, StageReport};
+pub use system1::{
+    unit_with_legal_ops, System1Config, System1Decision, System1Engine, System1Report, System1Unit,
+    System1Why,
+};
 pub use tensor::{Shape, TensorId, TensorStore, MAX_RANK};
 pub use thinker::{
     apply_decisions, legal_slot, q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun,
     CandidateSet, CpuThinker, Decision, FieldMapping, Inputs, NpcCandidates, ObservationAdapter,
     RowStatus, SourceSpan, ThinkArgs, ThinkOut, ThinkReport, TraceEntry, TraceReason, Why, WhyTerm,
-    WhyVerb, WhyVeto, MAX_RUN_CANDIDATES, MAX_THINKER_BATCH, MAX_THINKER_THREADS,
+    WhyVerb, WhyVeto, MAX_POPULATION, MAX_RUN_CANDIDATES, MAX_THINKER_BATCH, MAX_THINKER_THREADS,
     MIN_ROWS_PER_THREAD, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
     TARGET_FEATURE_SLOTS, THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES,
     THINK_OPTION_ROUTINE, THINK_OPTION_SQUAD, WHY_VERSION,

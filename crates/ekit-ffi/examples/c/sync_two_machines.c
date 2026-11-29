@@ -14,6 +14,14 @@
  * ekt_sync_first_divergence names the tick, channel, entity, byte and both
  * values. The game state diverges first; the AI follows.
  *
+ * From the release archive, in its top folder (Linux; macOS: without
+ * -ldl; Windows with MinGW-w64: lib/ekt.dll.lib in place of
+ * lib/libekt.a and the -l libraries, and lib/ekt.dll copied beside
+ * the program; MSVC: docs/quickstart.md):
+ *   cc -std=c99 -Wall -Wextra -Werror -I include examples/c/sync_two_machines.c \
+ *      lib/libekt.a -lpthread -ldl -lm -o sync_two_machines
+ *   ./sync_two_machines
+ *
  * Build (Linux), from the repository root:
  *   cargo build -p ekit-ffi
  *   cc -std=c99 -Wall -Wextra -Werror -I crates/ekit-ffi/include \

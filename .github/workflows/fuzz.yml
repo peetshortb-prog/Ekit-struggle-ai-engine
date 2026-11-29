@@ -8,10 +8,17 @@ name: Fuzz
 # locally. fuzz/ is not part of the main workspace: the stable CI never
 # builds it.
 
-# On pull requests and nightly on main; not on every push (each branch push
-# used to cost a second 25-minute run next to its pull request's).
+# On pull requests into main that touch the crates or the fuzz targets, and
+# nightly on main; not on every push (each branch push used to cost a second
+# 25-minute run next to its pull request's), and not for documentation.
 on:
   pull_request:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "fuzz/**"
+      - "Cargo.lock"
+      - ".github/workflows/fuzz.yml"
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:

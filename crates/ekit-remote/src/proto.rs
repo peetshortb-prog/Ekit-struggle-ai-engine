@@ -44,9 +44,9 @@ pub const MAX_GRAPH_VALUES: usize = 1 << 16;
 pub const MAX_BRAINS: usize = 16;
 /// Life table slots of the host (life ids are `0..MAX_LIVES`).
 pub const MAX_LIVES: usize = 16;
-/// Largest life table the host creates (`LifeTable::new` would otherwise
-/// allocate whatever a 12-byte message asks for).
-pub const MAX_RESIDENTS: u32 = ekit_core::MAX_THINKER_BATCH;
+/// Largest life table the host creates (`LifeTable::new`'s own bound; checked
+/// here too, so a 12-byte message cannot make the host allocate).
+pub const MAX_RESIDENTS: u32 = ekit_core::MAX_POPULATION;
 
 /// Request kinds (`Header::req_kind`).
 pub mod req {
@@ -754,7 +754,9 @@ pub fn report_from_bytes(b: &[u8]) -> Result<ThinkReport, &'static str> {
     let u = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
     let q = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
     Ok(ThinkReport {
-        reserved_tail2: Default::default(),
+        reserved_tail3: Default::default(),
+        // Not carried by the protocol yet: 0, as from an older library.
+        rows_nonfinite: 0,
         used_threads: 0,
         think_options: 0,
         rows_processed: u(0),
@@ -1112,9 +1114,10 @@ mod tests {
         assert_eq!(DECISION_WORDS * 4, std::mem::size_of::<Decision>());
 
         let rep = ThinkReport {
-            reserved_tail2: Default::default(),
+            reserved_tail3: Default::default(),
             used_threads: 0,
             think_options: 0,
+            rows_nonfinite: 0,
             rows_processed: 3,
             rows_failed: 1,
             rows_no_legal: 2,

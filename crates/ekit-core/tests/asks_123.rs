@@ -7,11 +7,11 @@
 //!   cover-slot / breach / casualty assignment (and rejection on non-squad calls).
 
 use ekit_core::{
-    Brain, Candidate, CandidateRun, CoreError, CpuThinker, Decision, LifeTable,
-    NpcCandidates, ObservationAdapter, OrderBoard, ReplayFile, ReplayLog, RoutineRow,
-    SharedTokenBoard, SquadRow, ThinkArgs, ThinkCall, ThinkCallSquad, ThinkOut, Why,
-    MAX_TARGET_FEATURES, NO_ID, OUTCOME_FAILED, OUTCOME_NONE, THINK_OPTION_CANDIDATES,
-    THINK_OPTION_OUTCOMES, THINK_OPTION_ROUTINE, THINK_OPTION_SQUAD, WHY_VERSION,
+    Brain, Candidate, CandidateRun, CoreError, CpuThinker, Decision, LifeTable, NpcCandidates,
+    ObservationAdapter, OrderBoard, ReplayFile, ReplayLog, RoutineRow, SharedTokenBoard, SquadRow,
+    ThinkArgs, ThinkCall, ThinkCallSquad, ThinkOut, Why, MAX_TARGET_FEATURES, NO_ID,
+    OUTCOME_FAILED, OUTCOME_NONE, THINK_OPTION_CANDIDATES, THINK_OPTION_OUTCOMES,
+    THINK_OPTION_ROUTINE, THINK_OPTION_SQUAD, WHY_VERSION,
 };
 
 fn no_decision() -> Decision {
@@ -176,10 +176,7 @@ fn ask1_composable_think_args_combines_all_subsystems_in_one_call() {
     assert_eq!(report.rows_processed, 2);
     assert_eq!(
         report.think_options,
-        THINK_OPTION_CANDIDATES
-            | THINK_OPTION_OUTCOMES
-            | THINK_OPTION_SQUAD
-            | THINK_OPTION_ROUTINE
+        THINK_OPTION_CANDIDATES | THINK_OPTION_OUTCOMES | THINK_OPTION_SQUAD | THINK_OPTION_ROUTINE
     );
 
     // Both engage, and per_target max 1 splits them 1-to-1 across candidates 100 and 200!
@@ -194,8 +191,14 @@ fn ask1_composable_think_args_combines_all_subsystems_in_one_call() {
     assert_eq!(squad[1].role_id, 1);
 
     // LifeTable updated goals for both residents.
-    assert_eq!(life.info(0).unwrap().goal_id, brain.goal_id("fight").unwrap());
-    assert_eq!(life.info(1).unwrap().goal_id, brain.goal_id("fight").unwrap());
+    assert_eq!(
+        life.info(0).unwrap().goal_id,
+        brain.goal_id("fight").unwrap()
+    );
+    assert_eq!(
+        life.info(1).unwrap().goal_id,
+        brain.goal_id("fight").unwrap()
+    );
 
     // Routine stepped needs (rest grew by +0.10 from 0.30 to 0.40).
     assert!((routine[0].needs[0] - 0.40).abs() < 1e-5);
@@ -342,11 +345,7 @@ fn ask3_candidate_token_slot_id_assigns_1_to_1_and_is_row_order_invariant() {
     let run_order = |order: [usize; 3]| -> Vec<(u32, u32, u32)> {
         let mut thinker = CpuThinker::new(&brain, 8, 0).unwrap();
         let base_ids = [10u32, 20, 30];
-        let base_inputs = [
-            [0.9f32, 0.0, 0.8],
-            [0.9f32, 0.0, 0.5],
-            [0.9f32, 0.0, 0.2],
-        ];
+        let base_inputs = [[0.9f32, 0.0, 0.8], [0.9f32, 0.0, 0.5], [0.9f32, 0.0, 0.2]];
         // Distinct Candidate.id per soldier, but shared token_slot_id 500 (primary breach/cover)
         // and 501 (secondary cover): max 1 per slot!
         let base_cands = [
@@ -415,7 +414,10 @@ fn ask3_candidate_token_slot_id_assigns_1_to_1_and_is_row_order_invariant() {
 
     let a = run_order([0, 1, 2]);
     let b = run_order([2, 0, 1]);
-    assert_eq!(a, b, "1-to-1 token_slot_id assignment must be row-order invariant");
+    assert_eq!(
+        a, b,
+        "1-to-1 token_slot_id assignment must be row-order invariant"
+    );
     // npc 10 gets slot 500 (id 1001), npc 20 overflows to slot 501 (id 2002), npc 30 holds.
     assert_eq!(a[0], (10, engage, 1001));
     assert_eq!(a[1], (20, engage, 2002));

@@ -21,6 +21,7 @@
 //! After changing the core list or regenerating `ekt.h`, rewrite both with
 //! `EKT_WRITE_CORE_HEADER=1 cargo test -p ekit-ffi --no-default-features --test core_header`.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -42,6 +43,8 @@ const CORE_TYPES: &[&str] = &[
     "EKT_NAME_EVENT",
     "EKT_NAME_GOAL",
     "EKT_NAME_INPUT",
+    "EKT_NAME_MODE",
+    "EKT_LIFE_ROW_WORDS",
     "EKT_REPLAY_MISMATCH_NONE",
     "EKT_REPLAY_MISMATCH_DECISION",
     "EKT_REPLAY_MISMATCH_REPORT",
@@ -65,7 +68,10 @@ const CORE_TYPES: &[&str] = &[
     "EKT_OUTCOME_RUNNING",
     "EKT_OUTCOME_SUCCEEDED",
     "EKT_OUTCOME_FAILED",
+    "EKT_THREADS_PER_CORE",
     "EKT_THINK_UNCHECKED",
+    "EKT_THINK_RESET_TICK",
+    "EKT_THINK_STRICT",
     "EKT_THINK_OPTION_CANDIDATES",
     "EKT_THINK_OPTION_OUTCOMES",
     "EKT_THINK_OPTION_FIXED_POINT",
@@ -87,6 +93,7 @@ const CORE_TYPES: &[&str] = &[
     // Types.
     "EktStatus",
     "EktTraceReason",
+    "EktRowStatus",
     "EktAdapter",
     "EktBrain",
     "EktLife",
@@ -100,9 +107,6 @@ const CORE_TYPES: &[&str] = &[
     "EktTraceEntry",
     "EktThinkReport",
     "EktModeState",
-    "EktExplainVerb",
-    "EktExplainTerm",
-    "EktExplainReport",
     "EktReplayReport",
     "EktCandidate",
     "EktCandidateRun",
@@ -134,12 +138,45 @@ fn include_dir() -> PathBuf {
 /// The `#if` cbindgen wraps a core type in (see the module docs).
 const CORE_GUARD: &str = "#if !defined(EKT_CORE_H)\n";
 
+/// The same guard on a type with one definition per pointer width
+/// (`EktThinkArgs`): cbindgen joins the two conditions.
+const CORE_GUARD_AND: &str = "#if (!defined(EKT_CORE_H) && ";
+
+/// A core type's chunk of `ekt.h` taken apart: the condition it carries
+/// besides the core guard (a pointer width), and the definition.
+struct Guarded<'a> {
+    other: Option<&'a str>,
+    body: &'a str,
+}
+
+fn guarded(chunk: &str) -> Option<Guarded<'_>> {
+    let inner = chunk.strip_suffix("\n#endif")?;
+    if let Some(body) = inner.strip_prefix(CORE_GUARD) {
+        return Some(Guarded { other: None, body });
+    }
+    let (other, body) = inner.strip_prefix(CORE_GUARD_AND)?.split_once(")\n")?;
+    Some(Guarded {
+        other: Some(other),
+        body,
+    })
+}
+
 /// `chunk` without the core-type guard, if it has one.
 fn unguard(chunk: &str) -> &str {
-    chunk
-        .strip_prefix(CORE_GUARD)
-        .and_then(|c| c.strip_suffix("\n#endif"))
-        .unwrap_or(chunk)
+    guarded(chunk).map_or(chunk, |g| g.body)
+}
+
+/// `chunk` as `ekt_core.h` holds it: without the core guard, and with the
+/// pointer-width condition of a type that has one definition per width.
+fn core_text(chunk: &str) -> Cow<'_, str> {
+    match guarded(chunk) {
+        Some(Guarded {
+            other: Some(other),
+            body,
+        }) => Cow::Owned(format!("#if {other}\n{body}\n#endif")),
+        Some(Guarded { other: None, body }) => Cow::Borrowed(body),
+        None => Cow::Borrowed(chunk),
+    }
 }
 
 /// `line` without a leading `EKT_DEPRECATED("note") ` (a deprecated
@@ -150,10 +187,23 @@ fn undeprecate(line: &str) -> &str {
         .unwrap_or(line)
 }
 
+/// Whether `line` is only a deprecated function's marker. cbindgen writes
+/// `EKT_DEPRECATED("note")` on a line of its own above a declaration too
+/// long for one line (and in front of it, on the same line, when it fits:
+/// [`undeprecate`]). The note may name another function, so the marker
+/// must not be read as a declaration.
+fn is_deprecation_marker(line: &str) -> bool {
+    line.starts_with("EKT_DEPRECATED(\"") && line.ends_with("\")")
+}
+
 /// What one blank-line-separated chunk of `ekt.h` declares, or `None` for
 /// the guards, includes and prose.
 fn declared_name(chunk: &str) -> Option<String> {
-    let code = undeprecate(unguard(chunk).lines().find(|l| !l.starts_with("//"))?);
+    let code = undeprecate(
+        unguard(chunk)
+            .lines()
+            .find(|l| !l.starts_with("//") && !is_deprecation_marker(l))?,
+    );
     let ident = |s: &str| -> String {
         s.chars()
             .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -192,11 +242,12 @@ enum Tier {
 
 const CORE_PREAMBLE: &str = "#ifndef EKT_CORE_H\n#define EKT_CORE_H\n\n\
 /* Generated from include/ekt.h by crates/ekit-ffi/tests/core_header.rs. Do not edit by hand. */\n\n\
-// Ekit 1.0 core: the {n} functions covered by the ABI freeze (docs/api-1.0.md,\n\
-// list in docs/api-1.0-core.txt). Load and check a brain and an adapter,\n\
-// decide a batch (with or without a life table), hash decisions, life and\n\
-// memory, explain a row, record, read and check a replay, record a sync\n\
-// trace, and read errors and the ABI version. Every declaration here is a\n\
+// Fatelock 1.0 core: the {n} functions covered by the ABI freeze (docs/api-1.0.md,\n\
+// list in docs/api-1.0-core.txt). Load a brain and an adapter (from files\n\
+// or from memory), decide a batch (with or without a life table) and get\n\
+// each row's why, hash decisions and life, snapshot and restore for\n\
+// rollback, record, read and check a replay, record a sync trace, and\n\
+// read errors and the ABI version. Every declaration here is a\n\
 // byte-for-byte copy of the one in ekt.h (a test enforces it), so the\n\
 // headers describe the same library: link libekt as usual.\n\
 //\n\
@@ -230,7 +281,7 @@ fn generate(ekt_h: &str, tier: Tier) -> String {
     let all = chunks(ekt_h);
     let prose = all
         .iter()
-        .find(|c| c.starts_with("// Ekit engine C ABI. Conventions"))
+        .find(|c| c.starts_with("// Fatelock engine C ABI. Conventions"))
         .expect("the conventions comment in ekt.h");
     let core = core();
     let mut seen = BTreeSet::new();
@@ -241,8 +292,10 @@ fn generate(ekt_h: &str, tier: Tier) -> String {
         };
         let in_core = core.contains(name.as_str());
         if in_core {
+            // One definition per pointer width is one declaration.
+            let per_width = guarded(chunk).is_some_and(|g| g.other.is_some());
             assert!(
-                seen.insert(name.clone()),
+                seen.insert(name.clone()) || per_width,
                 "{name} is declared twice in ekt.h"
             );
         }
@@ -252,7 +305,7 @@ fn generate(ekt_h: &str, tier: Tier) -> String {
         if name.starts_with("ekt_") {
             functions.push(*chunk);
         } else {
-            types.push(unguard(chunk));
+            types.push(core_text(chunk));
         }
     }
     let missing: Vec<_> = core.iter().filter(|n| !seen.contains(**n)).collect();
@@ -347,10 +400,10 @@ fn check_generated(file: &str, tier: Tier) {
     let got = read(file);
     if got != want {
         let full = read("ekt.h");
-        let ekt: BTreeSet<&str> = chunks(&full).into_iter().map(unguard).collect();
+        let ekt: BTreeSet<Cow<str>> = chunks(&full).into_iter().map(core_text).collect();
         let drifted: Vec<String> = chunks(&got)
             .into_iter()
-            .filter(|c| declared_name(c).is_some() && !ekt.contains(c))
+            .filter(|c| declared_name(c).is_some() && !ekt.contains(*c))
             .map(|c| {
                 c.lines()
                     .find(|l| !l.starts_with("//"))
@@ -387,7 +440,7 @@ fn declarations(header: &str) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for line in header
         .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
+        .filter(|l| !l.trim_start().starts_with("//") && !is_deprecation_marker(l))
         .map(undeprecate)
     {
         if let Some(rest) = line.strip_prefix("#define ") {
@@ -504,11 +557,93 @@ fn ekt_h_skips_exactly_the_core_types_after_ekt_core_h() {
             continue;
         };
         let is_type = !name.starts_with("ekt_") && !name.starts_with("EKT_");
-        let guarded = chunk.starts_with(CORE_GUARD);
         assert_eq!(
-            guarded,
+            guarded(chunk).is_some(),
             is_type && core.contains(name.as_str()),
             "{name}: core types (and only they) need #[cfg(not(ekt_core_h))]"
         );
     }
+}
+
+/// The comment text of `header`, one string per run of comment lines.
+fn comment_paragraphs(header: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    for line in header.lines() {
+        match line.trim_start().strip_prefix("//") {
+            Some(text) => {
+                current.push_str(text.trim());
+                current.push(' ');
+            }
+            None if !current.is_empty() => out.push(std::mem::take(&mut current)),
+            None => {}
+        }
+    }
+    out.push(current);
+    out
+}
+
+/// A reader of `ekt_core.h` alone must not be sent to a call the freeze
+/// does not cover without being told: every `ekt_*` function its comments
+/// name is a core function, or is followed where it is named by
+/// `(experimental`. A name ending in `*` stands for every function with
+/// that prefix. Header file names (`ekt_core.h`) are not functions.
+#[test]
+fn core_comments_name_core_functions_or_say_experimental() {
+    let all = declarations(&read("ekt.h"));
+    let core = core();
+    let mut untagged = BTreeSet::new();
+    let mut unknown = BTreeSet::new();
+    for text in comment_paragraphs(&read("ekt_core.h")) {
+        let bytes = text.as_bytes();
+        let is_ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+        let mut at = 0;
+        while let Some(found) = text[at..].find("ekt_") {
+            let start = at + found;
+            let end = start
+                + bytes[start..]
+                    .iter()
+                    .position(|&c| !is_ident(c))
+                    .unwrap_or(bytes.len() - start);
+            at = end;
+            if start > 0 && is_ident(bytes[start - 1]) {
+                continue;
+            }
+            let name = &text[start..end];
+            let rest = &text[end..];
+            if rest.starts_with(".h") {
+                continue;
+            }
+            let prefix = rest.starts_with('*');
+            let named: Vec<&String> = all
+                .iter()
+                .filter(|f| {
+                    if prefix {
+                        f.starts_with(name)
+                    } else {
+                        f.as_str() == name
+                    }
+                })
+                .collect();
+            if named.is_empty() {
+                unknown.insert(name.to_string());
+                continue;
+            }
+            let tagged = rest
+                .trim_start_matches(['*', '`'])
+                .starts_with(" (experimental");
+            if !tagged && !named.iter().all(|f| core.contains(f.as_str())) {
+                untagged.insert(name.to_string());
+            }
+        }
+    }
+    assert!(
+        unknown.is_empty(),
+        "ekt_core.h comments name functions ekt.h does not declare: {unknown:?}"
+    );
+    assert!(
+        untagged.is_empty(),
+        "ekt_core.h comments name functions outside the core without `(experimental ...)` \
+         right after the name: {untagged:?}"
+    );
 }

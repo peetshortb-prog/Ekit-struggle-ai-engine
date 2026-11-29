@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.5.0",
+  "suite_version": "2.7.0",
   "id": "think/batch-over-max-batch",
   "kind": "think",
   "description": "A batch larger than the thinker's max_batch is refused (EKT_STATUS_CAPACITY_EXCEEDED); the vector's thinker is sized for the first call.",
@@ -153,7 +153,7 @@
       ],
       "expect": {
         "status": 4,
-        "reference_error": "capacity exceeded: batch_rows exceeds CpuThinker::max_batch"
+        "reference_error": "capacity exceeded: batch_rows exceeds the thinker's max_batch"
       }
     }
   ]

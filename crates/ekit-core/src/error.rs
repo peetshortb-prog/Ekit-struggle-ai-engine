@@ -124,6 +124,19 @@ pub enum CoreError {
         /// Why it is bad.
         status: crate::thinker::RowStatus,
     },
+    /// A strict call ([`crate::ThinkArgs::strict`]) refused its batch (or
+    /// its range) at the first row that would fail or had a legal verb id
+    /// outside the brain; nothing was decided, and the life table and the
+    /// thinker's last tick are as they were.
+    #[error("row {row} (npc_id {npc_id}): {}; a strict call decides nothing then", status.as_str())]
+    BadRow {
+        /// The first bad row, as a row of the whole batch.
+        row: u32,
+        /// Its `npc_id`.
+        npc_id: u32,
+        /// Why it is bad.
+        status: crate::thinker::RowStatus,
+    },
     /// A checked think call ([`crate::ThinkArgs::checked`]) was given NPC
     /// ids that are not strictly increasing: a row repeats an earlier id or
     /// comes before it. Nothing was decided.
