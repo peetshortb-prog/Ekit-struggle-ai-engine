@@ -3,6 +3,17 @@
 What each suite version changed. The current suite is described in
 [README.md](README.md).
 
+## 2.7.0
+
+2.7.0 added 2 `replay` vectors for replay format 14
+([replay-v14](../spec/replay-v14.md), `THINK_SQUAD` / `THINK_ROUTINE` on
+`RECT`): `format14-think-squad-routine` (a format-14 `RECT` recording
+with `SharedTokenBoard` claims, `OrderBoard` slots, and
+`Candidate::token_slot_id`) and `malformed-format13-think-squad-flag`
+(confirming format 13 continues to refuse `THINK_SQUAD` flag `64`). The
+manifest `replay_format_version` is now `14` (`specs` includes
+`spec/replay-v14.md`). No decision or older vector expected value changed.
+
 ## 2.6.0
 
 2.6.0 added 14 `replay` vectors of replay format 13

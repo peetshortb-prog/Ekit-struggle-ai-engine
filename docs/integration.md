@@ -816,7 +816,7 @@ This section is the specification of the `ekt_replay_reader_*` calls
 `warband` game, which carried its own reader of the file bytes). They hand
 back the calls a recording holds, one at a time, so a game can play a fight
 again from its recording without parsing the format. No format changed: the
-reader reads every replay format the checker reads (1 to 13) and upgrades
+reader reads every replay format the checker reads (1 to 14) and upgrades
 old files itself, as `ekt_replay_check_file` does.
 
 ```c
@@ -881,7 +881,7 @@ ekt_replay_reader_destroy(rd);
   silently: a call with `left_out` 0 is handed back whole. Its rows and
   decisions are handed back either way.
 - **Tests.** `crates/ekit-ffi/tests/replay_reader.rs` reads every
-  conformance replay (`conformance/vectors/replay`, formats 1 to 13) and
+  conformance replay (`conformance/vectors/replay`, formats 1 to 14) and
   golden battle back: each opens exactly when the core decodes it, and
   each that re-decides bit for bit without life state reads back to the
   digest `ekt_replay_digest_file` gives. It also cuts a recording at every
@@ -984,12 +984,14 @@ it at 1; only a breaking change would make it 2.
   error. Boolean outputs are `uint32_t`.
 
 Format versions in brief: brain format 19 (older binary brains still load),
-replay format 13 (compact frames, written for every log that holds a
-record; an empty log is the format-6 file; `expand_replay` gives the
-format the older writer chose: 12 with `ekt_think` records with options,
-11 with life records or events, 10 with routine records, 9 with squad
-records, 7 with perception records, otherwise 6; older files, format 8
-life records among them, are widened on read), training format 2,
+replay format 13 (compact frames, written for every non-empty log without
+format-14 squad/routine `RECT` options) and 14 (`spec/replay-v14.md`, when a
+`RECT` record carries `THINK_SQUAD` or `THINK_ROUTINE`; an empty log is the
+format-6 file; `expand_replay` gives the format the older writer chose for
+formats <= 13: 12 with `ekt_think` records with options, 11 with life
+records or events, 10 with routine records, 9 with squad records, 7 with
+perception records, otherwise 6; older files, format 8 life records among
+them, are widened on read), training format 2,
 helper protocol 10, decision-math version 3.
 
 ## 10. C examples

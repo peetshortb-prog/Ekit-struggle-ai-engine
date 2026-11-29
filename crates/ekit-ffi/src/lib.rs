@@ -11384,7 +11384,7 @@ const _: () = assert!(
     std::mem::size_of::<EktCandidate>() == std::mem::size_of::<ekit_core::Candidate>()
         && std::mem::size_of::<EktCandidate>() == 32
         && std::mem::offset_of!(EktCandidate, reserved)
-            == std::mem::offset_of!(ekit_core::Candidate, reserved)
+            == std::mem::offset_of!(ekit_core::Candidate, token_slot_id)
         && std::mem::size_of::<EktCandidateRun>() == std::mem::size_of::<ekit_core::CandidateRun>()
         && std::mem::size_of::<EktWhy>() == std::mem::size_of::<ekit_core::Why>()
         && std::mem::size_of::<EktWhyVerb>() == std::mem::size_of::<ekit_core::WhyVerb>()

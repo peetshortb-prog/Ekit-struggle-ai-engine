@@ -114,7 +114,8 @@ pub use brain::{
     MAX_TIMING_PULSES, MAX_WAYPOINTS, NO_ID, PLAN_LEN,
 };
 pub use coord::{
-    Coordination, RoleBias, RoleDef, SquadRow, TokenPool, MAX_ROLES, MAX_SEATS, MAX_TOKEN_POOLS,
+    Coordination, RoleBias, RoleDef, SharedTokenBoard, SquadRow, TokenPool, MAX_ROLES, MAX_SEATS,
+    MAX_TOKEN_POOLS,
 };
 pub use crowd::{
     apply_budget, apply_budget_rows, BudgetReport, CrowdCursor, DEFAULT_STARVATION_BOOST,
@@ -141,7 +142,7 @@ pub use replay::{
     decisions_digest, expand_replay, replay_file, replay_file_with_digest, resident_info,
     trim_replay, upgrade_replay, FixedRows, LifeAfter, LifeCall, LifeOp, LifeRun, PerceptionRecord,
     ReplayFile, ReplayLog, ReplayRecord, ReplayReport, RoutineRecord, ThinkCall, ThinkCallLife,
-    ThinkRecord,
+    ThinkCallRoutine, ThinkCallSquad, ThinkRecord,
 };
 pub use routine::{
     order_code, OrderBoard, OrderSlot, Routine, RoutineRow, MAX_BLOCKS, MAX_NEEDS, NO_ORDER,
@@ -162,6 +163,6 @@ pub use thinker::{
     WhyVerb, WhyVeto, MAX_POPULATION, MAX_RUN_CANDIDATES, MAX_THINKER_BATCH, MAX_THINKER_THREADS,
     MIN_ROWS_PER_THREAD, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
     TARGET_FEATURE_SLOTS, THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES,
-    WHY_VERSION,
+    THINK_OPTION_ROUTINE, THINK_OPTION_SQUAD, WHY_VERSION,
 };
 pub use train::{train, train_file, TrainFile, TrainLog, TrainOptions, TrainReport, TrainRow};

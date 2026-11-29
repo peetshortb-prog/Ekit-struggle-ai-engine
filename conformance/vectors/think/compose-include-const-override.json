@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.6.0",
+  "suite_version": "2.7.0",
   "id": "think/compose-include-const-override",
   "kind": "think",
   "description": "include <file> (relative to the including file), const NAME = number / $NAME, and override action: a line with the same key replaces the old one, a new key is added.",

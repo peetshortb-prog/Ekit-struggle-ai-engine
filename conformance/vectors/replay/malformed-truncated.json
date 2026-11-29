@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.6.0",
+  "suite_version": "2.7.0",
   "id": "replay/malformed-truncated",
   "kind": "replay",
   "description": "A replay file with a file cut short is refused with a plain error, never a crash.",

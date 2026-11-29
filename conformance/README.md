@@ -6,10 +6,10 @@ from) and the exact outputs the reference engine produced (decision bits,
 report counts, traces, statuses). An implementation of Fatelock, in any
 language, conforms to a suite version when it passes every vector of it.
 
-Suite 2.6.0: **236 vectors**, for brain feature level 18 (binary brain
-format 19), decision math 3, replay formats 1 to 7, 12 and 13, perception 1
+Suite 2.7.0: **238 vectors**, for brain feature level 18 (binary brain
+format 19), decision math 3, replay formats 1 to 7, 12, 13 and 14, perception 1
 and AIHASH 1, as the reference engine writes them at brain format 19 / replay
-format 13. The [specifications](../spec/README.md) describe every one of
+format 14. The [specifications](../spec/README.md) describe every one of
 these formats; brain formats 16 to 18 and replay formats 8 to 11 (squad,
 routine and planner lines, life records) are in
 [brain-v1](../spec/brain-v1.md) revision 6 and
@@ -22,7 +22,7 @@ routine or planner lines or replay formats 8 to 11.
 | `life` | 4 (25 life calls) | life sequences and the resident table | yes |
 | `brain_reject` | 108 | brains that MUST be refused | yes |
 | `adapter_reject` | 11 | adapters that MUST be refused | yes |
-| `replay` | 40 | replay files, re-decided or refused | yes |
+| `replay` | 42 | replay files, re-decided or refused | yes |
 | `hash` | 1 (38 cases) | `ekt_decisions_hash` | yes |
 | `perception` | 9 (249 steps) | the memory helpers | yes |
 | `exp` | 1 (2,306 cases) | the engine's `exp`, bit for bit | no (reference-only) |
@@ -39,10 +39,10 @@ runner that calls `ekt_think` checks that this call is refused with status
 3 and skips its expected outputs (the reference runner does); a runner on
 the Rust API, or on another implementation, checks the outputs.
 
-What changed in 2.6.0: 14 new `replay` vectors of replay format 13
-([replay-v13](../spec/replay-v13.md), compact recordings), eight of them
-malformed files; every written format-13 file ends with its `RECK`
-checksum frame. Older versions: [CHANGELOG.md](CHANGELOG.md).
+What changed in 2.7.0: 2 new `replay` vectors for replay format 14
+([replay-v14](../spec/replay-v14.md), `THINK_SQUAD` and `THINK_ROUTINE` in
+`RECT`), including a negative vector verifying format 13 still refuses flag
+`64`. Older versions: [CHANGELOG.md](CHANGELOG.md).
 
 The reference-only kinds have no C entry point: an implementation checks
 them with its own unit tests (they pin the pieces the decision vectors
@@ -61,7 +61,7 @@ conformance/
 `covers` (the brain keywords and behaviours each one exercises), and the
 versions the suite was generated for: `decision_math_version` (3),
 `brain_format_version` (19), `brain_max_min_format` (18),
-`replay_format_version` (13), `aihash_version` (1), `c_abi_version` (1).
+`replay_format_version` (14), `aihash_version` (1), `c_abi_version` (1).
 
 ## Vector format
 

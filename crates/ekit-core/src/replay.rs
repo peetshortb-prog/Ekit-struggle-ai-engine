@@ -21,7 +21,7 @@ use frames::{Bases, FrameReader, FrameWriter};
 
 use crate::brain::Brain;
 use crate::brain::NO_ID;
-use crate::coord::SquadRow;
+use crate::coord::{SharedTokenBoard, SquadRow};
 use crate::error::{CoreError, Result};
 use crate::life::{LifeTable, ResidentInfo, LIFE_ROW_WORDS, LIFE_ROW_WORDS_V8};
 use crate::modes::ModeState;
@@ -85,12 +85,14 @@ pub const REPLAY_MAGIC: u64 = 0x314c_5045_5245_4155;
 /// them; only a log that holds one is written as format 12. Version 13
 /// (`spec/replay-v13.md`) keeps every record of format 12 but stores each
 /// in a compact frame: XORed with the previous record of its kind and coded
-/// sparsely, with a key frame every 32 calls. The log records frames into
-/// its ring, so the ring holds many more calls; every log with a record is
-/// written as format 13 ([`expand_replay`] gives back the older format,
-/// [`upgrade_replay`] turns an older file into format 13).
-pub const REPLAY_FORMAT_VERSION: u32 = 13;
-/// Format of a compact file (frames).
+/// sparsely, with a key frame every 32 calls. Version 14
+/// (`spec/replay-v14.md`) extends `RECT` with `THINK_SQUAD` and
+/// `THINK_ROUTINE` (`ThinkCall::squad`, `ThinkCall::routine`) using a
+/// 16-word extended head; logs without squad/routine think records still
+/// write format 13 ([`expand_replay`] gives back the older format for
+/// formats <= 13, [`upgrade_replay`] turns an older file into format 13).
+pub const REPLAY_FORMAT_VERSION: u32 = 14;
+/// Format of a compact file (frames) without format-14 `RECT` extensions.
 const COMPACT_FORMAT: u32 = 13;
 /// The writer starts a key frame after this many decision records.
 const KEY_EVERY: u32 = 32;
@@ -174,7 +176,13 @@ const THINK_OUTCOMES: u32 = 8;
 const THINK_OUT_CANDIDATE: u32 = 16;
 /// Think record flag: the call ran with the determinism checks.
 const THINK_CHECKED: u32 = 32;
-const THINK_FLAGS: u32 = 63;
+/// Allowed `RECT` flags in formats 12 and 13.
+const THINK_FLAGS_V12: u32 = 63;
+/// Think record flag (format 14): squad rows and optional shared token board claims follow.
+const THINK_SQUAD: u32 = 64;
+/// Think record flag (format 14): routine rows, order board, and pulse follow.
+const THINK_ROUTINE: u32 = 128;
+const THINK_FLAGS: u32 = 255;
 /// Think record input formats (as the C ABI's `EKT_INPUT_*`).
 const INPUT_F32: u32 = 0;
 const INPUT_Q16_16: u32 = 1;
@@ -185,14 +193,17 @@ const RUN_WORDS: usize = std::mem::size_of::<CandidateRun>() / 4;
 const _: () = assert!(CANDIDATE_WORDS == 8 && RUN_WORDS == 2);
 
 /// Words of a think record: `rows` rows, `n_in` input values of
-/// `input_format`, `list` candidates, the parts `flags` names. `None` on
-/// overflow.
-fn think_record_words(
+/// `input_format`, `list` candidates, the parts `flags` names (plus format-14
+/// `THINK_SQUAD` `n_claims` shared board claims and `THINK_ROUTINE` `n_board`
+/// order board slots). `None` on overflow.
+fn think_record_words_ex(
     rows: usize,
     n_in: usize,
     flags: u32,
     input_format: u32,
     list: usize,
+    n_claims: usize,
+    n_board: usize,
 ) -> Option<usize> {
     let per_in = if input_format == INPUT_Q48_16 { 2 } else { 1 };
     let mut per_row = CAND_WORDS + 2 * DEC_WORDS;
@@ -212,18 +223,41 @@ fn think_record_words(
     if has(THINK_LIFE) {
         per_row += 1 + 2 * LIFE_ROW_WORDS;
     }
+    if has(THINK_SQUAD) {
+        per_row += 2 * SQUAD_WORDS;
+    }
+    if has(THINK_ROUTINE) {
+        per_row += 2 * RROW_WORDS;
+    }
+    let ext_head = if has(THINK_SQUAD | THINK_ROUTINE) {
+        4
+    } else {
+        0
+    };
     let list_words = if has(THINK_CANDIDATES) {
         list.checked_mul(CANDIDATE_WORDS)?
+    } else {
+        0
+    };
+    let claim_words = if has(THINK_SQUAD) {
+        n_claims.checked_mul(4)?
+    } else {
+        0
+    };
+    let board_words = if has(THINK_ROUTINE) {
+        n_board.checked_mul(SLOT_WORDS)?
     } else {
         0
     };
     rows.checked_mul(per_row)?
         .checked_add(n_in.checked_mul(per_in)?)?
         .checked_add(list_words)?
-        .checked_add(THINK_HEAD_WORDS + REPORT_WORDS)
+        .checked_add(claim_words)?
+        .checked_add(board_words)?
+        .checked_add(THINK_HEAD_WORDS + ext_head + REPORT_WORDS)
 }
 
-/// The words of the format-12 record that `w` starts, once `w` holds the
+/// The words of the format-12/14 record that `w` starts, once `w` holds the
 /// record's head (`None` before, and for a marker that is not a record's).
 /// For every record the parser accepts this is its exact length (the same
 /// sums), so a frame reader refuses a frame that would decode past it before
@@ -246,7 +280,21 @@ fn head_record_words(w: &[u32]) -> Option<u64> {
         }
         RECORD_MARKER_THINK => {
             let h = w.get(..THINK_HEAD_WORDS)?;
-            let n = think_record_words(h[1] as usize, h[3] as usize, h[6], h[7], h[8] as usize);
+            let (n_claims, n_board) = if h[6] & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+                let e = w.get(..THINK_HEAD_WORDS + 4)?;
+                (e[12] as usize, e[15] as usize)
+            } else {
+                (0, 0)
+            };
+            let n = think_record_words_ex(
+                h[1] as usize,
+                h[3] as usize,
+                h[6],
+                h[7],
+                h[8] as usize,
+                n_claims,
+                n_board,
+            );
             Some(n.map_or(u64::MAX, |n| n as u64))
         }
         RECORD_MARKER
@@ -457,6 +505,10 @@ pub struct ThinkCall<'a> {
     pub checked: bool,
     /// The life call, when it was one.
     pub life: Option<ThinkCallLife<'a>>,
+    /// The squad coordination part, when it was a squad call.
+    pub squad: Option<ThinkCallSquad<'a>>,
+    /// The routine part, when it was a routine call.
+    pub routine: Option<ThinkCallRoutine<'a>>,
     /// The decisions the call started from.
     pub before: &'a [Decision],
     /// The decisions it produced.
@@ -496,6 +548,47 @@ impl ThinkCallLife<'_> {
     }
 }
 
+/// The squad side of a recorded think call (as [`ReplayLog::record_squad`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ThinkCallSquad<'a> {
+    /// Each row's squad state before the call.
+    pub before: &'a [SquadRow],
+    /// Each row's squad state after the call.
+    pub after: &'a [SquadRow],
+    /// Claims held on a [`SharedTokenBoard`] before the call (`&[]` when none or empty).
+    pub shared_claims_before: &'a [(u64, u32, u32)],
+}
+
+impl<'a> ThinkCallSquad<'a> {
+    /// Squad state before and after the call, with no pre-existing shared board claims.
+    pub fn new(before: &'a [SquadRow], after: &'a [SquadRow]) -> Self {
+        Self {
+            before,
+            after,
+            shared_claims_before: &[],
+        }
+    }
+
+    /// Attach the [`SharedTokenBoard::claims`] snapshot taken before the call.
+    pub fn shared_claims(mut self, claims: &'a [(u64, u32, u32)]) -> Self {
+        self.shared_claims_before = claims;
+        self
+    }
+}
+
+/// The routine side of a recorded think call (as [`ReplayLog::record_routine`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ThinkCallRoutine<'a> {
+    /// The call's pulse.
+    pub pulse: u64,
+    /// Each row's routine state before the call.
+    pub before: &'a [RoutineRow],
+    /// Each row's routine state after the call.
+    pub after: &'a [RoutineRow],
+    /// Order board slots before the call (empty when none).
+    pub board: &'a [OrderSlot],
+}
+
 impl<'a> ThinkCall<'a> {
     /// A call with no option: these inputs, rows, decisions and report.
     #[allow(clippy::too_many_arguments)]
@@ -517,6 +610,8 @@ impl<'a> ThinkCall<'a> {
             outcomes: None,
             checked: false,
             life: None,
+            squad: None,
+            routine: None,
             before,
             after,
             out_candidate: None,
@@ -562,11 +657,25 @@ impl<'a> ThinkCall<'a> {
         self
     }
 
+    /// The call coordinated a squad.
+    pub fn squad(mut self, squad: ThinkCallSquad<'a>) -> Self {
+        self.squad = Some(squad);
+        self
+    }
+
+    /// The call ran routines.
+    pub fn routine(mut self, routine: ThinkCallRoutine<'a>) -> Self {
+        self.routine = Some(routine);
+        self
+    }
+
     /// Whether it used an option only a think record can hold.
     fn has_options(&self) -> bool {
         self.candidates.is_some()
             || self.outcomes.is_some()
             || self.out_candidate.is_some()
+            || self.squad.is_some()
+            || self.routine.is_some()
             || !matches!(self.inputs, Inputs::F32(_))
     }
 }
@@ -580,7 +689,8 @@ pub enum FixedRows {
     Q48_16(Vec<i64>),
 }
 
-/// The options of a recorded think call (format 12).
+/// The options of a recorded think call (format 12, or format 14 with
+/// `THINK_SQUAD` / `THINK_ROUTINE`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThinkRecord {
     /// The rows as their integers, for a fixed-point call (the record's
@@ -594,6 +704,8 @@ pub struct ThinkRecord {
     pub outcomes: Option<Vec<u32>>,
     /// Each row's chosen candidate index, when they were recorded.
     pub out_candidate: Option<Vec<u32>>,
+    /// Shared token board claims before the call, when recorded (`THINK_SQUAD`).
+    pub shared_claims: Option<Vec<(u64, u32, u32)>>,
     /// The call ran with the determinism checks.
     pub checked: bool,
 }
@@ -1095,6 +1207,22 @@ impl ReplayLog {
                 }
             }
         }
+        if let Some(sq) = &call.squad {
+            len_ok(sq.before.len(), rows)?;
+            len_ok(sq.after.len(), rows)?;
+            if sq.shared_claims_before.len() > u32::MAX as usize {
+                return Err(CoreError::InvalidShape(
+                    "shared token board too large to record",
+                ));
+            }
+        }
+        if let Some(rt) = &call.routine {
+            len_ok(rt.before.len(), rows)?;
+            len_ok(rt.after.len(), rows)?;
+            if rt.board.len() > u32::MAX as usize {
+                return Err(CoreError::InvalidShape("order board too large to record"));
+            }
+        }
         if !call.has_options() {
             let raw = match call.inputs {
                 Inputs::F32(x) => x,
@@ -1118,7 +1246,7 @@ impl ReplayLog {
             );
         }
         if let Some(c) = &call.candidates {
-            c.check(rows)?;
+            c.check(rows, call.squad.is_some())?;
         }
         if call.life.as_ref().is_some_and(|l| !l.states_ok()) {
             return Err(CoreError::InvalidInput(BAD_LIFE_ROWS));
@@ -1147,9 +1275,13 @@ impl ReplayLog {
             | flag(call.candidates.is_some(), THINK_CANDIDATES)
             | flag(call.outcomes.is_some(), THINK_OUTCOMES)
             | flag(call.out_candidate.is_some(), THINK_OUT_CANDIDATE)
-            | flag(call.checked, THINK_CHECKED);
+            | flag(call.checked, THINK_CHECKED)
+            | flag(call.squad.is_some(), THINK_SQUAD)
+            | flag(call.routine.is_some(), THINK_ROUTINE);
+        let n_claims = call.squad.map_or(0, |sq| sq.shared_claims_before.len());
+        let n_board = call.routine.map_or(0, |rt| rt.board.len());
         let cap = self.ring.len();
-        let need = think_record_words(rows, n_in, flags, fmt, list)
+        let need = think_record_words_ex(rows, n_in, flags, fmt, list, n_claims, n_board)
             .filter(|&n| n <= cap)
             .ok_or(CoreError::CapacityExceeded(
                 "one think call is larger than the replay ring",
@@ -1175,6 +1307,15 @@ impl ReplayLog {
             (pulse >> 32) as u32,
             budget,
         ]);
+        if flags & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+            let rt_pulse = call.routine.map_or(0, |rt| rt.pulse);
+            w.put_all(&[
+                n_claims as u32,
+                rt_pulse as u32,
+                (rt_pulse >> 32) as u32,
+                n_board as u32,
+            ]);
+        }
         match call.inputs {
             Inputs::F32(x) => w.put_all(bytemuck::cast_slice(x)),
             Inputs::Q16_16(x) => w.put_all(bytemuck::cast_slice(x)),
@@ -1208,12 +1349,41 @@ impl ReplayLog {
                 LifeAfter::Words(words) => w.put_all(words),
             }
         }
+        if let Some(sq) = &call.squad {
+            for q in sq.before.iter().chain(sq.after) {
+                w.put_all(&[
+                    q.squad_id,
+                    q.role_id,
+                    q.role_age_pulses,
+                    q.token_id,
+                    q.target_id,
+                    q.target_age_pulses,
+                ]);
+            }
+            for &(pool_hash, target_id, count) in sq.shared_claims_before {
+                w.put_all(&[pool_hash as u32, (pool_hash >> 32) as u32, target_id, count]);
+            }
+        }
+        if let Some(rt) = &call.routine {
+            for r in rt.before.iter().chain(rt.after) {
+                w.put_all(rrow_words(r));
+            }
+            for sl in rt.board {
+                w.put_all(&slot_words(sl));
+            }
+        }
         w.put_all(&report_words(call.report));
         self.len += need;
         self.records += 1;
         self.thinks += 1;
         if call.life.is_some() {
             self.lives += 1;
+        }
+        if call.squad.is_some() {
+            self.squad_records += 1;
+        }
+        if call.routine.is_some() {
+            self.routines += 1;
         }
         Ok(())
     }
@@ -1458,13 +1628,23 @@ impl ReplayLog {
         if self.ring[self.head] == RECORD_MARKER_THINK {
             let at = |k: usize| self.ring[(self.head + k) % cap];
             let flags = at(HEAD_WORDS);
+            let (n_claims, n_board) = if flags & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+                (
+                    at(THINK_HEAD_WORDS) as usize,
+                    at(THINK_HEAD_WORDS + 3) as usize,
+                )
+            } else {
+                (0, 0)
+            };
             // The record was written with these counts: it fits the ring.
-            let n = think_record_words(
+            let n = think_record_words_ex(
                 at(1) as usize,
                 at(3) as usize,
                 flags,
                 at(HEAD_WORDS + 1),
                 at(HEAD_WORDS + 2) as usize,
+                n_claims,
+                n_board,
             )
             .unwrap_or(self.len);
             self.head = (self.head + n) % cap;
@@ -1472,6 +1652,8 @@ impl ReplayLog {
             self.records -= 1;
             self.thinks -= 1;
             self.lives -= u64::from(flags & THINK_LIFE != 0);
+            self.squad_records -= u64::from(flags & THINK_SQUAD != 0);
+            self.routines -= u64::from(flags & THINK_ROUTINE != 0);
             self.dropped += 1;
             return;
         }
@@ -1622,14 +1804,24 @@ impl ReplayLog {
                 life_record_words(u(1), u(3), w(HEAD_WORDS) & LIFE_FLAG_MODES != 0)
             }
             // The record was written with these counts: it fits the ring.
-            RECORD_MARKER_THINK => think_record_words(
-                u(1),
-                u(3),
-                w(HEAD_WORDS),
-                w(HEAD_WORDS + 1),
-                u(HEAD_WORDS + 2),
-            )
-            .unwrap_or(self.len),
+            RECORD_MARKER_THINK => {
+                let flags = w(HEAD_WORDS);
+                let (n_claims, n_board) = if flags & (THINK_SQUAD | THINK_ROUTINE) != 0 {
+                    (u(THINK_HEAD_WORDS), u(THINK_HEAD_WORDS + 3))
+                } else {
+                    (0, 0)
+                };
+                think_record_words_ex(
+                    u(1),
+                    u(3),
+                    flags,
+                    w(HEAD_WORDS + 1),
+                    u(HEAD_WORDS + 2),
+                    n_claims,
+                    n_board,
+                )
+                .unwrap_or(self.len)
+            }
             RECORD_MARKER_ROUTINE => routine_record_words(u(1), u(3), u(HEAD_WORDS + 2)),
             RECORD_MARKER_PERCEPTION => perception_words(u(1), u(2)),
             m => {
@@ -1682,16 +1874,34 @@ impl ReplayLog {
         Ok(bytes)
     }
 
+    /// Format 14 when any record in `(at, left)` is a `RECT` with
+    /// `THINK_SQUAD` or `THINK_ROUTINE`, else format 13 (`COMPACT_FORMAT`).
+    fn window_format(&self, (mut at, mut left): (usize, usize)) -> u32 {
+        let cap = self.ring.len();
+        while left > 0 {
+            let n = self.words_at(at);
+            if self.ring[at] == RECORD_MARKER_THINK
+                && self.ring[(at + HEAD_WORDS) % cap] & (THINK_SQUAD | THINK_ROUTINE) != 0
+            {
+                return REPLAY_FORMAT_VERSION;
+            }
+            at = (at + n) % cap;
+            left -= n;
+        }
+        COMPACT_FORMAT
+    }
+
     /// The whole log as one file: brain bytes, adapter text, then the records
-    /// oldest first, as replay format 13 (compact frames, coded now from the
-    /// ring's plain records); a log with no record is the empty format-6
+    /// oldest first, as replay format 13 (or 14 when a think record holds
+    /// squad/routine state); a log with no record is the empty format-6
     /// file (what live attach sends as its hello). Call it off the pulse; it
     /// allocates the file image.
     pub fn to_bytes(&self) -> Vec<u8> {
         if self.len == 0 {
             return self.head_bytes(6, 0);
         }
-        let mut out = self.head_bytes(COMPACT_FORMAT, 0);
+        let ver = self.window_format((self.head, self.len));
+        let mut out = self.head_bytes(ver, 0);
         let mut enc = FrameEncoder::default();
         let mut buf = Vec::new();
         let Ok(bytes) = self.frames(&mut enc, &mut buf, (self.head, self.len), |f| {
@@ -1710,7 +1920,8 @@ impl ReplayLog {
         if self.len == 0 {
             return self.try_head(6, self.records, self.dropped);
         }
-        let mut out = self.try_head(COMPACT_FORMAT, self.records, self.dropped)?;
+        let ver = self.window_format((self.head, self.len));
+        let mut out = self.try_head(ver, self.records, self.dropped)?;
         let (mut enc, mut buf) = self.frame_room(self.head, self.len)?;
         let bytes = self.frames(&mut enc, &mut buf, (self.head, self.len), |f| {
             out.try_reserve(f.len()).map_err(|_| out_of_memory())?;
@@ -1751,8 +1962,9 @@ impl ReplayLog {
             return std::fs::write(path, head).map_err(fail);
         }
         let window = self.window(keep);
+        let ver = self.window_format(window);
         // Everything it needs, before the file is opened.
-        let head = self.try_head(COMPACT_FORMAT, keep, dropped)?;
+        let head = self.try_head(ver, keep, dropped)?;
         let (mut enc, mut buf) = self.frame_room(window.0, window.1)?;
         let mut out: Vec<u8> = Vec::new();
         out.try_reserve_exact(BUF).map_err(|_| out_of_memory())?;
@@ -2011,6 +2223,61 @@ impl ReplayRecord {
         decisions: &mut [Decision],
         out_candidate: Option<&mut [u32]>,
     ) -> Result<(ThinkReport, Option<LifeRun>)> {
+        let mut sq_tmp = self.squad.as_ref().map(|(b, _)| b.clone());
+        let mut sb_tmp = self
+            .think
+            .as_ref()
+            .and_then(|t| t.shared_claims.as_ref())
+            .map(|c| SharedTokenBoard::from_claims(c.clone()));
+        let mut rt_rows = self
+            .routine
+            .as_ref()
+            .map(|rt| rt.rows_in.clone())
+            .unwrap_or_default();
+        let mut rt_board = match &self.routine {
+            Some(rt) if !rt.board.is_empty() => {
+                let mut b = OrderBoard::new(rt.board.len() as u32)?;
+                for (g, sl) in rt.board.iter().enumerate() {
+                    b.set(g as u32, *sl)?;
+                }
+                Some(b)
+            }
+            _ => None,
+        };
+        let rt_arg = self
+            .routine
+            .as_ref()
+            .map(|rt| (rt_rows.as_mut_slice(), rt_board.as_mut(), rt.pulse));
+        self.decide_think(
+            th,
+            brain,
+            adapter,
+            raw,
+            row_stride,
+            candidates,
+            decisions,
+            out_candidate,
+            sq_tmp.as_deref_mut(),
+            sb_tmp.as_mut(),
+            rt_arg,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decide_think(
+        &self,
+        th: &mut CpuThinker,
+        brain: &Brain,
+        adapter: Option<&ObservationAdapter>,
+        raw: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        decisions: &mut [Decision],
+        out_candidate: Option<&mut [u32]>,
+        squad: Option<&mut [SquadRow]>,
+        shared_board: Option<&mut SharedTokenBoard>,
+        routine: Option<(&mut [RoutineRow], Option<&mut OrderBoard>, u64)>,
+    ) -> Result<(ThinkReport, Option<LifeRun>)> {
         let rows = candidates.len() as u32;
         if let Some(t) = &self.think {
             let same_raw = raw.len() == self.raw.len()
@@ -2031,6 +2298,12 @@ impl ReplayRecord {
             }
             if let Some(o) = &t.outcomes {
                 args = args.outcomes(o);
+            }
+            if let Some(sq) = squad {
+                args = args.squad(sq, shared_board);
+            }
+            if let Some((rt_rows, rt_board, pulse)) = routine {
+                args = args.routine(rt_rows, rt_board, pulse);
             }
             let mut out = ThinkOut::new(decisions);
             if let Some(c) = out_candidate {
@@ -2336,8 +2609,12 @@ fn life_rows_ok(rows: &[u32]) -> bool {
 const BAD_LIFE_ROWS: &str = "resident state out of range";
 
 /// Decode the think record at the start of `w` (`cw` candidate words per
-/// row): the record, and its words.
-fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usize), &'static str> {
+/// row, file format `version`): the record, and its words.
+fn decode_think(
+    w: &[u32],
+    cw: usize,
+    version: u32,
+) -> std::result::Result<(ReplayRecord, usize), &'static str> {
     const SHORT: &str = "think record cut short";
     let h = w.get(..THINK_HEAD_WORDS).ok_or(SHORT)?;
     let (rows, row_stride, n_in) = (h[1] as usize, h[2] as usize, h[3] as usize);
@@ -2351,7 +2628,12 @@ fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usiz
     if rows.checked_mul(row_stride) != Some(n_in) {
         return Err("think record in_len is not rows * row_stride");
     }
-    if flags & !THINK_FLAGS != 0 {
+    let allowed_flags = if version >= REPLAY_FORMAT_VERSION {
+        THINK_FLAGS
+    } else {
+        THINK_FLAGS_V12
+    };
+    if flags & !allowed_flags != 0 {
         return Err("unknown think record flags");
     }
     if fmt > INPUT_Q48_16 {
@@ -2361,9 +2643,24 @@ fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usiz
     if !has(THINK_CANDIDATES) && list != 0 {
         return Err("think record has a candidate list but no runs");
     }
-    let total = think_record_words(rows, n_in, flags, fmt, list).ok_or(SHORT)?;
+    let (n_claims, rt_pulse, n_board, mut q) = if has(THINK_SQUAD | THINK_ROUTINE) {
+        let eh = w.get(..THINK_HEAD_WORDS + 4).ok_or(SHORT)?;
+        (
+            if has(THINK_SQUAD) { eh[12] as usize } else { 0 },
+            u64::from(eh[13]) | (u64::from(eh[14]) << 32),
+            if has(THINK_ROUTINE) {
+                eh[15] as usize
+            } else {
+                0
+            },
+            THINK_HEAD_WORDS + 4,
+        )
+    } else {
+        (0, 0, 0, THINK_HEAD_WORDS)
+    };
+    let total =
+        think_record_words_ex(rows, n_in, flags, fmt, list, n_claims, n_board).ok_or(SHORT)?;
     let rec = w.get(..total).ok_or(SHORT)?;
-    let mut q = THINK_HEAD_WORDS;
     let mut take = |n: usize| {
         let s = &rec[q..q + n];
         q += n;
@@ -2444,6 +2741,56 @@ fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usiz
     {
         return Err(BAD_LIFE_ROWS);
     }
+    let (squad, shared_claims) = if has(THINK_SQUAD) {
+        let sq_words = take(rows * 2 * SQUAD_WORDS);
+        let row = |i: usize| {
+            let m = &sq_words[i * SQUAD_WORDS..];
+            SquadRow {
+                squad_id: m[0],
+                role_id: m[1],
+                role_age_pulses: m[2],
+                token_id: m[3],
+                target_id: m[4],
+                target_age_pulses: m[5],
+                reserved: [0; 2],
+            }
+        };
+        let sq = (
+            (0..rows).map(row).collect(),
+            (rows..2 * rows).map(row).collect(),
+        );
+        let claims = take(n_claims * 4)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| (u64::from(c[0]) | (u64::from(c[1]) << 32), c[2], c[3]))
+            .collect();
+        (Some(sq), Some(claims))
+    } else {
+        (None, None)
+    };
+    let routine = if has(THINK_ROUTINE) {
+        let r_in = take(rows * RROW_WORDS);
+        let r_out = take(rows * RROW_WORDS);
+        let b_words = take(n_board * SLOT_WORDS);
+        let rows_in = (0..rows)
+            .map(|i| rrow_from_words(&r_in[i * RROW_WORDS..]))
+            .collect();
+        let rows_out = (0..rows)
+            .map(|i| rrow_from_words(&r_out[i * RROW_WORDS..]))
+            .collect();
+        let board = (0..n_board)
+            .map(|g| slot_from_words(&b_words[g * SLOT_WORDS..]))
+            .collect();
+        Some(RoutineRecord {
+            pulse: rt_pulse,
+            board,
+            rows_in,
+            rows_out,
+        })
+    } else {
+        None
+    };
     let report = report_from_words(take(REPORT_WORDS));
     let record = ReplayRecord {
         state_version,
@@ -2455,8 +2802,8 @@ fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usiz
         report,
         modes,
         perception: Vec::new(),
-        squad: None,
-        routine: None,
+        squad,
+        routine,
         life,
         life_ops: Vec::new(),
         think: Some(ThinkRecord {
@@ -2465,14 +2812,15 @@ fn decode_think(w: &[u32], cw: usize) -> std::result::Result<(ReplayRecord, usiz
             candidate_list,
             outcomes,
             out_candidate,
+            shared_claims,
             checked: has(THINK_CHECKED),
         }),
     };
     Ok((record, total))
 }
 
-/// Parses records one at a time (formats 1 to 12; a format-13 frame's
-/// words are a format-12 record).
+/// Parses records one at a time (formats 1 to 12; a format-13/14 frame's
+/// words are a format-12/14 record).
 struct Parser {
     version: u32,
     /// Candidate words per row.
@@ -2550,7 +2898,7 @@ impl Parser {
             return Ok((total, false));
         }
         if w[0] == RECORD_MARKER_THINK && self.version >= THINK_FORMAT {
-            let (mut rec, total) = decode_think(w, self.cw).map_err(bad)?;
+            let (mut rec, total) = decode_think(w, self.cw, self.version).map_err(bad)?;
             rec.perception = std::mem::take(&mut self.pending);
             rec.life_ops = std::mem::take(&mut self.pending_ops);
             self.records.push(rec);
@@ -2786,10 +3134,58 @@ pub fn trim_replay(buf: &[u8], keep_calls: u64) -> Result<Vec<u8>> {
     if keep_calls >= n as u64 {
         return Ok(buf.to_vec());
     }
-    if lay.version == COMPACT_FORMAT {
-        // A frame needs the frames before it since its key: trim the
-        // expanded file, and the window starts with a key frame again.
-        return upgrade_replay(&trim_replay(&expand_replay(buf)?, keep_calls)?);
+    if lay.version == COMPACT_FORMAT || lay.version == REPLAY_FORMAT_VERSION {
+        // A frame needs the frames before it since its key: decode frames
+        // and re-encode only from the `drop`-th decision record onward.
+        let math = file.math_version;
+        let drop_n = n - keep_calls as usize;
+        let dropped = u64::from(file.dropped_before) + drop_n as u64;
+        drop(file);
+        let mut frames = FrameReader::new(head_record_words);
+        let mut enc = FrameEncoder::default();
+        let mut body = Vec::new();
+        let mut at = lay.body;
+        let mut seen = 0usize;
+        let mut has_ext = false;
+        while at < buf.len() && !frames::is_check_frame(&buf[at..]) {
+            let f = frames
+                .next(&buf[at..])
+                .map_err(|m| CoreError::Replay(format!("replay file: {m}")))?;
+            if keep_calls > 0 && seen >= drop_n {
+                if f.marker == RECORD_MARKER_THINK
+                    && f.words
+                        .get(HEAD_WORDS)
+                        .is_some_and(|&fl| fl & (THINK_SQUAD | THINK_ROUTINE) != 0)
+                {
+                    has_ext = true;
+                }
+                body.extend_from_slice(enc.frame(&f.words));
+            }
+            seen += usize::from(frames::is_decision(f.marker));
+            at += f.size;
+        }
+        let ver = if has_ext {
+            REPLAY_FORMAT_VERSION
+        } else {
+            COMPACT_FORMAT
+        };
+        let mut out = file_head(buf, &lay, ver, math, 0)?;
+        let put = |out: &mut Vec<u8>, at: usize, v: u32| {
+            out[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        put(&mut out, lay.counts, keep_calls as u32);
+        put(
+            &mut out,
+            lay.counts + 4,
+            dropped.min(u64::from(u32::MAX)) as u32,
+        );
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&frames::check_frame(frames::file_hash(&out)));
+        let words = u32::try_from((body.len() + frames::CHECK_FRAME) / 4).map_err(|_| {
+            CoreError::Replay("replay file: more than 2^32 record words in one file".into())
+        })?;
+        put(&mut out, lay.counts + 8, words);
+        return Ok(out);
     }
     let drop = n - keep_calls as usize;
     // Records dropped: the first `drop` groups; the body restarts at the
@@ -2848,7 +3244,8 @@ fn split_sections_of(head: &[u32], len: usize) -> ([usize; frames::MAX_SECTIONS]
         RECORD_MARKER_THINK => {
             let (flags, fmt, list) = (at(6) as u32, at(7) as u32, at(8));
             let f = |b: u32| flags & b != 0;
-            put(c(THINK_HEAD_WORDS));
+            let ext = f(THINK_SQUAD | THINK_ROUTINE);
+            put(c(THINK_HEAD_WORDS) + has(ext, c(4)));
             put(raw * if fmt == INPUT_Q48_16 { 2 } else { 1 });
             put(rows * c(CAND_WORDS));
             put(rows * c(DEC_WORDS));
@@ -2861,6 +3258,16 @@ fn split_sections_of(head: &[u32], len: usize) -> ([usize; frames::MAX_SECTIONS]
             put(has(f(THINK_LIFE), rows));
             put(has(f(THINK_LIFE), rows * c(LIFE_ROW_WORDS)));
             put(has(f(THINK_LIFE), rows * c(LIFE_ROW_WORDS)));
+            if ext {
+                put(has(
+                    f(THINK_SQUAD),
+                    rows * 2 * c(SQUAD_WORDS) + at(THINK_HEAD_WORDS) * 4,
+                ));
+                put(has(
+                    f(THINK_ROUTINE),
+                    rows * 2 * c(RROW_WORDS) + at(THINK_HEAD_WORDS + 3) * c(SLOT_WORDS),
+                ));
+            }
             put(c(REPORT_WORDS));
         }
         m @ (RECORD_MARKER
@@ -3066,7 +3473,7 @@ fn file_head(
 /// refuses them.
 pub fn upgrade_replay(buf: &[u8]) -> Result<Vec<u8>> {
     let (file, lay) = ReplayFile::decode(buf)?;
-    if lay.version == COMPACT_FORMAT {
+    if lay.version == COMPACT_FORMAT || lay.version == REPLAY_FORMAT_VERSION {
         return Ok(buf.to_vec());
     }
     let words: Vec<u32> = buf[lay.body..]
@@ -3111,7 +3518,7 @@ pub fn upgrade_replay(buf: &[u8]) -> Result<Vec<u8>> {
 /// Malformed files are refused as [`ReplayFile::from_bytes`] refuses them.
 pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
     let (file, lay) = ReplayFile::decode(buf)?;
-    if lay.version != COMPACT_FORMAT {
+    if lay.version != COMPACT_FORMAT && lay.version != REPLAY_FORMAT_VERSION {
         return Ok(buf.to_vec());
     }
     let math = file.math_version;
@@ -3129,6 +3536,15 @@ pub fn expand_replay(buf: &[u8]) -> Result<Vec<u8>> {
         let f = frames
             .next(&buf[at..])
             .map_err(|m| CoreError::Replay(format!("replay file: {m}")))?;
+        if f.marker == RECORD_MARKER_THINK
+            && f.words
+                .get(HEAD_WORDS)
+                .is_some_and(|&fl| fl & (THINK_SQUAD | THINK_ROUTINE) != 0)
+        {
+            return Err(CoreError::Replay(
+                "replay file: squad/routine think records require format 14 and cannot expand to format 12".into(),
+            ));
+        }
         for (k, m) in [
             RECORD_MARKER_THINK,
             RECORD_MARKER_LIFE,
@@ -3245,7 +3661,7 @@ impl ReplayFile {
         // no more records than the body can hold (the count is checked below).
         let cap = n_records.min(body.len() / 64);
         let mut st = Parser {
-            version: version.min(THINK_FORMAT),
+            version,
             cw,
             records: Vec::with_capacity(cap),
             pending: Vec::new(),
@@ -3255,11 +3671,11 @@ impl ReplayFile {
         let mut spans = Vec::new();
         let mut group = 0usize;
         let mut decoded = words;
-        // Checked record by record, not once all are decoded: a format-13
+        // Checked record by record, not once all are decoded: a format-13/14
         // file of small delta frames that repeat a large base must not be
         // decoded past its count.
         let count_bad = || bad("record count does not match the header");
-        if version == COMPACT_FORMAT {
+        if version == COMPACT_FORMAT || version == REPLAY_FORMAT_VERSION {
             let mut frames = FrameReader::new(head_record_words);
             let mut at = 0;
             decoded = 0;
@@ -3428,48 +3844,25 @@ impl ReplayFile {
                 .and_then(|t| t.candidate_runs.as_ref())
                 .map(|_| vec![NO_ID; rows as usize]);
             let mut squad = r.squad.as_ref().map(|(b, _)| b.clone());
+            let mut shared_board = r
+                .think
+                .as_ref()
+                .and_then(|t| t.shared_claims.as_ref())
+                .map(|c| SharedTokenBoard::from_claims(c.clone()));
             let mut rt_rows = Vec::new();
-            let got = match (squad.as_mut(), &r.routine) {
-                (None, Some(rt)) => {
-                    let mut board = if rt.board.is_empty() {
-                        None
-                    } else {
+            let mut rt_board: Option<OrderBoard> = None;
+            let got = if r.think.is_some() {
+                if let Some(rt) = &r.routine {
+                    rt_rows = rt.rows_in.clone();
+                    if !rt.board.is_empty() {
                         let mut b = OrderBoard::new(rt.board.len() as u32)?;
                         for (g, sl) in rt.board.iter().enumerate() {
                             b.set(g as u32, *sl)?;
                         }
-                        Some(b)
-                    };
-                    rt_rows = rt.rows_in.clone();
-                    th.think_batch_routine(
-                        &self.brain,
-                        &mut rt_rows,
-                        board.as_mut(),
-                        rt.pulse,
-                        r.state_version,
-                        Some(&self.adapter),
-                        &raw,
-                        r.row_stride,
-                        &cands,
-                        &mut dec,
-                        rows,
-                    )
-                    .map(|g| (g, None))
+                        rt_board = Some(b);
+                    }
                 }
-                (Some(sq), _) => th
-                    .think_squad(
-                        &self.brain,
-                        r.state_version,
-                        Some(&self.adapter),
-                        &raw,
-                        r.row_stride,
-                        &cands,
-                        sq,
-                        &mut dec,
-                        rows,
-                    )
-                    .map(|g| (g, None)),
-                (None, None) => r.decide(
+                r.decide_think(
                     &mut th,
                     &self.brain,
                     Some(&self.adapter),
@@ -3478,7 +3871,64 @@ impl ReplayFile {
                     &cands,
                     &mut dec,
                     chosen.as_deref_mut(),
-                ),
+                    squad.as_deref_mut(),
+                    shared_board.as_mut(),
+                    r.routine
+                        .as_ref()
+                        .map(|rt| (rt_rows.as_mut_slice(), rt_board.as_mut(), rt.pulse)),
+                )
+            } else {
+                match (squad.as_mut(), &r.routine) {
+                    (None, Some(rt)) => {
+                        let mut board = if rt.board.is_empty() {
+                            None
+                        } else {
+                            let mut b = OrderBoard::new(rt.board.len() as u32)?;
+                            for (g, sl) in rt.board.iter().enumerate() {
+                                b.set(g as u32, *sl)?;
+                            }
+                            Some(b)
+                        };
+                        rt_rows = rt.rows_in.clone();
+                        th.think_batch_routine(
+                            &self.brain,
+                            &mut rt_rows,
+                            board.as_mut(),
+                            rt.pulse,
+                            r.state_version,
+                            Some(&self.adapter),
+                            &raw,
+                            r.row_stride,
+                            &cands,
+                            &mut dec,
+                            rows,
+                        )
+                        .map(|g| (g, None))
+                    }
+                    (Some(sq), _) => th
+                        .think_squad(
+                            &self.brain,
+                            r.state_version,
+                            Some(&self.adapter),
+                            &raw,
+                            r.row_stride,
+                            &cands,
+                            sq,
+                            &mut dec,
+                            rows,
+                        )
+                        .map(|g| (g, None)),
+                    (None, None) => r.decide(
+                        &mut th,
+                        &self.brain,
+                        Some(&self.adapter),
+                        &raw,
+                        r.row_stride,
+                        &cands,
+                        &mut dec,
+                        chosen.as_deref_mut(),
+                    ),
+                }
             };
             let (got, life_run) = match got {
                 Ok((g, run)) => (Ok(g), run),
@@ -3696,8 +4146,14 @@ mod tests {
                 u32::MAX,
                 u32::MAX,
                 u32::MAX,
-                63,
+                THINK_FLAGS,
                 2,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
                 u32::MAX,
                 u32::MAX,
             ];

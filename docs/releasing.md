@@ -127,7 +127,7 @@ and move independently. Every archive's `BUILD-INFO.txt` lists them all.
 | **Release version** (semver, `0.1.0`) | `Cargo.toml` `[workspace.package] version`, the git tag `v0.1.0`, archive names | What changed for someone upgrading | Every release (see below) |
 | **C ABI** (`EKT_ABI_VERSION`, now 1) | `crates/ekit-ffi/src/lib.rs`, `include/ekt.h`, `include/ekt_core.h` | A program compiled against `ekt.h` of ABI *N* runs against any library of ABI *N*, without recompiling | Only on a breaking ABI change (removed or changed function, struct size or layout, constant or enumerator value). ABI 1 is frozen: plan never to bump it |
 | **Brain format** (`BRAIN_FORMAT_VERSION`, now 19) | `crates/ekit-core/src/brain.rs` | Binary brains this engine writes; it reads formats 9 and up | A new brain feature that changes the binary encoding |
-| **Replay format** (`REPLAY_FORMAT_VERSION`, now 13) and **decision math** (`DECISION_MATH_VERSION`, now 3) | `crates/ekit-core/src/replay.rs`, `dmath.rs` | A replay re-decides bit for bit on any machine with the same decision math | Replay: a change to the file layout. Decision math: **any** change that alters a decision, plus re-recording the golden battles (`crates/ekit-core/tests/golden.rs`) |
+| **Replay format** (`REPLAY_FORMAT_VERSION`, now 14) and **decision math** (`DECISION_MATH_VERSION`, now 3) | `crates/ekit-core/src/replay.rs`, `dmath.rs` | A replay re-decides bit for bit on any machine with the same decision math | Replay: a change to the file layout. Decision math: **any** change that alters a decision, plus re-recording the golden battles (`crates/ekit-core/tests/golden.rs`) |
 
 The training log has its own `TRAIN_FORMAT_VERSION` (`train.rs`), bumped like
 the replay format.

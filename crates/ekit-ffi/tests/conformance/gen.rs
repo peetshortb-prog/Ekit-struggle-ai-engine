@@ -480,6 +480,7 @@ pub fn generate() -> Out {
                 "spec/replay-v7.md".into(),
                 "spec/replay-v12.md".into(),
                 "spec/replay-v13.md".into(),
+                "spec/replay-v14.md".into(),
                 "spec/perception-v1.md".into(),
                 "spec/aihash-v1.md".into(),
             ]),
@@ -3462,7 +3463,7 @@ fn encode_think(words: &mut Vec<u32>, r: &Rec, t: &ThinkExt) {
         for c in list {
             words.extend_from_slice(&[c.id, c.action_id, c.score.to_bits()]);
             words.extend(c.features.iter().map(|f| f.to_bits()));
-            words.push(c.reserved);
+            words.push(c.token_slot_id);
         }
     }
     words.extend(t.chosen.iter().flatten());
@@ -4348,6 +4349,167 @@ fn think_replay() -> (Brain, ObservationAdapter, Vec<Rec>) {
     (brain, ad, recs)
 }
 
+fn format14_squad_routine_replay() -> Vec<u8> {
+    const BRAIN_SRC: &str = "\
+brain_version = 1
+schema_version = 1
+min_format = 17
+confidence_threshold = 0.0
+safe_action = hold
+survive_action = hold
+features = threat, fatigue, leadership
+target_features = quality
+modes = calm, combat
+
+role leader max 1 prefer leadership
+role rifleman
+token engage_slot max 1 per_target
+need rest decay 0.10 satisfied_by hold 0.20
+
+action hold
+  bias 0.2
+  need rest 1.0
+
+action engage
+  bias 0.5
+  feature threat 1.0
+  target quality 1.0
+  needs_token engage_slot
+
+mode combat
+  bias engage 0.3
+
+transition calm -> combat when threat > 0.5
+";
+    const AD_SRC: &str = "\
+schema_version = 1
+map threat     -> threat     scale=1.0 bias=0.0 default=0.0
+map fatigue    -> fatigue    scale=1.0 bias=0.0 default=0.0
+map leadership -> leadership scale=1.0 bias=0.0 default=0.0
+";
+    let brain = Brain::from_text(BRAIN_SRC).unwrap();
+    let ad = ObservationAdapter::from_text(AD_SRC, &brain).unwrap();
+    let hold = brain.verb_id("hold").unwrap();
+    let engage = brain.verb_id("engage").unwrap();
+    let mut th = CpuThinker::new(&brain, 4, 0).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 20, 2).unwrap();
+
+    let inputs = [0.875f32, 0.125, 0.75, 0.875, 0.125, 0.25];
+    let mut npcs = [
+        NpcCandidates {
+            npc_id: 10,
+            legal_count: 2,
+            ..NpcCandidates::default()
+        },
+        NpcCandidates {
+            npc_id: 20,
+            legal_count: 2,
+            ..NpcCandidates::default()
+        },
+    ];
+    npcs[0].legal_verbs[..2].copy_from_slice(&[hold, engage]);
+    npcs[1].legal_verbs[..2].copy_from_slice(&[hold, engage]);
+
+    let make_cand = |id: u32, slot: u32, q: f32| Candidate {
+        id,
+        action_id: engage,
+        score: 0.5,
+        features: [q, 0.0, 0.0, 0.0],
+        token_slot_id: slot,
+    };
+    let list = [
+        make_cand(1001, 500, 1.0),
+        make_cand(1002, 501, 0.5),
+        make_cand(2001, 500, 1.0),
+        make_cand(2002, 501, 0.5),
+    ];
+    let runs = [
+        CandidateRun { first: 0, count: 2 },
+        CandidateRun { first: 2, count: 2 },
+    ];
+    let outcomes = [ekit_core::OUTCOME_NONE, ekit_core::OUTCOME_NONE];
+
+    // Pre-claim slot 500 on a shared board so the recorded claim list is non-empty.
+    let mut board = ekit_core::SharedTokenBoard::with_capacity(8);
+    let mut pre_th = CpuThinker::new(&brain, 2, 0).unwrap();
+    let mut pre_sq = [ekit_core::SquadRow {
+        squad_id: 6,
+        ..ekit_core::SquadRow::default()
+    }];
+    let mut pre_dec = [none_dec()];
+    let pre_list = [make_cand(9001, 500, 1.0)];
+    let pre_runs = [CandidateRun { first: 0, count: 1 }];
+    pre_th
+        .think(
+            &brain,
+            ThinkArgs::new(&npcs[..1], &inputs[..3])
+                .adapter(&ad, 3)
+                .candidates(&pre_runs, &pre_list)
+                .squad(&mut pre_sq, Some(&mut board)),
+            ThinkOut::new(&mut pre_dec),
+        )
+        .unwrap();
+    let claims_before = board.claims().to_vec();
+
+    let mut squad = [
+        ekit_core::SquadRow {
+            squad_id: 7,
+            ..ekit_core::SquadRow::default()
+        },
+        ekit_core::SquadRow {
+            squad_id: 7,
+            ..ekit_core::SquadRow::default()
+        },
+    ];
+    let squad_before = squad;
+    let mut routine = [
+        ekit_core::RoutineRow {
+            needs: [0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ..ekit_core::RoutineRow::default()
+        },
+        ekit_core::RoutineRow {
+            needs: [0.375, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ..ekit_core::RoutineRow::default()
+        },
+    ];
+    let routine_before = routine;
+    let mut orders = ekit_core::OrderBoard::new(2).unwrap();
+    let board_before = orders.slots().to_vec();
+
+    let before = [none_dec(); 2];
+    let mut live = before;
+    let mut chosen = [NO_ID; 2];
+    let rep = th
+        .think(
+            &brain,
+            ThinkArgs::new(&npcs, &inputs[..])
+                .adapter(&ad, 3)
+                .state_version(1)
+                .candidates(&runs, &list)
+                .outcomes(&outcomes)
+                .squad(&mut squad, Some(&mut board))
+                .routine(&mut routine, Some(&mut orders), 5)
+                .checked(true),
+            ThinkOut::new(&mut live).candidate(&mut chosen),
+        )
+        .unwrap();
+    let call = ekit_core::ThinkCall::new(1, &inputs[..], 3, &npcs, &before, &live, &rep)
+        .candidates(&runs, &list)
+        .outcomes(&outcomes)
+        .out_candidate(&chosen)
+        .modes(th.row_modes())
+        .squad(ekit_core::ThinkCallSquad::new(&squad_before, &squad).shared_claims(&claims_before))
+        .routine(ekit_core::ThinkCallRoutine {
+            pulse: 5,
+            before: &routine_before,
+            after: &routine,
+            board: &board_before,
+        })
+        .checked(true);
+    log.record_think(&call).unwrap();
+    log.to_bytes()
+}
+
 fn replay_vectors(out: &mut Out) {
     let brain = Brain::from_text(&curved_sample()).unwrap();
     let ad = ObservationAdapter::from_text(SAMPLE_ADAPTER, &brain).unwrap();
@@ -4589,6 +4751,31 @@ fn replay_vectors(out: &mut Out) {
     let fw = ((flood.len() - fbody) / 4) as u32;
     flood[24..28].copy_from_slice(&1u32.to_le_bytes());
     flood[32..36].copy_from_slice(&fw.to_le_bytes());
+
+    // Format 14: RECT with THINK_SQUAD, THINK_ROUTINE, SharedTokenBoard claims,
+    // and Candidate::token_slot_id (spec/replay-v14.md).
+    let f14 = format14_squad_routine_replay();
+    replay_vector(
+        out,
+        "format14-think-squad-routine",
+        "A format-14 replay holding a RECT record with THINK_SQUAD (64), THINK_ROUTINE (128), SharedTokenBoard claims, OrderBoard slots, and Candidate::token_slot_id: re-decides squad roles, per-target token claims, routine needs, and decisions bit for bit.",
+        &["replay format 14", "replay think", "squad", "routine"],
+        f14.clone(),
+    );
+    let mut f13_bad_flag = f14;
+    f13_bad_flag[8..12].copy_from_slice(&13u32.to_le_bytes());
+    let reck_at = f13_bad_flag.len() - 48;
+    let mut pre = f13_bad_flag[..reck_at].to_vec();
+    pre[32..36].fill(0);
+    f13_bad_flag[reck_at + 16..].copy_from_slice(&ekit_core::sha256::sha256(&pre));
+    replay_vector(
+        out,
+        "malformed-format13-think-squad-flag",
+        "A format-13 compact file whose RECT record sets format-14 flag bit 64 (THINK_SQUAD) is refused with unknown think record flags.",
+        &["replay error", "replay format 13"],
+        f13_bad_flag,
+    );
+
     for (name, bytes, what) in [
         (
             "frame-marker",
@@ -5048,7 +5235,7 @@ fn sample_candidates(
                 },
                 score: rng.next() - 0.5,
                 features: [rng.next() * 8.0, rng.next(), 0.0, 0.0],
-                reserved: 0,
+                token_slot_id: 0,
             };
             if r == 2 && i == 1 {
                 c.features[0] = f32::NAN;
@@ -5154,7 +5341,7 @@ fn args_vectors(out: &mut Out) {
                         action_id: if i == 4 { 2 } else { NO_ID },
                         score: rng.next(),
                         features: [rng.next() * 12.0, rng.next() * 1.25, 0.0, 0.0],
-                        reserved: 0,
+                        token_slot_id: 0,
                     });
                 }
                 runs.push(CandidateRun {

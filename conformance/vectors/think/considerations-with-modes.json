@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.6.0",
+  "suite_version": "2.7.0",
   "id": "think/considerations-with-modes",
   "kind": "think",
   "description": "Considerations and modes together: the mode's bias is added to the bounded score, its legal list narrows the verbs.",

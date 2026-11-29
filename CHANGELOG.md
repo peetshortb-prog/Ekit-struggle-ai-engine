@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Composable `ThinkArgs` squad/routine, `SharedTokenBoard`,
+  `Candidate::token_slot_id`, and `write_why_summary` (Replay format 14):**
+  - `ThinkArgs::squad` and `ThinkArgs::routine` combine squad roles/tokens,
+    `SharedTokenBoard` cross-brain `per_target` claiming, and routine needs
+    and orders into one `CpuThinker::think` call (`CpuThinker::think_squad_shared`
+    for direct squad callers; `think_range` rejects squad/routine batches).
+  - `Candidate::token_slot_id` reuses the existing 32-bit slot at byte
+    offset 28 of `Candidate` (`EktCandidate::reserved` in C ABI; `0` preserves
+    `id`, non-zero keys 1-to-1 per-target claims across shared squad pools and
+    is rejected on non-squad calls). Frozen 1.0 C ABI sizes (`EktCandidate` = 32 B,
+    `EktNpcCandidates` = 1156 B) and `DECISION_MATH_VERSION` (= 3) are unchanged.
+  - `ekit_core::explain::write_why_summary` formats concise multi-line human
+    explanations from a `Why` snapshot (`no_alloc` / `core::fmt::Write`).
+  - Replay format 14 (`spec/replay-v14.md`): extends format-13 compact `RECT`
+    frames with `THINK_SQUAD` (64) and `THINK_ROUTINE` (128), a 16-word
+    extended head (`w[12..16]`), `SharedTokenBoard` claims, and 16-section
+    frame encoding. Logs without squad/routine `RECT` options continue writing
+    format 13 (`COMPACT_FORMAT`); formats <= 13 continue rejecting `flags >= 64`.
+    Conformance suite 2.7.0 (238 vectors).
 - **Sync tracer: plain verdicts, text imports, a command line** (tool side
   only: no C API, header or `.ekitsync` format change). The
   first-divergence report gives a verdict on its second line, after
@@ -30,7 +49,7 @@
   `ekt_replay_reader_next` and `ekt_replay_reader_destroy` hand back each
   recorded call (inputs, NPC candidates, scored candidates, chosen indices,
   decisions before and after, report) in an `EktReplayCall`, for every
-  replay format 1 to 13. `ekt_experimental.h` only; `ekt_core.h` and every
+  replay format 1 to 14. `ekt_experimental.h` only; `ekt_core.h` and every
   format are unchanged. `docs/integration.md`, "Reading a recording back".
 - **Recordings no longer store measured CPU time** (game request 4):
   every replay record writes the report's `measured_cpu_ns` as 0, so the

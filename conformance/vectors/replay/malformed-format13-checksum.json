@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.6.0",
+  "suite_version": "2.7.0",
   "id": "replay/malformed-format13-checksum",
   "kind": "replay",
   "description": "A format-13 file with one bit of its header's dropped count flipped, so its checksum frame (RECK) no longer matches is refused with a plain error, never a crash.",

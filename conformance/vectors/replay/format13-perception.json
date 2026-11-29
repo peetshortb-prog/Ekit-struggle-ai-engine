@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.6.0",
+  "suite_version": "2.7.0",
   "id": "replay/format13-perception",
   "kind": "replay",
   "description": "The format7-perception scenario in format 13: perception frames are coded against the previous perception frame, decision frames against the previous decision frame.",

@@ -26,7 +26,7 @@ use super::json::{f32_hex, hex_bytes, hex_f32, Json};
 /// Version of the suite (the vector format and the vector set). A vector
 /// that changes meaning bumps the minor version; a format change bumps the
 /// major version.
-pub const SUITE_VERSION: &str = "2.6.0";
+pub const SUITE_VERSION: &str = "2.7.0";
 /// Name written into every manifest and report.
 pub const SUITE_NAME: &str = "ekit-conformance";
 
@@ -1323,7 +1323,7 @@ fn json_args_ext(call: &Json) -> Result<Option<ArgsExt>, String> {
                         action_id: get_u32(j, "action_id", NO_ID)?,
                         score: hex_f32(j.get("score").ok_or("no 'score'")?)?,
                         features,
-                        reserved: 0,
+                        token_slot_id: 0,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;

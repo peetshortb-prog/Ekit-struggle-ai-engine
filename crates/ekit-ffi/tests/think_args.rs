@@ -88,7 +88,7 @@ fn candidate_list(rows: usize) -> (Vec<CandidateRun>, Vec<Candidate>) {
                 action_id: if i % 4 == 3 { (r % 4) as u32 } else { NO_ID },
                 score: rng.f(-0.5, 0.5),
                 features: [rng.f(0.0, 3.0), rng.f(0.0, 1.0), 0.0, 0.0],
-                reserved: 0,
+                token_slot_id: 0,
             });
         }
         runs.push(CandidateRun {

@@ -28,7 +28,8 @@ use args::Extras;
 pub use args::{
     q16_16_to_f32, q48_16_to_f32, Candidate, CandidateRun, CandidateSet, Inputs, ThinkArgs,
     ThinkOut, MAX_RUN_CANDIDATES, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
-    THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES,
+    THINK_OPTION_CANDIDATES, THINK_OPTION_FIXED_POINT, THINK_OPTION_OUTCOMES, THINK_OPTION_ROUTINE,
+    THINK_OPTION_SQUAD,
 };
 pub use why::*;
 
@@ -706,6 +707,9 @@ pub struct CpuThinker {
     hyst: Vec<u8>,
     co_idx: Vec<u32>,
     co_tgt: Vec<u32>,
+    /// Token resolver scratch: per run of equal targets in the sorted pool users,
+    /// `(target_id, rows holding the pool on it)`; replaces an O(n) count per alternative.
+    co_run: Vec<(u32, u32)>,
     /// Per row of the current call: schedule block, active order code, its
     /// issuer, the `when order` rule that applies (`NO_ID` none) and
     /// whether `ignore_orders` held.
@@ -940,6 +944,7 @@ impl CpuThinker {
             hyst: try_filled(b, u8::MAX)?,
             co_idx: try_filled(b, 0u32)?,
             co_tgt: try_filled(b, 0u32)?,
+            co_run: try_filled(b, (0u32, 0u32))?,
             rt_block: try_filled(b, NO_ID)?,
             rt_code: try_filled(b, NO_ORDER)?,
             rt_issuer: try_filled(b, NO_ID)?,
@@ -2123,6 +2128,49 @@ impl CpuThinker {
         )
     }
 
+    /// As [`Self::think_squad`], but shares token pool claims across multiple
+    /// role brains in the same simulation pulse via `board`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn think_squad_shared(
+        &mut self,
+        brain: &Brain,
+        state_version: u64,
+        adapter: Option<&ObservationAdapter>,
+        raw_or_features: &[f32],
+        row_stride: usize,
+        candidates: &[NpcCandidates],
+        squad: &mut [SquadRow],
+        board: &mut crate::coord::SharedTokenBoard,
+        out_decisions: &mut [Decision],
+        batch_rows: u32,
+    ) -> Result<ThinkReport> {
+        let _fp = crate::fpenv::FpGuard::new();
+        if squad.len() != batch_rows as usize {
+            return Err(CoreError::LengthMismatch {
+                expected: batch_rows as usize,
+                got: squad.len(),
+            });
+        }
+        self.think_impl(
+            brain,
+            state_version,
+            adapter,
+            Inputs::F32(raw_or_features),
+            row_stride,
+            candidates,
+            out_decisions,
+            batch_rows,
+            None,
+            None,
+            Some(squad),
+            None,
+            Extras {
+                shared_board: Some(board),
+                ..Extras::default()
+            },
+        )
+    }
+
     /// [`Self::think_batch`] with routines (brain format 17, see
     /// [`crate::routine`]): needs and orders.
     ///
@@ -2830,7 +2878,17 @@ impl CpuThinker {
             if let Some(sq) = squad.as_deref() {
                 self.co_tok[..b].fill(NO_ID);
                 if co.has_tokens() {
-                    self.resolve_tokens(brain, &sel, candidates, sq, out_decisions, a, f);
+                    self.resolve_tokens(
+                        brain,
+                        &sel,
+                        candidates,
+                        cset.as_ref(),
+                        sq,
+                        out_decisions,
+                        ext.shared_board.as_deref_mut(),
+                        a,
+                        f,
+                    );
                 }
             }
 
@@ -3454,6 +3512,40 @@ pub(crate) fn eff_clock(cand: &NpcCandidates, outcome: u32) -> (u32, u32, u32, u
     }
 }
 
+/// Candidate `c`'s utility term for a verb with target weights `pairs` (and
+/// their curves): game score, then each weight times its curved feature, in
+/// order, as [`best_candidate`] scores it; a non-finite term is `-inf`.
+fn candidate_term(brain: &Brain, c: &args::Candidate, pairs: &[(u8, f32)], pcurves: &[u16]) -> f32 {
+    let tcurves = brain.target_curves();
+    let mut term = c.score;
+    for (&(k, wk), &ci) in pairs.iter().zip(pcurves) {
+        let x = c.features[k as usize];
+        let x = match tcurves.get(ci as usize) {
+            Some(cv) => cv.kind.apply(x),
+            None => x,
+        };
+        term += wk * x;
+    }
+    if term.is_finite() {
+        term
+    } else {
+        f32::NEG_INFINITY
+    }
+}
+
+/// The `per_target` claim of a row that keeps its last decision `d`: the
+/// token key of the candidate in its run with `d`'s target id (and a verb it
+/// may serve), else `d.target_id` itself.
+fn kept_claim(cset: Option<&args::CandidateSet<'_>>, r: usize, d: &Decision) -> u32 {
+    cset.and_then(|cs| {
+        cs.row(r)
+            .iter()
+            .find(|c| c.id == d.target_id && (c.action_id == NO_ID || c.action_id == d.action_id))
+            .map(args::Candidate::token_key)
+    })
+    .unwrap_or(d.target_id)
+}
+
 /// Verb `v`'s best candidate of `list` under utility scoring: `(index or
 /// u16::MAX, term)`, scored exactly as a target slot (game score, then each
 /// of the verb's target weights times its curved feature, in order). Only
@@ -3721,16 +3813,22 @@ impl CpuThinker {
     }
 
     /// Step 3b of a squad call: hand out each token pool's tokens and make
-    /// the rows left without one pick again without that verb, until every
-    /// pool holds (see [`Self::think_squad`]). Allocates nothing.
+    /// the rows left without one pick the next-best unclaimed target (for
+    /// `per_target` pools) or pick again without that verb, until every pool
+    /// holds (see [`Self::think_squad`] and [`Self::think_squad_shared`]).
+    /// With candidates (`cset`), `per_target` claims are each chosen
+    /// candidate's [`args::Candidate::token_key`] and the next-best target is
+    /// the verb's next-best candidate whose claim has room. Allocates nothing.
     #[allow(clippy::too_many_arguments)]
     fn resolve_tokens(
         &mut self,
         brain: &Brain,
         sel: &Select,
         candidates: &[NpcCandidates],
+        cset: Option<&args::CandidateSet<'_>>,
         sq: &[SquadRow],
         kept: &[Decision],
+        shared_board: Option<&mut crate::coord::SharedTokenBoard>,
         a: usize,
         f: usize,
     ) {
@@ -3747,9 +3845,25 @@ impl CpuThinker {
                 }
             }
         }
+        let tcurves = brain.target_curves();
+        let keep_t = co.target_keep_bonus + co.target_switch_cost;
+        // Every pass that changes something moves a row to another target slot or drops one of
+        // its verbs, so a correct run settles long before this many passes. A run that does not
+        // settle is a bug: test and debug builds stop with a panic instead of hanging; release
+        // builds keep the decisions made so far.
+        let pass_cap = 4 * b * (MAX_TARGETS + a) + 16;
+        let mut passes = 0usize;
         loop {
+            passes += 1;
+            if passes > pass_cap {
+                if cfg!(debug_assertions) {
+                    panic!("token resolver did not settle within {pass_cap} passes");
+                }
+                break;
+            }
             let mut changed = false;
             for (p, pool) in co.tokens.iter().enumerate() {
+                let p_hash = crate::coord::pool_name_hash(&pool.name);
                 let p = p as u32;
                 // Everyone using the pool now: holders and requesters.
                 let mut n = 0usize;
@@ -3765,13 +3879,19 @@ impl CpuThinker {
                 if n == 0 {
                     continue;
                 }
-                // Each user's target (per_target pools; 0 otherwise).
+                // Each user's target (per_target pools; 0 otherwise): with
+                // candidates, the claim of the chosen candidate.
                 for &r in &self.co_idx[..n] {
                     let r = r as usize;
                     self.co_tgt[r] = if !pool.per_target {
                         0
                     } else if self.pick_state[r] != 2 {
-                        kept[r].target_id
+                        kept_claim(cset, r, &kept[r])
+                    } else if let Some(cs) = cset {
+                        match self.best_c[r * a + self.pick_verb[r] as usize] {
+                            u16::MAX => NO_ID,
+                            i => cs.row(r)[i as usize].token_key(),
+                        }
                     } else {
                         match self.best_t[r * a + self.pick_verb[r] as usize] {
                             u8::MAX => NO_ID,
@@ -3780,17 +3900,30 @@ impl CpuThinker {
                     };
                 }
                 {
-                    let (tgt, tok, verb, state, sc, feats) = (
+                    let (tgt, tok, verb, state, sc, feats, bc) = (
                         &self.co_tgt,
                         &self.co_tok,
                         &self.pick_verb,
                         &self.pick_state,
                         &self.pick_score,
                         &self.feat_buf,
+                        &self.best_c,
                     );
                     let held = |r: usize| tok[r] == p;
+                    // The id of what the row aims at now (the chosen candidate's id
+                    // with candidates; its claim otherwise), for last pulse's target.
+                    let aim_id = |r: usize| -> u32 {
+                        match cset {
+                            Some(cs) if state[r] == 2 => match bc[r * a + verb[r] as usize] {
+                                u16::MAX => NO_ID,
+                                i => cs.row(r)[i as usize].id,
+                            },
+                            Some(_) => kept[r].target_id,
+                            None => tgt[r],
+                        }
+                    };
                     let sticky = |r: usize| {
-                        sq[r].token_id == p && (!pool.per_target || tgt[r] == sq[r].target_id)
+                        sq[r].token_id == p && (!pool.per_target || aim_id(r) == sq[r].target_id)
                     };
                     let nan_last = |v: f32| if v.is_nan() { f32::NEG_INFINITY } else { v };
                     let prio = |r: usize| -> f32 {
@@ -3817,10 +3950,29 @@ impl CpuThinker {
                             .then_with(|| x.cmp(&y))
                     });
                 }
+                // Holders per target, one entry per run of equal targets (sorted
+                // ascending), kept up to date as this pass hands out tokens.
+                let mut runs = 0usize;
+                for k in 0..n {
+                    let r = self.co_idx[k] as usize;
+                    let t = self.co_tgt[r];
+                    if runs == 0 || self.co_run[runs - 1].0 != t {
+                        self.co_run[runs] = (t, 0);
+                        runs += 1;
+                    }
+                    if self.co_tok[r] == p {
+                        self.co_run[runs - 1].1 += 1;
+                    }
+                }
+                let mut run = 0usize;
                 let mut i = 0usize;
                 while i < n {
                     let group = self.co_tgt[self.co_idx[i] as usize];
-                    let mut used = 0u32;
+                    debug_assert_eq!(self.co_run[run].0, group);
+                    let board_used = shared_board
+                        .as_deref()
+                        .map_or(0, |bd| bd.count_hash(p_hash, group));
+                    let mut used = board_used;
                     while i < n && self.co_tgt[self.co_idx[i] as usize] == group {
                         let r = self.co_idx[i] as usize;
                         i += 1;
@@ -3828,7 +3980,122 @@ impl CpuThinker {
                             used += 1;
                         } else if used < pool.max {
                             self.co_tok[r] = p;
+                            self.co_run[run].1 += 1;
                             used += 1;
+                        } else if let (true, Some(cs)) = (pool.per_target, cset) {
+                            // Candidates: the verb's next-best candidate whose claim
+                            // (token slot, else id) still has room in this pool.
+                            let v = self.pick_verb[r] as usize;
+                            let sbase = self.row_style[r] as usize * a;
+                            let tw_n = self.tw_len[sbase + v] as usize;
+                            let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..tw_n];
+                            let pcurves =
+                                &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..tw_n];
+                            let mut alt = u16::MAX;
+                            let mut alt_rank = f32::NEG_INFINITY;
+                            for (ci, c) in cs.row(r).iter().enumerate() {
+                                if c.action_id != NO_ID && c.action_id as usize != v {
+                                    continue;
+                                }
+                                let key = c.token_key();
+                                if key == group {
+                                    continue;
+                                }
+                                let ext_cnt = shared_board
+                                    .as_deref()
+                                    .map_or(0, |bd| bd.count_hash(p_hash, key));
+                                let local_cnt = self.co_run[..runs]
+                                    .binary_search_by_key(&key, |&(t, _)| t)
+                                    .map_or(0, |k| self.co_run[k].1);
+                                if ext_cnt + local_cnt >= pool.max {
+                                    continue;
+                                }
+                                let term = candidate_term(brain, c, pairs, pcurves);
+                                let rank = if c.id == sq[r].target_id {
+                                    term + keep_t
+                                } else {
+                                    term
+                                };
+                                if alt == u16::MAX || rank > alt_rank {
+                                    alt_rank = rank;
+                                    alt = ci as u16;
+                                }
+                            }
+                            if alt != u16::MAX {
+                                self.best_c[r * a + v] = alt;
+                            } else {
+                                self.mask_buf[r * a + v] = 0.0;
+                                self.pick_row(sel, r, a, &candidates[r]);
+                            }
+                            changed = true;
+                        } else if pool.per_target {
+                            // Try next-best legal target slot for the same verb whose
+                            // target_id still has capacity in this pool.
+                            let v = self.pick_verb[r] as usize;
+                            let cand = &candidates[r];
+                            let sbase = self.row_style[r] as usize * a;
+                            let tw_n = self.tw_len[sbase + v] as usize;
+                            let pairs = &self.tw_pairs[(sbase + v) * MAX_TARGET_FEATURES..][..tw_n];
+                            let pcurves =
+                                &self.tw_curve[(sbase + v) * MAX_TARGET_FEATURES..][..tw_n];
+                            let (legal_slots, hs) = hyst_slots(cand, self.hyst[r]);
+                            let mut alt_slot = u8::MAX;
+                            let mut alt_rank = f32::NEG_INFINITY;
+                            let mut bits = legal_slots;
+                            while bits != 0 {
+                                let t = bits.trailing_zeros() as usize;
+                                bits &= bits - 1;
+                                let tid = cand.target_ids[t];
+                                if tid == group {
+                                    continue;
+                                }
+                                let ext_cnt = shared_board
+                                    .as_deref()
+                                    .map_or(0, |bd| bd.count_hash(p_hash, tid));
+                                let local_cnt = self.co_run[..runs]
+                                    .binary_search_by_key(&tid, |&(t, _)| t)
+                                    .map_or(0, |k| self.co_run[k].1);
+                                if ext_cnt + local_cnt >= pool.max {
+                                    continue;
+                                }
+                                let mut term = cand.target_scores[t];
+                                if tw_n > 0 {
+                                    let tfs = &cand.target_features[t * MAX_TARGET_FEATURES..]
+                                        [..MAX_TARGET_FEATURES];
+                                    if tcurves.is_empty() {
+                                        for &(k, wk) in pairs {
+                                            term += wk * tfs[k as usize];
+                                        }
+                                    } else {
+                                        for (&(k, wk), &ci) in pairs.iter().zip(pcurves) {
+                                            let x = tfs[k as usize];
+                                            let x = match tcurves.get(ci as usize) {
+                                                Some(c) => c.kind.apply(x),
+                                                None => x,
+                                            };
+                                            term += wk * x;
+                                        }
+                                    }
+                                }
+                                let term = if term.is_finite() {
+                                    term
+                                } else {
+                                    f32::NEG_INFINITY
+                                };
+                                let rank = if t == hs { term + keep_t } else { term };
+                                if alt_slot == u8::MAX || rank > alt_rank {
+                                    alt_rank = rank;
+                                    alt_slot = t as u8;
+                                }
+                            }
+                            if alt_slot != u8::MAX {
+                                self.best_t[r * a + v] = alt_slot;
+                                changed = true;
+                            } else {
+                                self.mask_buf[r * a + v] = 0.0;
+                                self.pick_row(sel, r, a, cand);
+                                changed = true;
+                            }
                         } else {
                             // No token: this verb is out for the row this pulse.
                             self.mask_buf[r * a + self.pick_verb[r] as usize] = 0.0;
@@ -3836,10 +4103,37 @@ impl CpuThinker {
                             changed = true;
                         }
                     }
+                    run += 1;
                 }
             }
             if !changed {
                 break;
+            }
+        }
+        if let Some(bd) = shared_board {
+            for (p, pool) in co.tokens.iter().enumerate() {
+                let p_hash = crate::coord::pool_name_hash(&pool.name);
+                let p = p as u32;
+                for r in 0..b {
+                    if self.co_tok[r] == p {
+                        let tid = if !pool.per_target {
+                            0
+                        } else if self.pick_state[r] != 2 {
+                            kept_claim(cset, r, &kept[r])
+                        } else if let Some(cs) = cset {
+                            match self.best_c[r * a + self.pick_verb[r] as usize] {
+                                u16::MAX => NO_ID,
+                                i => cs.row(r)[i as usize].token_key(),
+                            }
+                        } else {
+                            match self.best_t[r * a + self.pick_verb[r] as usize] {
+                                u8::MAX => NO_ID,
+                                t => candidates[r].target_ids[t as usize],
+                            }
+                        };
+                        bd.record_hash(p_hash, tid);
+                    }
+                }
             }
         }
     }

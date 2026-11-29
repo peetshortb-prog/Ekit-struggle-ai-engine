@@ -278,7 +278,7 @@ fn think_batch_allocates_nothing() {
                 action_id: if i % 5 == 0 { 1 } else { ekit_core::NO_ID },
                 score: (i % 13) as f32 * 0.1,
                 features: [(i % 7) as f32, (i % 3) as f32, 0.0, 0.0],
-                reserved: 0,
+                token_slot_id: 0,
             })
             .collect();
         let runs: Vec<CandidateRun> = (0..ROWS)

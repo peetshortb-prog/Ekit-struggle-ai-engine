@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.6.0",
+  "suite_version": "2.7.0",
   "id": "think/trace-top-feature",
   "kind": "think",
   "description": "top_feature_id: the feature whose weight * value most separates the chosen verb from the best other legal verb (largest |weight * value| when it is the only legal verb); NO_ID when the bias decided; a curve column names the feature it reads.",

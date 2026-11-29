@@ -176,28 +176,44 @@ fn every_committed_replay_upgrades_and_expands_to_the_same_records() {
     let files = every_replay_file();
     assert!(files.len() >= 30, "{}", files.len());
     for (name, bytes) in &files {
+        let v = version(bytes);
         let old = ReplayFile::from_bytes(bytes).unwrap();
         let up = upgrade_replay(bytes).unwrap();
-        assert_eq!(version(&up), 13, "{name}");
+        let expected_up = if v == REPLAY_FORMAT_VERSION {
+            REPLAY_FORMAT_VERSION
+        } else {
+            13
+        };
+        assert_eq!(version(&up), expected_up, "{name}");
         let compact = ReplayFile::from_bytes(&up).unwrap();
         same_records(&old, &compact, name);
-        // Back to an older format, and up again: the same file.
-        let back = expand_replay(&up).unwrap();
-        assert!(version(&back) <= 12, "{name}");
-        same_records(&old, &ReplayFile::from_bytes(&back).unwrap(), name);
-        // (A format-13 file written before the checksum frame comes back
-        // with one.)
-        let again = upgrade_replay(&back).unwrap();
-        assert!(has_check(&again), "{name}");
-        assert_eq!(without_check(&again), without_check(&up), "{name}");
-        // A file the format-12 writer wrote (formats 5 to 12 without
-        // widened life rows) comes back byte for byte, but its format
-        // number (the writer of formats 5 and 6 wrote the same records).
-        let v = version(bytes);
-        if (11..=12).contains(&v)
-            || ((5..=10).contains(&v) && old.records.iter().all(|r| r.life.is_none()))
-        {
-            assert_eq!(back[12..], bytes[12..], "{name}");
+        // Back to an older format, and up again: the same file (unless a think
+        // record carries format-14 squad/routine sections, which format 12
+        // cannot hold).
+        let has_v14_think = old
+            .records
+            .iter()
+            .any(|r| r.think.is_some() && (r.squad.is_some() || r.routine.is_some()));
+        if has_v14_think {
+            let err = expand_replay(&up).unwrap_err().to_string();
+            assert!(err.contains("cannot expand to format 12"), "{name}: {err}");
+        } else {
+            let back = expand_replay(&up).unwrap();
+            assert!(version(&back) <= 12, "{name}");
+            same_records(&old, &ReplayFile::from_bytes(&back).unwrap(), name);
+            // (A format-13 file written before the checksum frame comes back
+            // with one.)
+            let again = upgrade_replay(&back).unwrap();
+            assert!(has_check(&again), "{name}");
+            assert_eq!(without_check(&again), without_check(&up), "{name}");
+            // A file the format-12 writer wrote (formats 5 to 12 without
+            // widened life rows) comes back byte for byte, but its format
+            // number (the writer of formats 5 and 6 wrote the same records).
+            if (11..=12).contains(&v)
+                || ((5..=10).contains(&v) && old.records.iter().all(|r| r.life.is_none()))
+            {
+                assert_eq!(back[12..], bytes[12..], "{name}");
+            }
         }
         // Re-deciding the compact file gives the same report and digest.
         let (r0, d0) = old.replay_with_digest().unwrap();
@@ -268,7 +284,10 @@ fn a_recorded_battle_is_small_re_decides_and_converts_both_ways() {
     let log = battle(rows, ticks, 1, 128 << 20);
     assert_eq!((log.records(), log.dropped()), (ticks, 0));
     let bytes = log.to_bytes();
-    assert_eq!(version(&bytes), REPLAY_FORMAT_VERSION);
+    // Without squad/routine think options, the log writes compact format 13
+    // (format 14 is used when `THINK_SQUAD` or `THINK_ROUTINE` is recorded).
+    assert_eq!(version(&bytes), 13);
+    assert_eq!(REPLAY_FORMAT_VERSION, 14);
     let per_row = bytes.len() as f64 / (rows as f64 * ticks as f64);
     assert!(per_row < 100.0, "{per_row:.1} bytes a row");
     let file = ReplayFile::from_bytes(&bytes).unwrap();

@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.6.0",
+  "suite_version": "2.7.0",
   "id": "replay/format13-battle",
   "kind": "replay",
   "description": "The format6-battle calls as the engine writes them today (format 13): each record in a frame, the first a key frame, the others XORed with the record before and coded sparsely; the check expands them to the format-12 records and re-decides them bit for bit.",

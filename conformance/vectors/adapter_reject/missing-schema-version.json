@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.6.0",
+  "suite_version": "2.7.0",
   "id": "adapter_reject/missing-schema-version",
   "kind": "adapter_reject",
   "description": "An observation adapter the loader must refuse.",

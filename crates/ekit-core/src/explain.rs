@@ -28,7 +28,10 @@ use crate::brain::{
 use crate::error::{CoreError, Result};
 use crate::life::LifeTable;
 use crate::modes::{Condition, ModeState, TransitionCheck};
-use crate::thinker::{CpuThinker, Decision, NpcCandidates, ObservationAdapter};
+use crate::thinker::{
+    CpuThinker, Decision, NpcCandidates, ObservationAdapter, Why, WhyTerm, WHY_TERM_CONSIDER,
+    WHY_VETO_COOLDOWN, WHY_VETO_MIN_COMMIT,
+};
 
 /// One input column times its weight, for one verb.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -766,4 +769,106 @@ pub fn plan_text(brain: &Brain, life: &LifeTable, resident: u32) -> Result<Strin
         PlanStatus::None => s.push_str("no plan yet\n"),
     }
     Ok(s)
+}
+
+/// Write a compact, zero-allocation summary of one row's [`Why`] snapshot into `out`.
+pub fn write_why_summary<W: core::fmt::Write>(
+    out: &mut W,
+    brain: &Brain,
+    why: &Why,
+) -> core::fmt::Result {
+    let action_name = if why.action_id == NO_ID {
+        "none"
+    } else {
+        brain
+            .action_names()
+            .get(why.action_id as usize)
+            .map_or("?", String::as_str)
+    };
+    out.write_str(action_name)?;
+    if brain.has_modes() {
+        if let Some(mode_name) = brain.mode_names().get(why.mode_id as usize) {
+            write!(out, " [{mode_name}]")?;
+        }
+    }
+    if why.target_id != NO_ID {
+        write!(out, " -> #{}", why.target_id)?;
+    }
+
+    let v_count = (why.verb_count as usize).min(why.verbs.len());
+    let chosen_verb = why.verbs[..v_count]
+        .iter()
+        .find(|v| v.action_id == why.action_id)
+        .or_else(|| why.verbs[..v_count].first());
+
+    let mut top: [Option<&WhyTerm>; 2] = [None, None];
+    let mut target_note = false;
+    let mut committed = false;
+    if let Some(vb) = chosen_verb {
+        let start = (vb.term_first as usize).min(why.terms.len());
+        let end = start
+            .saturating_add(vb.term_count as usize)
+            .min(why.terms.len());
+        for t in &why.terms[start..end] {
+            if t.contribution.abs() < 0.05 {
+                continue;
+            }
+            let abs = t.contribution.abs();
+            if top[0].is_none_or(|a| abs > a.contribution.abs()) {
+                top[1] = top[0];
+                top[0] = Some(t);
+            } else if top[1].is_none_or(|b| abs > b.contribution.abs()) {
+                top[1] = Some(t);
+            }
+        }
+        target_note = top[0].is_none() && vb.target_term.abs() >= 0.05;
+        committed = vb.switch_term > 0.05;
+    }
+
+    let veto_count = (why.veto_count as usize).min(why.vetoes.len());
+    let has_min_commit = why.vetoes[..veto_count]
+        .iter()
+        .any(|v| v.kind == WHY_VETO_MIN_COMMIT);
+    let has_cooldown = why.vetoes[..veto_count]
+        .iter()
+        .any(|v| v.kind == WHY_VETO_COOLDOWN);
+    if has_min_commit {
+        committed = true;
+    }
+
+    let mut any_detail = false;
+    let mut sep = |out: &mut W| -> core::fmt::Result {
+        if !any_detail {
+            any_detail = true;
+            out.write_str(" (")
+        } else {
+            out.write_str(", ")
+        }
+    };
+    for t in top.into_iter().flatten() {
+        if let Some(fname) = brain.feature_names().get(t.feature as usize) {
+            sep(out)?;
+            if t.kind == WHY_TERM_CONSIDER {
+                write!(out, "consider:{fname}")?;
+            } else {
+                let sign = if t.contribution >= 0.0 { '+' } else { '-' };
+                write!(out, "{sign}{fname}")?;
+            }
+        }
+    }
+    if target_note {
+        sep(out)?;
+        out.write_str("target score")?;
+    }
+    if committed {
+        sep(out)?;
+        out.write_str("committed")?;
+    } else if has_cooldown {
+        sep(out)?;
+        out.write_str("cooldown")?;
+    }
+    if any_detail {
+        out.write_char(')')?;
+    }
+    Ok(())
 }

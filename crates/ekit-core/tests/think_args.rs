@@ -97,7 +97,7 @@ fn as_candidates(cands: &[NpcCandidates]) -> (Vec<CandidateRun>, Vec<Candidate>)
                     action_id: NO_ID,
                     score: c.target_scores[t],
                     features: fs,
-                    reserved: 0,
+                    token_slot_id: 0,
                 });
             }
         }
@@ -255,7 +255,7 @@ fn candidates_go_past_32_and_can_be_for_one_verb() {
             action_id: NO_ID,
             score: 0.0,
             features: [5.0 + i as f32 * 0.01, 1.0, 0.0, 0.0],
-            reserved: 0,
+            token_slot_id: 0,
         })
         .collect();
     list[150].features[0] = 0.1; // the nearest, deep in the list
@@ -319,7 +319,7 @@ fn a_bad_candidate_list_fails_the_whole_call() {
         Err(CoreError::LengthMismatch { .. })
     ));
     let mut bad = list;
-    bad[1].reserved = 1;
+    bad[1].token_slot_id = 1;
     let ok = [
         CandidateRun { first: 0, count: 1 },
         CandidateRun { first: 2, count: 2 },

@@ -57,7 +57,7 @@ fn recording(ticks: u64) -> Vec<u8> {
                     action_id: NO_ID,
                     score: f(-0.5, 0.5),
                     features: [f(0.0, 2.0), f(0.0, 1.0), 0.0, 0.0],
-                    reserved: 0,
+                    token_slot_id: 0,
                 });
             }
             runs.push(CandidateRun {

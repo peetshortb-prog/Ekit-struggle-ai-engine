@@ -64,7 +64,7 @@ fn main() {
             action_id: NO_ID,
             score: (i % 7) as f32 * 0.1,
             features: [(i % 5) as f32, (i % 3) as f32, 0.0, 0.0],
-            reserved: 0,
+            token_slot_id: 0,
         })
         .collect();
     let runs: Vec<CandidateRun> = (0..ROWS)
@@ -193,6 +193,8 @@ fn main() {
                 after: &opts,
                 out_candidate: Some(&chosen),
                 modes: None,
+                squad: None,
+                routine: None,
                 report: &opts_rep,
             })
             .unwrap()

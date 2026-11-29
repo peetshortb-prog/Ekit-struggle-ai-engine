@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.6.0",
+  "suite_version": "2.7.0",
   "id": "replay/format13-modes",
   "kind": "replay",
   "description": "The format6-modes calls in format 13: RECM records in frames.",
