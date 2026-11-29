@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "adapter_reject/schema-mismatch",
   "kind": "adapter_reject",
   "description": "An observation adapter the loader must refuse.",

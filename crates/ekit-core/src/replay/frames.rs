@@ -52,8 +52,10 @@ pub(crate) fn is_check_frame(body: &[u8]) -> bool {
     };
     w(0) == Some(FRAME_MARKER) && w(1) == Some(MARKER_CHECK)
 }
-/// Most sections a frame may hold.
-pub(crate) const MAX_SECTIONS: usize = 16;
+/// Most sections a frame may hold in format 15+.
+pub(crate) const MAX_SECTIONS: usize = 18;
+/// Most sections a format-13 or format-14 frame may hold.
+pub(crate) const MAX_SECTIONS_V14: usize = 16;
 /// A zero run may reach at most this many words past its base section.
 const RUN_PAST_BASE: usize = 64;
 /// Most words a payload byte can yield past its base (`spec/replay-v13.md`
@@ -220,7 +222,7 @@ impl<'a, S: Sink> FrameWriter<'a, S> {
     /// The next section: these words.
     pub(crate) fn sec(&mut self, words: &[u32]) {
         let s = self.sections;
-        assert!(s < MAX_SECTIONS, "a frame has at most 16 sections");
+        assert!(s < MAX_SECTIONS, "a frame has at most 18 sections");
         encode_section(&mut self.out, words, &mut self.bases[s]);
         self.sections += 1;
     }
@@ -475,6 +477,7 @@ pub(crate) struct FrameReader {
     /// Record words the file may still decode to.
     budget: usize,
     record_len: RecordLen,
+    max_sections: usize,
 }
 
 /// One decoded frame.
@@ -654,12 +657,20 @@ fn decode_section(
 impl FrameReader {
     /// A reader of a file's frames; `record_len` gives a record's words from
     /// its head (format 12's count).
+    #[cfg(test)]
     pub(crate) fn new(record_len: RecordLen) -> Self {
+        Self::with_max_sections(record_len, MAX_SECTIONS)
+    }
+
+    /// A reader enforcing at most `max_sections` sections per frame
+    /// (format 13/14 caps at 16; format 15 allows up to 18).
+    pub(crate) fn with_max_sections(record_len: RecordLen, max_sections: usize) -> Self {
         Self {
             bases: Bases::default(),
             seen_key: false,
             budget: MAX_FILE_WORDS,
             record_len,
+            max_sections: max_sections.min(MAX_SECTIONS),
         }
     }
 
@@ -712,8 +723,12 @@ impl FrameReader {
         let mut words = Vec::new();
         let mut s = 0;
         while !src.is_empty() {
-            if s == MAX_SECTIONS {
-                return Err("frame has more than 16 sections");
+            if s >= self.max_sections {
+                return Err(if self.max_sections <= MAX_SECTIONS_V14 {
+                    "frame has more than 16 sections"
+                } else {
+                    "frame has more than 18 sections"
+                });
             }
             decode_section(&mut src, &mut bases[s], &mut words, &mut room)?;
             s += 1;

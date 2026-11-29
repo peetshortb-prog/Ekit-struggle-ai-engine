@@ -191,6 +191,10 @@ fn check_call(c: &EktReplayCall, rec: &ReplayRecord, at: &str) {
         (rec.routine.is_some(), EKT_REPLAY_RECORD_ROUTINE),
         (!rec.perception.is_empty(), EKT_REPLAY_RECORD_PERCEPTION),
         (fixed, EKT_REPLAY_RECORD_FIXED_POINT),
+        (
+            t.is_some_and(|t| t.extra_target_count > 0),
+            EKT_REPLAY_RECORD_TARGET_SIDE,
+        ),
     ]
     .iter()
     .filter(|(on, _)| *on)
@@ -505,4 +509,80 @@ fn the_conformance_replays_read_back_to_the_checked_digest() {
     }
     assert!(opened >= 20, "{opened} of {} opened", files.len());
     assert!(digested >= 15, "{digested} digests compared");
+}
+
+#[test]
+fn replay_reader_marks_format15_target_side_in_flags_and_left_out() {
+    let mut btxt = String::from(
+        "brain_version = 1\n\
+         schema_version = 1\n\
+         min_format = 20\n\
+         confidence_threshold = 0.0\n\
+         safe_action = hold\n\
+         survive_action = hold\n\
+         features = dist\n\
+         target_features = tf0, tf1, tf2, tf3, tf4, tf5\n\
+         action hold\n\
+           bias 0.0\n\
+         action strike\n\
+           bias 0.1\n\
+           target tf5 1.0\n",
+    );
+    btxt.push_str("  feature dist 0.2\n");
+    let brain = Brain::from_text(&btxt).unwrap();
+    let ad =
+        ObservationAdapter::from_text("schema_version = 1\nmap dist -> dist\n", &brain).unwrap();
+    let mut th = CpuThinker::new(&brain, 2, 0).unwrap();
+    let mut npc = NpcCandidates {
+        npc_id: 1,
+        legal_count: 2,
+        target_mask: 0b1,
+        ..NpcCandidates::default()
+    };
+    npc.legal_verbs[..2].copy_from_slice(&[0, 1]);
+    npc.target_ids[0] = 9;
+    let npcs = [npc];
+    let row_extra = vec![0.5f32; 32 * 2];
+    let extra = ekit_core::ExtraTargetFeatures {
+        count: 2,
+        row_features: &row_extra,
+        cand_features: &[],
+    };
+    let inputs = [1.0f32];
+    let before = [Decision {
+        verb_id: NO_ID,
+        action_id: NO_ID,
+        target_id: NO_ID,
+        waypoint_id: NO_ID,
+        score: 0.0,
+    }];
+    let mut after = before;
+    let rep = th
+        .think(
+            &brain,
+            ThinkArgs::new(&npcs, &inputs[..])
+                .adapter(&ad, 1)
+                .state_version(1)
+                .with_extra_target_features(extra),
+            ThinkOut::new(&mut after),
+        )
+        .unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 20, 2).unwrap();
+    log.record_think(
+        &ThinkCall::new(1, &inputs[..], 1, &npcs, &before, &after, &rep)
+            .extra_target_features(extra),
+    )
+    .unwrap();
+    let bytes = log.to_bytes();
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 15);
+
+    let mut r = ptr::null_mut();
+    assert_eq!(
+        unsafe { ekt_replay_reader_open_memory(bytes.as_ptr(), bytes.len(), &mut r) },
+        EktStatus::Ok
+    );
+    let r = Reader(r);
+    let call = next(&r).expect("one recorded call");
+    assert_ne!(call.flags & EKT_REPLAY_RECORD_TARGET_SIDE, 0);
+    assert_ne!(call.left_out & EKT_REPLAY_RECORD_TARGET_SIDE, 0);
 }

@@ -99,8 +99,16 @@
 // Maximum verbs in one NPC's legal list (`EktNpcCandidates::legal_verbs`).
 #define EKT_MAX_LEGAL_VERBS 64
 
-// Maximum per-target features a brain may declare.
+// Maximum per-target features a brain may declare in inline `EktNpcCandidates`
+// / `EktCandidate` storage.
 #define EKT_MAX_TARGET_FEATURES 4
+
+// Maximum total target features a Format 20 brain may declare (`4` inline
+// plus up to `12` via `EktTargetFeaturesExtra`).
+#define EKT_MAX_TOTAL_TARGET_FEATURES 16
+
+// Maximum extra side-array target features supplied via `EktTargetFeaturesExtra`.
+#define EKT_MAX_SIDE_TARGET_FEATURES 12
 
 // Floats in `EktNpcCandidates::target_features`: `EKT_MAX_TARGETS *
 // EKT_MAX_TARGET_FEATURES`; feature `k` of target slot `t` is at
@@ -197,6 +205,9 @@
 
 // `EktThinkReport::think_options`: the call read fixed-point rows.
 #define EKT_THINK_OPTION_FIXED_POINT 4
+
+// `EktThinkReport::think_options`: the call passed extra side-array target features.
+#define EKT_THINK_OPTION_TARGET_SIDE 32
 
 // `EktWhy::version` this library writes.
 #define EKT_WHY_VERSION 1
@@ -653,6 +664,11 @@
 // converted them to `float`; the recorded integers are not handed back in
 // this version: also in `left_out`.
 #define EKT_REPLAY_RECORD_FIXED_POINT 1024
+
+// `EktReplayCall::flags`: the call carried extra side-array target features
+// (`THINK_TARGET_SIDE`, format 15; not handed back in this version: also in
+// `left_out`).
+#define EKT_REPLAY_RECORD_TARGET_SIDE 2048
 
 #if !defined(EKT_CORE_H)
 // Result code of every C entry point.
@@ -1227,6 +1243,61 @@ typedef struct EktExplainReport {
   uint32_t reserved_tail[4];
 } EktExplainReport;
 
+// Query struct passed to `ekt_explain_target` (experimental).
+typedef struct EktExplainTarget {
+  // Must be `sizeof(EktExplainTarget)`.
+  uint32_t struct_size;
+  // Verb/action id (`0..action_count`).
+  uint32_t action_id;
+  // Style id (`0..style_count`, e.g. `EktWhy::row_style`).
+  uint32_t style_id;
+  // Target id (`target_ids[slot]` or `candidate.id`, echoed in report).
+  uint32_t target_id;
+  // Base game-supplied score for this target.
+  float target_score;
+  // First 4 inline target feature values (`EKT_MAX_TARGET_FEATURES`).
+  float target_features[EKT_MAX_TARGET_FEATURES];
+  // Number of extra target features at `extra_features` (`0..=12`).
+  uint32_t extra_count;
+  // NULL when `extra_count == 0`, else pointer to `extra_count` floats (`4..tf`).
+  const float *extra_features;
+  // Must be 0.
+  uint64_t reserved[2];
+} EktExplainTarget;
+
+// One target feature's contribution for `ekt_explain_target` (experimental).
+typedef struct EktExplainTargetFeature {
+  // Target feature id (`0..tf`).
+  uint32_t feature_id;
+  // Raw target input value.
+  float value;
+  // Value after the verb's `target_curve` (or `value` when uncurved).
+  float response;
+  // Weight on this target feature for `(style_id, action_id)`.
+  float weight;
+  // `weight * response` (0 when `weight == 0`).
+  float contribution;
+} EktExplainTargetFeature;
+
+// Per-target breakdown written by `ekt_explain_target` (experimental).
+typedef struct EktExplainTargetReport {
+  // Caller sets to `sizeof(EktExplainTargetReport)` (or larger); library writes its size.
+  uint32_t struct_size;
+  uint32_t action_id;
+  uint32_t style_id;
+  uint32_t target_id;
+  float target_score;
+  // Sum of `target_score` and every `features[0..count].contribution` (0 when non-finite).
+  float target_term;
+  // Entries filled in `features` (`brain` target feature count, `0..=16`).
+  uint32_t count;
+  // Written as 0.
+  uint32_t reserved0;
+  struct EktExplainTargetFeature features[EKT_MAX_TOTAL_TARGET_FEATURES];
+  // Written as 0.
+  uint64_t reserved[2];
+} EktExplainTargetReport;
+
 #if !defined(EKT_CORE_H)
 // One NPC row's mode after a think call (`EktThinkArgs::out_modes`). Store
 // it
@@ -1522,6 +1593,26 @@ typedef struct EktWhy {
 } EktWhy;
 #endif
 
+#if !defined(EKT_CORE_H)
+// Side arrays of extra target features (`4..16`, for brains declaring 5 to 16
+// `target_features`; passed via `EktThinkArgs::target_features_extra`).
+//
+// `struct_size` must be `sizeof(EktTargetFeaturesExtra)`. `count` is the
+// number of extra target features per slot/candidate (`0..=12`, and at
+// least `brain_target_features - 4`). `row_features` holds
+// `batch_rows * 32 * count` floats in `[row][slot][extra_idx]` order (`NULL`
+// when empty or scoring candidate runs), and `cand_features` holds
+// `candidate_count * count` floats in `[candidate][extra_idx]` order (`NULL`
+// when empty). `reserved` must be 0.
+typedef struct EktTargetFeaturesExtra {
+  uint32_t struct_size;
+  uint32_t count;
+  const float *row_features;
+  const float *cand_features;
+  uint64_t reserved[4];
+} EktTargetFeaturesExtra;
+#endif
+
 #if (!defined(EKT_CORE_H) && !defined(EKT_POINTER_32))
 // Everything one `ekt_think` call reads and where it writes. Start from
 // `EKT_THINK_ARGS_INIT` (or zero it and set `struct_size =
@@ -1619,8 +1710,11 @@ typedef struct EktThinkArgs {
   // `EKT_STATUS_OK`; `ekt_think_range` writes only its range's entries.
   // Changes no decision and sets no `think_options` bit.
   struct EktModeState *out_modes;
+  // NULL (off), or side arrays of extra target features (`4..16`) for
+  // Format 20 brains. Sets `EKT_THINK_OPTION_TARGET_SIDE`.
+  const struct EktTargetFeaturesExtra *target_features_extra;
   // Must be 0.
-  uint64_t reserved2[5];
+  uint64_t reserved3[4];
 } EktThinkArgs;
 #endif
 
@@ -1664,7 +1758,10 @@ typedef struct EktThinkArgs {
   struct EktModeState *out_modes;
   // Must be 0.
   uint32_t out_modes_pad;
-  uint64_t reserved2[5];
+  const struct EktTargetFeaturesExtra *target_features_extra;
+  // Must be 0.
+  uint32_t target_features_extra_pad;
+  uint64_t reserved3[4];
 } EktThinkArgs;
 #endif
 
@@ -3325,6 +3422,24 @@ enum EktStatus ekt_explain_mode(const struct EktBrain *brain,
                                 char *buf,
                                 size_t buf_len,
                                 size_t *out_len);
+
+// Why each target feature contributed what it did for one `(style, action, target)`
+// (`ekt_explain_target`, experimental).
+//
+// Pass `query` with `struct_size = sizeof(EktExplainTarget)`, the target's
+// `target_score`, its first 4 `target_features`, and `extra_count` /
+// `extra_features` when the brain declares `5..=16` target features.
+// `out_report->struct_size` must be `>= sizeof(EktExplainTargetReport)`.
+// Under utility scoring, `target_score` plus `features[0..count].contribution`
+// equals `out_report->target_term` (matching `EktWhyVerb::target_term`).
+//
+// # Safety
+// `brain`, `query`, and `out_report` must be valid aligned pointers;
+// `query->extra_features` NULL when `extra_count == 0` else valid for
+// `extra_count` float reads.
+enum EktStatus ekt_explain_target(const struct EktBrain *brain,
+                                  const struct EktExplainTarget *query,
+                                  struct EktExplainTargetReport *out_report);
 
 // Every row's mode after the thinker's last decision call
 // (`ekt_thinker_think_cpu`, `_life`, `_compact` or `_gpu`; threads
@@ -6491,6 +6606,14 @@ EKT_LAYOUT(offsetof(EktWhy, terms) == 288);
 EKT_LAYOUT(offsetof(EktWhy, vetoes) == 928);
 EKT_LAYOUT(offsetof(EktWhy, reserved_tail) == 1184);
 
+EKT_LAYOUT64(sizeof(EktTargetFeaturesExtra) == 56);
+EKT_LAYOUT64(EKT_ALIGNOF(EktTargetFeaturesExtra) == 8);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, struct_size) == 0);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, count) == 4);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, row_features) == 8);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, cand_features) == 16);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, reserved) == 24);
+
 EKT_LAYOUT64(sizeof(EktThinkArgs) == 256);
 EKT_LAYOUT64(EKT_ALIGNOF(EktThinkArgs) == 8);
 EKT_LAYOUT64(offsetof(EktThinkArgs, struct_size) == 0);
@@ -6521,14 +6644,17 @@ EKT_LAYOUT64(offsetof(EktThinkArgs, out_why) == 184);
 EKT_LAYOUT64(offsetof(EktThinkArgs, flags) == 192);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_row_status) == 200);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_modes) == 208);
-EKT_LAYOUT64(offsetof(EktThinkArgs, reserved2) == 216);
+EKT_LAYOUT64(offsetof(EktThinkArgs, target_features_extra) == 216);
+EKT_LAYOUT64(offsetof(EktThinkArgs, reserved3) == 224);
 EKT_LAYOUT32(sizeof(EktThinkArgs) == 176);
 EKT_LAYOUT32(offsetof(EktThinkArgs, flags) == 112);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_row_status) == 120);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_row_status_pad) == 124);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_modes) == 128);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_modes_pad) == 132);
-EKT_LAYOUT32(offsetof(EktThinkArgs, reserved2) == 136);
+EKT_LAYOUT32(offsetof(EktThinkArgs, target_features_extra) == 136);
+EKT_LAYOUT32(offsetof(EktThinkArgs, target_features_extra_pad) == 140);
+EKT_LAYOUT32(offsetof(EktThinkArgs, reserved3) == 144);
 
 EKT_LAYOUT(sizeof(EktExplainTerm) == 24);
 EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTerm) == 4);
@@ -6570,6 +6696,39 @@ EKT_LAYOUT(offsetof(EktExplainReport, mode_from_id) == 40);
 EKT_LAYOUT(offsetof(EktExplainReport, mode_transition) == 44);
 EKT_LAYOUT(offsetof(EktExplainReport, mode_age_pulses) == 48);
 EKT_LAYOUT(offsetof(EktExplainReport, reserved_tail) == 52);
+
+EKT_LAYOUT(sizeof(EktExplainTargetFeature) == 20);
+EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTargetFeature) == 4);
+EKT_LAYOUT(offsetof(EktExplainTargetFeature, feature_id) == 0);
+EKT_LAYOUT(offsetof(EktExplainTargetFeature, value) == 4);
+EKT_LAYOUT(offsetof(EktExplainTargetFeature, response) == 8);
+EKT_LAYOUT(offsetof(EktExplainTargetFeature, weight) == 12);
+EKT_LAYOUT(offsetof(EktExplainTargetFeature, contribution) == 16);
+
+EKT_LAYOUT64(sizeof(EktExplainTarget) == 64);
+EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTarget) == 8);
+EKT_LAYOUT64(offsetof(EktExplainTarget, struct_size) == 0);
+EKT_LAYOUT64(offsetof(EktExplainTarget, action_id) == 4);
+EKT_LAYOUT64(offsetof(EktExplainTarget, style_id) == 8);
+EKT_LAYOUT64(offsetof(EktExplainTarget, target_id) == 12);
+EKT_LAYOUT64(offsetof(EktExplainTarget, target_score) == 16);
+EKT_LAYOUT64(offsetof(EktExplainTarget, target_features) == 20);
+EKT_LAYOUT64(offsetof(EktExplainTarget, extra_count) == 36);
+EKT_LAYOUT64(offsetof(EktExplainTarget, extra_features) == 40);
+EKT_LAYOUT64(offsetof(EktExplainTarget, reserved) == 48);
+
+EKT_LAYOUT(sizeof(EktExplainTargetReport) == 368);
+EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTargetReport) == 8);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, struct_size) == 0);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, action_id) == 4);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, style_id) == 8);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, target_id) == 12);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, target_score) == 16);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, target_term) == 20);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, count) == 24);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, reserved0) == 28);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, features) == 32);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, reserved) == 352);
 
 EKT_LAYOUT(sizeof(EktModeState) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktModeState) == 4);

@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "replay/format12-think-candidate-mismatch",
   "kind": "replay",
   "description": "The format12-think file with record 0's chosen candidate index of row 0 changed: the decisions agree, the index does not (first_mismatch_kind 8, candidate).",

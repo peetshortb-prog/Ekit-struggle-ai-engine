@@ -110,7 +110,8 @@
 // Maximum verbs in one NPC's legal list (`EktNpcCandidates::legal_verbs`).
 #define EKT_MAX_LEGAL_VERBS 64
 
-// Maximum per-target features a brain may declare.
+// Maximum per-target features a brain may declare in inline `EktNpcCandidates`
+// / `EktCandidate` storage.
 #define EKT_MAX_TARGET_FEATURES 4
 
 // Floats in `EktNpcCandidates::target_features`: `EKT_MAX_TARGETS *
@@ -905,6 +906,24 @@ typedef struct EktWhy {
   uint32_t reserved_tail[8];
 } EktWhy;
 
+// Side arrays of extra target features (`4..16`, for brains declaring 5 to 16
+// `target_features`; passed via `EktThinkArgs::target_features_extra`).
+//
+// `struct_size` must be `sizeof(EktTargetFeaturesExtra)`. `count` is the
+// number of extra target features per slot/candidate (`0..=12`, and at
+// least `brain_target_features - 4`). `row_features` holds
+// `batch_rows * 32 * count` floats in `[row][slot][extra_idx]` order (`NULL`
+// when empty or scoring candidate runs), and `cand_features` holds
+// `candidate_count * count` floats in `[candidate][extra_idx]` order (`NULL`
+// when empty). `reserved` must be 0.
+typedef struct EktTargetFeaturesExtra {
+  uint32_t struct_size;
+  uint32_t count;
+  const float *row_features;
+  const float *cand_features;
+  uint64_t reserved[4];
+} EktTargetFeaturesExtra;
+
 #if !defined(EKT_POINTER_32)
 // Everything one `ekt_think` call reads and where it writes. Start from
 // `EKT_THINK_ARGS_INIT` (or zero it and set `struct_size =
@@ -1002,8 +1021,11 @@ typedef struct EktThinkArgs {
   // `EKT_STATUS_OK`; `ekt_think_range` writes only its range's entries.
   // Changes no decision and sets no `think_options` bit.
   struct EktModeState *out_modes;
+  // NULL (off), or side arrays of extra target features (`4..16`) for
+  // Format 20 brains. Sets `EKT_THINK_OPTION_TARGET_SIDE`.
+  const struct EktTargetFeaturesExtra *target_features_extra;
   // Must be 0.
-  uint64_t reserved2[5];
+  uint64_t reserved3[4];
 } EktThinkArgs;
 #endif
 
@@ -1047,7 +1069,10 @@ typedef struct EktThinkArgs {
   struct EktModeState *out_modes;
   // Must be 0.
   uint32_t out_modes_pad;
-  uint64_t reserved2[5];
+  const struct EktTargetFeaturesExtra *target_features_extra;
+  // Must be 0.
+  uint32_t target_features_extra_pad;
+  uint64_t reserved3[4];
 } EktThinkArgs;
 #endif
 
@@ -1877,6 +1902,14 @@ EKT_LAYOUT(offsetof(EktWhy, terms) == 288);
 EKT_LAYOUT(offsetof(EktWhy, vetoes) == 928);
 EKT_LAYOUT(offsetof(EktWhy, reserved_tail) == 1184);
 
+EKT_LAYOUT64(sizeof(EktTargetFeaturesExtra) == 56);
+EKT_LAYOUT64(EKT_ALIGNOF(EktTargetFeaturesExtra) == 8);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, struct_size) == 0);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, count) == 4);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, row_features) == 8);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, cand_features) == 16);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, reserved) == 24);
+
 EKT_LAYOUT64(sizeof(EktThinkArgs) == 256);
 EKT_LAYOUT64(EKT_ALIGNOF(EktThinkArgs) == 8);
 EKT_LAYOUT64(offsetof(EktThinkArgs, struct_size) == 0);
@@ -1907,14 +1940,17 @@ EKT_LAYOUT64(offsetof(EktThinkArgs, out_why) == 184);
 EKT_LAYOUT64(offsetof(EktThinkArgs, flags) == 192);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_row_status) == 200);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_modes) == 208);
-EKT_LAYOUT64(offsetof(EktThinkArgs, reserved2) == 216);
+EKT_LAYOUT64(offsetof(EktThinkArgs, target_features_extra) == 216);
+EKT_LAYOUT64(offsetof(EktThinkArgs, reserved3) == 224);
 EKT_LAYOUT32(sizeof(EktThinkArgs) == 176);
 EKT_LAYOUT32(offsetof(EktThinkArgs, flags) == 112);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_row_status) == 120);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_row_status_pad) == 124);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_modes) == 128);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_modes_pad) == 132);
-EKT_LAYOUT32(offsetof(EktThinkArgs, reserved2) == 136);
+EKT_LAYOUT32(offsetof(EktThinkArgs, target_features_extra) == 136);
+EKT_LAYOUT32(offsetof(EktThinkArgs, target_features_extra_pad) == 140);
+EKT_LAYOUT32(offsetof(EktThinkArgs, reserved3) == 144);
 
 EKT_LAYOUT(sizeof(EktModeState) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktModeState) == 4);

@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "think/modes-battle",
   "kind": "think",
   "description": "A brain with modes over 12 pulses of 6 NPCs, the game sending each NPC's mode and age back: transitions in file order (first match fires, one per pulse), '*', 'and', 'not interrupt', 'after', min_stay holding a mode, an interrupt transition ignoring min_stay, mode legal lists narrowing the verbs (a row left with none decides nothing), a mode's style (interrupt_style still wins) and bias. Each call's modes are part of the expectation.",

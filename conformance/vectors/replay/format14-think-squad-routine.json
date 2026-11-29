@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "replay/format14-think-squad-routine",
   "kind": "replay",
   "description": "A format-14 replay holding a RECT record with THINK_SQUAD (64), THINK_ROUTINE (128), SharedTokenBoard claims, OrderBoard slots, and Candidate::token_slot_id: re-decides squad roles, per-target token claims, routine needs, and decisions bit for bit.",

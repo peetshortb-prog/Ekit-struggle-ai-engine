@@ -294,6 +294,12 @@ struct EktWhy size=1216 align=4
   EktWhy.terms @288
   EktWhy.vetoes @928
   EktWhy.reserved_tail @1184
+struct EktTargetFeaturesExtra size=56 align=8
+  EktTargetFeaturesExtra.struct_size @0
+  EktTargetFeaturesExtra.count @4
+  EktTargetFeaturesExtra.row_features @8
+  EktTargetFeaturesExtra.cand_features @16
+  EktTargetFeaturesExtra.reserved @24
 struct EktThinkArgs size=256 align=8
   EktThinkArgs.struct_size @0
   EktThinkArgs.batch_rows @4
@@ -323,7 +329,8 @@ struct EktThinkArgs size=256 align=8
   EktThinkArgs.flags @192
   EktThinkArgs.out_row_status @200
   EktThinkArgs.out_modes @208
-  EktThinkArgs.reserved2 @216
+  EktThinkArgs.target_features_extra @216
+  EktThinkArgs.reserved3 @224
 struct EktExplainTerm size=24 align=4
   EktExplainTerm.input @0
   EktExplainTerm.feature @4
@@ -359,6 +366,33 @@ struct EktExplainReport size=68 align=4
   EktExplainReport.mode_transition @44
   EktExplainReport.mode_age_pulses @48
   EktExplainReport.reserved_tail @52
+struct EktExplainTargetFeature size=20 align=4
+  EktExplainTargetFeature.feature_id @0
+  EktExplainTargetFeature.value @4
+  EktExplainTargetFeature.response @8
+  EktExplainTargetFeature.weight @12
+  EktExplainTargetFeature.contribution @16
+struct EktExplainTarget size=64 align=8
+  EktExplainTarget.struct_size @0
+  EktExplainTarget.action_id @4
+  EktExplainTarget.style_id @8
+  EktExplainTarget.target_id @12
+  EktExplainTarget.target_score @16
+  EktExplainTarget.target_features @20
+  EktExplainTarget.extra_count @36
+  EktExplainTarget.extra_features @40
+  EktExplainTarget.reserved @48
+struct EktExplainTargetReport size=368 align=8
+  EktExplainTargetReport.struct_size @0
+  EktExplainTargetReport.action_id @4
+  EktExplainTargetReport.style_id @8
+  EktExplainTargetReport.target_id @12
+  EktExplainTargetReport.target_score @16
+  EktExplainTargetReport.target_term @20
+  EktExplainTargetReport.count @24
+  EktExplainTargetReport.reserved0 @28
+  EktExplainTargetReport.features @32
+  EktExplainTargetReport.reserved @352
 struct EktModeState size=32 align=4
   EktModeState.mode_id @0
   EktModeState.mode_age_pulses @4

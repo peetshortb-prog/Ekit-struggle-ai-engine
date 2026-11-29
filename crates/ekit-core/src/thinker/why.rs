@@ -8,11 +8,11 @@ use super::{
     eff_clock, CpuThinker, NpcCandidates, RowStatus, TraceReason, MAX_TARGET_FEATURES, NO_ID,
 };
 use crate::brain::{
-    consideration_factor, Brain, RULE_ACTION, RULE_CONSIDER, RULE_COOLDOWN, RULE_MIN_COMMIT,
-    RULE_TERM,
+    consideration_factor, Brain, MAX_TOTAL_TARGET_FEATURES, RULE_ACTION, RULE_CONSIDER,
+    RULE_COOLDOWN, RULE_MIN_COMMIT, RULE_TERM,
 };
 
-use super::args::{CandidateSet, OUTCOME_FAILED};
+use super::args::{CandidateSet, ExtraTargetFeatures, OUTCOME_FAILED};
 
 /// Layout version of [`Why`] written in [`Why::version`].
 pub const WHY_VERSION: u32 = 1;
@@ -232,6 +232,7 @@ pub(super) struct RowCtx<'a> {
     pub cand: &'a NpcCandidates,
     pub outcome: u32,
     pub cset: Option<&'a CandidateSet<'a>>,
+    pub extra: Option<ExtraTargetFeatures<'a>>,
     pub decided: bool,
     pub action_id: u32,
     pub target_id: u32,
@@ -346,7 +347,7 @@ impl CpuThinker {
             vb.term_first = nt as u32;
             vb.rule_id = map.span(RULE_ACTION, v as u32, 0).0;
             // The verb's target or candidate, as the call chose it.
-            let (tid, ci, tterm) = self.verb_target(brain, r, v, cand, x.cset);
+            let (tid, ci, tterm) = self.verb_target(brain, r, v, cand, x.cset, x.extra);
             vb.target_id = tid;
             vb.candidate_index = ci;
             if cons {
@@ -519,19 +520,31 @@ impl CpuThinker {
         v: usize,
         cand: &NpcCandidates,
         cset: Option<&CandidateSet<'_>>,
+        extra: Option<ExtraTargetFeatures<'_>>,
     ) -> (u32, u32, f32) {
         let a = brain.action_count() as usize;
         let style = u32::from(self.row_style[r]);
-        let tf = brain.target_feature_names().len().min(MAX_TARGET_FEATURES);
+        let tf = brain
+            .target_feature_names()
+            .len()
+            .min(MAX_TOTAL_TARGET_FEATURES);
         let tw = brain
             .target_weights_styled(style)
             .and_then(|t| t.get(v * tf..(v + 1) * tf))
             .unwrap_or(&[]);
-        let term = |score: f32, feats: &[f32]| {
+        let term = |score: f32, feats: &[f32], cand_idx: Option<usize>, slot_idx: usize| {
             let mut t = score;
             for (k, &wk) in tw.iter().enumerate() {
                 if wk != 0.0 {
-                    let x = feats[k];
+                    let x = if k < MAX_TARGET_FEATURES {
+                        feats[k]
+                    } else {
+                        match (extra, cand_idx) {
+                            (Some(ex), Some(ci)) => ex.cand_val(ci, k),
+                            (Some(ex), None) => ex.row_val(r, slot_idx, k),
+                            (None, _) => 0.0,
+                        }
+                    };
                     let x = brain
                         .target_curve(v as u32, k as u32)
                         .map_or(x, |c| c.apply(x));
@@ -548,8 +561,13 @@ impl CpuThinker {
             Some(cs) => match self.best_c[r * a + v] {
                 u16::MAX => (NO_ID, NO_ID, 0.0),
                 i => {
+                    let first = cs.runs[r].first as usize;
                     let c = &cs.row(r)[i as usize];
-                    (c.id, u32::from(i), term(c.score, &c.features))
+                    (
+                        c.id,
+                        u32::from(i),
+                        term(c.score, &c.features, Some(first + i as usize), 0),
+                    )
                 }
             },
             None => match self.best_t[r * a + v] {
@@ -558,7 +576,11 @@ impl CpuThinker {
                     let t = t as usize;
                     let fs =
                         &cand.target_features[t * MAX_TARGET_FEATURES..][..MAX_TARGET_FEATURES];
-                    (cand.target_ids[t], NO_ID, term(cand.target_scores[t], fs))
+                    (
+                        cand.target_ids[t],
+                        NO_ID,
+                        term(cand.target_scores[t], fs, None, t),
+                    )
                 }
             },
         }

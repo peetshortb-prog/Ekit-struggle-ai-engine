@@ -466,6 +466,14 @@ EKT_LAYOUT(offsetof(EktWhy, terms) == 288);
 EKT_LAYOUT(offsetof(EktWhy, vetoes) == 928);
 EKT_LAYOUT(offsetof(EktWhy, reserved_tail) == 1184);
 
+EKT_LAYOUT64(sizeof(EktTargetFeaturesExtra) == 56);
+EKT_LAYOUT64(EKT_ALIGNOF(EktTargetFeaturesExtra) == 8);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, struct_size) == 0);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, count) == 4);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, row_features) == 8);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, cand_features) == 16);
+EKT_LAYOUT64(offsetof(EktTargetFeaturesExtra, reserved) == 24);
+
 EKT_LAYOUT64(sizeof(EktThinkArgs) == 256);
 EKT_LAYOUT64(EKT_ALIGNOF(EktThinkArgs) == 8);
 EKT_LAYOUT64(offsetof(EktThinkArgs, struct_size) == 0);
@@ -496,14 +504,17 @@ EKT_LAYOUT64(offsetof(EktThinkArgs, out_why) == 184);
 EKT_LAYOUT64(offsetof(EktThinkArgs, flags) == 192);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_row_status) == 200);
 EKT_LAYOUT64(offsetof(EktThinkArgs, out_modes) == 208);
-EKT_LAYOUT64(offsetof(EktThinkArgs, reserved2) == 216);
+EKT_LAYOUT64(offsetof(EktThinkArgs, target_features_extra) == 216);
+EKT_LAYOUT64(offsetof(EktThinkArgs, reserved3) == 224);
 EKT_LAYOUT32(sizeof(EktThinkArgs) == 176);
 EKT_LAYOUT32(offsetof(EktThinkArgs, flags) == 112);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_row_status) == 120);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_row_status_pad) == 124);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_modes) == 128);
 EKT_LAYOUT32(offsetof(EktThinkArgs, out_modes_pad) == 132);
-EKT_LAYOUT32(offsetof(EktThinkArgs, reserved2) == 136);
+EKT_LAYOUT32(offsetof(EktThinkArgs, target_features_extra) == 136);
+EKT_LAYOUT32(offsetof(EktThinkArgs, target_features_extra_pad) == 140);
+EKT_LAYOUT32(offsetof(EktThinkArgs, reserved3) == 144);
 
 EKT_LAYOUT(sizeof(EktExplainTerm) == 24);
 EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTerm) == 4);
@@ -545,6 +556,39 @@ EKT_LAYOUT(offsetof(EktExplainReport, mode_from_id) == 40);
 EKT_LAYOUT(offsetof(EktExplainReport, mode_transition) == 44);
 EKT_LAYOUT(offsetof(EktExplainReport, mode_age_pulses) == 48);
 EKT_LAYOUT(offsetof(EktExplainReport, reserved_tail) == 52);
+
+EKT_LAYOUT(sizeof(EktExplainTargetFeature) == 20);
+EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTargetFeature) == 4);
+EKT_LAYOUT(offsetof(EktExplainTargetFeature, feature_id) == 0);
+EKT_LAYOUT(offsetof(EktExplainTargetFeature, value) == 4);
+EKT_LAYOUT(offsetof(EktExplainTargetFeature, response) == 8);
+EKT_LAYOUT(offsetof(EktExplainTargetFeature, weight) == 12);
+EKT_LAYOUT(offsetof(EktExplainTargetFeature, contribution) == 16);
+
+EKT_LAYOUT64(sizeof(EktExplainTarget) == 64);
+EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTarget) == 8);
+EKT_LAYOUT64(offsetof(EktExplainTarget, struct_size) == 0);
+EKT_LAYOUT64(offsetof(EktExplainTarget, action_id) == 4);
+EKT_LAYOUT64(offsetof(EktExplainTarget, style_id) == 8);
+EKT_LAYOUT64(offsetof(EktExplainTarget, target_id) == 12);
+EKT_LAYOUT64(offsetof(EktExplainTarget, target_score) == 16);
+EKT_LAYOUT64(offsetof(EktExplainTarget, target_features) == 20);
+EKT_LAYOUT64(offsetof(EktExplainTarget, extra_count) == 36);
+EKT_LAYOUT64(offsetof(EktExplainTarget, extra_features) == 40);
+EKT_LAYOUT64(offsetof(EktExplainTarget, reserved) == 48);
+
+EKT_LAYOUT(sizeof(EktExplainTargetReport) == 368);
+EKT_LAYOUT64(EKT_ALIGNOF(EktExplainTargetReport) == 8);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, struct_size) == 0);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, action_id) == 4);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, style_id) == 8);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, target_id) == 12);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, target_score) == 16);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, target_term) == 20);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, count) == 24);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, reserved0) == 28);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, features) == 32);
+EKT_LAYOUT(offsetof(EktExplainTargetReport, reserved) == 352);
 
 EKT_LAYOUT(sizeof(EktModeState) == 32);
 EKT_LAYOUT64(EKT_ALIGNOF(EktModeState) == 4);

@@ -179,8 +179,8 @@ fn every_committed_replay_upgrades_and_expands_to_the_same_records() {
         let v = version(bytes);
         let old = ReplayFile::from_bytes(bytes).unwrap();
         let up = upgrade_replay(bytes).unwrap();
-        let expected_up = if v == REPLAY_FORMAT_VERSION {
-            REPLAY_FORMAT_VERSION
+        let expected_up = if matches!(v, 14 | REPLAY_FORMAT_VERSION) {
+            v
         } else {
             13
         };
@@ -188,13 +188,13 @@ fn every_committed_replay_upgrades_and_expands_to_the_same_records() {
         let compact = ReplayFile::from_bytes(&up).unwrap();
         same_records(&old, &compact, name);
         // Back to an older format, and up again: the same file (unless a think
-        // record carries format-14 squad/routine sections, which format 12
-        // cannot hold).
-        let has_v14_think = old
-            .records
-            .iter()
-            .any(|r| r.think.is_some() && (r.squad.is_some() || r.routine.is_some()));
-        if has_v14_think {
+        // record carries format-14/15 extensions, which format 12 cannot hold).
+        let has_ext_think = old.records.iter().any(|r| {
+            r.think.as_ref().is_some_and(|t| {
+                r.squad.is_some() || r.routine.is_some() || t.extra_target_count > 0
+            })
+        });
+        if has_ext_think {
             let err = expand_replay(&up).unwrap_err().to_string();
             assert!(err.contains("cannot expand to format 12"), "{name}: {err}");
         } else {
@@ -284,10 +284,10 @@ fn a_recorded_battle_is_small_re_decides_and_converts_both_ways() {
     let log = battle(rows, ticks, 1, 128 << 20);
     assert_eq!((log.records(), log.dropped()), (ticks, 0));
     let bytes = log.to_bytes();
-    // Without squad/routine think options, the log writes compact format 13
-    // (format 14 is used when `THINK_SQUAD` or `THINK_ROUTINE` is recorded).
+    // Without squad/routine/side-target think options, the log writes compact format 13
+    // (format 14 for `THINK_SQUAD` / `THINK_ROUTINE`, format 15 for `THINK_TARGET_SIDE`).
     assert_eq!(version(&bytes), 13);
-    assert_eq!(REPLAY_FORMAT_VERSION, 14);
+    assert_eq!(REPLAY_FORMAT_VERSION, 15);
     let per_row = bytes.len() as f64 / (rows as f64 * ticks as f64);
     assert!(per_row < 100.0, "{per_row:.1} bytes a row");
     let file = ReplayFile::from_bytes(&bytes).unwrap();

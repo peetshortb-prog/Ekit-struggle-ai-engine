@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "brain_binary/sample-role",
   "kind": "brain_binary",
   "description": "The shipped sample role. Its binary form (UAEBRN01, format 19), byte for byte (spec/replay-v7.md, 'Binary brain'; the source map in spec/brain-v1.md section 18), and its brain hash (EKIT-BRAINHASH v1).",

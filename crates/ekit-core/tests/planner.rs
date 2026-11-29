@@ -104,11 +104,8 @@ fn the_example_loads_round_trips_and_is_lint_clean() {
     let again = Brain::from_text(&b.to_text().unwrap()).unwrap();
     assert_eq!(again, b);
     let bytes = b.to_bytes();
-    assert_eq!(
-        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-        BRAIN_FORMAT_VERSION
-    );
-    assert_eq!(BRAIN_FORMAT_VERSION, 19);
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 19);
+    assert_eq!(BRAIN_FORMAT_VERSION, 20);
     assert_eq!(Brain::from_bytes(&bytes).unwrap(), b);
     let w = ekit_core::lint::lint(&b);
     let codes: Vec<_> = w.iter().map(|w| w.code).collect();

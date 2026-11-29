@@ -481,6 +481,7 @@ pub fn generate() -> Out {
                 "spec/replay-v12.md".into(),
                 "spec/replay-v13.md".into(),
                 "spec/replay-v14.md".into(),
+                "spec/replay-v15.md".into(),
                 "spec/perception-v1.md".into(),
                 "spec/aihash-v1.md".into(),
             ]),
@@ -2533,6 +2534,15 @@ fn reject_vectors(out: &mut Out) {
             "min_format",
         ),
         (
+            "more-than-16-target-features",
+            base(
+                "target_features = t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16",
+                BODY,
+            )
+            .replacen("min_format = 13", "min_format = 20", 1),
+            "target_features",
+        ),
+        (
             "min-format-zero",
             ok.replace("min_format = 13", "min_format = 0"),
             "min_format",
@@ -2925,6 +2935,17 @@ fn reject_vectors(out: &mut Out) {
     let mut too_new = good.clone();
     // One past the current format, so the vector stays "too new".
     too_new[8..12].copy_from_slice(&(BRAIN_FORMAT_VERSION + 1).to_le_bytes());
+    let f20_side = Brain::from_text(
+        &base("target_features = t0, t1, t2, t3, t4, t5", BODY).replacen(
+            "min_format = 13",
+            "min_format = 20",
+            1,
+        ),
+    )
+    .unwrap()
+    .to_bytes();
+    let mut f19_over_4 = f20_side;
+    f19_over_4[8..12].copy_from_slice(&19u32.to_le_bytes());
     let truncated = good[..good.len() - 4].to_vec();
     let mut trailing = good.clone();
     trailing.push(0);
@@ -2934,7 +2955,8 @@ fn reject_vectors(out: &mut Out) {
     for (name, bytes) in [
         ("binary-bad-magic", bad_magic),
         ("binary-format-8", bad_version),
-        ("binary-format-20", too_new),
+        ("binary-format-21", too_new),
+        ("binary-format-19-over-4-targets", f19_over_4),
         ("binary-truncated", truncated),
         ("binary-trailing-byte", trailing),
         ("binary-nan-weight", nan_weight),
@@ -4510,6 +4532,158 @@ map leadership -> leadership scale=1.0 bias=0.0 default=0.0
     log.to_bytes()
 }
 
+fn brain_16_targets_conformance() -> String {
+    let mut s = String::from(
+        "brain_version = 1\n\
+         schema_version = 1\n\
+         min_format = 20\n\
+         confidence_threshold = 0.0\n\
+         safe_action = hold\n\
+         survive_action = hold\n\
+         features = health, danger, cover\n\
+         styles = calm, fierce\n\
+         target_features = tf0, tf1, tf2, tf3, tf4, tf5, tf6, tf7, tf8, tf9, tf10, tf11, tf12, tf13, tf14, tf15\n\
+         action hold\n\
+           bias 0.0\n\
+         action engage\n\
+           bias 0.25\n\
+           feature health 0.2\n\
+           feature danger -0.1\n",
+    );
+    for k in 0..16 {
+        s.push_str(&format!("  target tf{k} {}\n", 0.05 * (k + 1) as f32));
+    }
+    s.push_str("  target tf15 0.9 curve clamp lo=0 hi=4\n");
+    // Replace duplicate tf15 line cleanly:
+    s = s.replacen(
+        "  target tf15 0.8\n  target tf15 0.9 curve clamp lo=0 hi=4\n",
+        "  target tf15 0.9 curve clamp lo=0 hi=4\n",
+        1,
+    );
+    s.push_str(
+        "style fierce\n  engage bias 0.5\n  engage target tf15 1.25\n  engage target tf4 -0.25\n",
+    );
+    s
+}
+
+fn format15_target_side_replay() -> Vec<u8> {
+    let brain = Brain::from_text(&brain_16_targets_conformance()).unwrap();
+    let ad = ObservationAdapter::from_text(
+        "schema_version = 1\nmap health -> health\nmap danger -> danger\nmap cover -> cover\n",
+        &brain,
+    )
+    .unwrap();
+    let mut th = CpuThinker::new(&brain, 4, 0).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 20, 4).unwrap();
+    let none_dec = || Decision {
+        verb_id: NO_ID,
+        action_id: NO_ID,
+        target_id: NO_ID,
+        waypoint_id: NO_ID,
+        score: 0.0,
+    };
+
+    // Call 1: slot-based row_extra_features.
+    let mut npcs1 = [cand(1, &[0, 1]), cand(2, &[0, 1])];
+    for (r, npc) in npcs1.iter_mut().enumerate() {
+        npc.style_id = r as u32 % 2;
+        npc.target_mask = 0b11;
+        npc.target_ids[0] = 100 + r as u32 * 10;
+        npc.target_ids[1] = 101 + r as u32 * 10;
+        npc.target_scores[0] = 0.2;
+        npc.target_scores[1] = 0.1;
+        npc.target_features[..8].copy_from_slice(&[0.5; 8]);
+    }
+    let inputs1 = [0.8f32, 0.2, 0.5, 0.4, 0.7, 0.1];
+    let mut row_extra1 = vec![0.25f32; 2 * 32 * 12];
+    row_extra1[12 + 11] = 3.0;
+    let ex1 = ekit_core::ExtraTargetFeatures {
+        count: 12,
+        row_features: &row_extra1,
+        cand_features: &[],
+    };
+    let before1 = [none_dec(); 2];
+    let mut after1 = before1;
+    let rep1 = th
+        .think(
+            &brain,
+            ThinkArgs::new(&npcs1, &inputs1[..])
+                .adapter(&ad, 3)
+                .state_version(1)
+                .with_extra_target_features(ex1)
+                .checked(true),
+            ThinkOut::new(&mut after1),
+        )
+        .unwrap();
+    log.record_think(
+        &ekit_core::ThinkCall::new(1, &inputs1[..], 3, &npcs1, &before1, &after1, &rep1)
+            .checked(true)
+            .extra_target_features(ex1),
+    )
+    .unwrap();
+
+    // Call 2: candidate_list + cand_extra_features.
+    let runs2 = [
+        CandidateRun { first: 0, count: 2 },
+        CandidateRun { first: 2, count: 1 },
+    ];
+    let list2 = [
+        Candidate {
+            id: 500,
+            action_id: NO_ID,
+            score: 0.1,
+            features: [0.3, 0.2, 0.1, 0.0],
+            token_slot_id: 0,
+        },
+        Candidate {
+            id: 501,
+            action_id: NO_ID,
+            score: 0.1,
+            features: [0.3, 0.2, 0.1, 0.0],
+            token_slot_id: 0,
+        },
+        Candidate {
+            id: 600,
+            action_id: NO_ID,
+            score: 0.5,
+            features: [0.4, 0.1, 0.2, 0.1],
+            token_slot_id: 0,
+        },
+    ];
+    let mut cand_extra2 = vec![0.1f32; 3 * 12];
+    cand_extra2[12 + 11] = 3.5;
+    let ex2 = ekit_core::ExtraTargetFeatures {
+        count: 12,
+        row_features: &[],
+        cand_features: &cand_extra2,
+    };
+    let inputs2 = [0.6f32, 0.3, 0.4, 0.9, 0.1, 0.8];
+    let before2 = after1;
+    let mut after2 = before2;
+    let mut chosen2 = [NO_ID; 2];
+    let rep2 = th
+        .think(
+            &brain,
+            ThinkArgs::new(&npcs1, &inputs2[..])
+                .adapter(&ad, 3)
+                .state_version(2)
+                .candidates(&runs2, &list2)
+                .with_extra_target_features(ex2)
+                .checked(true),
+            ThinkOut::new(&mut after2).candidate(&mut chosen2),
+        )
+        .unwrap();
+    log.record_think(
+        &ekit_core::ThinkCall::new(2, &inputs2[..], 3, &npcs1, &before2, &after2, &rep2)
+            .candidates(&runs2, &list2)
+            .out_candidate(&chosen2)
+            .checked(true)
+            .extra_target_features(ex2),
+    )
+    .unwrap();
+    log.to_bytes()
+}
+
 fn replay_vectors(out: &mut Out) {
     let brain = Brain::from_text(&curved_sample()).unwrap();
     let ad = ObservationAdapter::from_text(SAMPLE_ADAPTER, &brain).unwrap();
@@ -4774,6 +4948,29 @@ fn replay_vectors(out: &mut Out) {
         "A format-13 compact file whose RECT record sets format-14 flag bit 64 (THINK_SQUAD) is refused with unknown think record flags.",
         &["replay error", "replay format 13"],
         f13_bad_flag,
+    );
+
+    // Format 15: RECT with THINK_TARGET_SIDE (256), side-array slots and candidates (spec/replay-v15.md).
+    let f15 = format15_target_side_replay();
+    replay_vector(
+        out,
+        "format15-think-target-side",
+        "A format-15 replay holding RECT records with THINK_TARGET_SIDE (256), 18-word extended head, row_extra_features and cand_extra_features: re-decides 16-target-feature slot and candidate calls bit for bit.",
+        &["replay format 15", "replay think", "target_features"],
+        f15.clone(),
+    );
+    let mut f14_bad_flag = f15;
+    f14_bad_flag[8..12].copy_from_slice(&14u32.to_le_bytes());
+    let reck_at = f14_bad_flag.len() - 48;
+    let mut pre = f14_bad_flag[..reck_at].to_vec();
+    pre[32..36].fill(0);
+    f14_bad_flag[reck_at + 16..].copy_from_slice(&ekit_core::sha256::sha256(&pre));
+    replay_vector(
+        out,
+        "malformed-format14-think-target-side-flag",
+        "A format-14 file whose RECT record sets format-15 flag bit 256 (THINK_TARGET_SIDE) is refused with unknown think record flags.",
+        &["replay error", "replay format 14"],
+        f14_bad_flag,
     );
 
     for (name, bytes, what) in [
@@ -5069,15 +5266,21 @@ fn binary_vectors(out: &mut Out) {
             considerations_brain("temperature = 0.5"),
             "A considerations brain with a temperature (format 14 fields).",
         ),
+        (
+            "format-20-side-targets",
+            brain_16_targets_conformance(),
+            "A 16-target-feature brain with style overrides using binary brain format 20 and STYLE_SLOT_TARGET_EXT.",
+        ),
     ] {
         let brain = Brain::from_text(&text).unwrap();
         let bytes = brain.to_bytes();
+        let fmt = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
         assert_eq!(Brain::from_bytes(&bytes).unwrap(), brain);
         let id = format!("brain_binary/{name}");
         let v = head(
             &id,
             "brain_binary",
-            &format!("{desc} Its binary form (UAEBRN01, format {BRAIN_FORMAT_VERSION}), byte for byte (spec/replay-v7.md, 'Binary brain'; the source map in spec/brain-v1.md section 18), and its brain hash (EKIT-BRAINHASH v1)."),
+            &format!("{desc} Its binary form (UAEBRN01, format {fmt}), byte for byte (spec/replay-v7.md, 'Binary brain'; the source map in spec/brain-v1.md section 18), and its brain hash (EKIT-BRAINHASH v1)."),
             &["binary brain"],
         )
         .with("brain", Src::Text(text).json())
@@ -5106,6 +5309,7 @@ struct ArgsExt {
     fixed: Option<(u32, Vec<i64>)>,
     runs: Option<(Vec<CandidateRun>, Vec<Candidate>)>,
     outcomes: Option<Vec<u32>>,
+    extra_tf: Option<(usize, Vec<f32>, Vec<f32>)>,
 }
 
 /// Decide `calls` (each with its options) with the reference engine's
@@ -5151,6 +5355,13 @@ fn think_args_vector(
         if let Some(o) = &x.outcomes {
             args = args.outcomes(o);
         }
+        if let Some((count, rf, cf)) = &x.extra_tf {
+            args = args.with_extra_target_features(ekit_core::ExtraTargetFeatures {
+                count: *count,
+                row_features: rf,
+                cand_features: cf,
+            });
+        }
         let res = th.think(&brain, args, ThinkOut::new(&mut dec).candidate(&mut idx));
         let modes = brain.has_modes().then(|| th.row_modes().to_vec());
         let ok = res.is_ok();
@@ -5192,6 +5403,16 @@ fn think_args_vector(
                 "outcomes",
                 Json::Arr(o.iter().map(|&v| Json::from(v)).collect()),
             );
+        }
+        if let Some((count, rf, cf)) = &x.extra_tf {
+            let mut tx = Json::obj().with("count", *count as u32);
+            if !rf.is_empty() {
+                tx.set("row_features", floats_json(rf));
+            }
+            if !cf.is_empty() {
+                tx.set("cand_features", floats_json(cf));
+            }
+            j.set("target_features_extra", tx);
         }
         if ok {
             let mut e = j.get("expect").cloned().unwrap_or_else(Json::obj);
@@ -5461,6 +5682,7 @@ fn args_vectors(out: &mut Out) {
                     fixed: Some((1, raw)),
                     runs: Some(runs),
                     outcomes: Some(outcomes),
+                    extra_tf: None,
                 },
             )
         })
@@ -5480,5 +5702,99 @@ fn args_vectors(out: &mut Out) {
         Src::Text(text),
         Some(SAMPLE_ADAPTER),
         calls,
+    );
+
+    // --- Side-array target features (Format 20, slots and candidate runs).
+    let f20_brain = brain_16_targets_conformance();
+    let f20_ad =
+        "schema_version = 1\nmap health -> health\nmap danger -> danger\nmap cover -> cover\n";
+    let slot_calls: Vec<(Call, ArgsExt)> = (0..2)
+        .map(|p| {
+            let mut cands = Vec::new();
+            let mut rows = Vec::new();
+            let mut row_extra = vec![0.0f32; 4 * 32 * 12];
+            for r in 0..4 {
+                rows.extend([0.7 - 0.1 * r as f32, 0.2 + 0.1 * r as f32, 0.5]);
+                let mut c = cand(400 + r as u32, &[0, 1]);
+                c.style_id = (r as u32 + p as u32) % 2;
+                c.target_mask = 0b111;
+                for s in 0..3 {
+                    c.target_ids[s] = 1000 + r as u32 * 10 + s as u32;
+                    c.target_scores[s] = 0.1 * s as f32;
+                    for k in 0..4 {
+                        c.target_features[s * 4 + k] = 0.25 * (k + 1) as f32;
+                    }
+                    for k in 0..12 {
+                        row_extra[(r * 32 + s) * 12 + k] = 0.05 * ((r + s + k) as f32);
+                    }
+                }
+                row_extra[(r * 32 + ((r + p as usize) % 3)) * 12 + 11] = 2.5;
+                cands.push(c);
+            }
+            (
+                call(200 + p, 3, rows, cands),
+                ArgsExt {
+                    extra_tf: Some((12, row_extra, Vec::new())),
+                    ..ArgsExt::default()
+                },
+            )
+        })
+        .collect();
+    think_args_vector(
+        out,
+        "think/args-target-side-slots",
+        "ekt_think with EktTargetFeaturesExtra for 16 target_features via target slots (including style overrides on tf15 and tf4)",
+        &["target_features", "target", "target curve", "styles"],
+        Src::Text(f20_brain.clone()),
+        Some(f20_ad),
+        slot_calls,
+    );
+
+    let cand_calls: Vec<(Call, ArgsExt)> = (0..2)
+        .map(|p| {
+            let mut cands = Vec::new();
+            let mut rows = Vec::new();
+            let mut runs = Vec::new();
+            let mut list = Vec::new();
+            for r in 0..4 {
+                rows.extend([0.8, 0.3, 0.4]);
+                let mut c = cand(500 + r as u32, &[0, 1]);
+                c.style_id = r as u32 % 2;
+                cands.push(c);
+                let first = list.len() as u32;
+                for i in 0..3u32 {
+                    list.push(Candidate {
+                        id: 2000 + r as u32 * 10 + i,
+                        action_id: NO_ID,
+                        score: 0.1 * i as f32,
+                        features: [0.5, 0.25, 0.1, 0.05],
+                        token_slot_id: 0,
+                    });
+                }
+                runs.push(CandidateRun { first, count: 3 });
+            }
+            let mut cand_extra = vec![0.1f32; list.len() * 12];
+            for r in 0..4 {
+                let win = (r + p as usize) % 3;
+                cand_extra[(r * 3 + win) * 12 + 11] = 3.2;
+            }
+            (
+                call(210 + p, 3, rows, cands),
+                ArgsExt {
+                    runs: Some((runs, list)),
+                    extra_tf: Some((12, Vec::new(), cand_extra)),
+                    ..ArgsExt::default()
+                },
+            )
+        })
+        .collect();
+    think_args_vector(
+        out,
+        "think/args-target-side-candidates",
+        "ekt_think with EktTargetFeaturesExtra for 16 target_features via candidate_runs and cand_features",
+        &["target_features", "candidates", "candidate index"],
+        Src::Text(f20_brain),
+        Some(f20_ad),
+        cand_calls,
     );
 }

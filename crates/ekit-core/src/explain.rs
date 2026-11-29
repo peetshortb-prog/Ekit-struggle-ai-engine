@@ -23,14 +23,14 @@
 
 use crate::brain::{
     consideration_factor, consideration_mod_factor, Brain, Scoring, MAX_LEGAL_VERBS, MAX_TARGETS,
-    MAX_TARGET_FEATURES, NO_ID,
+    MAX_TARGET_FEATURES, MAX_TOTAL_TARGET_FEATURES, NO_ID,
 };
 use crate::error::{CoreError, Result};
 use crate::life::LifeTable;
 use crate::modes::{Condition, ModeState, TransitionCheck};
 use crate::thinker::{
-    CpuThinker, Decision, NpcCandidates, ObservationAdapter, Why, WhyTerm, WHY_TERM_CONSIDER,
-    WHY_VETO_COOLDOWN, WHY_VETO_MIN_COMMIT,
+    CpuThinker, Decision, ExtraTargetFeatures, NpcCandidates, ObservationAdapter, ThinkArgs,
+    ThinkOut, Why, WhyTerm, WHY_TERM_CONSIDER, WHY_VETO_COOLDOWN, WHY_VETO_MIN_COMMIT,
 };
 
 /// One input column times its weight, for one verb.
@@ -137,6 +137,20 @@ pub fn explain_row(
     prev: Decision,
     life: Option<(&LifeTable, u32, u64)>,
 ) -> Result<RowExplanation> {
+    explain_row_with_extra(brain, adapter, raw, cand, prev, life, None)
+}
+
+/// Explain one row with optional side-array target features (for brains
+/// declaring 5 to 16 `target_features`).
+pub fn explain_row_with_extra(
+    brain: &Brain,
+    adapter: Option<&ObservationAdapter>,
+    raw: &[f32],
+    cand: &NpcCandidates,
+    prev: Decision,
+    life: Option<(&LifeTable, u32, u64)>,
+    extra: Option<ExtraTargetFeatures<'_>>,
+) -> Result<RowExplanation> {
     if brain.num_layers() != 1 {
         return Err(CoreError::InvalidBrain(
             "explain needs a one-layer (text) brain",
@@ -153,24 +167,37 @@ pub fn explain_row(
     let mut d = [prev];
     let stride = raw.len();
     let mut table = life.map(|(t, _, _)| t.clone());
-    match (&mut table, life) {
-        (Some(t), Some((_, resident, pulse))) => {
-            thinker.think_batch_life(
-                brain,
-                t,
-                &[resident],
-                pulse,
-                0,
-                adapter,
-                raw,
-                stride,
-                &[sample],
-                &mut d,
-                1,
-            )?;
+    if extra.is_some() || brain.target_feature_names().len() > MAX_TARGET_FEATURES {
+        let samples = [sample];
+        let residents = life.map(|(_, resident, _)| [resident]);
+        let mut args = ThinkArgs::new(&samples, raw).maybe_adapter(adapter, stride);
+        if let (Some(t), Some(res), Some((_, _, pulse))) = (&mut table, &residents, life) {
+            args = args.life(t, res, pulse);
         }
-        _ => {
-            thinker.think_batch(brain, 0, adapter, raw, stride, &[sample], &mut d, 1)?;
+        if let Some(ex) = extra {
+            args = args.with_extra_target_features(ex);
+        }
+        thinker.think(brain, args, ThinkOut::new(&mut d))?;
+    } else {
+        match (&mut table, life) {
+            (Some(t), Some((_, resident, pulse))) => {
+                thinker.think_batch_life(
+                    brain,
+                    t,
+                    &[resident],
+                    pulse,
+                    0,
+                    adapter,
+                    raw,
+                    stride,
+                    &[sample],
+                    &mut d,
+                    1,
+                )?;
+            }
+            _ => {
+                thinker.think_batch(brain, 0, adapter, raw, stride, &[sample], &mut d, 1)?;
+            }
         }
     }
     let probs: Vec<f32> = thinker
@@ -216,7 +243,17 @@ pub fn explain_row(
     let w = brain.layer_weights_styled(style, 0).unwrap_or(&[]);
     let bias = brain.layer_bias_styled(style, 0).unwrap_or(&[]);
     let tw_all = brain.target_weights_styled(style).unwrap_or(&[]);
-    let tf = brain.target_feature_names().len().min(MAX_TARGET_FEATURES);
+    let tf = brain
+        .target_feature_names()
+        .len()
+        .min(MAX_TOTAL_TARGET_FEATURES);
+    let target_feat = |t: usize, k: usize| -> f32 {
+        if k < MAX_TARGET_FEATURES {
+            cand.target_features[t * MAX_TARGET_FEATURES + k]
+        } else {
+            extra.map_or(0.0, |ex| ex.row_val(0, t, k))
+        }
+    };
     let lc = (cand.legal_count as usize).min(MAX_LEGAL_VERBS);
     let legal = |v: usize| {
         cand.legal_verbs[..lc].contains(&(v as u32)) && mode_def.is_none_or(|m| m.allows(v))
@@ -230,7 +267,15 @@ pub fn explain_row(
         let i = resident as usize;
         let mask: Vec<f32> = (0..a).map(|v| if legal(v) { 1.0 } else { 0.0 }).collect();
         if !brain.goals().is_empty() && mask.iter().any(|&m| m > 0.0) {
-            t.goal_pass_one(brain, i, &inputs, cand.interrupt != 0, cand, pulse);
+            t.goal_pass_one(
+                brain,
+                i,
+                &inputs,
+                cand.interrupt != 0,
+                cand,
+                extra.map(|ex| (ex, 0)),
+                pulse,
+            );
             if brain.has_planner() {
                 let mut p = crate::plan::Planner::for_brain(brain)?;
                 let mut rep = crate::plan::PlanReport::default();
@@ -253,6 +298,7 @@ pub fn explain_row(
                 style,
                 &inputs,
                 cand,
+                extra,
                 v,
                 goal[v],
                 memory[v],
@@ -319,7 +365,7 @@ pub fn explain_row(
             let mut term = cand.target_scores[t];
             for (k, &wk) in tw.iter().enumerate() {
                 if wk != 0.0 {
-                    let x = cand.target_features[t * MAX_TARGET_FEATURES + k];
+                    let x = target_feat(t, k);
                     let x = brain
                         .target_curve(v as u32, k as u32)
                         .map_or(x, |c| c.apply(x));
@@ -470,6 +516,111 @@ fn switch_term_of(brain: &Brain, cand: &NpcCandidates, v: usize) -> f32 {
     0.0
 }
 
+/// One target feature's contribution to one verb's score on one target.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TargetFeatureExplanation {
+    /// Target feature id (`0..brain.target_feature_names().len()`).
+    pub feature: u32,
+    /// Raw target feature value passed for this target.
+    pub value: f32,
+    /// Value after the verb's `target_curve` (or `value` when uncurved).
+    pub response: f32,
+    /// Weight on this target feature for `(style, action)`.
+    pub weight: f32,
+    /// `weight * response` (0 when `weight == 0`).
+    pub contribution: f32,
+}
+
+/// Per-target breakdown for one `(style, action, target)`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TargetExplanation {
+    /// Action id this target was scored for.
+    pub action: u32,
+    /// Style id used to read target weights.
+    pub style: u32,
+    /// Target id (`target_ids[slot]` or `candidate.id`).
+    pub target_id: u32,
+    /// Base game-supplied `target_score` before feature contributions.
+    pub target_score: f32,
+    /// Total target term (`target_score` plus feature contributions, 0 when
+    /// non-finite), matching [`VerbExplanation::target_term`] and
+    /// `WhyVerb::target_term`.
+    pub target_term: f32,
+    /// One entry per brain target feature (`0..tf`).
+    pub features: Vec<TargetFeatureExplanation>,
+}
+
+/// Explain every target feature's contribution for one `(style, action, target)`.
+///
+/// `target_features` holds the target's `tf` raw feature values (`0..tf`,
+/// including any side-array features `4..tf`), and `target_score` is the
+/// game-supplied base score on that target slot or candidate. Under utility
+/// scoring, `target_score + sum(features[k].contribution) == target_term` (up
+/// to float rounding, zero when non-finite), matching
+/// `WhyVerb::target_term` and [`VerbExplanation::target_term`].
+pub fn explain_target(
+    brain: &Brain,
+    style: u32,
+    action: u32,
+    target_id: u32,
+    target_score: f32,
+    target_features: &[f32],
+) -> Result<TargetExplanation> {
+    let a = brain.action_count() as usize;
+    let v = action as usize;
+    if v >= a {
+        return Err(CoreError::InvalidId("unknown action id"));
+    }
+    if (style as usize) >= brain.style_names().len() {
+        return Err(CoreError::InvalidId("unknown style id"));
+    }
+    let tf = brain
+        .target_feature_names()
+        .len()
+        .min(MAX_TOTAL_TARGET_FEATURES);
+    if target_features.len() < tf {
+        return Err(CoreError::LengthMismatch {
+            expected: tf,
+            got: target_features.len(),
+        });
+    }
+    let tw = brain
+        .target_weights_styled(style)
+        .and_then(|t| t.get(v * tf..(v + 1) * tf))
+        .unwrap_or(&[]);
+    let mut features = Vec::with_capacity(tf);
+    let mut total = target_score;
+    for (k, &x) in target_features[..tf].iter().enumerate() {
+        let weight = tw.get(k).copied().unwrap_or(0.0);
+        let response = brain
+            .target_curve(action, k as u32)
+            .map_or(x, |c| c.apply(x));
+        let contribution = if weight != 0.0 {
+            let term = weight * response;
+            total += term;
+            term
+        } else {
+            0.0
+        };
+        features.push(TargetFeatureExplanation {
+            feature: k as u32,
+            value: crate::dmath::canonical_nan(x),
+            response: crate::dmath::canonical_nan(response),
+            weight: crate::dmath::canonical_nan(weight),
+            contribution: crate::dmath::canonical_nan(contribution),
+        });
+    }
+    let target_term = if total.is_finite() { total } else { 0.0 };
+    Ok(TargetExplanation {
+        action,
+        style,
+        target_id,
+        target_score: crate::dmath::canonical_nan(target_score),
+        target_term: crate::dmath::canonical_nan(target_term),
+        features,
+    })
+}
+
 /// One verb under `scoring = considerations`, in the thinker's order
 /// (`legal`, `timing_veto` and `probability` are filled by the caller).
 #[allow(clippy::too_many_arguments)]
@@ -478,6 +629,7 @@ fn explain_considerations(
     style: u32,
     inputs: &[f32],
     cand: &NpcCandidates,
+    extra: Option<ExtraTargetFeatures<'_>>,
     v: usize,
     goal: f32,
     memory: f32,
@@ -499,7 +651,17 @@ fn explain_considerations(
             factor,
         });
     }
-    let tf = brain.target_feature_names().len().min(MAX_TARGET_FEATURES);
+    let tf = brain
+        .target_feature_names()
+        .len()
+        .min(MAX_TOTAL_TARGET_FEATURES);
+    let target_feat = |t: usize, k: usize| -> f32 {
+        if k < MAX_TARGET_FEATURES {
+            cand.target_features[t * MAX_TARGET_FEATURES + k]
+        } else {
+            extra.map_or(0.0, |ex| ex.row_val(0, t, k))
+        }
+    };
     let lines: Vec<usize> = (0..tf)
         .filter(|&k| brain.target_weight(v, k) != 0.0)
         .collect();
@@ -528,7 +690,7 @@ fn explain_considerations(
             }
             let mut p = product;
             for &k in &lines {
-                let x = cand.target_features[t * MAX_TARGET_FEATURES + k];
+                let x = target_feat(t, k);
                 let y = brain
                     .target_curve(v as u32, k as u32)
                     .map_or(x, |c| c.apply(x));
@@ -542,7 +704,7 @@ fn explain_considerations(
             target_id = cand.target_ids[t];
             product = p;
             for &k in &lines {
-                let x = cand.target_features[t * MAX_TARGET_FEATURES + k];
+                let x = target_feat(t, k);
                 let y = brain
                     .target_curve(v as u32, k as u32)
                     .map_or(x, |c| c.apply(x));

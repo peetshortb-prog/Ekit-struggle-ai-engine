@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Side-array target features (4 to 16, Brain format 20), `ekt_explain_target` (experimental), and Replay format 15:**
+  - `target_features` now supports `1..=16` entries (`MAX_TOTAL_TARGET_FEATURES = 16`, `MAX_SIDE_TARGET_FEATURES = 12`, `lint::format_needs` level `20`); brains declaring `<= 4` target features continue emitting binary format 19 and producing bit-identical outputs (`DECISION_MATH_VERSION = 3`, `EktNpcCandidates` = 1156 B, `EktCandidate` = 32 B, `EktWhy` = 1216 B, `ekt_core.h` = 39 functions). Brains with `5..=16` target features emit binary format 20, with `STYLE_SLOT_TARGET_EXT = 0x1f00` for `k = 4..15` avoiding collision with `STYLE_SLOT_BIAS` (`0x1fff`).
+  - `EktTargetFeaturesExtra` (`#[cfg(not(ekt_core_h))]`, core type) replaces `EktThinkArgs.reserved2[0]` (`target_features_extra`, plus `target_features_extra_pad` on 32-bit; remainder renamed `reserved3: [u64; 4]`) and Rust `ExtraTargetFeatures` / `ThinkArgs::with_extra_target_features`. `EKT_THINK_OPTION_TARGET_SIDE` (32) marks calls passing extra target features; active non-finite slot/candidate extra features trigger `RowStatus::Nonfinite` and `rows_nonfinite`.
+  - Per-target explain (experimental, game request 3): `ekit_core::explain::explain_target` and experimental C API `ekt_explain_target` (`EktExplainTarget`, `EktExplainTargetFeature`, `EktExplainTargetReport` in `ekt_experimental.h` only; `EktWhy::reserved_tail` kept untouched) return each target feature's raw value, curve response, weight, and contribution summing to `EktWhyVerb::target_term`.
+  - Replay format 15 (`spec/replay-v15.md`): extends `RECT` with `THINK_TARGET_SIDE = 256`, an 18-word extended head (`w[16..18]`), `row_extra_features` and `cand_extra_features` (`MAX_SECTIONS = 18`); logs without side target arrays keep format 14 or 13; `EKT_REPLAY_RECORD_TARGET_SIDE = 2048` marks omitted side arrays in `EktReplayCall::left_out`. Conformance suite 2.8.0 (245 vectors).
 - **Composable `ThinkArgs` squad/routine, `SharedTokenBoard`,
   `Candidate::token_slot_id`, and `write_why_summary` (Replay format 14):**
   - `ThinkArgs::squad` and `ThinkArgs::routine` combine squad roles/tokens,

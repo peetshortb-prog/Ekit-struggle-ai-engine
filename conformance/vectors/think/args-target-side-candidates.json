@@ -1,0 +1,549 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.8.0",
+  "id": "think/args-target-side-candidates",
+  "kind": "think",
+  "description": "ekt_think with EktTargetFeaturesExtra for 16 target_features via candidate_runs and cand_features",
+  "covers": ["target_features", "candidates", "candidate index"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 20\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = hold\nfeatures = health, danger, cover\nstyles = calm, fierce\ntarget_features = tf0, tf1, tf2, tf3, tf4, tf5, tf6, tf7, tf8, tf9, tf10, tf11, tf12, tf13, tf14, tf15\naction hold\nbias 0.0\naction engage\nbias 0.25\nfeature health 0.2\nfeature danger -0.1\n  target tf0 0.05\n  target tf1 0.1\n  target tf2 0.15\n  target tf3 0.2\n  target tf4 0.25\n  target tf5 0.3\n  target tf6 0.35\n  target tf7 0.4\n  target tf8 0.45000002\n  target tf9 0.5\n  target tf10 0.55\n  target tf11 0.6\n  target tf12 0.65000004\n  target tf13 0.7\n  target tf14 0.75\n  target tf15 0.9 curve clamp lo=0 hi=4\nstyle fierce\n  engage bias 0.5\n  engage target tf15 1.25\n  engage target tf4 -0.25\n"
+  },
+  "adapter": "schema_version = 1\nmap health -> health\nmap danger -> danger\nmap cover -> cover\n",
+  "max_batch": 4,
+  "calls": [
+    {
+      "state_version": 210,
+      "row_stride": 3,
+      "rows": ["0x3f4ccccd", "0x3e99999a", "0x3ecccccd", "0x3f4ccccd", "0x3e99999a", "0x3ecccccd", "0x3f4ccccd", "0x3e99999a", "0x3ecccccd", "0x3f4ccccd", "0x3e99999a", "0x3ecccccd"],
+      "candidates": [
+        {
+          "npc_id": 500,
+          "trace_sample": 1,
+          "legal_count": 2,
+          "legal_verbs": [0, 1]
+        },
+        {
+          "npc_id": 501,
+          "trace_sample": 1,
+          "style_id": 1,
+          "legal_count": 2,
+          "legal_verbs": [0, 1]
+        },
+        {
+          "npc_id": 502,
+          "trace_sample": 1,
+          "legal_count": 2,
+          "legal_verbs": [0, 1]
+        },
+        {
+          "npc_id": 503,
+          "trace_sample": 1,
+          "style_id": 1,
+          "legal_count": 2,
+          "legal_verbs": [0, 1]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 2000,
+            "waypoint_id": 4294967295,
+            "score": "0x3f79bb80"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 2011,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7e74d5"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 2022,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7ad87e"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 2030,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7e4b8d"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 210
+        },
+        "traces": [
+          {
+            "npc_id": 500,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 2000,
+            "waypoint_id": 4294967295,
+            "score": "0x3f79bb80",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 501,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 2011,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7e74d5",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 502,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 2022,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7ad87e",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 503,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 2030,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7e4b8d",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          }
+        ],
+        "candidate_index": [0, 1, 2, 0]
+      },
+      "candidate_runs": [
+        {
+          "first": 0,
+          "count": 3
+        },
+        {
+          "first": 3,
+          "count": 3
+        },
+        {
+          "first": 6,
+          "count": 3
+        },
+        {
+          "first": 9,
+          "count": 3
+        }
+      ],
+      "candidate_list": [
+        {
+          "id": 2000,
+          "action_id": 4294967295,
+          "score": "0x00000000",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2001,
+          "action_id": 4294967295,
+          "score": "0x3dcccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2002,
+          "action_id": 4294967295,
+          "score": "0x3e4ccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2010,
+          "action_id": 4294967295,
+          "score": "0x00000000",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2011,
+          "action_id": 4294967295,
+          "score": "0x3dcccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2012,
+          "action_id": 4294967295,
+          "score": "0x3e4ccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2020,
+          "action_id": 4294967295,
+          "score": "0x00000000",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2021,
+          "action_id": 4294967295,
+          "score": "0x3dcccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2022,
+          "action_id": 4294967295,
+          "score": "0x3e4ccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2030,
+          "action_id": 4294967295,
+          "score": "0x00000000",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2031,
+          "action_id": 4294967295,
+          "score": "0x3dcccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2032,
+          "action_id": 4294967295,
+          "score": "0x3e4ccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        }
+      ],
+      "target_features_extra": {
+        "count": 12,
+        "cand_features": ["0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x404ccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x404ccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x404ccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x404ccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd"]
+      }
+    },
+    {
+      "state_version": 211,
+      "row_stride": 3,
+      "rows": ["0x3f4ccccd", "0x3e99999a", "0x3ecccccd", "0x3f4ccccd", "0x3e99999a", "0x3ecccccd", "0x3f4ccccd", "0x3e99999a", "0x3ecccccd", "0x3f4ccccd", "0x3e99999a", "0x3ecccccd"],
+      "candidates": [
+        {
+          "npc_id": 500,
+          "trace_sample": 1,
+          "legal_count": 2,
+          "legal_verbs": [0, 1]
+        },
+        {
+          "npc_id": 501,
+          "trace_sample": 1,
+          "style_id": 1,
+          "legal_count": 2,
+          "legal_verbs": [0, 1]
+        },
+        {
+          "npc_id": 502,
+          "trace_sample": 1,
+          "legal_count": 2,
+          "legal_verbs": [0, 1]
+        },
+        {
+          "npc_id": 503,
+          "trace_sample": 1,
+          "style_id": 1,
+          "legal_count": 2,
+          "legal_verbs": [0, 1]
+        }
+      ],
+      "before": [
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        },
+        {
+          "verb_id": 4294967295,
+          "action_id": 4294967295,
+          "target_id": 4294967295,
+          "waypoint_id": 4294967295,
+          "score": "0x00000000"
+        }
+      ],
+      "expect": {
+        "status": 0,
+        "decisions": [
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 2001,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7a50cc"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 2012,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7e9a3c"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 2020,
+            "waypoint_id": 4294967295,
+            "score": "0x3f79bb80"
+          },
+          {
+            "verb_id": 1,
+            "action_id": 1,
+            "target_id": 2031,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7e74d5"
+          }
+        ],
+        "report": {
+          "rows_processed": 4,
+          "rows_failed": 0,
+          "rows_no_legal": 0,
+          "trace_count": 4,
+          "used_gpu": 0,
+          "state_version": 211
+        },
+        "traces": [
+          {
+            "npc_id": 500,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 2001,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7a50cc",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 501,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 2012,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7e9a3c",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 502,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 2020,
+            "waypoint_id": 4294967295,
+            "score": "0x3f79bb80",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 0,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          },
+          {
+            "npc_id": 503,
+            "goal_id": 0,
+            "plan_step": 0,
+            "action_id": 1,
+            "target_id": 2031,
+            "waypoint_id": 4294967295,
+            "score": "0x3f7e74d5",
+            "top_feature_id": 0,
+            "reason": 0,
+            "goal_age_pulses": 0,
+            "style_id": 1,
+            "mode_id": 0,
+            "mode_from_id": 0,
+            "mode_transition": 0
+          }
+        ],
+        "candidate_index": [1, 2, 0, 1]
+      },
+      "candidate_runs": [
+        {
+          "first": 0,
+          "count": 3
+        },
+        {
+          "first": 3,
+          "count": 3
+        },
+        {
+          "first": 6,
+          "count": 3
+        },
+        {
+          "first": 9,
+          "count": 3
+        }
+      ],
+      "candidate_list": [
+        {
+          "id": 2000,
+          "action_id": 4294967295,
+          "score": "0x00000000",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2001,
+          "action_id": 4294967295,
+          "score": "0x3dcccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2002,
+          "action_id": 4294967295,
+          "score": "0x3e4ccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2010,
+          "action_id": 4294967295,
+          "score": "0x00000000",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2011,
+          "action_id": 4294967295,
+          "score": "0x3dcccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2012,
+          "action_id": 4294967295,
+          "score": "0x3e4ccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2020,
+          "action_id": 4294967295,
+          "score": "0x00000000",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2021,
+          "action_id": 4294967295,
+          "score": "0x3dcccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2022,
+          "action_id": 4294967295,
+          "score": "0x3e4ccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2030,
+          "action_id": 4294967295,
+          "score": "0x00000000",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2031,
+          "action_id": 4294967295,
+          "score": "0x3dcccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        },
+        {
+          "id": 2032,
+          "action_id": 4294967295,
+          "score": "0x3e4ccccd",
+          "features": ["0x3f000000", "0x3e800000", "0x3dcccccd", "0x3d4ccccd"]
+        }
+      ],
+      "target_features_extra": {
+        "count": 12,
+        "cand_features": ["0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x404ccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x404ccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x404ccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x404ccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd", "0x3dcccccd"]
+      }
+    }
+  ]
+}

@@ -123,8 +123,16 @@ pub const EKT_MAX_WAYPOINTS: usize = 8;
 /// Maximum verbs in one NPC's legal list (`EktNpcCandidates::legal_verbs`).
 pub const EKT_MAX_LEGAL_VERBS: usize = 64;
 
-/// Maximum per-target features a brain may declare.
+/// Maximum per-target features a brain may declare in inline `EktNpcCandidates`
+/// / `EktCandidate` storage.
 pub const EKT_MAX_TARGET_FEATURES: usize = 4;
+
+/// Maximum total target features a Format 20 brain may declare (`4` inline
+/// plus up to `12` via `EktTargetFeaturesExtra`).
+pub const EKT_MAX_TOTAL_TARGET_FEATURES: usize = 16;
+
+/// Maximum extra side-array target features supplied via `EktTargetFeaturesExtra`.
+pub const EKT_MAX_SIDE_TARGET_FEATURES: usize = 12;
 
 /// Floats in `EktNpcCandidates::target_features`: `EKT_MAX_TARGETS *
 /// EKT_MAX_TARGET_FEATURES`; feature `k` of target slot `t` is at
@@ -221,6 +229,9 @@ pub const EKT_THINK_OPTION_OUTCOMES: u32 = 2;
 
 /// `EktThinkReport::think_options`: the call read fixed-point rows.
 pub const EKT_THINK_OPTION_FIXED_POINT: u32 = 4;
+
+/// `EktThinkReport::think_options`: the call passed extra side-array target features.
+pub const EKT_THINK_OPTION_TARGET_SIDE: u32 = 32;
 
 /// `EktWhy::version` this library writes.
 pub const EKT_WHY_VERSION: u32 = 1;
@@ -1677,6 +1688,27 @@ pub struct EktWhy {
     pub reserved_tail: [u32; 8],
 }
 
+/// Side arrays of extra target features (`4..16`, for brains declaring 5 to 16
+/// `target_features`; passed via `EktThinkArgs::target_features_extra`).
+///
+/// `struct_size` must be `sizeof(EktTargetFeaturesExtra)`. `count` is the
+/// number of extra target features per slot/candidate (`0..=12`, and at
+/// least `brain_target_features - 4`). `row_features` holds
+/// `batch_rows * 32 * count` floats in `[row][slot][extra_idx]` order (`NULL`
+/// when empty or scoring candidate runs), and `cand_features` holds
+/// `candidate_count * count` floats in `[candidate][extra_idx]` order (`NULL`
+/// when empty). `reserved` must be 0.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+#[cfg(not(ekt_core_h))]
+pub struct EktTargetFeaturesExtra {
+    pub struct_size: u32,
+    pub count: u32,
+    pub row_features: *const f32,
+    pub cand_features: *const f32,
+    pub reserved: [u64; 4],
+}
+
 /// Everything one `ekt_think` call reads and where it writes. Start from
 /// `EKT_THINK_ARGS_INIT` (or zero it and set `struct_size =
 /// sizeof(EktThinkArgs)`), then fill what you use: every optional pointer
@@ -1776,8 +1808,11 @@ pub struct EktThinkArgs {
     /// `EKT_STATUS_OK`; `ekt_think_range` writes only its range's entries.
     /// Changes no decision and sets no `think_options` bit.
     pub out_modes: *mut EktModeState,
+    /// NULL (off), or side arrays of extra target features (`4..16`) for
+    /// Format 20 brains. Sets `EKT_THINK_OPTION_TARGET_SIDE`.
+    pub target_features_extra: *const EktTargetFeaturesExtra,
     /// Must be 0.
-    pub reserved2: [u64; 5],
+    pub reserved3: [u64; 4],
 }
 
 /// `EktThinkArgs` where pointers are 32 bits (`EKT_POINTER_32`): the same
@@ -1822,7 +1857,10 @@ pub struct EktThinkArgs {
     pub out_modes: *mut EktModeState,
     /// Must be 0.
     pub out_modes_pad: u32,
-    pub reserved2: [u64; 5],
+    pub target_features_extra: *const EktTargetFeaturesExtra,
+    /// Must be 0.
+    pub target_features_extra_pad: u32,
+    pub reserved3: [u64; 4],
 }
 
 // `EktThinkArgs` has one size per pointer width, whatever fields its
@@ -1933,6 +1971,67 @@ pub struct EktExplainReport {
     pub mode_age_pulses: u32,
     /// Written as 0.
     pub reserved_tail: [u32; 4],
+}
+
+/// One target feature's contribution for `ekt_explain_target` (experimental).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EktExplainTargetFeature {
+    /// Target feature id (`0..tf`).
+    pub feature_id: u32,
+    /// Raw target input value.
+    pub value: f32,
+    /// Value after the verb's `target_curve` (or `value` when uncurved).
+    pub response: f32,
+    /// Weight on this target feature for `(style_id, action_id)`.
+    pub weight: f32,
+    /// `weight * response` (0 when `weight == 0`).
+    pub contribution: f32,
+}
+
+/// Query struct passed to `ekt_explain_target` (experimental).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EktExplainTarget {
+    /// Must be `sizeof(EktExplainTarget)`.
+    pub struct_size: u32,
+    /// Verb/action id (`0..action_count`).
+    pub action_id: u32,
+    /// Style id (`0..style_count`, e.g. `EktWhy::row_style`).
+    pub style_id: u32,
+    /// Target id (`target_ids[slot]` or `candidate.id`, echoed in report).
+    pub target_id: u32,
+    /// Base game-supplied score for this target.
+    pub target_score: f32,
+    /// First 4 inline target feature values (`EKT_MAX_TARGET_FEATURES`).
+    pub target_features: [f32; EKT_MAX_TARGET_FEATURES],
+    /// Number of extra target features at `extra_features` (`0..=12`).
+    pub extra_count: u32,
+    /// NULL when `extra_count == 0`, else pointer to `extra_count` floats (`4..tf`).
+    pub extra_features: *const f32,
+    /// Must be 0.
+    pub reserved: [u64; 2],
+}
+
+/// Per-target breakdown written by `ekt_explain_target` (experimental).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct EktExplainTargetReport {
+    /// Caller sets to `sizeof(EktExplainTargetReport)` (or larger); library writes its size.
+    pub struct_size: u32,
+    pub action_id: u32,
+    pub style_id: u32,
+    pub target_id: u32,
+    pub target_score: f32,
+    /// Sum of `target_score` and every `features[0..count].contribution` (0 when non-finite).
+    pub target_term: f32,
+    /// Entries filled in `features` (`brain` target feature count, `0..=16`).
+    pub count: u32,
+    /// Written as 0.
+    pub reserved0: u32,
+    pub features: [EktExplainTargetFeature; EKT_MAX_TOTAL_TARGET_FEATURES],
+    /// Written as 0.
+    pub reserved: [u64; 2],
 }
 
 /// One NPC row's mode after a think call (`EktThinkArgs::out_modes`). Store
@@ -4900,6 +4999,123 @@ pub unsafe extern "C" fn ekt_explain_mode(
     })
 }
 
+/// Why each target feature contributed what it did for one `(style, action, target)`
+/// (`ekt_explain_target`, experimental).
+///
+/// Pass `query` with `struct_size = sizeof(EktExplainTarget)`, the target's
+/// `target_score`, its first 4 `target_features`, and `extra_count` /
+/// `extra_features` when the brain declares `5..=16` target features.
+/// `out_report->struct_size` must be `>= sizeof(EktExplainTargetReport)`.
+/// Under utility scoring, `target_score` plus `features[0..count].contribution`
+/// equals `out_report->target_term` (matching `EktWhyVerb::target_term`).
+///
+/// # Safety
+/// `brain`, `query`, and `out_report` must be valid aligned pointers;
+/// `query->extra_features` NULL when `extra_count == 0` else valid for
+/// `extra_count` float reads.
+#[no_mangle]
+pub unsafe extern "C" fn ekt_explain_target(
+    brain: *const EktBrain,
+    query: *const EktExplainTarget,
+    out_report: *mut EktExplainTargetReport,
+) -> EktStatus {
+    guard(|| {
+        // SAFETY: NULL rejected; liveness is caller contract.
+        let b = unsafe { brain.as_ref() }
+            .ok_or_else(|| fail(EktStatus::NullPointer, "brain is NULL"))?;
+        if query.is_null() {
+            return Err(fail(EktStatus::NullPointer, "query is NULL"));
+        }
+        if !query.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "query is misaligned"));
+        }
+        let known_q = std::mem::size_of::<EktExplainTarget>();
+        // SAFETY: non-null, aligned, first word readable by contract.
+        let q_size = unsafe { query.cast::<u32>().read() } as usize;
+        if q_size != known_q {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "query->struct_size does not match sizeof(EktExplainTarget)",
+            ));
+        }
+        // SAFETY: `q_size == known_q`, non-null, aligned.
+        let q = unsafe { query.read() };
+        if q.reserved != [0; 2] {
+            return Err(fail(EktStatus::InvalidArgument, "query->reserved is not 0"));
+        }
+        if out_report.is_null() {
+            return Err(fail(EktStatus::NullPointer, "out_report is NULL"));
+        }
+        if !out_report.is_aligned() {
+            return Err(fail(EktStatus::InvalidArgument, "out_report is misaligned"));
+        }
+        let known_r = std::mem::size_of::<EktExplainTargetReport>();
+        // SAFETY: non-null, aligned, first word readable by contract.
+        let r_size = unsafe { out_report.cast::<u32>().read() } as usize;
+        if r_size < known_r {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "out_report->struct_size is smaller than sizeof(EktExplainTargetReport)",
+            ));
+        }
+        let extra_count = q.extra_count as usize;
+        if extra_count > EKT_MAX_SIDE_TARGET_FEATURES {
+            return Err(fail(
+                EktStatus::ShapeMismatch,
+                "query->extra_count exceeds EKT_MAX_SIDE_TARGET_FEATURES (12)",
+            ));
+        }
+        if extra_count == 0 && !q.extra_features.is_null() {
+            return Err(fail(
+                EktStatus::InvalidArgument,
+                "query->extra_features set with extra_count == 0",
+            ));
+        }
+        let mut all_features = [0.0f32; EKT_MAX_TOTAL_TARGET_FEATURES];
+        all_features[..EKT_MAX_TARGET_FEATURES].copy_from_slice(&q.target_features);
+        if extra_count > 0 {
+            // SAFETY: validated non-null/aligned/valid for `extra_count` reads by contract.
+            let extra =
+                unsafe { aligned_slice(q.extra_features, extra_count, "query->extra_features")? };
+            all_features[EKT_MAX_TARGET_FEATURES..EKT_MAX_TARGET_FEATURES + extra_count]
+                .copy_from_slice(extra);
+        }
+        let explained = ekit_core::explain::explain_target(
+            &b.inner,
+            q.style_id,
+            q.action_id,
+            q.target_id,
+            q.target_score,
+            &all_features[..EKT_MAX_TARGET_FEATURES + extra_count],
+        )
+        .map_err(map_err)?;
+        let mut rep = EktExplainTargetReport {
+            struct_size: known_r as u32,
+            action_id: explained.action,
+            style_id: explained.style,
+            target_id: explained.target_id,
+            target_score: explained.target_score,
+            target_term: explained.target_term,
+            count: explained.features.len() as u32,
+            reserved0: 0,
+            features: [EktExplainTargetFeature::default(); EKT_MAX_TOTAL_TARGET_FEATURES],
+            reserved: [0; 2],
+        };
+        for (dst, src) in rep.features.iter_mut().zip(&explained.features) {
+            *dst = EktExplainTargetFeature {
+                feature_id: src.feature,
+                value: src.value,
+                response: src.response,
+                weight: src.weight,
+                contribution: src.contribution,
+            };
+        }
+        // SAFETY: non-null, aligned, valid for `known_r` writes checked above.
+        unsafe { out_report.write(rep) };
+        Ok(())
+    })
+}
+
 /// Every row's mode after the thinker's last decision call
 /// (`ekt_thinker_think_cpu`, `_life`, `_compact` or `_gpu`; threads
 /// included), in batch order: one `EktModeState` per row. Store each and
@@ -5286,13 +5502,16 @@ impl EktThinkArgs {
         out_modes: ptr::null_mut(),
         #[cfg(target_pointer_width = "32")]
         out_modes_pad: 0,
-        reserved2: [0; 5],
+        target_features_extra: ptr::null(),
+        #[cfg(target_pointer_width = "32")]
+        target_features_extra_pad: 0,
+        reserved3: [0; 4],
     };
 
     /// The smaller `struct_size`s accepted (an older header's): where each
     /// field from `out_traces` on starts. A size ending at `flags` (a
     /// header from before it) reads `flags` as 0: the checks on.
-    const FIELD_STARTS: [usize; 21] = {
+    const FIELD_STARTS: [usize; 22] = {
         use std::mem::offset_of;
         [
             offset_of!(Self, out_traces),
@@ -5315,7 +5534,8 @@ impl EktThinkArgs {
             offset_of!(Self, flags),
             offset_of!(Self, out_row_status),
             offset_of!(Self, out_modes),
-            offset_of!(Self, reserved2),
+            offset_of!(Self, target_features_extra),
+            offset_of!(Self, reserved3),
         ]
     };
 }
@@ -5367,14 +5587,14 @@ unsafe fn read_think_args(args: *const EktThinkArgs) -> Result<EktThinkArgs, Ekt
             size.min(known),
         );
     }
-    if a.reserved2 != [0; 5] {
-        return Err(fail(EktStatus::InvalidArgument, "args->reserved2 is not 0"));
+    if a.reserved3 != [0; 4] {
+        return Err(fail(EktStatus::InvalidArgument, "args->reserved3 is not 0"));
     }
     #[cfg(target_pointer_width = "32")]
-    if a.out_row_status_pad != 0 || a.out_modes_pad != 0 {
+    if a.out_row_status_pad != 0 || a.out_modes_pad != 0 || a.target_features_extra_pad != 0 {
         return Err(fail(
             EktStatus::InvalidArgument,
-            "args: the pad word after out_row_status or out_modes is not 0",
+            "args: the pad word after a pointer field is not 0",
         ));
     }
     if a.flags & !(EKT_THINK_UNCHECKED | EKT_THINK_RESET_TICK | EKT_THINK_STRICT) != 0 {
@@ -5384,6 +5604,125 @@ unsafe fn read_think_args(args: *const EktThinkArgs) -> Result<EktThinkArgs, Ekt
         ));
     }
     Ok(a)
+}
+
+/// Validate and bind an optional `EktTargetFeaturesExtra` pointer into
+/// `(ExtraTargetFeatures, [row_byte_range, cand_byte_range])`.
+///
+/// # Safety
+/// If `ptr` is non-NULL it must be aligned and readable for `struct_size` bytes,
+/// and any non-NULL `row_features` / `cand_features` pointers must be aligned
+/// and valid for `rows * 32 * count` / `cand_count * count` float reads.
+type TargetFeaturesExtraRead<'a> = (
+    Option<ekit_core::ExtraTargetFeatures<'a>>,
+    [(usize, usize); 2],
+);
+
+unsafe fn read_target_features_extra<'a>(
+    ptr: *const EktTargetFeaturesExtra,
+    rows: usize,
+    cand_count: usize,
+    has_runs: bool,
+) -> Result<TargetFeaturesExtraRead<'a>, EktStatus> {
+    if ptr.is_null() {
+        return Ok((None, [(0, 0), (0, 0)]));
+    }
+    if !ptr.is_aligned() {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "target_features_extra is misaligned",
+        ));
+    }
+    let known = std::mem::size_of::<EktTargetFeaturesExtra>();
+    // SAFETY: non-null, aligned; first word readable by contract.
+    let size = unsafe { ptr.cast::<u32>().read() } as usize;
+    if size != known {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "target_features_extra->struct_size does not match sizeof(EktTargetFeaturesExtra)",
+        ));
+    }
+    // SAFETY: `size == known`, non-null, aligned.
+    let ex = unsafe { ptr.read() };
+    if ex.reserved != [0; 4] {
+        return Err(fail(
+            EktStatus::InvalidArgument,
+            "target_features_extra->reserved is not 0",
+        ));
+    }
+    let count = ex.count as usize;
+    if count > EKT_MAX_SIDE_TARGET_FEATURES {
+        return Err(fail(
+            EktStatus::ShapeMismatch,
+            "target_features_extra->count exceeds EKT_MAX_SIDE_TARGET_FEATURES (12)",
+        ));
+    }
+    if count == 0 {
+        if !ex.row_features.is_null() || !ex.cand_features.is_null() {
+            return Err(fail(
+                EktStatus::ShapeMismatch,
+                "target_features_extra->count is 0 with non-NULL feature pointers",
+            ));
+        }
+        return Ok((
+            Some(ekit_core::ExtraTargetFeatures {
+                count: 0,
+                row_features: &[],
+                cand_features: &[],
+            }),
+            [(0, 0), (0, 0)],
+        ));
+    }
+    let (row_features, row_range) = if ex.row_features.is_null() {
+        (&[][..], (0, 0))
+    } else {
+        let len = rows
+            .checked_mul(ekit_core::MAX_TARGETS)
+            .and_then(|n| n.checked_mul(count))
+            .ok_or_else(|| {
+                fail(
+                    EktStatus::CapacityExceeded,
+                    "extra row_features length overflow",
+                )
+            })?;
+        // SAFETY: aligned, valid for `len` float reads by contract.
+        let slice =
+            unsafe { aligned_slice(ex.row_features, len, "target_features_extra->row_features")? };
+        (slice, range_of(ex.row_features, len)?)
+    };
+    let (cand_features, cand_range) = if ex.cand_features.is_null() {
+        (&[][..], (0, 0))
+    } else {
+        if !has_runs {
+            return Err(fail(
+                EktStatus::ShapeMismatch,
+                "target_features_extra->cand_features provided without candidate_runs",
+            ));
+        }
+        let len = cand_count.checked_mul(count).ok_or_else(|| {
+            fail(
+                EktStatus::CapacityExceeded,
+                "extra cand_features length overflow",
+            )
+        })?;
+        // SAFETY: aligned, valid for `len` float reads by contract.
+        let slice = unsafe {
+            aligned_slice(
+                ex.cand_features,
+                len,
+                "target_features_extra->cand_features",
+            )?
+        };
+        (slice, range_of(ex.cand_features, len)?)
+    };
+    Ok((
+        Some(ekit_core::ExtraTargetFeatures {
+            count,
+            row_features,
+            cand_features,
+        }),
+        [row_range, cand_range],
+    ))
 }
 
 /// The rows of an `ekt_think` call are exactly the batch: `given` values
@@ -5451,6 +5790,7 @@ fn check_args_apart(
     runs: bool,
     outcomes: bool,
     residents: usize,
+    extra_ranges: [(usize, usize); 2],
 ) -> Result<(), EktStatus> {
     let rows_if = |set: bool| if set { b } else { 0 };
     let outs = [
@@ -5469,6 +5809,8 @@ fn check_args_apart(
         range_of(a.candidate_list, a.candidate_count)?,
         range_of(a.outcomes, rows_if(outcomes))?,
         range_of(a.residents, residents)?,
+        extra_ranges[0],
+        extra_ranges[1],
     ];
     check_outputs_apart(&outs, &ins)?;
     if !a.out_row_status.is_aligned() {
@@ -5809,6 +6151,14 @@ unsafe fn prepare_think<'a>(
     if a.max_traces_out > 0 && !a.out_traces.is_aligned() {
         return Err(fail(EktStatus::InvalidArgument, "out_traces is misaligned"));
     }
+    let (extra_tf, extra_ranges) = unsafe {
+        read_target_features_extra(
+            a.target_features_extra,
+            b,
+            a.candidate_count,
+            runs.is_some(),
+        )?
+    };
     // No output may overlap an input or another output.
     check_args_apart(
         &a,
@@ -5817,6 +6167,7 @@ unsafe fn prepare_think<'a>(
         runs.is_some(),
         outcomes.is_some(),
         residents.len(),
+        extra_ranges,
     )?;
     // The `&mut` output slices cover only the rows this call writes
     // (`first..first + count`): `ekt_think_range` workers share the
@@ -5857,6 +6208,9 @@ unsafe fn prepare_think<'a>(
     }
     if let Some(o) = outcomes {
         targs = targs.outcomes(o);
+    }
+    if let Some(ex) = extra_tf {
+        targs = targs.with_extra_target_features(ex);
     }
     if !a.life.is_null() {
         // SAFETY: non-null; liveness/exclusivity is caller contract.
@@ -9531,6 +9885,17 @@ pub unsafe extern "C" fn ekt_replay_record_think(
                 after: LifeAfter::Table(&l.inner),
             });
         }
+        let (extra_tf, _) = unsafe {
+            read_target_features_extra(
+                a.target_features_extra,
+                b,
+                a.candidate_count,
+                !a.candidate_runs.is_null(),
+            )?
+        };
+        if let Some(ex) = extra_tf {
+            call = call.extra_target_features(ex);
+        }
         r.inner.record_think(&call).map_err(map_err)
     })
 }
@@ -11979,7 +12344,10 @@ const _: () = assert!(
 const _: () = assert!(
     EKT_MAX_LEGAL_VERBS == ekit_core::MAX_LEGAL_VERBS
         && EKT_MAX_TARGET_FEATURES == ekit_core::MAX_TARGET_FEATURES
+        && EKT_MAX_TOTAL_TARGET_FEATURES == ekit_core::MAX_TOTAL_TARGET_FEATURES
+        && EKT_MAX_SIDE_TARGET_FEATURES == ekit_core::MAX_SIDE_TARGET_FEATURES
         && EKT_TARGET_FEATURE_SLOTS == ekit_core::TARGET_FEATURE_SLOTS
+        && EKT_THINK_OPTION_TARGET_SIDE == ekit_core::THINK_OPTION_TARGET_SIDE
 );
 
 #[cfg(test)]

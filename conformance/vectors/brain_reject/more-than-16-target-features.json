@@ -1,0 +1,18 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.8.0",
+  "id": "brain_reject/more-than-16-target-features",
+  "kind": "brain_reject",
+  "description": "A text brain the loader must refuse with a plain, line-numbered error.",
+  "covers": ["target_features", "error"],
+  "brain": {
+    "text": "brain_version = 1\nschema_version = 1\nmin_format = 20\nconfidence_threshold = 0.0\nsafe_action = hold\nsurvive_action = flee\nfeatures = a, b, c\ntarget_features = t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14, t15, t16\naction hold\n  bias 0.25\naction attack\n  feature a 1.0\n  feature b -0.5\naction flee\n  feature c 2.0\n  bias -0.5\n"
+  },
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "line": 8,
+    "message": "brain line 8: 'target_features =' lists 1 to 16 names"
+  }
+}

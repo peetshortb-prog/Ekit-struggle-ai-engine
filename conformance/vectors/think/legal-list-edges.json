@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "think/legal-list-edges",
   "kind": "think",
   "description": "legal_count 0 and a list of ids the brain lacks decide nothing (rows_no_legal; the row keeps its decision with verb_id re-indexed into this list or NO_ID); legal_count over 64 fails the row; ids outside the brain are ignored.",

@@ -1,6 +1,6 @@
 # Fatelock decision math, version 3
 
-Status: normative. `DECISION_MATH_VERSION = 3`, document revision 3
+Status: normative. `DECISION_MATH_VERSION = 3`, document revision 4
 (revision history in section 16). Reference: `ekit-core` `thinker.rs`
 (`CpuThinker::think_impl`), `modes.rs`, `cpu.rs`, `dmath.rs`, `curve.rs`,
 `brain.rs` (`consideration_factor`), `life.rs`. Conformance vectors:
@@ -379,8 +379,8 @@ for t in legal_slots:
 slot = none; best = -inf
 for t in legal_slots:
     term = target_scores[t]
-    for (k, w) in the verb's target terms:
-        v = target_features[t*4 + k]
+    for (k, w) in the verb's target terms:     # k = 0..tf in name order (0..3 inline, 4..15 side arrays)
+        v = target_feature_value(t, k)          # target_features[t*4 + k] if k < 4 else extra
         if the line has a curve: v = curve(v)
         term = term + w * v
     if term is not finite: term = -inf
@@ -763,3 +763,4 @@ and the conformance vectors with it.
 | 1 | 1.0.0 | Decision math 3 for brain feature level 13. |
 | 2 | 2.0.0 | Feature level 15: the candidate row's `mode_id` and `mode_age_pulses` (3.1), the mode state output (3.3), the mode step (4.4), considerations scores (5.2), the mode bias term (6), the considerations veto and probabilities (8, 9), the supervisor's rank (10), the canonical NaN (1.8), the trace's mode fields and considerations attribution (13). Section 3.3 became 3.4. |
 | 3 | 2.3.0 | Section 14a: the options of the args call `ekt_think` (fixed-point rows, candidate scoring, action outcomes, row ranges). Nothing else changed. |
+| 4 | 2.8.0 | Target feature terms 4..15 (`brain` format 20) via side arrays (`EktTargetFeaturesExtra`), evaluated strictly in increasing `k = 0..tf` name order after `0..3`; brains with `<= 4` target features stay bit-identical. |

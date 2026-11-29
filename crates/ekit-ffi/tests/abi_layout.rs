@@ -99,10 +99,14 @@ fn items() -> Vec<Item> {
         struct EktWhyTerm { action_id, kind, input, feature, value, weight, contribution, span, rule_id }
         struct EktWhyVeto { action_id, kind, source, span, rule_id, reserved2 }
         struct EktWhy { struct_size, version, npc_id, status, reason, mode_id, style_id, outcome, action_id, target_id, candidate_index, verb_count, term_count, veto_count, vetoes_total, reserved0, verbs, terms, vetoes, reserved_tail }
-        struct EktThinkArgs { struct_size, batch_rows, brain, adapter, inputs, row_stride, npcs, out_decisions, out_traces, max_traces_out, out_report, state_version, life, residents, pulse, input_format, why_size, fixed_inputs, fixed_input_len, candidate_runs, candidate_list, candidate_count, out_candidate, outcomes, out_why, flags, out_row_status, out_modes, reserved2 }
+        struct EktTargetFeaturesExtra { struct_size, count, row_features, cand_features, reserved }
+        struct EktThinkArgs { struct_size, batch_rows, brain, adapter, inputs, row_stride, npcs, out_decisions, out_traces, max_traces_out, out_report, state_version, life, residents, pulse, input_format, why_size, fixed_inputs, fixed_input_len, candidate_runs, candidate_list, candidate_count, out_candidate, outcomes, out_why, flags, out_row_status, out_modes, target_features_extra, reserved3 }
         struct EktExplainTerm { input, feature, value, weight, contribution, reserved }
         struct EktExplainVerb { action_id, legal, target_id, timing_veto, bias, target_term, goal_term, memory_term, switch_term, consider, logit, probability, first_term, term_count, mode_term, reserved_tail }
         struct EktExplainReport { decision, reason, style_id, verb_count, term_count, mode_id, mode_from_id, mode_transition, mode_age_pulses, reserved_tail }
+        struct EktExplainTargetFeature { feature_id, value, response, weight, contribution }
+        struct EktExplainTarget { struct_size, action_id, style_id, target_id, target_score, target_features, extra_count, extra_features, reserved }
+        struct EktExplainTargetReport { struct_size, action_id, style_id, target_id, target_score, target_term, count, reserved0, features, reserved }
         struct EktModeState { mode_id, mode_age_pulses, from_mode_id, transition, reserved_tail }
         struct EktLifePlanInfo { facts, plan_facts, planned_pulse, status, why, cost, nodes_expanded, hit_node_cap, reserved }
         struct EktPlannerReport { plans_made, plans_failed, plans_deferred, nodes_expanded, node_budget, reserved }
@@ -142,7 +146,9 @@ const THINK_ARGS_32: &[(&str, usize)] = &[
     ("out_row_status_pad", 124),
     ("out_modes", 128),
     ("out_modes_pad", 132),
-    ("reserved2", 136),
+    ("target_features_extra", 136),
+    ("target_features_extra_pad", 140),
+    ("reserved3", 144),
 ];
 
 /// The files of `src/` that declare `#[repr(C)]` types, in table order.
@@ -227,7 +233,9 @@ fn render(items: &[Item]) -> String {
 const POINTER_SIZED: &[&str] = &[
     "EktTensorView",
     "EktTensorViewMut",
+    "EktTargetFeaturesExtra",
     "EktThinkArgs",
+    "EktExplainTarget",
     "EktRemoteOptions",
     "EktCensusBuffers",
     "EktAllocator",
@@ -495,7 +503,7 @@ fn think_args_32_bit_definition_is_the_64_bit_one_plus_pads() {
         .filter(|(f, _)| f.ends_with("_pad"))
         .map(|(f, _)| format!("{f}: u32,"))
         .collect();
-    assert_eq!(pads.len(), 2);
+    assert_eq!(pads.len(), 3);
     let mut want = Vec::new();
     for field in &wide {
         want.push(field.clone());
@@ -521,7 +529,15 @@ fn think_args_32_bit_layout_matches_the_header_checks() {
         ),
         ("out_modes", offset_of!(EktThinkArgs, out_modes)),
         ("out_modes_pad", offset_of!(EktThinkArgs, out_modes_pad)),
-        ("reserved2", offset_of!(EktThinkArgs, reserved2)),
+        (
+            "target_features_extra",
+            offset_of!(EktThinkArgs, target_features_extra),
+        ),
+        (
+            "target_features_extra_pad",
+            offset_of!(EktThinkArgs, target_features_extra_pad),
+        ),
+        ("reserved3", offset_of!(EktThinkArgs, reserved3)),
     ];
     assert_eq!(got.as_slice(), THINK_ARGS_32);
 }

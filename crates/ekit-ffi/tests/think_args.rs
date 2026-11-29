@@ -440,7 +440,7 @@ fn malformed_args_are_refused_before_anything_is_decided() {
         "struct_size without out_decisions",
     );
     a = base;
-    a.reserved2[3] = 1;
+    a.reserved3[3] = 1;
     check(&a, EktStatus::InvalidArgument, "reserved word");
     a = base;
     a.input_format = 9;
@@ -518,7 +518,7 @@ fn malformed_args_are_refused_before_anything_is_decided() {
     let mut fresh = vec![EktDecision::default(); 4];
     let a = args(&h, &raw, &cands, &mut fresh);
     let mut bad = a;
-    bad.reserved2[0] = 1;
+    bad.reserved3[0] = 1;
     check(&bad, EktStatus::InvalidArgument, "reserved again");
     assert_eq!(fresh, untouched);
     // A bigger struct from a newer header: fine while its new bytes are 0.
@@ -566,16 +566,16 @@ fn an_older_smaller_args_struct_reads_the_missing_fields_as_0() {
     a.candidate_count = list.len();
     a.outcomes = outcomes.as_ptr();
     a.flags = EKT_THINK_UNCHECKED;
-    a.reserved2[0] = 1;
+    a.reserved3[0] = 1;
     a.struct_size = std::mem::offset_of!(EktThinkArgs, input_format) as u32;
     // `flags` reads as 0: the checks are on, and the tick did not advance.
     assert_eq!(status(th, &a), EktStatus::TickNotAdvancing);
     // So does a header that ended just before `flags`.
-    a.reserved2[0] = 0;
+    a.reserved3[0] = 0;
     a.struct_size = std::mem::offset_of!(EktThinkArgs, flags) as u32;
     assert_eq!(status(th, &a), EktStatus::TickNotAdvancing);
     // On a fresh thinker the same short call decides as the plain one.
-    a.reserved2[0] = 1;
+    a.reserved3[0] = 1;
     a.struct_size = std::mem::offset_of!(EktThinkArgs, input_format) as u32;
     let th2 = thinker(&h, 64);
     assert_eq!(status(th2, &a), EktStatus::Ok);
@@ -584,7 +584,7 @@ fn an_older_smaller_args_struct_reads_the_missing_fields_as_0() {
     assert_eq!(got_rep.rows_processed, want_rep.rows_processed);
     // The full size reads them all: `flags` lets the same tick through,
     // and the options make a different call.
-    a.reserved2[0] = 0;
+    a.reserved3[0] = 0;
     a.struct_size = std::mem::size_of::<EktThinkArgs>() as u32;
     assert_eq!(status(th2, &a), EktStatus::Ok);
     assert_ne!(got, want);
@@ -1377,5 +1377,247 @@ fn a_record_whose_views_do_not_fit_its_rows_is_refused() {
     unsafe {
         ekt_replay_destroy(small);
         ekt_thinker_destroy(th);
+    }
+}
+
+#[test]
+fn f3_c_abi_side_target_features_validation_and_explain_target() {
+    let mut brain_text = String::from(
+        "brain_version = 1\n\
+         schema_version = 1\n\
+         min_format = 20\n\
+         confidence_threshold = 0.0\n\
+         safe_action = hold\n\
+         survive_action = hold\n\
+         features = dist\n\
+         styles = calm, fierce\n\
+         target_features = tf0, tf1, tf2, tf3, tf4, tf5, tf6, tf7, tf8, tf9, tf10, tf11, tf12, tf13, tf14, tf15\n\
+         action hold\n\
+           bias 0.0\n\
+         action strike\n\
+           bias 0.1\n\
+           feature dist -0.2\n",
+    );
+    for k in 0..16 {
+        brain_text.push_str(&format!("  target tf{k} {}\n", 0.05 * (k + 1) as f32));
+    }
+    brain_text.push_str("  target tf15 1.0 curve clamp lo=0 hi=5\n");
+    // Wait: tf15 cannot have two target lines per action; override in fierce style instead!
+    let brain_text = brain_text.replacen(
+        "  target tf15 0.8\n  target tf15 1.0 curve clamp lo=0 hi=5\n",
+        "  target tf15 1.0 curve clamp lo=0 hi=5\n",
+        1,
+    ) + "style fierce\n  strike target tf15 1.5\n  strike bias 0.25\n";
+
+    let adapter_text = "schema_version = 1\nmap dist -> dist\n";
+    let mut br: *mut EktBrain = ptr::null_mut();
+    let mut ad: *mut EktAdapter = ptr::null_mut();
+    let mut th: *mut EktThinker = ptr::null_mut();
+    unsafe {
+        assert_eq!(
+            ekt_brain_load(brain_text.as_ptr().cast(), brain_text.len(), &mut br),
+            EktStatus::Ok
+        );
+        assert_eq!(
+            ekt_adapter_load_text(
+                adapter_text.as_ptr().cast(),
+                adapter_text.len(),
+                br,
+                &mut ad
+            ),
+            EktStatus::Ok
+        );
+        assert_eq!(ekt_thinker_create(br, 8, 8, 1, &mut th), EktStatus::Ok);
+    }
+
+    let raw = [1.0f32, 2.0];
+    let mut npcs = [
+        NpcCandidates {
+            npc_id: 1,
+            style_id: 1,
+            legal_count: 2,
+            target_mask: 0b11,
+            ..NpcCandidates::default()
+        },
+        NpcCandidates {
+            npc_id: 2,
+            style_id: 0,
+            legal_count: 2,
+            target_mask: 0b1,
+            ..NpcCandidates::default()
+        },
+    ];
+    for npc in &mut npcs {
+        npc.legal_verbs[..2].copy_from_slice(&[0, 1]);
+        npc.target_ids[0] = 40;
+        npc.target_ids[1] = 41;
+        npc.target_scores[0] = 0.2;
+        npc.target_scores[1] = 0.1;
+        npc.target_features[..4].copy_from_slice(&[1.0, 2.0, 0.5, 0.25]);
+        npc.target_features[4..8].copy_from_slice(&[0.5, 0.5, 0.5, 0.5]);
+    }
+    let mut row_extra = vec![0.0f32; 2 * 32 * 12];
+    row_extra[12 + 11] = 4.0; // row 0 slot 1 wins via tf15
+    row_extra[32 * 12 + 11] = f32::NAN; // row 1 active slot nonfinite
+
+    let mut dec = [EktDecision::default(); 2];
+    let mut whys: [EktWhy; 2] = unsafe { [std::mem::zeroed(), std::mem::zeroed()] };
+    let mut row_status = [0u32; 2];
+    let mut rep = EktThinkReport::default();
+
+    let mut extra = EktTargetFeaturesExtra {
+        struct_size: std::mem::size_of::<EktTargetFeaturesExtra>() as u32,
+        count: 12,
+        row_features: row_extra.as_ptr(),
+        cand_features: ptr::null(),
+        reserved: [0; 4],
+    };
+
+    let mut a: EktThinkArgs = unsafe { std::mem::zeroed() };
+    a.struct_size = std::mem::size_of::<EktThinkArgs>() as u32;
+    a.batch_rows = 2;
+    a.brain = br;
+    a.adapter = ad;
+    a.inputs = EktTensorView {
+        data: raw.as_ptr(),
+        len: raw.len(),
+    };
+    a.row_stride = 1;
+    a.npcs = npcs.as_ptr().cast();
+    a.out_decisions = dec.as_mut_ptr();
+    a.out_report = &mut rep;
+    a.why_size = std::mem::size_of::<EktWhy>() as u32;
+    a.out_why = whys.as_mut_ptr();
+    a.out_row_status = row_status.as_mut_ptr();
+    a.state_version = 1;
+
+    // Missing target_features_extra on >4 TF brain -> ShapeMismatch.
+    assert_eq!(unsafe { ekt_think(th, &a) }, EktStatus::ShapeMismatch);
+
+    // Older struct_size <= offsetof(EktThinkArgs, target_features_extra) reads target_features_extra as NULL -> ShapeMismatch.
+    a.target_features_extra = &extra;
+    a.struct_size = std::mem::offset_of!(EktThinkArgs, target_features_extra) as u32;
+    a.flags = EKT_THINK_UNCHECKED;
+    assert_eq!(unsafe { ekt_think(th, &a) }, EktStatus::ShapeMismatch);
+    a.struct_size = std::mem::size_of::<EktThinkArgs>() as u32;
+    a.flags = 0;
+
+    // Invalid extra struct_size / reserved / count / misaligned / overlap checks.
+    extra.struct_size -= 4;
+    a.target_features_extra = &extra;
+    assert_eq!(unsafe { ekt_think(th, &a) }, EktStatus::InvalidArgument);
+    extra.struct_size = std::mem::size_of::<EktTargetFeaturesExtra>() as u32;
+    extra.reserved[0] = 1;
+    a.target_features_extra = &extra;
+    assert_eq!(unsafe { ekt_think(th, &a) }, EktStatus::InvalidArgument);
+    extra.reserved[0] = 0;
+    extra.count = 13;
+    a.target_features_extra = &extra;
+    assert_eq!(unsafe { ekt_think(th, &a) }, EktStatus::ShapeMismatch);
+    extra.count = 12;
+    extra.row_features = unsafe { row_extra.as_ptr().cast::<u8>().add(2).cast() };
+    a.target_features_extra = &extra;
+    assert_eq!(unsafe { ekt_think(th, &a) }, EktStatus::InvalidArgument);
+    extra.row_features = row_extra.as_ptr();
+    a.target_features_extra = &extra;
+
+    // Valid call succeeds, sets EKT_THINK_OPTION_TARGET_SIDE, reports Nonfinite on row 1.
+    assert_eq!(unsafe { ekt_think(th, &a) }, EktStatus::Ok);
+    assert_ne!(rep.think_options & EKT_THINK_OPTION_TARGET_SIDE, 0);
+    assert_eq!(rep.rows_nonfinite, 1);
+    assert_eq!(row_status[0], EktRowStatus::Ok as u32);
+    assert_eq!(row_status[1], EktRowStatus::Nonfinite as u32);
+    assert_eq!(dec[0].target_id, 41);
+
+    // ekt_explain_target for chosen target (slot 1) matches EktWhyVerb::target_term.
+    let mut query = EktExplainTarget {
+        struct_size: std::mem::size_of::<EktExplainTarget>() as u32,
+        action_id: 1,
+        style_id: whys[0].style_id,
+        target_id: 41,
+        target_score: npcs[0].target_scores[1],
+        target_features: [
+            npcs[0].target_features[4],
+            npcs[0].target_features[5],
+            npcs[0].target_features[6],
+            npcs[0].target_features[7],
+        ],
+        extra_count: 12,
+        extra_features: row_extra[12..2 * 12].as_ptr(),
+        reserved: [0; 2],
+    };
+    let mut ex_rep: EktExplainTargetReport = unsafe { std::mem::zeroed() };
+    ex_rep.struct_size = std::mem::size_of::<EktExplainTargetReport>() as u32;
+    assert_eq!(
+        unsafe { ekt_explain_target(br, &query, &mut ex_rep) },
+        EktStatus::Ok
+    );
+    assert_eq!(ex_rep.count, 16);
+    let contrib_sum: f32 = ex_rep.features[..16].iter().map(|f| f.contribution).sum();
+    assert!((ex_rep.target_score + contrib_sum - ex_rep.target_term).abs() < 1e-5);
+    let strike_why = whys[0].verbs[..whys[0].verb_count as usize]
+        .iter()
+        .find(|v| v.action_id == 1)
+        .unwrap();
+    assert_eq!(
+        ex_rep.target_term.to_bits(),
+        strike_why.target_term.to_bits()
+    );
+
+    // Runner-up target (slot 0) has lower target_term.
+    query.target_id = 40;
+    query.target_score = npcs[0].target_scores[0];
+    query
+        .target_features
+        .copy_from_slice(&npcs[0].target_features[..4]);
+    query.extra_features = row_extra[..12].as_ptr();
+    let mut runner_rep: EktExplainTargetReport = unsafe { std::mem::zeroed() };
+    runner_rep.struct_size = std::mem::size_of::<EktExplainTargetReport>() as u32;
+    assert_eq!(
+        unsafe { ekt_explain_target(br, &query, &mut runner_rep) },
+        EktStatus::Ok
+    );
+    assert!(runner_rep.target_term < ex_rep.target_term);
+
+    // Invalid query/report validation for ekt_explain_target.
+    query.reserved[0] = 1;
+    assert_eq!(
+        unsafe { ekt_explain_target(br, &query, &mut runner_rep) },
+        EktStatus::InvalidArgument
+    );
+
+    // Replay format 15 roundtrip via C API.
+    let mut replay: *mut EktReplay = ptr::null_mut();
+    assert_eq!(
+        unsafe { ekt_replay_create(br, ad, 1 << 20, 4, &mut replay) },
+        EktStatus::Ok
+    );
+    let before_dec = [EktDecision::default(); 2];
+    assert_eq!(
+        unsafe {
+            ekt_replay_record_think(replay, &a, before_dec.as_ptr(), ptr::null(), ptr::null())
+        },
+        EktStatus::Ok
+    );
+    let dir = std::env::temp_dir();
+    let path = dir.join("ekt_f3_format15_test.ekreplay");
+    let cpath = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+    assert_eq!(
+        unsafe { ekt_replay_write(replay, cpath.as_ptr()) },
+        EktStatus::Ok
+    );
+    let mut check_rep = EktReplayReport::default();
+    assert_eq!(
+        unsafe { ekt_replay_check_file(cpath.as_ptr(), &mut check_rep) },
+        EktStatus::Ok
+    );
+    assert_eq!(check_rep.mismatched_records, 0);
+    let _ = std::fs::remove_file(&path);
+
+    unsafe {
+        ekt_replay_destroy(replay);
+        ekt_thinker_destroy(th);
+        ekt_adapter_destroy(ad);
+        ekt_brain_destroy(br);
     }
 }

@@ -61,10 +61,7 @@ fn params_round_trip_through_text_and_bytes() {
     let again = Brain::from_text(&b.to_text().unwrap()).unwrap();
     assert_eq!(again.curves(), b.curves());
     let bytes = b.to_bytes();
-    assert_eq!(
-        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
-        ekit_core::brain::BRAIN_FORMAT_VERSION
-    );
+    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 19);
     let back = Brain::from_bytes(&bytes).unwrap();
     assert_eq!(back.curves(), b.curves());
     assert_eq!(back.to_text().unwrap(), b.to_text().unwrap());

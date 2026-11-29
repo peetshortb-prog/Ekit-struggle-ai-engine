@@ -6,28 +6,28 @@ from) and the exact outputs the reference engine produced (decision bits,
 report counts, traces, statuses). An implementation of Fatelock, in any
 language, conforms to a suite version when it passes every vector of it.
 
-Suite 2.7.0: **238 vectors**, for brain feature level 18 (binary brain
-format 19), decision math 3, replay formats 1 to 7, 12, 13 and 14, perception 1
-and AIHASH 1, as the reference engine writes them at brain format 19 / replay
-format 14. The [specifications](../spec/README.md) describe every one of
+Suite 2.8.0: **245 vectors**, for brain feature level 20 (binary brain
+formats 19 and 20), decision math 3, replay formats 1 to 7 and 12 to 15, perception 1
+and AIHASH 1, as the reference engine writes them at brain format 20 / replay
+format 15. The [specifications](../spec/README.md) describe every one of
 these formats; brain formats 16 to 18 and replay formats 8 to 11 (squad,
 routine and planner lines, life records) are in
-[brain-v1](../spec/brain-v1.md) revision 6 and
+[brain-v1](../spec/brain-v1.md) revision 7 and
 [replay-v11](../spec/replay-v11.md). No vector yet covers the squad,
 routine or planner lines or replay formats 8 to 11.
 
 | Kind | Vectors | Checks | Through the C ABI |
 |---|---|---|---|
-| `think` | 56 (118 calls, 1,657 rows) | decisions, reports, traces, modes | yes |
+| `think` | 58 (122 calls, 1,673 rows) | decisions, reports, traces, modes | yes |
 | `life` | 4 (25 life calls) | life sequences and the resident table | yes |
-| `brain_reject` | 108 | brains that MUST be refused | yes |
+| `brain_reject` | 110 | brains that MUST be refused | yes |
 | `adapter_reject` | 11 | adapters that MUST be refused | yes |
-| `replay` | 42 | replay files, re-decided or refused | yes |
+| `replay` | 44 | replay files, re-decided or refused | yes |
 | `hash` | 1 (38 cases) | `ekt_decisions_hash` | yes |
 | `perception` | 9 (249 steps) | the memory helpers | yes |
 | `exp` | 1 (2,306 cases) | the engine's `exp`, bit for bit | no (reference-only) |
 | `curve` | 1 (12 curves x 24 inputs) | every curve kind on edge inputs | no (reference-only) |
-| `brain_binary` | 5 | binary brain bytes and brain hash | no (reference-only) |
+| `brain_binary` | 6 | binary brain bytes and brain hash | no (reference-only) |
 
 Each kind's section under [Vector format](#vector-format) says exactly what it checks.
 
@@ -39,10 +39,14 @@ runner that calls `ekt_think` checks that this call is refused with status
 3 and skips its expected outputs (the reference runner does); a runner on
 the Rust API, or on another implementation, checks the outputs.
 
-What changed in 2.7.0: 2 new `replay` vectors for replay format 14
-([replay-v14](../spec/replay-v14.md), `THINK_SQUAD` and `THINK_ROUTINE` in
-`RECT`), including a negative vector verifying format 13 still refuses flag
-`64`. Older versions: [CHANGELOG.md](CHANGELOG.md).
+What changed in 2.8.0: 7 new vectors (`think/args-target-side-slots`,
+`think/args-target-side-candidates`, `brain_binary/format-20-side-targets`,
+`brain_reject/more-than-16-target-features`,
+`brain_reject/binary-format-19-over-4-targets`,
+`replay/format15-think-target-side`,
+`replay/malformed-format14-think-target-side-flag`) and `binary-format-21`
+for brain format 20 (`4..16` target features) and replay format 15
+([replay-v15](../spec/replay-v15.md)). Older versions: [CHANGELOG.md](CHANGELOG.md).
 
 The reference-only kinds have no C entry point: an implementation checks
 them with its own unit tests (they pin the pieces the decision vectors

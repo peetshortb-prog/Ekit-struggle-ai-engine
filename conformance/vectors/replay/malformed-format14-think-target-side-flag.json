@@ -1,0 +1,16 @@
+{
+  "suite": "ekit-conformance",
+  "suite_version": "2.8.0",
+  "id": "replay/malformed-format14-think-target-side-flag",
+  "kind": "replay",
+  "description": "A format-14 file whose RECT record sets format-15 flag bit 256 (THINK_TARGET_SIDE) is refused with unknown think record flags.",
+  "covers": ["replay error", "replay format 14"],
+  "file": "malformed-format14-think-target-side-flag.uaereplay",
+  "bytes": 4016,
+  "expect": {
+    "status": 2
+  },
+  "reference": {
+    "message": "replay: replay file: frame has more than 16 sections"
+  }
+}

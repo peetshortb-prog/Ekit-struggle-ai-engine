@@ -1,6 +1,6 @@
 # Fatelock brain language, version 1
 
-Status: normative. Document revision 6 (feature level `min_format` 18;
+Status: normative. Document revision 7 (feature level `min_format` 20;
 revision history at the end). Reference: `ekit-core` `brain.rs`
 (`Brain::from_text`), `compose.rs`, `curve.rs`, `modes.rs`, `coord.rs`,
 `routine.rs` (`split_lines`, `parse`), `plan.rs`, `thinker.rs`
@@ -363,7 +363,7 @@ Values are trimmed. Unknown keys are errors.
 |---|---|---|---|
 | `brain_version` | uint >= 1 | required | The brain's own version, for the game's bookkeeping. |
 | `schema_version` | uint >= 1 | required | Version of the feature schema. An adapter MUST declare the same value. |
-| `min_format` | uint 1..=18 | 18 | The lowest brain feature level an engine must support (section 14). `min_abi` is the old name and is still read; if both are given the later line wins. |
+| `min_format` | uint 1..=20 | 20 | The lowest brain feature level an engine must support (section 14). `min_abi` is the old name and is still read; if both are given the later line wins. |
 | `confidence_threshold` | number 0..=1 | required | Below this confidence (or, under considerations, this score) the supervisor picks `safe_action` (decision-math 10). |
 | `switch_cost` | number 0..=1000000 | 0 | Subtracted from every verb except the character's current one. |
 | `variety` | uint 1..=8 | 1 | With a non-zero `variety_seed`, draw among the N most likely verbs. |
@@ -371,7 +371,7 @@ Values are trimmed. Unknown keys are errors.
 | `safe_action` | action name | required | The supervisor's fallback verb. |
 | `survive_action` | action name | `safe_action` | Forced while the game raises an interrupt. |
 | `features` | list of names, 1..=4096 | required | The game's per-character inputs, in column order. Distinct. |
-| `target_features` | list of names, 1..=4 | none | Per-target inputs (the game sends them for each nominated target). Distinct. |
+| `target_features` | list of names, 1..=16 | none | Per-target inputs (first 4 inline in `EktNpcCandidates`/`EktCandidate`; 5..=16 via `EktTargetFeaturesExtra`, feature level 20). Distinct. |
 | `events` | list of names, 1..=64 | none | Event names the game pushes into a character's memory (life path). Distinct. |
 | `styles` | list of names, 1..=8 | one style, `default` | Playstyles. The first is the default: its weights are the action blocks. |
 | `interrupt_style` | style name | none | The style a row is scored with while its interrupt flag is up. Requires `styles`. |
@@ -703,7 +703,7 @@ range checks read the declared ranges of section 11.
 
 `min_format` declares the lowest **feature level** an engine must support to
 load the brain. An engine MUST refuse a brain whose `min_format` is above its
-own level (this engine: 18) and MUST accept every lower value. The level is a
+own level (this engine: 20) and MUST accept every lower value. The level is a
 declaration only: an engine does not check that the file's lines fit it, so
 authors SHOULD set it to the level of the newest construct they use. The
 reference lint does check it: `min-format` names each construct whose
@@ -731,6 +731,8 @@ levels share their numbering with the binary brain format:
 | 16 | Squad lines: `token`, `role`, `needs_token`, `token_priority`, `role_bias`, `only_role`, `role_switch_cost`, `target_switch_cost`, `target_keep_bonus`, `target_min_commit` |
 | 17 | Routines: `schedule`, `block`, `need` (declarations and terms, `feature need.<name>`), `issue`, `when order`, `ignore_orders` |
 | 18 | The planner: `facts`, `plan_nodes`, `pre`, `eff`, `cost`, `cost_feature`, `want`, `plan auto` |
+| 19 | Source map (`EKIT-BRAINHASH v1` and positional rule ids) |
+| 20 | More than 4 `target_features` (`5..=16`, binary brain format 20) |
 
 `range` and `target_range` lines and the adapter's `perceive.` fields have no
 level of their own (they change nothing a decision reads); they arrived with
@@ -751,7 +753,7 @@ still version 1: the new keywords were errors before, an action named
 | Name length | 1..=256 bytes |
 | Features, actions | 1..=4096 each |
 | Derived columns | 64 (features + columns <= 4096) |
-| Target features | 4 |
+| Target features | 16 (`4` inline + `12` via side arrays; <= 4 stays binary format 19) |
 | Styles | 8 |
 | Goals | 64 |
 | Plan steps (`PLAN_LEN`) | 8 (`plan_len` 1..=8, default 4) |
@@ -846,7 +848,7 @@ bytes. Consequences:
   order or names of actions, features, styles, goals or modes, any setting.
 
 A later binary format MUST keep computing EKIT-BRAINHASH v1 over the
-format-19 bytes (or the hash gets a new version). The conformance suite
+format-19 bytes (or over format-20 bytes with empty source map when `target_features > 4`). The conformance suite
 pins the hash of every brain vector (`brain_hash`).
 
 ### 18.2 Source map
@@ -886,9 +888,14 @@ A **rule id** is `kind << 28 | a << 14 | b` with `a, b < 16384`:
 A `STYLE` id is packed as `8 << 28 | a << 25 | b` (`b < 2^25`: action id
 `< 4096`, slot `< 8192`). The slot is the input column of an `<action>
 feature` line (a curve column included; columns `< 0x1ff0`), `0x1fff` for
-`<action> bias` (`<action> weight` under `scoring = considerations`) and
-`0x1ff0 + k` for `<action> target <k>`. A reader MUST refuse a `STYLE` id
-with style 0 or 8 and more.
+`<action> bias` (`<action> weight` under `scoring = considerations`),
+`0x1ff0 + k` for `<action> target <k>` when `k < 4` (`STYLE_SLOT_TARGET`),
+and `0x1f00 + (k - 4)` for `<action> target <k>` when `4 <= k < 16`
+(`STYLE_SLOT_TARGET_EXT`, avoiding collision with `0x1fff`). Binary format 20
+(`UAEBRN01`, format `20`) uses the same binary layout as format 19 while
+allowing `n_target` up to `16` and emitting format `19` whenever `n_target <= 4`.
+Readers MUST refuse `n_target > 4` in formats `< 20` and `n_target > 16` in
+format `20`. A reader MUST refuse a `STYLE` id with style 0 or 8 and more.
 
 An id is **positional**: it names a rule by the action id, input column,
 curve index, `consider` index or style id it has in one brain. It stays
@@ -1091,3 +1098,4 @@ with `!` (the fact is false), each fact at most once per line, at least one.
 | 4 | 2.4.0 | Section 18: the brain hash (EKIT-BRAINHASH v1, always over format-19 bytes) and the source map of binary brain format 19 (positional rule ids, valid with the brain hash; style-block lines). The language and feature level are unchanged. |
 | 5 | 2.6.0 | Section 14: the reference lint warns (`min-format`) when `min_format` is below the level a construct needs. The language and feature level are unchanged. |
 | 6 | 2.6.0 | Feature level 18: squad lines (level 16, section 19), routines (level 17, section 20: schedules, needs, orders, and how routine lines are taken out before parsing), the planner (level 18, section 21); their grammar, dispatch, settings, end-of-file checks, limits and lint codes. The binary form of formats 16 to 18 is in [replay-v11.md](replay-v11.md). No vector changed. |
+| 7 | 2.8.0 | Feature level 20: up to 16 `target_features` (`4` inline + `12` via side arrays), binary brain format 20 (`n_target <= 4` stays format 19; `STYLE_SLOT_TARGET_EXT = 0x1f00` for `k = 4..15`), `format_needs` level 20. |

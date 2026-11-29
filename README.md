@@ -190,6 +190,6 @@ The brain language, the decision math and the file formats are specified
 in [`spec/`](spec/README.md); this engine is the reference implementation.
 What squad, routine and planner lines do to a decision is not yet
 specified; for those the reference engine's behaviour is normative. The
-[conformance suite](conformance/README.md) (238 vectors, suite 2.7.0) and
+[conformance suite](conformance/README.md) (245 vectors, suite 2.8.0) and
 the `certify` tool test an implementation's C library and write a report
 ready to be signed for the "Fatelock Verified" mark.

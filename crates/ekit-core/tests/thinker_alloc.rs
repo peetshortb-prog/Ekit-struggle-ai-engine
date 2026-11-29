@@ -40,6 +40,7 @@ static A: Counting = Counting;
 
 fn main() {
     think_batch_allocates_nothing();
+    f3_side_target_features_allocate_nothing();
     perception_allocates_nothing();
     first_call_on_a_fresh_thread_allocates_nothing();
     println!("thinker_alloc: think_batch, think (every option) and think_range, think_batch_life, flip, threaded think_batch, think_budget (round-robin and priority), squads.apply, think_batch_routine, replay record (life and think records too), training record and the perception helpers allocate nothing, from the first call on a fresh thread on");
@@ -792,5 +793,88 @@ fn first_call_on_a_fresh_thread_allocates_nothing() {
     assert_eq!(
         n, 0,
         "the first think_batch calls on a fresh thread allocated {n} times"
+    );
+}
+
+fn f3_side_target_features_allocate_nothing() {
+    use ekit_core::{
+        ExtraTargetFeatures, ReplayLog, ThinkArgs, ThinkCall, ThinkOut, MAX_TARGET_FEATURES,
+    };
+    let mut btxt = String::from(
+        "brain_version = 1\nschema_version = 1\nmin_format = 20\nconfidence_threshold = 0.0\n\
+         safe_action = hold\nsurvive_action = hold\nfeatures = dist\n\
+         target_features = tf0, tf1, tf2, tf3, tf4, tf5, tf6, tf7, tf8, tf9, tf10, tf11, tf12, tf13, tf14, tf15\n\
+         action hold\n  bias 0.0\naction strike\n  bias 0.2\n  feature dist 0.1\n",
+    );
+    for k in 0..16 {
+        btxt.push_str(&format!("  target tf{k} 0.1\n"));
+    }
+    let brain = Brain::from_text(&btxt).unwrap();
+    let ad =
+        ObservationAdapter::from_text("schema_version = 1\nmap dist -> dist\n", &brain).unwrap();
+    const N: usize = 64;
+    let mut th = CpuThinker::new(&brain, N as u32, 0).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 20, N as u32).unwrap();
+    let raw = vec![1.0f32; N];
+    let npcs: Vec<NpcCandidates> = (0..N)
+        .map(|r| {
+            let mut c = NpcCandidates {
+                npc_id: r as u32,
+                legal_count: 2,
+                target_mask: 0b11,
+                ..NpcCandidates::default()
+            };
+            c.legal_verbs[..2].copy_from_slice(&[0, 1]);
+            c.target_ids[0] = 1;
+            c.target_ids[1] = 2;
+            c.target_features[..MAX_TARGET_FEATURES].fill(0.5);
+            c.target_features[MAX_TARGET_FEATURES..2 * MAX_TARGET_FEATURES].fill(0.25);
+            c
+        })
+        .collect();
+    let row_extra = vec![0.3f32; N * 32 * 12];
+    let extra = ExtraTargetFeatures {
+        count: 12,
+        row_features: &row_extra,
+        cand_features: &[],
+    };
+    let mut out = vec![Decision::default(); N];
+    let before_dec = out.clone();
+    // Warm up one call? Actually from the very first call, CpuThinker::new pre-allocates.
+    let before = ALLOCS.load(Ordering::Relaxed);
+    for sv in 1..=5u64 {
+        let rep = th
+            .think(
+                &brain,
+                ThinkArgs::new(&npcs, &raw[..])
+                    .adapter(&ad, 1)
+                    .state_version(sv)
+                    .with_extra_target_features(extra),
+                ThinkOut::new(&mut out),
+            )
+            .unwrap();
+        th.think_range(
+            &brain,
+            ThinkArgs::new(&npcs, &raw[..])
+                .adapter(&ad, 1)
+                .state_version(sv)
+                .with_extra_target_features(extra),
+            ThinkOut::new(&mut out[..N / 2]),
+            0,
+            N as u32 / 2,
+        )
+        .unwrap();
+        log.record_think(
+            &ThinkCall::new(sv, &raw[..], 1, &npcs, &before_dec, &out, &rep)
+                .extra_target_features(extra),
+        )
+        .unwrap();
+    }
+    let after = ALLOCS.load(Ordering::Relaxed);
+    assert_eq!(
+        after - before,
+        0,
+        "F-3 16-TF path allocated {} times",
+        after - before
     );
 }

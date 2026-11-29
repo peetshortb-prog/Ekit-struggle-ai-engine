@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "think/perception-adapter",
   "kind": "think",
   "description": "Adapter fields named perceive.<output> carry the memory helpers' outputs into the brain like any other field (rows as ekt_memory_write_features wrote them, target features familiarity and threat as ekt_memory_write_target_features wrote them).",

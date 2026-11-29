@@ -59,8 +59,10 @@ pub const BRAIN_MAGIC: u64 = 0x3130_4e52_4245_4155;
 /// `need`, `issue`, `when order` and `ignore_orders` lines, see
 /// [`crate::routine`]). Version 18 added the planner (`facts = ...`,
 /// `plan_nodes`, `pre` / `eff` / `cost` / `cost_feature` action lines,
-/// `want` and `plan auto` goal lines, see [`crate::plan`]).
-pub const BRAIN_FORMAT_VERSION: u32 = 19;
+/// `want` and `plan auto` goal lines, see [`crate::plan`]). Version 19 added
+/// the source map ([`SourceMap`]). Version 20 allows 5 to 16 `target_features`
+/// (brains with 4 or fewer still serialize as format 19).
+pub const BRAIN_FORMAT_VERSION: u32 = 20;
 
 /// First brain format with the squad coordination section.
 const COORD_FORMAT: u32 = 16;
@@ -70,6 +72,9 @@ const ROUTINE_FORMAT: u32 = 17;
 const PLAN_FORMAT: u32 = 18;
 /// First format with a source map ([`SourceMap`]).
 const SOURCE_MAP_FORMAT: u32 = 19;
+/// First brain format allowing 5 to [`MAX_TOTAL_TARGET_FEATURES`] (16)
+/// `target_features`.
+const EXTRA_TARGET_FORMAT: u32 = 20;
 /// The format number EKIT-BRAINHASH v1 hashes ([`Brain::brain_hash`]):
 /// fixed at 19 by `spec/brain-v1.md` section 18.1, whatever
 /// [`BRAIN_FORMAT_VERSION`] becomes.
@@ -84,7 +89,7 @@ pub const MAX_STYLES: usize = 8;
 /// Highest brain `min_abi` level this build reads. It continues the
 /// pre-release C ABI numbering and is not `EKT_ABI_VERSION` (1 since 1.0):
 /// it only says which brain-file features a brain needs.
-pub const BRAIN_MAX_ABI_VERSION: u32 = 18;
+pub const BRAIN_MAX_ABI_VERSION: u32 = 20;
 
 /// Maximum number of linear layers in one [`Brain`] (`2 + 2 * MAX_BRAIN_LAYERS <= 16`
 /// graph inputs so `features`, `mask`, and all `(W_l, b_l)` fit inside
@@ -108,8 +113,18 @@ pub const MAX_WAYPOINTS: usize = 8;
 /// caller that checks for it cannot act on an id it did not send.
 pub const NO_ID: u32 = u32::MAX;
 
-/// Maximum per-target features a brain may declare (`target_features = ...`).
+/// Maximum per-target features stored in the frozen 1.0 candidate structs
+/// (`NpcCandidates::target_features` and `Candidate::features`).
 pub const MAX_TARGET_FEATURES: usize = 4;
+
+/// Maximum per-target features a brain may declare (`target_features = ...`),
+/// including the extra target features (`5..=16`) passed via
+/// [`crate::ExtraTargetFeatures`].
+pub const MAX_TOTAL_TARGET_FEATURES: usize = 16;
+
+/// Maximum extra per-target features passed via the side-array path
+/// (`MAX_TOTAL_TARGET_FEATURES - MAX_TARGET_FEATURES`).
+pub const MAX_SIDE_TARGET_FEATURES: usize = MAX_TOTAL_TARGET_FEATURES - MAX_TARGET_FEATURES;
 
 /// Maximum verbs in one NPC's legal list.
 pub const MAX_LEGAL_VERBS: usize = 64;
@@ -449,10 +464,15 @@ pub const RULE_STYLE: u32 = 8;
 /// [`style_rule_id`] slot of a style's `<action> bias` (or, under
 /// `scoring = considerations`, `<action> weight`) line.
 pub const STYLE_SLOT_BIAS: u32 = 0x1fff;
-/// [`style_rule_id`] slot of a style's `<action> target <k>` line:
-/// `STYLE_SLOT_TARGET + k`. Slots below it are input columns
-/// (`<action> feature` lines).
+/// [`style_rule_id`] slot of a style's `<action> target <k>` line for
+/// `k < 4`: `STYLE_SLOT_TARGET + k`.
 pub const STYLE_SLOT_TARGET: u32 = 0x1ff0;
+/// [`style_rule_id`] slot of a style's `<action> target <k>` line for
+/// `k >= 4` (`4..=15`): `STYLE_SLOT_TARGET_EXT + (k - 4)`. Kept separate from
+/// [`STYLE_SLOT_TARGET`] (`0x1ff0`) so `k = 15` does not collide with
+/// [`STYLE_SLOT_BIAS`] (`0x1fff`) while preserving Format 19 rule ids for `k < 4`.
+/// Input columns (`<action> feature`) sit at `0..MAX_BRAIN_IO` (`< 0x1000 < 0x1f00`).
+pub const STYLE_SLOT_TARGET_EXT: u32 = 0x1f00;
 /// Largest `a` or `b` a rule id holds.
 const RULE_FIELD_MAX: u32 = (1 << 14) - 1;
 /// Largest `b` of a [`RULE_STYLE`] id.
@@ -4027,10 +4047,12 @@ impl Brain {
                         .map(|s| s.trim().to_owned())
                         .filter(|s| !s.is_empty())
                         .collect();
-                    if list.is_empty() || list.len() > MAX_TARGET_FEATURES {
+                    if list.is_empty() || list.len() > MAX_TOTAL_TARGET_FEATURES {
                         return Err(err(
                             ln,
-                            format!("'target_features =' lists 1 to {MAX_TARGET_FEATURES} names"),
+                            format!(
+                                "'target_features =' lists 1 to {MAX_TOTAL_TARGET_FEATURES} names"
+                            ),
                         ));
                     }
                     if let Some(bad) = list.iter().find(|f| !plain_name(f)) {
@@ -4522,8 +4544,16 @@ impl Brain {
     }
 
     /// Serialize this [`Brain`] to the self-contained binary brain file format.
+    ///
+    /// Emits format 19 when `target_features` has at most 4 names (preserving
+    /// 1.0 compatibility) and format 20 when it declares 5 to 16 names.
     pub fn to_bytes(&self) -> Vec<u8> {
-        self.encode(BRAIN_FORMAT_VERSION, Some(&self.annotations.source_map))
+        let fmt = if self.target_feature_names.len() > MAX_TARGET_FEATURES {
+            EXTRA_TARGET_FORMAT
+        } else {
+            SOURCE_MAP_FORMAT
+        };
+        self.encode(fmt, Some(&self.annotations.source_map))
     }
 
     /// The source map: where each action, term, veto and curve is in the
@@ -4832,7 +4862,12 @@ impl Brain {
         {
             return Err(CoreError::InvalidBrain("goal settings out of range"));
         }
-        if n_target > MAX_TARGET_FEATURES {
+        let max_tf = if fmt_ver >= EXTRA_TARGET_FORMAT {
+            MAX_TOTAL_TARGET_FEATURES
+        } else {
+            MAX_TARGET_FEATURES
+        };
+        if n_target > max_tf {
             return Err(CoreError::InvalidBrain("target_feature_count out of range"));
         }
         if n_features == 0 || n_features > MAX_BRAIN_IO {
@@ -5016,7 +5051,7 @@ impl Brain {
         } else {
             0
         };
-        if n_tcurves > n_actions.saturating_mul(MAX_TARGET_FEATURES) {
+        if n_tcurves > n_actions.saturating_mul(n_target) {
             return Err(CoreError::InvalidBrain("too many target curves"));
         }
         let mut target_curves = Vec::with_capacity(n_tcurves);
@@ -5936,10 +5971,11 @@ fn source_map(src: &SourceLines, lines: &[crate::compose::SrcLine], top: &str) -
     }
     for &(st, a, kind, idx, ln) in &src.style_lines {
         let slot = match kind {
-            0 if idx < STYLE_SLOT_TARGET => idx,
+            0 if idx < STYLE_SLOT_TARGET_EXT => idx,
             0 => continue,
             1 => STYLE_SLOT_BIAS,
-            _ => STYLE_SLOT_TARGET + idx,
+            _ if idx < MAX_TARGET_FEATURES as u32 => STYLE_SLOT_TARGET + idx,
+            _ => STYLE_SLOT_TARGET_EXT + (idx - MAX_TARGET_FEATURES as u32),
         };
         if let Some(id) = style_rule_id(st, a, slot) {
             let (kind, a, b) = rule_parts(id);

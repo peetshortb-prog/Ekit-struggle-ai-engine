@@ -1,6 +1,6 @@
 {
   "suite": "ekit-conformance",
-  "suite_version": "2.7.0",
+  "suite_version": "2.8.0",
   "id": "brain_reject/const-twice",
   "kind": "brain_reject",
   "description": "A text brain the loader must refuse with a plain, line-numbered error.",

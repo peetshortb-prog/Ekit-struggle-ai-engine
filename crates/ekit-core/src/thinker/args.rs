@@ -5,7 +5,7 @@
 //! decides exactly as before, bit for bit.
 
 use super::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
-use crate::brain::{Brain, MAX_TARGET_FEATURES};
+use crate::brain::{Brain, MAX_SIDE_TARGET_FEATURES, MAX_TARGETS, MAX_TARGET_FEATURES};
 use crate::coord::{SharedTokenBoard, SquadRow};
 use crate::error::{CoreError, Result};
 use crate::life::LifeTable;
@@ -40,6 +40,162 @@ pub const THINK_OPTION_SQUAD: u32 = 8;
 /// [`ThinkReport::think_options`]: the call ran routines
 /// ([`ThinkArgs::routine`]: needs, schedule, orders).
 pub const THINK_OPTION_ROUTINE: u32 = 16;
+/// [`ThinkReport::think_options`]: the call provided side-array target
+/// features `5..=16` ([`ThinkArgs::target_features_extra`]).
+pub const THINK_OPTION_TARGET_SIDE: u32 = 32;
+
+/// Side-array inputs for target features `5..=16` (`index = k - 4`, `0..count`;
+/// max [`MAX_SIDE_TARGET_FEATURES`] = 12).
+///
+/// Features `0..4` stay in [`NpcCandidates::target_features`] and
+/// [`Candidate::features`]. Passed via [`ThinkArgs::with_extra_target_features`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ExtraTargetFeatures<'a> {
+    /// Extra target features per target (`0..=MAX_SIDE_TARGET_FEATURES`).
+    pub count: usize,
+    /// Empty, or `batch_rows * MAX_TARGETS * count` floats:
+    /// `row_features[(r * 32 + t) * count + j]`.
+    pub row_features: &'a [f32],
+    /// Empty, or `candidate_list.len() * count` floats:
+    /// `cand_features[cand_idx * count + j]`.
+    pub cand_features: &'a [f32],
+}
+
+impl<'a> ExtraTargetFeatures<'a> {
+    /// Validate side-array counts and slice shapes against `brain`, `rows`,
+    /// and `candidates`.
+    pub(crate) fn validate(
+        extra: Option<Self>,
+        brain: &Brain,
+        rows: usize,
+        candidates: Option<&CandidateSet<'_>>,
+    ) -> Result<()> {
+        let need_extra = brain
+            .target_feature_names()
+            .len()
+            .saturating_sub(MAX_TARGET_FEATURES);
+        let Some(ex) = extra else {
+            if need_extra > 0 {
+                return Err(CoreError::InvalidShape(
+                    "brain declares more than 4 target features: pass ExtraTargetFeatures",
+                ));
+            }
+            return Ok(());
+        };
+        if ex.count > MAX_SIDE_TARGET_FEATURES {
+            return Err(CoreError::InvalidShape(
+                "extra target_features count exceeds MAX_SIDE_TARGET_FEATURES (12)",
+            ));
+        }
+        if ex.count == 0 {
+            if !ex.row_features.is_empty() || !ex.cand_features.is_empty() {
+                return Err(CoreError::InvalidShape(
+                    "extra target_features count is 0 with non-empty feature slices",
+                ));
+            }
+            if need_extra > 0 {
+                return Err(CoreError::InvalidShape(
+                    "extra target_features count is smaller than the brain needs",
+                ));
+            }
+            return Ok(());
+        }
+        if ex.count < need_extra {
+            return Err(CoreError::InvalidShape(
+                "extra target_features count is smaller than the brain needs",
+            ));
+        }
+        if ex.row_features.is_empty() && ex.cand_features.is_empty() && rows > 0 {
+            let need_cand = candidates.is_some_and(|c| !c.list.is_empty());
+            if candidates.is_none() || need_cand {
+                return Err(CoreError::InvalidShape(
+                    "extra target_features has count > 0 but both row_features and cand_features are empty",
+                ));
+            }
+        }
+        if !ex.row_features.is_empty() {
+            let expected = rows
+                .checked_mul(MAX_TARGETS)
+                .and_then(|n| n.checked_mul(ex.count))
+                .ok_or(CoreError::CapacityExceeded(
+                    "extra row_features length overflow",
+                ))?;
+            if ex.row_features.len() != expected {
+                return Err(CoreError::LengthMismatch {
+                    expected,
+                    got: ex.row_features.len(),
+                });
+            }
+        } else if candidates.is_none() && need_extra > 0 && rows > 0 {
+            return Err(CoreError::InvalidShape(
+                "extra row_features required when brain has > 4 target features without candidates",
+            ));
+        }
+        if !ex.cand_features.is_empty() {
+            let Some(cs) = candidates else {
+                return Err(CoreError::InvalidShape(
+                    "extra cand_features provided without CandidateSet",
+                ));
+            };
+            let expected =
+                cs.list
+                    .len()
+                    .checked_mul(ex.count)
+                    .ok_or(CoreError::CapacityExceeded(
+                        "extra cand_features length overflow",
+                    ))?;
+            if ex.cand_features.len() != expected {
+                return Err(CoreError::LengthMismatch {
+                    expected,
+                    got: ex.cand_features.len(),
+                });
+            }
+        } else if let Some(cs) = candidates {
+            if need_extra > 0 && !cs.list.is_empty() {
+                return Err(CoreError::InvalidShape(
+                    "extra cand_features required when brain has > 4 target features with candidate_list",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Slice `row_features` to rows `lo..hi` while keeping `cand_features` unsliced.
+    pub(crate) fn slice_range(self, lo: usize, hi: usize) -> Self {
+        if self.count == 0 {
+            return self;
+        }
+        let stride = MAX_TARGETS * self.count;
+        let row_features = if self.row_features.is_empty() {
+            &[]
+        } else {
+            &self.row_features[lo * stride..hi * stride]
+        };
+        Self {
+            count: self.count,
+            row_features,
+            cand_features: self.cand_features,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn row_val(self, row: usize, slot: usize, k: usize) -> f32 {
+        let j = k - MAX_TARGET_FEATURES;
+        if j >= self.count || self.row_features.is_empty() {
+            return 0.0;
+        }
+        self.row_features[(row * MAX_TARGETS + slot) * self.count + j]
+    }
+
+    #[inline]
+    pub(crate) fn cand_val(self, cand_idx: usize, k: usize) -> f32 {
+        let j = k - MAX_TARGET_FEATURES;
+        if j >= self.count || self.cand_features.is_empty() {
+            return 0.0;
+        }
+        self.cand_features[cand_idx * self.count + j]
+    }
+}
 
 /// A squad call's state: one [`SquadRow`] per row and the cross-brain token
 /// ledger, if shared.
@@ -304,6 +460,9 @@ pub struct ThinkArgs<'a> {
     pub timed: bool,
     /// Refuse the call on a bad row ([`Self::strict`]); off unless set.
     pub strict: bool,
+    /// Side-array inputs for target features `5..=16`
+    /// ([`Self::with_extra_target_features`]), or `None`.
+    pub target_features_extra: Option<ExtraTargetFeatures<'a>>,
 }
 
 impl<'a> ThinkArgs<'a> {
@@ -325,6 +484,7 @@ impl<'a> ThinkArgs<'a> {
             reset_tick: false,
             timed: false,
             strict: false,
+            target_features_extra: None,
         }
     }
 
@@ -474,6 +634,13 @@ impl<'a> ThinkArgs<'a> {
         self
     }
 
+    /// Provide side-array inputs for target features `5..=16`
+    /// (`index = k - 4`, `0..count`).
+    pub fn with_extra_target_features(mut self, extra: ExtraTargetFeatures<'a>) -> Self {
+        self.target_features_extra = Some(extra);
+        self
+    }
+
     /// The `THINK_OPTION_*` bits of the options set.
     fn options(&self) -> u32 {
         let mut o = 0;
@@ -492,6 +659,9 @@ impl<'a> ThinkArgs<'a> {
         if self.routine.is_some() {
             o |= THINK_OPTION_ROUTINE;
         }
+        if self.target_features_extra.is_some_and(|e| e.count > 0) {
+            o |= THINK_OPTION_TARGET_SIDE;
+        }
         o
     }
 
@@ -504,6 +674,9 @@ impl<'a> ThinkArgs<'a> {
             && self.outcomes.is_none()
             && self.squad.is_none()
             && self.routine.is_none()
+            && self.target_features_extra.is_none_or(|e| {
+                e.count == 0 && e.row_features.is_empty() && e.cand_features.is_empty()
+            })
     }
 }
 
@@ -552,6 +725,7 @@ pub(crate) struct Extras<'a> {
     pub out_candidate: Option<&'a mut [u32]>,
     pub why: Option<&'a mut [Why]>,
     pub shared_board: Option<&'a mut crate::coord::SharedTokenBoard>,
+    pub target_features_extra: Option<ExtraTargetFeatures<'a>>,
 }
 
 /// `npcs` sorted by strictly increasing `npc_id`; `first` is the batch
@@ -672,7 +846,11 @@ impl CpuThinker {
         let batch_rows = u32::try_from(args.npcs.len()).map_err(|_| {
             CoreError::CapacityExceeded("batch_rows exceeds the thinker's max_batch")
         })?;
-        if args.plain() && out.candidate.is_none() && out.why.is_none() {
+        if args.plain()
+            && out.candidate.is_none()
+            && out.why.is_none()
+            && brain.target_feature_names().len() <= MAX_TARGET_FEATURES
+        {
             let Inputs::F32(raw) = args.inputs else {
                 unreachable!("plain() checked the inputs are f32");
             };
@@ -751,6 +929,7 @@ impl CpuThinker {
             out_candidate: out.candidate,
             why: out.why,
             shared_board,
+            target_features_extra: args.target_features_extra.filter(|e| e.count > 0),
         };
         let mut rep = self.think_impl(
             brain,
@@ -828,6 +1007,12 @@ impl CpuThinker {
                 return Err(CoreError::LengthMismatch { expected: b, got });
             }
         }
+        ExtraTargetFeatures::validate(
+            args.target_features_extra,
+            brain,
+            b,
+            args.candidates.as_ref(),
+        )?;
         let n = hi - lo;
         let range_outs = [
             Some(out.decisions.len()),
@@ -863,6 +1048,7 @@ impl CpuThinker {
             reset_tick: false,
             timed: args.timed,
             strict: args.strict,
+            target_features_extra: args.target_features_extra.map(|e| e.slice_range(lo, hi)),
         };
         self.call_first_row = first_row;
         self.think_body(brain, sub, out, checked)

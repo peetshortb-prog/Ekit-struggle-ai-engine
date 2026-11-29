@@ -592,9 +592,9 @@ fn refused_calls_write_nothing_and_bad_arrays_are_refused() {
         a.batch_rows = N as u32 + 1;
         check("too many rows", &a, EktStatus::CapacityExceeded);
         a.batch_rows = N as u32;
-        a.reserved2[4] = 1;
+        a.reserved3[3] = 1;
         check("a reserved word", &a, EktStatus::InvalidArgument);
-        a.reserved2[4] = 0;
+        a.reserved3[3] = 0;
 
         // Misaligned.
         a.out_row_status = status_p.cast::<u8>().add(2).cast();
