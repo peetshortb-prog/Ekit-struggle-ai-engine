@@ -70,8 +70,8 @@ fn batch(seed: u64, rows: usize, targets: usize) -> (Vec<f32>, Vec<NpcCandidates
         for t in 0..nt {
             c.target_ids[t] = 100 + (r * 40 + t) as u32;
             c.target_scores[t] = rng.f(-0.5, 0.5);
-            c.target_features[t * 4] = rng.f(0.0, 2.0);
-            c.target_features[t * 4 + 1] = rng.f(0.0, 1.0);
+            c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = rng.f(0.0, 2.0);
+            c.target_features[t * ekit_core::MAX_TARGET_FEATURES + 1] = rng.f(0.0, 1.0);
             c.target_mask |= 1 << t;
         }
         if r % 4 == 1 {
@@ -90,14 +90,17 @@ fn as_candidates(cands: &[NpcCandidates]) -> (Vec<CandidateRun>, Vec<Candidate>)
         let first = list.len() as u32;
         for t in 0..32 {
             if c.target_mask & (1 << t) != 0 {
-                let mut fs = [0.0; 4];
-                fs.copy_from_slice(&c.target_features[t * 4..t * 4 + 4]);
+                let mut fs = [0.0; ekit_core::MAX_TARGET_FEATURES];
+                fs.copy_from_slice(
+                    &c.target_features
+                        [t * ekit_core::MAX_TARGET_FEATURES..(t + 1) * ekit_core::MAX_TARGET_FEATURES],
+                );
                 list.push(Candidate {
                     id: c.target_ids[t],
                     action_id: NO_ID,
                     score: c.target_scores[t],
                     features: fs,
-                    reserved: 0,
+                    token_slot_id: 0,
                 });
             }
         }
@@ -254,8 +257,25 @@ fn candidates_go_past_32_and_can_be_for_one_verb() {
             id: 1000 + i,
             action_id: NO_ID,
             score: 0.0,
-            features: [5.0 + i as f32 * 0.01, 1.0, 0.0, 0.0],
-            reserved: 0,
+            features: [
+                5.0 + i as f32 * 0.01,
+                1.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ],
+            token_slot_id: 0,
         })
         .collect();
     list[150].features[0] = 0.1; // the nearest, deep in the list
@@ -319,7 +339,7 @@ fn a_bad_candidate_list_fails_the_whole_call() {
         Err(CoreError::LengthMismatch { .. })
     ));
     let mut bad = list;
-    bad[1].reserved = 1;
+    bad[1].token_slot_id = 1;
     let ok = [
         CandidateRun { first: 0, count: 1 },
         CandidateRun { first: 2, count: 2 },
@@ -801,8 +821,8 @@ style angry
         for t in 0..nt {
             c.target_ids[t] = 50 + t as u32;
             c.target_scores[t] = rng.f(0.0, 1.0);
-            c.target_features[t * 4] = rng.f(0.0, 12.0);
-            c.target_features[t * 4 + 1] = rng.f(0.0, 1.25);
+            c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = rng.f(0.0, 12.0);
+            c.target_features[t * ekit_core::MAX_TARGET_FEATURES + 1] = rng.f(0.0, 1.25);
             c.target_mask |= 1 << t;
         }
         cands.push(c);

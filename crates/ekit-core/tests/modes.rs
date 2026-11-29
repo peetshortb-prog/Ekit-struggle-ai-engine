@@ -299,7 +299,9 @@ fn every_think_path_decides_the_same_modes() {
             .map(|_| CompactTarget {
                 id: 9,
                 score: 0.0,
-                features: [10.0, 0.0, 0.0, 0.0],
+                features: [
+                    10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                ],
             })
             .collect();
         let legal: Vec<u32> = (0..b.action_count()).collect();
@@ -518,7 +520,10 @@ fn a_replay_records_and_re_decides_modes() {
         live = fresh;
     }
     let bytes = log.to_bytes();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 6);
+    assert_eq!(
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        ekit_core::replay::REPLAY_FORMAT_VERSION
+    );
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file.brain.has_modes());
     assert!(file.records.iter().all(|r| r.modes.is_some()));

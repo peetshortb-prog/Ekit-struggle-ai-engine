@@ -301,7 +301,7 @@ fn battle(brain: &Brain, p: &Personality, threads: u32) -> Outcome {
             near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
             for (t, &(d, k)) in near.iter().take(8).enumerate() {
                 c.target_ids[t] = 500 + k;
-                c.target_features[t * 4] = (d / 50.0).min(1.0);
+                c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = (d / 50.0).min(1.0);
             }
             let targets = near.len().min(8);
             c.target_mask = (1u32 << targets) - 1;

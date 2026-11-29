@@ -186,8 +186,8 @@ fn record_battle_with(brain: &Brain, seeded: bool) -> (Vec<u8>, Vec<Decision>) {
             c.target_ids[..3].copy_from_slice(&[11, 12, 13]);
             for t in 0..3 {
                 c.target_scores[t] = rnd();
-                c.target_features[t * 4] = 1.0 + rnd() * 9.0;
-                c.target_features[t * 4 + 1] = rnd() * 3.0;
+                c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = 1.0 + rnd() * 9.0;
+                c.target_features[t * ekit_core::MAX_TARGET_FEATURES + 1] = rnd() * 3.0;
             }
             c.waypoint_ids = [70, 71, 0, 0, 0, 0, 0, 0];
             c.waypoint_costs[0] = 2.0 + rnd();
@@ -526,7 +526,7 @@ fn record_guards() -> (Vec<u8>, Vec<Decision>, Vec<ekit_core::ModeState>) {
             c.target_ids[..2].copy_from_slice(&[31, 32]);
             for t in 0..2 {
                 c.target_scores[t] = rnd();
-                c.target_features[t * 4] = rnd() * 40.0;
+                c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = rnd() * 40.0;
             }
             c.waypoint_ids[0] = 5;
             c.waypoint_mask = 1;

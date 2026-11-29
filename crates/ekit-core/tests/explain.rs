@@ -17,7 +17,7 @@ fn cand() -> NpcCandidates {
     c.target_ids[..2].copy_from_slice(&[70, 80]);
     c.target_scores[..2].copy_from_slice(&[0.1, 0.9]);
     c.target_features[0] = 3.0; // distance of target 70
-    c.target_features[4] = 9.0; // distance of target 80
+    c.target_features[ekit_core::MAX_TARGET_FEATURES] = 9.0; // distance of target 80
     c.waypoint_ids[0] = 5;
     c.legal_count = 4;
     c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);

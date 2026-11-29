@@ -180,7 +180,7 @@ fn think_batch_allocates_nothing() {
             c.legal_count = legal.len() as u32;
             c.legal_verbs[..legal.len()].copy_from_slice(legal);
             c.target_features[0] = (r % 5) as f32;
-            c.target_features[5] = 1.0;
+            c.target_features[ekit_core::MAX_TARGET_FEATURES + 1] = 1.0;
             c
         })
         .collect();
@@ -227,8 +227,25 @@ fn think_batch_allocates_nothing() {
                 id: i as u32,
                 action_id: if i % 5 == 0 { 1 } else { ekit_core::NO_ID },
                 score: (i % 13) as f32 * 0.1,
-                features: [(i % 7) as f32, (i % 3) as f32, 0.0, 0.0],
-                reserved: 0,
+                features: [
+                    (i % 7) as f32,
+                    (i % 3) as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+                token_slot_id: 0,
             })
             .collect();
         let runs: Vec<CandidateRun> = (0..ROWS)
@@ -354,7 +371,7 @@ fn think_batch_allocates_nothing() {
 
     // Recording life (format 8): the residents' state before the call, the
     // recorded events and the life record, wrapping the ring, allocate nothing.
-    let mut llog = ekit_core::ReplayLog::new(&brain, &adapter, 160 << 10, ROWS as u32).unwrap();
+    let mut llog = ekit_core::ReplayLog::new(&brain, &adapter, 512 << 10, ROWS as u32).unwrap();
     let mut words = vec![0u32; ROWS * ekit_core::LIFE_ROW_WORDS];
     let prev = fresh.clone();
     let rep = ekit_core::ThinkReport::default();
@@ -630,7 +647,7 @@ fn think_batch_allocates_nothing() {
 
     // Replay log: recording a call into the ring (including wrapping and
     // dropping old records) allocates nothing.
-    let mut log = ekit_core::ReplayLog::new(&brain, &adapter, 2_500_000, BIG as u32).unwrap();
+    let mut log = ekit_core::ReplayLog::new(&brain, &adapter, 8_000_000, BIG as u32).unwrap();
     let rep = ekit_core::ThinkReport {
         rows_processed: BIG as u32,
         ..Default::default()

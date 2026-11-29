@@ -4785,7 +4785,7 @@ fn sample_candidates(
                 },
                 score: rng.next() - 0.5,
                 features: [rng.next() * 8.0, rng.next(), 0.0, 0.0],
-                reserved: 0,
+                token_slot_id: 0,
             };
             if r == 2 && i == 1 {
                 c.features[0] = f32::NAN;
@@ -4891,7 +4891,7 @@ fn args_vectors(out: &mut Out) {
                         action_id: if i == 4 { 2 } else { NO_ID },
                         score: rng.next(),
                         features: [rng.next() * 12.0, rng.next() * 1.25, 0.0, 0.0],
-                        reserved: 0,
+                        token_slot_id: 0,
                     });
                 }
                 runs.push(CandidateRun {

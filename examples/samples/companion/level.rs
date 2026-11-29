@@ -390,7 +390,7 @@ pub fn play() -> Session {
         };
         for (t, &(id, pos, _)) in seen.iter().enumerate() {
             c.target_ids[t] = id;
-            c.target_features[t * 4] = (dist(me, pos) / 30.0).min(1.0);
+            c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = (dist(me, pos) / 30.0).min(1.0);
         }
         c.target_mask = (1u32 << seen.len()) - 1;
         let mut legal = vec![follow, regroup, take_cover];

@@ -18,7 +18,7 @@ fn version(bytes: &[u8]) -> u32 {
 #[test]
 fn a_life_recording_re_decides_decisions_and_resident_state() {
     let (bytes, _, table) = life_battle::record(8 << 20, Faults::default());
-    assert_eq!(version(&bytes), 11);
+    assert_eq!(version(&bytes), ekit_core::replay::REPLAY_FORMAT_VERSION);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.records.len() as u64, PULSES);
     assert!(file.records.iter().all(|r| r.life.is_some()));
@@ -201,11 +201,17 @@ fn a_log_without_life_keeps_its_old_format() {
     let ad =
         ekit_core::ObservationAdapter::from_text(life_battle::COMPANION_ADAPTER, &brain).unwrap();
     let log = ekit_core::ReplayLog::new(&brain, &ad, 1 << 20, 4).unwrap();
-    assert_eq!(version(&log.to_bytes()), 6);
+    assert_eq!(
+        version(&log.to_bytes()),
+        ekit_core::replay::REPLAY_FORMAT_VERSION
+    );
     let mut log2 = log.clone();
     let mut t = ekit_core::LifeTable::new(4).unwrap();
     t.push_event_recorded(&mut log2, 2, 1).unwrap();
-    assert_eq!(version(&log2.to_bytes()), 11);
+    assert_eq!(
+        version(&log2.to_bytes()),
+        ekit_core::replay::REPLAY_FORMAT_VERSION
+    );
     // A bad resident is refused and records nothing.
     assert!(t.push_event_recorded(&mut log2, 9, 1).is_err());
     assert!(t.clear_recorded(&mut log2, 9).is_err());

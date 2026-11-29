@@ -99,7 +99,7 @@ fn pulse_rows(
             c.target_ids[t] = 50 + t as u32;
             c.target_scores[t] = rng.unit() * 0.2;
             for k in 0..b.target_feature_names().len() {
-                c.target_features[t * 4 + k] = rng.unit();
+                c.target_features[t * ekit_core::MAX_TARGET_FEATURES + k] = rng.unit();
             }
         }
         c.target_mask = (1u32 << targets) - 1;

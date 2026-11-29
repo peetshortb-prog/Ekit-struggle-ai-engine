@@ -108,7 +108,7 @@ pub const MAX_WAYPOINTS: usize = 8;
 pub const NO_ID: u32 = u32::MAX;
 
 /// Maximum per-target features a brain may declare (`target_features = ...`).
-pub const MAX_TARGET_FEATURES: usize = 4;
+pub const MAX_TARGET_FEATURES: usize = 16;
 
 /// Maximum verbs in one NPC's legal list.
 pub const MAX_LEGAL_VERBS: usize = 64;

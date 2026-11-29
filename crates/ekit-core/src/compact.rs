@@ -208,9 +208,15 @@ mod tests {
     #[test]
     fn sizes_are_what_the_docs_say() {
         assert_eq!(std::mem::size_of::<CompactRow>(), 96);
-        assert_eq!(std::mem::size_of::<CompactTarget>(), 24);
+        assert_eq!(
+            std::mem::size_of::<CompactTarget>(),
+            8 + 4 * MAX_TARGET_FEATURES
+        );
         assert_eq!(std::mem::size_of::<CompactWaypoint>(), 8);
-        assert_eq!(std::mem::size_of::<NpcCandidates>(), 1156);
+        assert_eq!(
+            std::mem::size_of::<NpcCandidates>(),
+            1156 + 4 * (MAX_TARGETS * (MAX_TARGET_FEATURES - 4))
+        );
     }
 
     #[test]

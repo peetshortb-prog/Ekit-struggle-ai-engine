@@ -712,7 +712,10 @@ map player -> player_dist scale=1.0 bias=0.0 default=0.0
         log.to_bytes()
     };
     let bytes = record(64);
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 11);
+    assert_eq!(
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        ekit_core::replay::REPLAY_FORMAT_VERSION
+    );
     let file = ekit_core::ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file
         .records

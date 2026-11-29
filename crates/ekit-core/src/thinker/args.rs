@@ -6,8 +6,10 @@
 
 use super::{CpuThinker, Decision, NpcCandidates, ObservationAdapter, ThinkReport};
 use crate::brain::{Brain, MAX_TARGET_FEATURES};
+use crate::coord::{SharedTokenBoard, SquadRow};
 use crate::error::{CoreError, Result};
 use crate::life::LifeTable;
+use crate::routine::{OrderBoard, RoutineRow};
 
 use super::why::Why;
 
@@ -32,6 +34,19 @@ pub const THINK_OPTION_CANDIDATES: u32 = 1;
 pub const THINK_OPTION_OUTCOMES: u32 = 2;
 /// [`ThinkReport::think_options`]: the call read fixed-point rows.
 pub const THINK_OPTION_FIXED_POINT: u32 = 4;
+/// [`ThinkReport::think_options`]: the call coordinated a squad
+/// ([`ThinkArgs::squad`]: roles, tokens, target hysteresis).
+pub const THINK_OPTION_SQUAD: u32 = 8;
+/// [`ThinkReport::think_options`]: the call ran routines
+/// ([`ThinkArgs::routine`]: needs, schedule, orders).
+pub const THINK_OPTION_ROUTINE: u32 = 16;
+
+/// A squad call's state: one [`SquadRow`] per row and the cross-brain token
+/// ledger, if shared.
+type SquadIo<'a> = (&'a mut [SquadRow], Option<&'a mut SharedTokenBoard>);
+/// A routine call's state: one [`RoutineRow`] per row, the order board (or
+/// none) and the pulse.
+type RoutineArgs<'a> = (&'a mut [RoutineRow], Option<&'a mut OrderBoard>, u64);
 
 /// Most candidates one row's run may hold.
 pub const MAX_RUN_CANDIDATES: u32 = 1024;
@@ -55,8 +70,29 @@ pub struct Candidate {
     /// Its features, in the brain's `target_features` order: the brain's
     /// `target` lines (and their curves) score it.
     pub features: [f32; MAX_TARGET_FEATURES],
-    /// Must be 0.
-    pub reserved: u32,
+    /// The token slot it claims in a squad call's `per_target` token pools,
+    /// or 0 (none: the candidate's `id` is the claim). Rows whose chosen
+    /// candidates carry the same slot compete for one pool's `max` holders
+    /// there, whatever their ids, so a cover spot, a breach point or a
+    /// casualty reached through several candidates (an enemy seen from two
+    /// angles, two doors of one room) goes to exactly one row with `max 1`.
+    /// Read only by squad calls ([`ThinkArgs::squad`]); any other call refuses
+    /// a non-zero slot, as it refused the reserved word this field replaces
+    /// (same place in the struct, same `#[repr(C)]` layout).
+    pub token_slot_id: u32,
+}
+
+impl Candidate {
+    /// The key this candidate claims in a `per_target` token pool: its
+    /// [`Self::token_slot_id`] when set, else its `id`.
+    #[inline]
+    pub fn token_key(&self) -> u32 {
+        if self.token_slot_id != 0 {
+            self.token_slot_id
+        } else {
+            self.id
+        }
+    }
 }
 
 /// One row's candidates: `list[first..first + count]`.
@@ -91,9 +127,9 @@ impl<'a> CandidateSet<'a> {
             .unwrap_or(&[])
     }
 
-    /// Every run inside the list and at most [`MAX_RUN_CANDIDATES`] long,
-    /// every listed candidate's reserved word 0.
-    pub(crate) fn check(&self, rows: usize) -> Result<()> {
+    /// Every run inside the list and at most [`MAX_RUN_CANDIDATES`] long; a
+    /// candidate's token slot set only when the call has a squad (`squad`).
+    pub(crate) fn check(&self, rows: usize, squad: bool) -> Result<()> {
         if self.runs.len() != rows {
             return Err(CoreError::LengthMismatch {
                 expected: rows,
@@ -113,7 +149,7 @@ impl<'a> CandidateSet<'a> {
                 ));
             }
         }
-        if self.list.iter().any(|c| c.reserved != 0) {
+        if !squad && self.list.iter().any(|c| c.token_slot_id != 0) {
             return Err(CoreError::InvalidShape(
                 "a candidate's reserved word is set",
             ));
@@ -255,6 +291,10 @@ pub struct ThinkArgs<'a> {
     pub candidates: Option<CandidateSet<'a>>,
     /// Per row, the outcome of its current action (`OUTCOME_*`), or `None`.
     pub outcomes: Option<&'a [u32]>,
+    /// Squad coordination ([`Self::squad`]), or `None`.
+    pub squad: Option<SquadIo<'a>>,
+    /// Routines ([`Self::routine`]), or `None`.
+    pub routine: Option<RoutineArgs<'a>>,
     /// The determinism checks ([`Self::checked`]); off unless set.
     pub checked: bool,
     /// Measure the call's time ([`Self::timed`]); off unless set.
@@ -274,6 +314,8 @@ impl<'a> ThinkArgs<'a> {
             life: None,
             candidates: None,
             outcomes: None,
+            squad: None,
+            routine: None,
             checked: false,
             timed: false,
         }
@@ -360,6 +402,36 @@ impl<'a> ThinkArgs<'a> {
         self
     }
 
+    /// Coordinate the rows as a squad (brain format 16, see [`crate::coord`]),
+    /// as [`CpuThinker::think_squad`] does (and, with `board`,
+    /// [`CpuThinker::think_squad_shared`]), in the same call as every other
+    /// input: `rows` holds one [`SquadRow`] per row and is updated in place
+    /// (roles, tokens, targets and their ages); `board` shares token claims
+    /// with the other role brains of this pulse.
+    ///
+    /// With [`Self::candidates`], `per_target` token pools claim per
+    /// candidate: a row's claim is its chosen candidate's
+    /// [`Candidate::token_key`] (its `token_slot_id`, else its `id`); a row
+    /// turned away from a full claim moves to its verb's next-best candidate
+    /// whose claim has room (counting `board`'s claims), else loses that verb
+    /// and picks again. A row keeping its last decision keeps its claim on
+    /// that decision's `target_id`. Without candidates the pools claim per
+    /// target slot, exactly as `think_squad`.
+    pub fn squad(mut self, rows: &'a mut [SquadRow], board: Option<&'a mut SharedTokenBoard>) -> Self {
+        self.squad = Some((rows, board));
+        self
+    }
+
+    /// Run routines (brain format 17, see [`crate::routine`]) as
+    /// [`CpuThinker::think_batch_routine`] does, in the same call as every
+    /// other input: `rows` holds one [`RoutineRow`] per row (updated in
+    /// place), `board` is the groups' order channel (`None`: no orders read
+    /// or posted) and `pulse` the game's pulse (order expiry).
+    pub fn routine(mut self, rows: &'a mut [RoutineRow], board: Option<&'a mut OrderBoard>, pulse: u64) -> Self {
+        self.routine = Some((rows, board, pulse));
+        self
+    }
+
     /// The `THINK_OPTION_*` bits of the options set.
     fn options(&self) -> u32 {
         let mut o = 0;
@@ -372,6 +444,12 @@ impl<'a> ThinkArgs<'a> {
         if !matches!(self.inputs, Inputs::F32(_)) {
             o |= THINK_OPTION_FIXED_POINT;
         }
+        if self.squad.is_some() {
+            o |= THINK_OPTION_SQUAD;
+        }
+        if self.routine.is_some() {
+            o |= THINK_OPTION_ROUTINE;
+        }
         o
     }
 
@@ -382,6 +460,8 @@ impl<'a> ThinkArgs<'a> {
             && self.life.is_none()
             && self.candidates.is_none()
             && self.outcomes.is_none()
+            && self.squad.is_none()
+            && self.routine.is_none()
     }
 }
 
@@ -429,6 +509,7 @@ pub(crate) struct Extras<'a> {
     pub outcomes: Option<&'a [u32]>,
     pub out_candidate: Option<&'a mut [u32]>,
     pub why: Option<&'a mut [Why]>,
+    pub shared_board: Option<&'a mut crate::coord::SharedTokenBoard>,
 }
 
 /// `npcs` sorted by strictly increasing `npc_id`; `first` is the batch
@@ -548,6 +629,8 @@ impl CpuThinker {
             out.candidate.as_ref().map(|x| x.len()),
             out.why.as_ref().map(|x| x.len()),
             args.outcomes.map(<[u32]>::len),
+            args.squad.as_ref().map(|(rows, _)| rows.len()),
+            args.routine.as_ref().map(|(rows, _, _)| rows.len()),
         ];
         for got in lens.into_iter().flatten() {
             if got != b {
@@ -555,7 +638,7 @@ impl CpuThinker {
             }
         }
         if let Some(cs) = &args.candidates {
-            cs.check(b)?;
+            cs.check(b, args.squad.is_some())?;
         }
         if !matches!(args.inputs, Inputs::F32(_)) {
             let w = match args.adapter {
@@ -581,11 +664,16 @@ impl CpuThinker {
                 return Err(CoreError::InvalidId("resident index out of range"));
             }
         }
+        let (squad_rows, shared_board) = match args.squad {
+            Some((rows, board)) => (Some(rows), board),
+            None => (None, None),
+        };
         let ext = Extras {
             candidates: args.candidates,
             outcomes: args.outcomes,
             out_candidate: out.candidate,
             why: out.why,
+            shared_board,
         };
         let mut rep = self.think_impl(
             brain,
@@ -598,8 +686,8 @@ impl CpuThinker {
             batch_rows,
             life.as_mut().map(|(t, r, p)| (&mut **t, *r, *p)),
             None,
-            None,
-            None,
+            squad_rows,
+            args.routine,
             ext,
         )?;
         rep.think_options = options;
@@ -630,6 +718,12 @@ impl CpuThinker {
         if args.life.is_some() {
             return Err(CoreError::InvalidShape(
                 "think_range does not split life batches: decide them with one think call",
+            ));
+        }
+        if args.squad.is_some() || args.routine.is_some() {
+            return Err(CoreError::InvalidShape(
+                "think_range does not split squad or routine batches: tokens, roles and \
+                 orders are resolved across the whole batch, so decide them with one think call",
             ));
         }
         let b = args.npcs.len();
@@ -684,6 +778,8 @@ impl CpuThinker {
                 list: c.list,
             }),
             outcomes: args.outcomes.map(|o| &o[lo..hi]),
+            squad: None,
+            routine: None,
             checked: false,
             timed: args.timed,
         };

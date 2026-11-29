@@ -300,8 +300,8 @@ fn target_lines_multiply_in_and_pick_the_target() {
     c.target_ids[..3].copy_from_slice(&[40, 41, 42]);
     c.target_scores[..3].copy_from_slice(&[9.0, 0.0, 0.0]); // ignored by work
     c.target_features[0] = 8.0;
-    c.target_features[4] = 2.0;
-    c.target_features[8] = f32::NAN; // counts as 0
+    c.target_features[ekit_core::MAX_TARGET_FEATURES] = 2.0;
+    c.target_features[2 * ekit_core::MAX_TARGET_FEATURES] = f32::NAN; // counts as 0
     let (d, _) = decide(&b, &[vec![0.0, 1.0]], &[c]);
     let m = consideration_mod_factor(3);
     let want =

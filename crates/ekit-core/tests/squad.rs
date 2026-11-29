@@ -135,8 +135,8 @@ impl Battle {
             c.target_scores[0] = 0.5 + lead;
             c.target_scores[1] = 0.5 - lead;
             for t in 0..2 {
-                c.target_features[t * 4] = 1.0 + rng.next();
-                c.target_features[t * 4 + 1] = 0.5;
+                c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = 1.0 + rng.next();
+                c.target_features[t * ekit_core::MAX_TARGET_FEATURES + 1] = 0.5;
             }
             let legal: &[u32] = if i % 11 == 5 && p % 5 == 3 {
                 &[]
@@ -439,6 +439,52 @@ fn per_target_pools_count_per_enemy() {
                 .count();
             assert!(n <= 1, "pulse {p}: {n} attackers on {t}");
         }
+    }
+}
+
+/// Four eager attackers, two enemies, one attack token per enemy: exactly one attacker
+/// lands on each enemy and the other two take cover, on every pulse. An attacker turned away
+/// from a full enemy may only switch to an enemy that still has room (the per-target holder
+/// count); a wrong count sends rows back and forth (the resolver's pass cap stops that).
+#[test]
+fn per_target_overflow_moves_rows_only_to_an_enemy_with_room() {
+    let b = Brain::from_text(&BRAIN.replace(
+        "token attack_player max 2
+",
+        "token attack_player max 1 per_target
+",
+    ))
+    .unwrap();
+    let ad = ObservationAdapter::from_text(ADAPTER, &b).unwrap();
+    let mut th = CpuThinker::new(&b, 8, 0).unwrap();
+    let mut sq = vec![SquadRow { squad_id: 40, ..SquadRow::default() }; 4];
+    let mut d = vec![no_decision(); 4];
+    for p in 0..6u32 {
+        let mut raw = Vec::new();
+        let mut cands = Vec::new();
+        for i in 0..4u32 {
+            raw.extend_from_slice(&[100.0, 1.0, 0.1, 0.5, 0.0]);
+            let mut c = NpcCandidates { npc_id: 900 + i, target_mask: 0b11, ..NpcCandidates::default() };
+            c.target_ids[..2].copy_from_slice(&[7040, 7140]);
+            // Everyone prefers 7040 a little; the second choice is 7140.
+            c.target_scores[0] = 0.6 + 0.01 * i as f32;
+            c.target_scores[1] = 0.5;
+            for t in 0..2 {
+                c.target_features[t * ekit_core::MAX_TARGET_FEATURES] = 1.0;
+                c.target_features[t * ekit_core::MAX_TARGET_FEATURES + 1] = 0.5;
+            }
+            c.legal_count = 2;
+            c.legal_verbs[..2].copy_from_slice(&[0, 1]);
+            cands.push(c);
+        }
+        th.think_squad(&b, u64::from(p), Some(&ad), &raw, FIELDS, &cands, &mut sq, &mut d, 4)
+            .unwrap();
+        for t in [7040, 7140] {
+            let n = sq.iter().zip(&d).filter(|(s, x)| s.token_id == 0 && x.target_id == t).count();
+            assert_eq!(n, 1, "pulse {p}: {n} attackers on {t}: {d:?}");
+        }
+        let cover = d.iter().filter(|x| x.action_id == 0).count();
+        assert_eq!(cover, 2, "pulse {p}: the two left over take cover: {d:?}");
     }
 }
 

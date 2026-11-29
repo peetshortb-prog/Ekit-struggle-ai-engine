@@ -122,12 +122,12 @@ pub const EKT_MAX_WAYPOINTS: usize = 8;
 pub const EKT_MAX_LEGAL_VERBS: usize = 64;
 
 /// Maximum per-target features a brain may declare.
-pub const EKT_MAX_TARGET_FEATURES: usize = 4;
+pub const EKT_MAX_TARGET_FEATURES: usize = 16;
 
 /// Floats in `EktNpcCandidates::target_features`: `EKT_MAX_TARGETS *
 /// EKT_MAX_TARGET_FEATURES`; feature `k` of target slot `t` is at
 /// `t * EKT_MAX_TARGET_FEATURES + k`.
-pub const EKT_TARGET_FEATURE_SLOTS: usize = 128;
+pub const EKT_TARGET_FEATURE_SLOTS: usize = 512;
 
 /// ABI version. 1 is the frozen 1.0 interface: no struct changes size and no
 /// function changes signature while it is 1. New functions, and new meanings
@@ -10766,9 +10766,9 @@ const _: () = assert!(
 // The args call's types share their layout with the core's.
 const _: () = assert!(
     std::mem::size_of::<EktCandidate>() == std::mem::size_of::<ekit_core::Candidate>()
-        && std::mem::size_of::<EktCandidate>() == 32
+        && std::mem::size_of::<EktCandidate>() == 16 + EKT_MAX_TARGET_FEATURES * 4
         && std::mem::offset_of!(EktCandidate, reserved)
-            == std::mem::offset_of!(ekit_core::Candidate, reserved)
+            == std::mem::offset_of!(ekit_core::Candidate, token_slot_id)
         && std::mem::size_of::<EktCandidateRun>() == std::mem::size_of::<ekit_core::CandidateRun>()
         && std::mem::size_of::<EktWhy>() == std::mem::size_of::<ekit_core::Why>()
         && std::mem::size_of::<EktWhyVerb>() == std::mem::size_of::<ekit_core::WhyVerb>()

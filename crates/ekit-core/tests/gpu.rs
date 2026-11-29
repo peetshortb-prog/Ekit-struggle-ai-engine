@@ -3419,7 +3419,7 @@ fn gpu_thinker_follows_a_hot_swap() {
             c.target_ids[..2].copy_from_slice(&[70, 80]);
             c.target_scores[1] = 0.6;
             c.legal_verbs[..4].copy_from_slice(&[0, 1, 2, 3]);
-            c.target_features[4] = (r % 5) as f32;
+            c.target_features[ekit_core::MAX_TARGET_FEATURES] = (r % 5) as f32;
             c
         })
         .collect();

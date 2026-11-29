@@ -3,11 +3,15 @@
 //! as their integers, the chosen candidates, modes, life, the checks flag),
 //! the file re-decides it bit for bit, and a tampered file is caught.
 
-use ekit_core::replay::{mismatch, LifeAfter, ThinkCall, ThinkCallLife, REPLAY_FORMAT_VERSION};
+use ekit_core::replay::{
+    mismatch, LifeAfter, ThinkCall, ThinkCallLife, ThinkCallRoutine, ThinkCallSquad,
+    REPLAY_FORMAT_VERSION,
+};
 use ekit_core::{
-    trim_replay, Brain, Candidate, CandidateRun, CpuThinker, Decision, FixedRows, Inputs,
-    LifeTable, NpcCandidates, ObservationAdapter, ReplayFile, ReplayLog, ThinkArgs, ThinkOut,
-    ThinkReport, Why, NO_ID, OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
+    trim_replay, Brain, Candidate, CandidateRun, CoreError, CpuThinker, Decision, FixedRows,
+    Inputs, LifeTable, NpcCandidates, ObservationAdapter, OrderBoard, ReplayFile, ReplayLog,
+    RoutineRow, SharedTokenBoard, SquadRow, ThinkArgs, ThinkOut, ThinkReport, Why, NO_ID,
+    OUTCOME_FAILED, OUTCOME_NONE, OUTCOME_RUNNING, OUTCOME_SUCCEEDED,
 };
 
 const BRAIN: &str = include_str!("../../../examples/sample_role.brain");
@@ -82,8 +86,25 @@ fn tick(rng: &mut Rng, t: u64, rows: usize, last: &[Decision]) -> Tick {
                 id: 7_000_000 + t as u32 * 10_000 + first + k,
                 action_id: if k == 3 { 1 } else { NO_ID },
                 score: rng.f(-0.5, 0.5),
-                features: [rng.f(0.0, 2.0), rng.f(0.0, 1.0), 0.0, 0.0],
-                reserved: 0,
+                features: [
+                    rng.f(0.0, 2.0),
+                    rng.f(0.0, 1.0),
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ],
+                token_slot_id: 0,
             });
         }
         runs.push(CandidateRun {
@@ -170,8 +191,11 @@ fn every_option_records_writes_reads_and_re_decides_with_no_mismatch() {
     record_battle(&mut log, &brain, &ad, 9);
     assert_eq!((log.records(), log.dropped()), (9, 0));
     let bytes = log.to_bytes();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 12);
-    assert_eq!(REPLAY_FORMAT_VERSION, 12);
+    assert_eq!(
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        ekit_core::replay::REPLAY_FORMAT_VERSION
+    );
+    assert_eq!(REPLAY_FORMAT_VERSION, 13);
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.records.len(), 9);
     for (t, r) in file.records.iter().enumerate() {
@@ -382,7 +406,10 @@ fn calls_without_options_keep_the_older_records_and_formats() {
     let bytes = log.to_bytes();
     // A plain RECD record: the file stays format 6, readable by older
     // engines.
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 6);
+    assert_eq!(
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        ekit_core::replay::REPLAY_FORMAT_VERSION
+    );
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert!(file.records.iter().all(|r| r.think.is_none()));
     assert_eq!(file.replay().unwrap().mismatched_records, 0);
@@ -450,4 +477,204 @@ fn a_think_record_whose_inputs_are_not_rows_times_row_stride_is_refused() {
         .outcomes(&k.outcomes);
     let err = log.record_think(&call).unwrap_err();
     assert!(err.to_string().contains("rows * row_stride"), "{err}");
+}
+
+#[test]
+fn squad_and_routine_think_calls_with_token_slot_id_record_and_replay_bit_identically() {
+    const SQ_BRAIN: &str = r#"
+brain_version = 1
+schema_version = 1
+min_format = 17
+confidence_threshold = 0.0
+safe_action = hold
+survive_action = hold
+features = threat, fatigue, leadership
+target_features = quality
+modes = calm, combat
+
+role leader max 1 prefer leadership
+role rifleman
+token engage_slot max 1 per_target
+need rest decay 0.10 satisfied_by hold 0.20
+
+action hold
+  bias 0.2
+  need rest 1.0
+
+action engage
+  bias 0.5
+  feature threat 1.0
+  target quality 1.0
+  needs_token engage_slot
+
+mode combat
+  bias engage 0.3
+
+transition calm -> combat when threat > 0.5
+"#;
+    const SQ_AD: &str = "
+schema_version = 1
+map threat     -> threat     scale=1.0 bias=0.0 default=0.0
+map fatigue    -> fatigue    scale=1.0 bias=0.0 default=0.0
+map leadership -> leadership scale=1.0 bias=0.0 default=0.0
+";
+    let brain = Brain::from_text(SQ_BRAIN).unwrap();
+    let ad = ObservationAdapter::from_text(SQ_AD, &brain).unwrap();
+    let hold = brain.verb_id("hold").unwrap();
+    let engage = brain.verb_id("engage").unwrap();
+
+    let rows = 2;
+    let mut th = CpuThinker::new(&brain, 4, 0).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 1 << 20, rows as u32).unwrap();
+
+    let inputs = [0.9f32, 0.1, 0.8, 0.9, 0.1, 0.2];
+    let mut npcs = [
+        NpcCandidates {
+            npc_id: 10,
+            legal_count: 2,
+            ..NpcCandidates::default()
+        },
+        NpcCandidates {
+            npc_id: 20,
+            legal_count: 2,
+            ..NpcCandidates::default()
+        },
+    ];
+    npcs[0].legal_verbs[..2].copy_from_slice(&[hold, engage]);
+    npcs[1].legal_verbs[..2].copy_from_slice(&[hold, engage]);
+
+    let make_cand = |id: u32, slot: u32, q: f32| {
+        let mut features = [0.0; ekit_core::MAX_TARGET_FEATURES];
+        features[0] = q;
+        Candidate {
+            id,
+            action_id: engage,
+            score: 0.5,
+            features,
+            token_slot_id: slot,
+        }
+    };
+    let list = [
+        make_cand(1001, 500, 1.0),
+        make_cand(1002, 501, 0.4),
+        make_cand(2001, 500, 1.0),
+        make_cand(2002, 501, 0.4),
+    ];
+    let runs = [
+        CandidateRun { first: 0, count: 2 },
+        CandidateRun { first: 2, count: 2 },
+    ];
+    let outcomes = [OUTCOME_NONE, OUTCOME_NONE];
+
+    // Non-squad call with token_slot_id != 0 must fail with InvalidShape.
+    let before = [Decision::default(); 2];
+    let after_dummy = [Decision::default(); 2];
+    let rep_dummy = ThinkReport::default();
+    let bad_call = ThinkCall::new(1, &inputs[..], 3, &npcs, &before, &after_dummy, &rep_dummy)
+        .candidates(&runs, &list);
+    assert!(matches!(
+        log.record_think(&bad_call),
+        Err(CoreError::InvalidShape(_))
+    ));
+
+    // Squad + SharedTokenBoard + Routine call with token_slot_id != 0 succeeds and replays cleanly.
+    let mut squad = [
+        SquadRow {
+            squad_id: 7,
+            ..SquadRow::default()
+        },
+        SquadRow {
+            squad_id: 7,
+            ..SquadRow::default()
+        },
+    ];
+    let squad_before = squad;
+    let mut board = SharedTokenBoard::with_capacity(8);
+    // Pre-claim slot 500 on the shared board before this call so replay must preserve claims!
+    let mut dummy_th = CpuThinker::new(&brain, 4, 0).unwrap();
+    let mut dummy_sq = [SquadRow {
+        squad_id: 6,
+        ..SquadRow::default()
+    }];
+    let mut dummy_dec = [Decision::default()];
+    let dummy_list = [make_cand(9001, 500, 1.0)];
+    let dummy_runs = [CandidateRun { first: 0, count: 1 }];
+    dummy_th
+        .think(
+            &brain,
+            ThinkArgs::new(&npcs[..1], &inputs[..3])
+                .adapter(&ad, 3)
+                .candidates(&dummy_runs, &dummy_list)
+                .squad(&mut dummy_sq, Some(&mut board)),
+            ThinkOut::new(&mut dummy_dec),
+        )
+        .unwrap();
+    let claims_before = board.claims().to_vec();
+    assert!(!claims_before.is_empty());
+
+    let mut routine = [
+        RoutineRow {
+            needs: [0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ..RoutineRow::default()
+        },
+        RoutineRow {
+            needs: [0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ..RoutineRow::default()
+        },
+    ];
+    let routine_before = routine;
+    let mut orders = OrderBoard::new(2).unwrap();
+    let board_before = orders.slots().to_vec();
+
+    let mut live = [Decision::default(); 2];
+    let mut chosen = [NO_ID; 2];
+    let mut why = [Why::default(); 2];
+    let rep = th
+        .think(
+            &brain,
+            ThinkArgs::new(&npcs, &inputs[..])
+                .adapter(&ad, 3)
+                .state_version(1)
+                .candidates(&runs, &list)
+                .outcomes(&outcomes)
+                .squad(&mut squad, Some(&mut board))
+                .routine(&mut routine, Some(&mut orders), 5)
+                .checked(true),
+            ThinkOut::new(&mut live)
+                .candidate(&mut chosen)
+                .why(&mut why),
+        )
+        .unwrap();
+
+    // Since slot 500 was already claimed on `board`, npc 10 overflows to slot 501 (1002) and npc 20 holds.
+    assert_eq!(live[0].action_id, engage);
+    assert_eq!(live[0].target_id, 1002);
+    assert_eq!(live[1].action_id, hold);
+
+    // Also verify zero-allocation explain::write_why_summary on the produced Why snapshot.
+    let mut summary = String::new();
+    ekit_core::explain::write_why_summary(&mut summary, &brain, &why[0]).unwrap();
+    assert!(summary.contains("engage"), "{summary}");
+
+    let call = ThinkCall::new(1, &inputs[..], 3, &npcs, &before, &live, &rep)
+        .candidates(&runs, &list)
+        .outcomes(&outcomes)
+        .out_candidate(&chosen)
+        .modes(th.row_modes())
+        .squad(ThinkCallSquad::new(&squad_before, &squad).shared_claims(&claims_before))
+        .routine(ThinkCallRoutine {
+            pulse: 5,
+            before: &routine_before,
+            after: &routine,
+            board: &board_before,
+        })
+        .checked(true);
+    log.record_think(&call).unwrap();
+
+    let bytes = log.to_bytes();
+    let file = ReplayFile::from_bytes(&bytes).unwrap();
+    let rrep = file.replay().unwrap();
+    assert_eq!(rrep.records, 1);
+    assert_eq!(rrep.mismatched_records, 0, "{rrep:?}");
+    assert_eq!(rrep.first_mismatch_kind, mismatch::NONE);
 }

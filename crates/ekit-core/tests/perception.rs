@@ -512,7 +512,10 @@ fn a_companion_binds_feature_rows_and_scores_friends_and_threats() {
     c.target_ids[..2].copy_from_slice(&[1, 2]);
     m.write_target_features(&b, &[0], std::slice::from_mut(&mut c))
         .unwrap();
-    let (f, t) = (&c.target_features[..4], &c.target_features[4..8]);
+    let (f, t) = (
+        &c.target_features[..ekit_core::MAX_TARGET_FEATURES],
+        &c.target_features[ekit_core::MAX_TARGET_FEATURES..2 * ekit_core::MAX_TARGET_FEATURES],
+    );
     assert!(f[1] > 0.5 && f[2] < 0.01, "friend {f:?}");
     assert!(t[2] > 0.5 && t[1] < 0.2, "foe {t:?}");
     let mut feats = [0.0f32; 4];
@@ -673,7 +676,10 @@ fn a_recorded_stealth_pulse_replays_bit_for_bit_and_catches_tampering() {
         live = fresh;
     }
     let bytes = log.to_bytes();
-    assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 7);
+    assert_eq!(
+        u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+        ekit_core::replay::REPLAY_FORMAT_VERSION
+    );
     let file = ReplayFile::from_bytes(&bytes).unwrap();
     assert_eq!(file.records.len(), 30);
     assert!(file.records.iter().all(|r| r.perception.len() == 1));
@@ -710,7 +716,7 @@ fn a_recorded_stealth_pulse_replays_bit_for_bit_and_catches_tampering() {
     let plain = ReplayLog::new(&brain, &ad, 1 << 20, 3).unwrap();
     assert_eq!(
         u32::from_le_bytes(plain.to_bytes()[8..12].try_into().unwrap()),
-        6
+        ekit_core::replay::REPLAY_FORMAT_VERSION
     );
 }
 

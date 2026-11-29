@@ -83,7 +83,7 @@ fn drive(
 fn a_recorded_log_replays_bit_for_bit_and_a_changed_brain_is_caught() {
     let (brain, ad) = load();
     let mut th = CpuThinker::new(&brain, 64, 0).unwrap();
-    let mut log = ReplayLog::new(&brain, &ad, 1 << 20, 64).unwrap();
+    let mut log = ReplayLog::new(&brain, &ad, 4 << 20, 64).unwrap();
     drive(&mut th, &brain, &ad, &mut log, 50, 12);
     assert_eq!((log.records(), log.dropped()), (12, 0));
     let dir = std::env::temp_dir().join(format!("ekt_replay_{}", std::process::id()));

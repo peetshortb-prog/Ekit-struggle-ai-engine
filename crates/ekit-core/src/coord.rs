@@ -368,6 +368,76 @@ fn key(v: f32) -> f32 {
     }
 }
 
+/// Deterministic FNV-1a 64-bit hash of a token pool name, used by [`SharedTokenBoard`]
+/// so multiple role brains can share a token pool with zero heap allocations.
+pub(crate) fn pool_name_hash(name: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in name.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+/// Cross-brain token ledger shared across multiple [`crate::CpuThinker::think_squad_shared`]
+/// calls in the same simulation pulse.
+///
+/// Pre-allocate with [`SharedTokenBoard::with_capacity`] once at startup and call
+/// [`SharedTokenBoard::clear`] at the start of each pulse; `record` does not allocate
+/// while capacity remains.
+#[derive(Clone, Debug, Default)]
+pub struct SharedTokenBoard {
+    claims: Vec<(u64, u32, u32)>, // (pool_hash, target_id, count)
+}
+
+impl SharedTokenBoard {
+    /// Create a board pre-allocated for `cap` distinct `(pool, target)` pairs.
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            claims: Vec::with_capacity(cap),
+        }
+    }
+
+    /// Clear all claims for the next pulse while keeping allocated capacity.
+    pub fn clear(&mut self) {
+        self.claims.clear();
+    }
+
+    /// All `(pool_hash, target_id, count)` claims currently held on the board.
+    pub fn claims(&self) -> &[(u64, u32, u32)] {
+        &self.claims
+    }
+
+    /// Construct a board pre-populated with recorded `(pool_hash, target_id, count)` claims.
+    pub(crate) fn from_claims(claims: Vec<(u64, u32, u32)>) -> Self {
+        Self { claims }
+    }
+
+    /// Number of tokens already claimed for `(pool_name, target_id)` this pulse.
+    pub fn count(&self, pool_name: &str, target_id: u32) -> u32 {
+        self.count_hash(pool_name_hash(pool_name), target_id)
+    }
+
+    pub(crate) fn count_hash(&self, pool_hash: u64, target_id: u32) -> u32 {
+        self.claims
+            .iter()
+            .find(|&&(p, t, _)| p == pool_hash && t == target_id)
+            .map_or(0, |&(_, _, c)| c)
+    }
+
+    pub(crate) fn record_hash(&mut self, pool_hash: u64, target_id: u32) {
+        if let Some(entry) = self
+            .claims
+            .iter_mut()
+            .find(|&&mut (p, t, _)| p == pool_hash && t == target_id)
+        {
+            entry.2 = entry.2.saturating_add(1);
+        } else {
+            self.claims.push((pool_hash, target_id, 1));
+        }
+    }
+}
+
 /// Assign every squad member of the batch a role, deterministically.
 ///
 /// `members` is scratch of at least `rows.len()` entries; `prefer(r, f)`

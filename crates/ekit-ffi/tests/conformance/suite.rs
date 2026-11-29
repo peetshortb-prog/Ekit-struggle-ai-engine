@@ -1323,7 +1323,7 @@ fn json_args_ext(call: &Json) -> Result<Option<ArgsExt>, String> {
                         action_id: get_u32(j, "action_id", NO_ID)?,
                         score: hex_f32(j.get("score").ok_or("no 'score'")?)?,
                         features,
-                        reserved: 0,
+                        token_slot_id: 0,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
