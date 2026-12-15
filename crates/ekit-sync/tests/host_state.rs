@@ -126,7 +126,7 @@ fn a_host_channel_divergence_is_found_at_its_tick_and_is_not_the_ai() {
         "{text}"
     );
     assert!(
-        text.contains("holds no Ekit decision records, so it is taken for game state"),
+        text.contains("holds no Fatelock decision records, so it is taken for game state"),
         "{text}"
     );
     // The binary files store no field names: the same verdict, no field.
@@ -172,7 +172,7 @@ fn an_ai_divergence_is_still_attributed_to_the_npc() {
         "{text}"
     );
     assert!(
-        text.contains("holds Ekit decision or AI-hash records, so it is taken for the AI's"),
+        text.contains("holds Fatelock decision or AI-hash records, so it is taken for the AI's"),
         "{text}"
     );
 }

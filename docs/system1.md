@@ -1,6 +1,6 @@
 # System 1 Decision Engine (`System1Engine`)
 
-**Ekit** is a domain-agnostic, deterministic **System 1** fast reflex, utility, and bounded-planning runtime designed to run every tick inside a caller-controlled time budget while paired asynchronously with a slow **System 2** planner (an LLM, cloud optimizer, game director, or human operator).
+**Fatelock** is a domain-agnostic, deterministic **System 1** fast reflex, utility, and bounded-planning runtime designed to run every tick inside a caller-controlled time budget while paired asynchronously with a slow **System 2** planner (an LLM, cloud optimizer, game director, or human operator).
 
 ```text
 Slow Loop (System 2: LLM / Optimizer / Operator)
@@ -29,4 +29,4 @@ Fast Loop (System 1: sub-millisecond, zero heap allocation per pulse)
 
 ## C ABI Compatibility
 
-`System1Engine` composes Ekit's frozen 1.0 core (`include/ekt_core.h`: `ekt_brain_*`, `ekt_adapter_*`, `ekt_think`, `ekt_life_*`, `ekt_snapshot`, `ekt_restore`, `ekt_decisions_hash`, `ekt_replay_*`, `ekt_sync_*`) without breaking any C struct layout, signature, or `DECISION_MATH_VERSION` golden invariant. See `crates/ekit-core/tests/system1.rs` for an end-to-end autonomic controller workflow.
+`System1Engine` composes Fatelock's frozen 1.0 core (`include/ekt_core.h`: `ekt_brain_*`, `ekt_adapter_*`, `ekt_think`, `ekt_life_*`, `ekt_snapshot`, `ekt_restore`, `ekt_decisions_hash`, `ekt_replay_*`, `ekt_sync_*`) without breaking any C struct layout, signature, or `DECISION_MATH_VERSION` golden invariant. See `crates/ekit-core/tests/system1.rs` for an end-to-end autonomic controller workflow.

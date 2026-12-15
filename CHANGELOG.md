@@ -32,7 +32,7 @@
   `DESYNC at tick ...`: `not the AI: game state
   channel 'physics' differs first, field 'vy' (A 1.5, B 1.25)`, or `the AI:
   decision channel 'ai' differs first, entity 7, field 'action'`, and a
-  line saying why (a channel holding Ekit decision or AI-hash records is
+  line saying why (a channel holding Fatelock decision or AI-hash records is
   the AI's, any other channel with records is game state, a channel with
   none in either file is unknown). An AI verdict says everything recorded
   before it agrees only when game state was recorded in both files at or

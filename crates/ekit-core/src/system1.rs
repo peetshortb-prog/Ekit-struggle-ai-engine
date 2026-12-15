@@ -1,6 +1,6 @@
 //! Domain-agnostic "System 1" fast reflex, utility, and bounded-planner decision engine.
 //!
-//! [`System1Engine`] unifies Ekit's deterministic subsystems for autonomous
+//! [`System1Engine`] unifies Fatelock's deterministic subsystems for autonomous
 //! agents, robotics/control loops, LLM reflex wrappers, infrastructure
 //! autoscalers, and simulations:
 //! * **Telemetry normalization**: [`ObservationAdapter`] scales raw sensor/field

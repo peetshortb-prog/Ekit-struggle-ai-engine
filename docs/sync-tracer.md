@@ -21,7 +21,7 @@ whose fault it is:
 ```text
 DESYNC at tick 43 on 'ball' (channel 2): value
 VERDICT: not the AI: game state channel 'ball' differs first, field 'vy' (A -0.21941446 (0xbe60ae2f), B -0.21941447 (0xbe60ae30))
-  (channel 'ball' holds no Ekit decision records, so it is taken for game state)
+  (channel 'ball' holds no Fatelock decision records, so it is taken for game state)
 ```
 
 or `the AI: decision channel 'ai' differs first, entity 7, field 'action'`
@@ -110,12 +110,12 @@ read from what it holds, in either file:
 
 | the channel holds | it is taken for | a first divergence here reads |
 |---|---|---|
-| Ekit decision or AI-hash records (`ekt_sync_record_decisions`) | the AI | `the AI: decision channel 'ai' differs first, entity 7, field 'action'` |
+| Fatelock decision or AI-hash records (`ekt_sync_record_decisions`) | the AI | `the AI: decision channel 'ai' differs first, entity 7, field 'action'` |
 | any other records (positions, RNG, inputs, `players[2].pos`) | game state | `not the AI: game state channel 'physics' differs first` |
 | no records in either file (hash-only mode, or they did not fit) | unknown | `unknown: channel 'physics' differs first, but neither file holds records for it` |
 
 The line after the verdict says why the channel was taken for what it is
-(`it holds no Ekit decision records`). Inputs are game state here: when the
+(`it holds no Fatelock decision records`). Inputs are game state here: when the
 machines were fed different inputs, the verdict is `not the AI` on the
 input channel.
 
@@ -402,7 +402,7 @@ peers' exports line up, and write the ticks in order. The report then names
 the dump path as the channel: `not the AI: game state channel
 'players[2].velocity.x' differs first`, or `'tickwise.input'` when the
 inputs differ (`tests/host_state.rs` has the shape). Where Tickwise stops
-at the field, the same trace can carry the game's Ekit decisions on an `ai`
+at the field, the same trace can carry the game's Fatelock decisions on an `ai`
 channel.
 
 ### GGRS and bevy_ggrs
